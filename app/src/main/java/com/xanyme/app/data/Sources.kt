@@ -47,10 +47,18 @@ val V1_SHORTLIST = listOf(
 
 object RepoIndex {
     private val gson = Gson()
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+    // Repo fetches resolve through the same DNS-over-HTTPS resolver
+    // as everything else (1.1.4) — the repos are source traffic too.
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .apply {
+                runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().dns }
+                    .getOrNull()?.let { dns(it) }
+            }
+            .build()
+    }
 
     /** Fetch one repo index. Returns the raw extension list (empty on failure). */
     fun fetch(url: String): List<RepoExtension> = runCatching {

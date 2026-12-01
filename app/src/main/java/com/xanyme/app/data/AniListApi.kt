@@ -45,6 +45,12 @@ object AniListApi {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .apply {
+            // DNS-over-HTTPS (1.1.4): AniList lookups resolve through
+            // the same swappable resolver as everything else.
+            runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().dns }
+                .getOrNull()?.let { dns(it) }
+        }
         .build()
 
     private val service: AniListService = Retrofit.Builder()

@@ -1,0 +1,43 @@
+name: Hero proof
+
+# The Full Bleed rendering proof (1.1.4): renders the TV Home
+# composition at 1920x1080 under Robolectric native graphics and
+# samples real pixels — the pre-1.1.4 backdrop construct must show
+# its art stopping at a hard bound, and the production backdrop
+# must reach the bottom edge everywhere. Pixel samples are printed
+# with the HEROPROOF prefix in the log and the JUnit reports.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  hero-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Render TV Home and sample pixels
+        run: gradle testDebugUnitTest --tests "com.xanyme.app.HeroBackdropProofTest" --info
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hero-proof-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: warn

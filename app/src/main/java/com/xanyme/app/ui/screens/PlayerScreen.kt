@@ -56,7 +56,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -422,10 +422,16 @@ private fun PlayerCore(
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
 
     fun prepare(link: VideoLink, startAtMs: Long, play: Boolean) {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(link.headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value)
-            .setDefaultRequestProperties(link.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) })
-            .setAllowCrossProtocolRedirects(true)
+        // Streams ride the shared OkHttp client (1.1.4) — the same
+        // client the sources resolve with, including its
+        // DNS-over-HTTPS resolver — instead of a separate HTTP stack
+        // on the system resolver, which is exactly the resolver that
+        // sinkholes source domains on the owner's network. The
+        // link's own headers (UA included) ride as default request
+        // properties; OkHttp follows redirects itself.
+        val httpFactory = OkHttpDataSource.Factory(
+            eu.kanade.tachiyomi.network.NetworkHelper.get().client
+        ).setDefaultRequestProperties(link.headers)
         val sourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(DefaultDataSource.Factory(context, httpFactory))
         val subtitles = link.subtitleUrls.map { (lang, url) ->

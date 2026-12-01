@@ -62,6 +62,13 @@ android {
     lint {
         abortOnError = false
     }
+
+    testOptions {
+        unitTests {
+            // Robolectric needs the app's merged resources.
+            isIncludeAndroidResources = true
+        }
+    }
 }
 
 dependencies {
@@ -92,6 +99,11 @@ dependencies {
     // exist in 4.12 — AniDB's install died on exactly that. OkHttp
     // 5.4.0's POM pairs Okio 3.17.0, which Gradle resolves transitively.
     implementation("com.squareup.okhttp3:okhttp:5.4.0")
+    // DNS-over-HTTPS (1.1.4): the resolver wired into every OkHttp
+    // client the app and its extensions use, so domain lookups bypass
+    // an ISP resolver that sinkholes source domains. Same artifact
+    // and version family Aniyomi ships.
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     // Jsoup — HTML parsing used by the extension runtime (keiyoushi utils).
     // Same library Aniyomi's extensions use.
@@ -104,6 +116,10 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
+    // Playback streams ride the same OkHttp client as everything
+    // else (1.1.4) — including its DNS-over-HTTPS resolver — instead
+    // of a separate HTTP stack on the system resolver.
+    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
     // Extension-host completeness: real extensions link against these
     // at runtime. androidx.preference backs ConfigurableAnimeSource's
     // settings contract; the other two are runtime-only — extension
@@ -142,4 +158,12 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    // Hero rendering proof (1.1.4): Robolectric + Compose ui-test
+    // render the TV Home composition off-device and sample real
+    // pixels, so "the art reaches the bottom edge" is measured, not
+    // claimed. Test-only — none of this ships in the APK.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
 }

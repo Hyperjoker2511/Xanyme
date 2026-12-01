@@ -35,8 +35,16 @@ fun SettingsScreen(isTv: Boolean) {
     var subtitlesOn by remember { mutableStateOf(true) }
     var quality by remember { mutableStateOf("Auto") }
     var hwDecode by remember { mutableStateOf("Decode") }
-    var dnsEnabled by remember { mutableStateOf(false) }
-    var dnsProvider by remember { mutableStateOf("Cloudflare 1.1.1.1") }
+    // DNS-over-HTTPS (1.1.4): the real mode, read from the network
+    // helper (which persists it). Default is Cloudflare — the ISP
+    // resolver sinkholes source domains, so encrypted DNS is what
+    // makes sources reachable at all on such networks.
+    var dnsMode by remember {
+        mutableStateOf(
+            runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().dnsMode() }
+                .getOrDefault(eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE)
+        )
+    }
     var reduceMotion by remember { mutableStateOf(false) }
     val sidePad = if (isTv) 48.dp else 16.dp
 
@@ -77,18 +85,25 @@ fun SettingsScreen(isTv: Boolean) {
         }
         item { SettingGroup("Connection — DNS") }
         item {
-            SettingSwitch("Separate DNS", "Use a custom DNS instead of the system one (in-app, no VPN)", dnsEnabled, isTv = isTv) { dnsEnabled = it }
-        }
-        if (dnsEnabled) {
-            item {
-                SettingRow("DNS provider", "Tap to change provider", dnsProvider, isTv = isTv) {
-                    dnsProvider = when (dnsProvider) {
-                        "Cloudflare 1.1.1.1" -> "Google 8.8.8.8"
-                        "Google 8.8.8.8" -> "AdGuard 94.140.14.14"
-                        "AdGuard 94.140.14.14" -> "Quad9 9.9.9.9"
-                        else -> "Cloudflare 1.1.1.1"
-                    }
+            SettingRow(
+                "DNS-over-HTTPS",
+                "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites",
+                when (dnsMode) {
+                    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE -> "Google"
+                    eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Off"
+                    else -> "Cloudflare"
+                },
+                isTv = isTv
+            ) {
+                val next = when (dnsMode) {
+                    eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE ->
+                        eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE
+                    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE ->
+                        eu.kanade.tachiyomi.network.DNS_MODE_OFF
+                    else -> eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE
                 }
+                dnsMode = next
+                runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(next) }
             }
         }
         item { SettingGroup("Theme") }

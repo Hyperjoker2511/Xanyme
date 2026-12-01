@@ -1,0 +1,312 @@
+package com.xanyme.app
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.BitmapDrawable
+import androidx.activity.ComponentActivity
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.dp
+import coil.Coil
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.fetch.DrawableResult
+import coil.fetch.FetchResult
+import coil.fetch.Fetcher
+import coil.request.ImageRequest
+import coil.request.Options
+import com.xanyme.app.data.CoverImage
+import com.xanyme.app.data.Media
+import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.ui.screens.FullBleedBackdrop
+import com.xanyme.app.ui.screens.FullBleedHero
+import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.theme.BackgroundDark
+import com.xanyme.app.ui.theme.XanymeTheme
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * The Full Bleed proof (1.1.4): renders the TV Home composition at
+ * 1920x1080 with Robolectric's native graphics and samples REAL
+ * pixels, so "the hero art reaches the bottom edge of the screen"
+ * is measured, not claimed. Two renders:
+ *
+ *  CONTROL — a construct-for-construct replica of the pre-1.1.4
+ *  backdrop (a modifier-less Crossfade around a fillMaxSize
+ *  AsyncImage whose Coil request is 1280x720, over the canvas
+ *  colour, WITHOUT scrims so the scan measures the pure layout
+ *  bound). Expected: the art stops at a hard horizontal bound and
+ *  the canvas takes over below it — the defect in the owner's
+ *  photos, reproduced.
+ *
+ *  PRODUCTION — the real [FullBleedBackdrop] + hero + first row,
+ *  composed exactly as HomeScreen composes them. Required: the
+ *  backdrop's colour family is present at the bottom corners, all
+ *  along the right edge, and across the bottom edge — nowhere does
+ *  the bare canvas show through.
+ *
+ * The fake Coil fetcher serves a solid bright-green bitmap for the
+ * banner (the backdrop) and solid blue for covers (posters), so a
+ * sampled pixel's colour family says exactly which layer drew it.
+ * All samples are printed with the HEROPROOF prefix for the CI log.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [30], qualifiers = "w960dp-h540dp-xhdpi")
+class HeroBackdropProofTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private class SolidFetcher(private val options: Options, private val banner: Boolean) : Fetcher {
+        override suspend fun fetch(): FetchResult {
+            val bmp = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(if (banner) AndroidColor.rgb(0, 220, 0) else AndroidColor.rgb(0, 0, 220))
+            return DrawableResult(BitmapDrawable(options.context.resources, bmp), isSampled = false)
+        }
+
+        class Factory : Fetcher.Factory<Any> {
+            override fun create(data: Any, options: Options, imageLoader: ImageLoader): Fetcher =
+                SolidFetcher(options, data.toString().contains("banner"))
+        }
+    }
+
+    @Before
+    fun fakeCoil() {
+        Coil.setImageLoader(
+            ImageLoader.Builder(RuntimeEnvironment.getApplication())
+                .components { add(SolidFetcher.Factory()) }
+                .build()
+        )
+    }
+
+    private val fakeHero = Media(
+        id = 1,
+        title = MediaTitle(english = "Proof Anime"),
+        description = "A show that exists only to prove the backdrop reaches the bottom edge.",
+        coverImage = CoverImage(large = "fake://cover", extraLarge = "fake://cover"),
+        bannerImage = "fake://banner",
+        averageScore = 80,
+        genres = listOf("Action"),
+        episodes = 12,
+        status = "RELEASING",
+        format = "TV",
+        seasonYear = 2026
+    )
+
+    // ---- pixel helpers ----
+    private fun hex(c: Int): String = "#%06X".format(c and 0xFFFFFF)
+
+    private fun isCanvas(c: Int): Boolean =
+        AndroidColor.red(c) <= 12 && AndroidColor.green(c) <= 12 && AndroidColor.blue(c) <= 14
+
+    private fun isGreenFamily(c: Int): Boolean {
+        val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
+        return g >= 10 && g > b + 6 && g >= r
+    }
+
+    private fun isBlueFamily(c: Int): Boolean {
+        val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
+        return b >= 40 && b > r + 30 && b > g + 30
+    }
+
+    private fun capture(): Bitmap {
+        composeRule.waitForIdle()
+        return composeRule.onRoot().captureToImage().asAndroidBitmap()
+    }
+
+    /** Wait until the fake banner has actually been drawn (Coil
+     *  loads off the composition thread, so idle alone is not
+     *  proof the image arrived). The sample point sits inside the
+     *  art in BOTH renders (top-left area, where even the bounded
+     *  control construct paints). */
+    private fun waitForArt() {
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            runCatching {
+                val bmp = composeRule.onRoot().captureToImage().asAndroidBitmap()
+                isGreenFamily(bmp.getPixel(320, 200))
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * The pre-1.1.4 backdrop construct, replicated exactly (the
+     * production file has since been fixed): a modifier-less
+     * Crossfade wrapping a fillMaxSize AsyncImage with a 1280x720
+     * Coil request, over the canvas colour. No scrims — the scan
+     * measures the pure layout bound.
+     */
+    @Composable
+    private fun OldStyleBackdrop(url: String?) {
+        val context = LocalContext.current
+        Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+            Crossfade(
+                targetState = url,
+                animationSpec = tween(durationMillis = 400),
+                label = "controlBackdrop"
+            ) { target ->
+                if (target != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(target)
+                            .size(1280, 720)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun control_oldConstruct_artStopsAtABound() {
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                OldStyleBackdrop("fake://banner")
+            }
+        }
+        waitForArt()
+        val bmp = capture()
+        val w = bmp.width; val h = bmp.height
+        println("HEROPROOF control bitmap=${w}x$h")
+        println("HEROPROOF control topLeft=${hex(bmp.getPixel(24, 24))}")
+        println("HEROPROOF control bottomLeft=${hex(bmp.getPixel(8, h - 8))}")
+        println("HEROPROOF control bottomRight=${hex(bmp.getPixel(w - 8, h - 8))}")
+        // Vertical scan at x=640 — inside the art's horizontal span
+        // (the bounded construct paints 1280px wide from the left),
+        // clear of the horizontal bound: where does the art end
+        // vertically?
+        var bound = -1
+        var y = 40
+        while (y < h) {
+            val c = bmp.getPixel(640, y)
+            if (isCanvas(c) && bound < 0) bound = y
+            y += 20
+        }
+        println("HEROPROOF control artBoundY=${if (bound >= 0) bound else "none"} of height=$h")
+        assertTrue("rig sanity: expected a 1080-tall render, got $h", h >= 1000)
+        assertTrue(
+            "control must reproduce the defect (art bounded, canvas below); bound=$bound h=$h",
+            bound in 40 until h - 40
+        )
+    }
+
+    @Test
+    fun production_backdrop_reachesBottomEdge() {
+        val trending = listOf(
+            fakeHero,
+            fakeHero.copy(id = 2, title = MediaTitle(english = "Second")),
+            fakeHero.copy(id = 3, title = MediaTitle(english = "Third"))
+        )
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                // HomeScreen's TV structure, verbatim: the backdrop
+                // at the root of the screen's Box, the scrolling
+                // column over it.
+                Box(modifier = Modifier.fillMaxSize()) {
+                    FullBleedBackdrop(media = fakeHero)
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        item {
+                            FullBleedHero(
+                                media = fakeHero,
+                                inList = false,
+                                claimInitialFocus = false,
+                                onInitialFocusClaimed = {},
+                                onPlay = {},
+                                onMoreInfo = {},
+                                onToggleList = {}
+                            )
+                        }
+                        item { Spacer(modifier = Modifier.height(32.dp)) }
+                        item {
+                            HomeRow(
+                                "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
+                                onOpenDetails = {}
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        waitForArt()
+        val bmp = capture()
+        val w = bmp.width; val h = bmp.height
+        val bottomLeft = bmp.getPixel(8, h - 8)
+        val bottomRight = bmp.getPixel(w - 8, h - 8)
+        println("HEROPROOF production bitmap=${w}x$h")
+        println("HEROPROOF production bottomLeft=${hex(bottomLeft)} bottomRight=${hex(bottomRight)}")
+
+        // Right-edge vertical scan: the backdrop must be present at
+        // EVERY height on the side where the scrims are thinnest —
+        // no canvas anywhere below the top band.
+        var firstCanvasY = -1
+        var y = 120
+        while (y < h - 4) {
+            if (isCanvas(bmp.getPixel(w - 24, y))) {
+                firstCanvasY = y
+                break
+            }
+            y += 20
+        }
+        println("HEROPROOF production rightEdgeFirstCanvasY=$firstCanvasY")
+
+        // Bottom-edge scan across the right portion (clear of the
+        // hero text column): every sample is backdrop (green) or a
+        // poster (blue) — never bare canvas.
+        var samples = 0
+        var greens = 0
+        var bad = -1
+        var x = (w * 0.72).toInt()
+        while (x < w - 4) {
+            val c = bmp.getPixel(x, h - 6)
+            samples++
+            if (isGreenFamily(c)) greens++
+            if (!isGreenFamily(c) && !isBlueFamily(c) && bad < 0) bad = x
+            x += 48
+        }
+        println("HEROPROOF production bottomEdge samples=$samples green=$greens firstBadX=$bad")
+
+        val gR = AndroidColor.green(bottomRight); val rR = AndroidColor.red(bottomRight)
+        if (!(gR >= 60 && gR > rR + 30)) {
+            fail("bottom-right corner is not the backdrop's colour family: ${hex(bottomRight)}")
+        }
+        if (!isGreenFamily(bottomLeft)) {
+            fail("bottom-left corner is not the backdrop's colour family: ${hex(bottomLeft)}")
+        }
+        if (firstCanvasY >= 0) {
+            fail("canvas shows on the right edge at y=$firstCanvasY of $h — the art is still bounded")
+        }
+        if (bad >= 0) {
+            fail("bottom edge sample at x=$bad is neither backdrop nor poster: ${hex(bmp.getPixel(bad, h - 6))}")
+        }
+        assertTrue("bottom edge must be mostly backdrop green ($greens/$samples)", greens * 2 >= samples)
+    }
+}

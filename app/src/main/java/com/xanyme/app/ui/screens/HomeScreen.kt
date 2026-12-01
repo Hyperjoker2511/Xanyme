@@ -353,24 +353,35 @@ fun FullBleedBackdrop(media: Media?) {
     val context = LocalContext.current
     val url = media?.bannerImage ?: media?.coverUrl()
     Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+        // The Crossfade MUST carry fillMaxSize itself (1.1.4,
+        // measured — see HeroBackdropProofTest): a modifier-less
+        // Crossfade sizes to its content, and its content is an
+        // AsyncImage whose request size is 1280x720 — so the whole
+        // backdrop, image included, was laid out at 1280x720 in the
+        // top-left of a 1920x1080 screen and the canvas showed below
+        // it. That layout bound, not the scrims, was the hard edge
+        // in the owner's photos. With the Crossfade pinned to the
+        // full screen (and the image wrapped in a full-size Box),
+        // the art is cropped only by the screen edges, as designed.
         Crossfade(
             targetState = url,
+            modifier = Modifier.fillMaxSize(),
             animationSpec = tween(durationMillis = 400),
             label = "fullBleedBackdrop"
         ) { target ->
-            if (target != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(target)
-                        .size(1280, 720)
-                        .crossfade(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxSize())
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (target != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(target)
+                            .size(1280, 720)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
         // Left scrim: the hero text lives low-left.

@@ -57,7 +57,6 @@ import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SourceUpdates
 import com.xanyme.app.data.V1_SHORTLIST
 import com.xanyme.app.data.userReason
-import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -313,13 +312,28 @@ fun SourcesScreen(
         repo to byRepo.getValue(repo).sortedBy { if (isStartHere(it)) 0 else 1 }
     }
 
+    // Repo tabs (1.1.4): the list shows ONE repo at a time — the
+    // viewer switches repos with the tabs at the top of Available
+    // instead of D-padding past one repo's hundreds of rows to reach
+    // the next. The last-selected repo is remembered; on a first
+    // visit the selected repo is Yuzono's (it holds the start-here
+    // source), falling back to the first section present.
+    val repoPrefs = remember {
+        @Suppress("DEPRECATION")
+        android.preference.PreferenceManager.getDefaultSharedPreferences(context)
+    }
+    var selectedRepo by remember { mutableStateOf(repoPrefs.getString("sources_last_repo", null)) }
+    val selectedRepoUrl = selectedRepo?.takeIf { url -> repoSections.any { it.first == url } }
+        ?: repoSections.firstOrNull { it.first == REPO_YUZONO }?.first
+        ?: repoSections.firstOrNull()?.first
+    val visibleRepoSources = repoSections.firstOrNull { it.first == selectedRepoUrl }?.second
+        ?: emptyList()
+
     // Start-here guidance leads the screen whenever nothing is
     // installed yet, and whenever the viewer was routed here because
     // playback had no working source.
     val guidanceVisible = installed.isEmpty() || highlightGuidance
-    val firstStartHereId = repoSections.asSequence()
-        .flatMap { it.second.asSequence() }
-        .firstOrNull { isStartHere(it) }?.id
+    val firstStartHereId = visibleRepoSources.firstOrNull { isStartHere(it) }?.id
     // First focus: on a guidance visit, the first start-here Install
     // is the primary action and claims it; otherwise Refresh does
     // (the behaviour the screen shipped with).
@@ -653,29 +667,64 @@ fun SourcesScreen(
                 )
             }
         } else {
-            for ((repoUrl, repoSources) in repoSections) {
-                item(key = "repo-$repoUrl") {
-                    Column(modifier = Modifier.padding(top = 28.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(DividerDark)
-                        )
-                        SectionTitle(
-                            "${repoDisplayName(repoUrl)}  •  ${repoSources.size} sources",
-                            isTv,
-                            modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
-                        )
+            // Repo tabs (1.1.4): two big pills, one per repo, with
+            // its source count. The selected repo's tab is the solid
+            // violet pill; the list below shows ONLY that repo.
+            item(key = "repo-tabs") {
+                Column(modifier = Modifier.padding(top = 28.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(DividerDark)
+                    )
+                    Row(
+                        modifier = Modifier.padding(top = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        for ((repoUrl, repoSources) in repoSections) {
+                            val tabLabel = "${repoDisplayName(repoUrl)}  •  ${repoSources.size}"
+                            if (repoUrl == selectedRepoUrl) {
+                                Button(
+                                    onClick = { },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Accent,
+                                        contentColor = AccentDarkText
+                                    ),
+                                    shape = RoundedCornerShape(24.dp),
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                ) {
+                                    Text(tabLabel, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedRepo = repoUrl
+                                        repoPrefs.edit()
+                                            .putString("sources_last_repo", repoUrl)
+                                            .apply()
+                                    },
+                                    shape = RoundedCornerShape(24.dp),
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                ) {
+                                    Text(tabLabel, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                }
+                            }
+                        }
                     }
                 }
-                // Language grouping kept WITHIN the repo section —
-                // English first, then A–Z.
-                val byLanguage = repoSources.groupBy { it.language.lowercase() }
-                    .entries
-                    .sortedWith(compareBy({ if (it.key == "en") 0 else 1 }, { languageName(it.key) }))
-                for ((lang, langSources) in byLanguage) {
-                    item(key = "lang-$repoUrl-$lang") {
+            }
+            // Language grouping kept WITHIN the selected repo —
+            // English first, then A–Z.
+            val byLanguage = visibleRepoSources.groupBy { it.language.lowercase() }
+                .entries
+                .sortedWith(compareBy({ if (it.key == "en") 0 else 1 }, { languageName(it.key) }))
+            for ((lang, langSources) in byLanguage) {
+                    item(key = "lang-$selectedRepoUrl-$lang") {
                         Text(
                             "${languageName(lang)}  •  ${langSources.size}",
                             color = MaterialTheme.colorScheme.onBackground,
@@ -859,7 +908,6 @@ fun SourcesScreen(
                             }
                         }
                     }
-                }
             }
         }
         // Repo info footer

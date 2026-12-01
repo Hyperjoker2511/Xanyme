@@ -46,7 +46,16 @@ object ExtensionLoader {
         val sources: List<AnimeCatalogueSource>,
     )
 
-    private val http = OkHttpClient.Builder().build()
+    // Extension APK downloads resolve through the same
+    // DNS-over-HTTPS resolver as everything else (1.1.4).
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .apply {
+                runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().dns }
+                    .getOrNull()?.let { dns(it) }
+            }
+            .build()
+    }
 
     private fun extensionsDir(context: Context): File =
         File(context.filesDir, "extensions").apply { mkdirs() }

@@ -86,6 +86,14 @@ class MainActivity : ComponentActivity() {
         // Host API for runtime-loaded extensions: gives every extension
         // APK a shared OkHttp client through NetworkHelper.
         eu.kanade.tachiyomi.network.NetworkHelper.init(this)
+        // Images (covers, banners, backdrops) fetch through the same
+        // shared client (1.1.4) — same DNS-over-HTTPS resolver, same
+        // cookies — instead of Coil's own default HTTP stack.
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(this)
+                .callFactory(eu.kanade.tachiyomi.network.NetworkHelper.get().client)
+                .build()
+        )
         // The Injekt registry (Step 0): extensions fetch Application,
         // NetworkHelper, Json and ProtoBuf through it at their first
         // real work, so it must be populated before any source runs.
