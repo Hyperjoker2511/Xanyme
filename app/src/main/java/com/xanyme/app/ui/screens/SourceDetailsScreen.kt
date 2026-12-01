@@ -1,0 +1,497 @@
+package com.xanyme.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.xanyme.app.data.AniListApi
+import com.xanyme.app.data.AnimeSourcePick
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.ExtensionBridge
+import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.PlaybackRequest
+import com.xanyme.app.data.PlaybackStore
+import com.xanyme.app.data.SourceShowRef
+import com.xanyme.app.data.SourceShowStore
+import com.xanyme.app.data.userReason
+import com.xanyme.app.ui.components.ErrorView
+import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.theme.Accent
+import com.xanyme.app.ui.theme.AccentDarkText
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+private fun episodeLabel(number: Float): String =
+    if (number % 1f == 0f) number.toInt().toString() else number.toString()
+
+/** The deterministic library id for a source-only show with no AniList match. */
+private fun syntheticMediaId(sourceId: Long, animeUrl: String): Int =
+    -1 - ((sourceId.toString() + "|" + animeUrl).hashCode() and 0x3FFFFFFF)
+
+/**
+ * A show opened on the source road (plan Step 1c): the show already
+ * knows its source, so details, episodes and Play go straight
+ * through it — no AniList title-matching on this road. Add to
+ * Library resolves the AniList id when it can and links the library
+ * entry back to this exact source show ([SourceShowRef]).
+ */
+@Composable
+fun SourceDetailsScreen(
+    token: String,
+    isTv: Boolean,
+    db: AppDatabase,
+    onPlaySession: (String, Int) -> Unit,
+    onBack: () -> Unit,
+    onOpenSources: () -> Unit = {}
+) {
+    val entry = remember(token) { SourceShowStore.get(token) }
+    val sidePad = if (isTv) 64.dp else 16.dp
+    val scope = rememberCoroutineScope()
+
+    if (entry == null) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                "This page expired. Go back and open the show again.",
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(onClick = onBack) { Text("Back") }
+        }
+        return
+    }
+
+    val source = entry.source
+    val anime = entry.anime
+
+    var fullAnime by remember { mutableStateOf<SAnime>(anime) }
+    var detailsNote by remember { mutableStateOf<String?>(null) }
+    var episodes by remember { mutableStateOf<List<SEpisode>>(emptyList()) }
+    var epsLoading by remember { mutableStateOf(true) }
+    var epsError by remember { mutableStateOf<String?>(null) }
+    var retryKey by remember { mutableStateOf(0) }
+    // Library state: the resolved library id (AniList id or synthetic),
+    // whether the entry is in the library, and how far it was watched.
+    var resolvedId by remember { mutableStateOf<Int?>(null) }
+    var inLibrary by remember { mutableStateOf(false) }
+    var watchedEp by remember { mutableStateOf(0) }
+    var adding by remember { mutableStateOf(false) }
+
+    LaunchedEffect(token, retryKey) {
+        // Full details through the source itself; on failure keep the
+        // show we were handed and say so plainly.
+        val detailed = try {
+            ExtensionBridge.details(source, anime)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            detailsNote = "Full details couldn't load: ${t.userReason()}"
+            anime
+        }
+        fullAnime = detailed
+
+        // Which library entry (if any) is this show already linked to?
+        val ref = db.sourceShow().refByShow(source.id, anime.url)
+        val candidateIds = listOfNotNull(
+            ref?.mediaId,
+            syntheticMediaId(source.id, anime.url).takeIf { it != ref?.mediaId }
+        )
+        for (candidate in candidateIds) {
+            val libEntry = db.library().get(candidate)
+            if (libEntry != null) {
+                resolvedId = candidate
+                inLibrary = true
+                watchedEp = libEntry.watchedEpisode
+                break
+            }
+        }
+        if (!inLibrary && ref != null) resolvedId = ref.mediaId
+
+        epsLoading = true
+        epsError = null
+        try {
+            episodes = ExtensionBridge.episodes(source, detailed)
+                .sortedBy { it.episode_number }
+            epsLoading = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            epsLoading = false
+            epsError = t.userReason()
+        }
+    }
+
+    fun play(ep: SEpisode) {
+        // No-source routing: if this show's own source has failed
+        // its health check and no other source is working either,
+        // there is nothing to play through — send the viewer to the
+        // Sources screen with its guidance instead of a bare error.
+        // (An Unknown/Testing state is not a failure: this screen
+        // just loaded episodes through the source, so it may play.)
+        val ownFailed = com.xanyme.app.data.SourceHealth.statusOf(source.id) is
+            com.xanyme.app.data.SourceStatus.Failed
+        if (ownFailed && !com.xanyme.app.data.SourceHealth.hasWorkingSource()) {
+            onOpenSources()
+            return
+        }
+        val playToken = PlaybackStore.put(
+            PlaybackRequest(
+                source = source,
+                anime = fullAnime,
+                episodes = episodes,
+                mediaId = resolvedId,
+                title = fullAnime.title,
+                coverUrl = fullAnime.thumbnail_url
+            )
+        )
+        onPlaySession(playToken, ep.episode_number.toInt())
+    }
+
+    fun toggleLibrary() {
+        if (adding) return
+        adding = true
+        scope.launch {
+            try {
+                if (inLibrary && resolvedId != null) {
+                    // Remove only the library entry; the SourceShowRef
+                    // row stays (harmless, and keeps the link if the
+                    // show is re-added later).
+                    db.library().delete(resolvedId!!)
+                    inLibrary = false
+                    watchedEp = 0
+                } else {
+                    var id = resolvedId
+                    if (id == null) {
+                        val ref = db.sourceShow().refByShow(source.id, anime.url)
+                        if (ref != null) id = ref.mediaId
+                    }
+                    if (id != null) {
+                        // Already linked to a library id before: re-add
+                        // with the source's own data.
+                        db.library().upsert(
+                            LibraryEntry(
+                                mediaId = id,
+                                title = fullAnime.title,
+                                coverUrl = fullAnime.thumbnail_url,
+                                status = "PLANNING",
+                                totalEpisodes = episodes.size
+                            )
+                        )
+                    } else {
+                        val (results, _) = AniListApi.search(anime.title, 1, 10)
+                        val best = results.firstOrNull {
+                            it.title?.english.equals(anime.title, ignoreCase = true) ||
+                                it.title?.romaji.equals(anime.title, ignoreCase = true)
+                        } ?: results.firstOrNull()
+                        if (best != null) {
+                            val existing = db.library().get(best.id)
+                            db.library().upsert(
+                                LibraryEntry(
+                                    mediaId = best.id,
+                                    title = best.titleText(),
+                                    coverUrl = best.coverUrl(),
+                                    status = existing?.status ?: "PLANNING",
+                                    watchedEpisode = existing?.watchedEpisode ?: 0,
+                                    totalEpisodes = best.episodes ?: episodes.size,
+                                    score = existing?.score,
+                                    lastWatched = existing?.lastWatched ?: 0L
+                                )
+                            )
+                            db.source().setPick(
+                                AnimeSourcePick(best.id, source.id.toString())
+                            )
+                            db.sourceShow().upsert(
+                                SourceShowRef(best.id, source.id, anime.url)
+                            )
+                            id = best.id
+                            watchedEp = existing?.watchedEpisode ?: 0
+                        } else {
+                            val synthetic = syntheticMediaId(source.id, anime.url)
+                            db.library().upsert(
+                                LibraryEntry(
+                                    mediaId = synthetic,
+                                    title = anime.title,
+                                    coverUrl = anime.thumbnail_url,
+                                    status = "PLANNING",
+                                    totalEpisodes = episodes.size
+                                )
+                            )
+                            db.sourceShow().upsert(
+                                SourceShowRef(synthetic, source.id, anime.url)
+                            )
+                            id = synthetic
+                        }
+                    }
+                    resolvedId = id
+                    inLibrary = true
+                }
+            } finally {
+                adding = false
+            }
+        }
+    }
+
+    val playTarget = episodes.firstOrNull { it.episode_number.toInt() == watchedEp + 1 }
+        ?: episodes.firstOrNull { it.episode_number.toInt() > watchedEp }
+        ?: episodes.firstOrNull()
+    val playInitialFocus = if (isTv) Modifier.tvInitialFocus() else Modifier
+
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        // Banner
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isTv) 360.dp else 200.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                AsyncImage(
+                    model = fullAnime.background_url ?: fullAnime.thumbnail_url,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, MaterialTheme.colorScheme.background),
+                            startY = 0f, endY = Float.POSITIVE_INFINITY
+                        )
+                    )
+                )
+            }
+        }
+        // Title / genre / description
+        item {
+            Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 16.dp)) {
+                Text(
+                    fullAnime.title,
+                    color = Color.White,
+                    fontSize = if (isTv) 36.sp else 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "From ${source.name}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = if (isTv) 15.sp else 13.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                fullAnime.genre?.takeIf { it.isNotBlank() }?.let { genre ->
+                    Text(
+                        genre,
+                        color = Color(0xFFCCCCCC),
+                        fontSize = if (isTv) 15.sp else 13.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+                fullAnime.description?.let { raw ->
+                    val clean = raw.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
+                    if (clean.isNotBlank()) {
+                        Text(
+                            text = clean,
+                            color = Color(0xFFCCCCCC),
+                            fontSize = 16.sp,
+                            lineHeight = 24.sp,
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                    }
+                }
+                detailsNote?.let { note ->
+                    Text(
+                        note,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+        // Actions: Play + Add to Library
+        item {
+            Row(
+                modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (playTarget != null) {
+                    Button(
+                        onClick = { play(playTarget) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Accent,
+                            contentColor = AccentDarkText
+                        ),
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier
+                            .height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                            .then(playInitialFocus)
+                    ) {
+                        Text(
+                            if (watchedEp > 0) {
+                                "Continue Episode ${episodeLabel(playTarget.episode_number)}"
+                            } else {
+                                "Play Episode ${episodeLabel(playTarget.episode_number)}"
+                            },
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { toggleLibrary() },
+                    enabled = !adding,
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier
+                        .height(56.dp)
+                        .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                ) {
+                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp)
+                }
+                TextButton(onClick = onBack) { Text("Back", color = Accent) }
+            }
+        }
+        // Episodes
+        when {
+            epsLoading -> {
+                item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = Accent)
+                    }
+                }
+            }
+            epsError != null -> {
+                item {
+                    ErrorView(epsError!!) { retryKey++ }
+                }
+            }
+            episodes.isEmpty() -> {
+                item {
+                    Text(
+                        "This source lists no episodes for this show.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp)
+                    )
+                }
+            }
+            else -> {
+                item {
+                    Text(
+                        "Episodes  •  ${episodes.size} episodes",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                    )
+                }
+                items(episodes) { ep ->
+                    val epNum = ep.episode_number.toInt()
+                    val isNext = epNum == watchedEp + 1
+                    var epFocused by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = sidePad, vertical = 4.dp)
+                            .onFocusChanged { state -> epFocused = state.isFocused || state.hasFocus }
+                            .then(
+                                if (isTv && epFocused) {
+                                    Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp))
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (isTv && epFocused) {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                }
+                            )
+                            .clickable { play(ep) }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Episode ${episodeLabel(ep.episode_number)}",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (ep.name.isNotBlank() && !ep.name.equals("Episode ${episodeLabel(ep.episode_number)}", ignoreCase = true)) {
+                            Text(
+                                ep.name,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 12.dp).weight(1f)
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                        if (isNext) {
+                            Text("Next", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (epNum in 1..watchedEp) {
+                            Text("✓", color = Accent, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(modifier = Modifier.height(48.dp)) }
+    }
+}

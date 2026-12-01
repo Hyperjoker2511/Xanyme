@@ -1,0 +1,97 @@
+package com.xanyme.app.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+// Full Bleed palette — owner pick A (plan Step 4, 2026-11-30): the
+// violet accent and near-black surfaces supersede the earlier teal
+// accent app-wide. Text on the accent is near-black (DESIGN-V1 token).
+val Accent = Color(0xFF8B5CF6)
+val AccentDarkText = Color(0xFF0B0B10)
+val BackgroundDark = Color(0xFF050507)
+val SurfaceDark = Color(0xFF101014)
+val SurfaceVariantDark = Color(0xFF1B1B22)
+val TextPrimary = Color(0xFFF4F2FA)
+val TextSecondary = Color(0xFFA7A3B8)
+val TextFaint = Color(0xFF6E6A82)
+val DividerDark = Color(0xFF23232B)
+
+// Full Bleed surfaces (DESIGN-V1 tokens): translucent white fills over
+// the canvas / artwork — never solid grey boxes.
+val SurfaceFill = Color.White.copy(alpha = 0.06f)
+val SurfaceFillRaised = Color.White.copy(alpha = 0.12f)
+
+// TV type scale (DESIGN-V1 tokens): hero/details title 48sp bold,
+// screen title 32sp bold, section title 26sp semibold, card title
+// 17-18sp, body 18sp, meta 15sp, pill labels 12-13sp. Nothing else.
+val XanymeTypography = Typography(
+    displayLarge = TextStyle(fontSize = 48.sp, fontWeight = FontWeight.Bold),
+    headlineLarge = TextStyle(fontSize = 32.sp, fontWeight = FontWeight.Bold),
+    titleLarge = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+    bodyLarge = TextStyle(fontSize = 18.sp),
+    bodyMedium = TextStyle(fontSize = 15.sp),
+    labelSmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+)
+
+private val DarkColors = darkColorScheme(
+    primary = Accent,
+    onPrimary = AccentDarkText,
+    background = BackgroundDark,
+    onBackground = TextPrimary,
+    surface = SurfaceDark,
+    onSurface = TextPrimary,
+    surfaceVariant = SurfaceVariantDark,
+    onSurfaceVariant = TextSecondary,
+    secondary = Accent,
+    onSecondary = AccentDarkText,
+    outline = DividerDark
+)
+
+private val LightColors = lightColorScheme(
+    primary = Accent,
+    onPrimary = AccentDarkText,
+    background = Color(0xFFF6F6F8),
+    onBackground = Color(0xFF111114),
+    surface = Color.White,
+    onSurface = Color(0xFF111114),
+    surfaceVariant = Color(0xFFE8E8EC),
+    onSurfaceVariant = Color(0xFF55555E),
+    secondary = Accent,
+    onSecondary = AccentDarkText,
+    outline = Color(0xFFD8D8DE)
+)
+
+@Composable
+fun XanymeTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    amoled: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val colors = when {
+        amoled -> darkColorScheme(
+            primary = Accent,
+            onPrimary = AccentDarkText,
+            background = Color.Black,
+            onBackground = TextPrimary,
+            surface = Color(0xFF0A0A0A),
+            onSurface = TextPrimary,
+            surfaceVariant = Color(0xFF1A1A1A),
+            onSurfaceVariant = TextSecondary,
+            secondary = Accent,
+            onSecondary = AccentDarkText,
+            outline = Color(0xFF222222)
+        )
+        darkTheme -> DarkColors
+        else -> LightColors
+    }
+    MaterialTheme(colorScheme = colors, typography = XanymeTypography, content = content)
+}

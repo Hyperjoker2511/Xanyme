@@ -1,0 +1,634 @@
+package com.xanyme.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.SourceHealth
+import com.xanyme.app.data.SourceShowStore
+import com.xanyme.app.data.SourceStatus
+import com.xanyme.app.data.userReason
+import com.xanyme.app.ui.components.PosterActionsDialog
+import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.tvInitialFocusIf
+import com.xanyme.app.ui.components.tvRestoreFocusKey
+import com.xanyme.app.ui.theme.Accent
+import com.xanyme.app.ui.theme.AccentDarkText
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
+
+/**
+ * Poster card for a source's own show (SAnime), mirroring the
+ * PosterCard treatment in Common.kt: sized image request on TV,
+ * accent ring + grow on focus, title at most 2 lines.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun SourcePosterCard(
+    anime: SAnime,
+    width: Dp,
+    height: Dp,
+    isTv: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    val cardShape = RoundedCornerShape(12.dp)
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val cardScope = rememberCoroutineScope()
+    Column(
+        modifier = modifier
+            .width(width)
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged { state ->
+                val nowFocused = state.isFocused || state.hasFocus
+                if (nowFocused && !focused && isTv) {
+                    cardScope.launch { runCatching { bringIntoViewRequester.bringIntoView() } }
+                }
+                focused = nowFocused
+            }
+            .then(
+                if (onLongClick != null) {
+                    Modifier
+                        .onPreviewKeyEvent { event ->
+                            // Remote Menu key, or a long-press of the
+                            // centre/OK button, opens poster actions —
+                            // the same recipe as PosterCard.
+                            val isMenu = event.key == Key.Menu &&
+                                event.type == KeyEventType.KeyDown
+                            val isLongCenter = event.type == KeyEventType.KeyUp &&
+                                (event.key == Key.DirectionCenter ||
+                                    event.key == Key.Enter ||
+                                    event.key == Key.NumPadEnter) &&
+                                event.nativeKeyEvent.isLongPress
+                            if (isMenu || isLongCenter) {
+                                onLongClick()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                } else {
+                    Modifier.clickable { onClick() }
+                }
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .width(width)
+                .height(height)
+                .graphicsLayer {
+                    if (isTv && focused) {
+                        scaleX = 1.06f
+                        scaleY = 1.06f
+                    }
+                }
+                .then(
+                    if (isTv && focused) Modifier.border(3.dp, Accent, cardShape) else Modifier
+                )
+                .clip(cardShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            val density = LocalDensity.current
+            val imageModel: Any = if (isTv) {
+                ImageRequest.Builder(LocalContext.current)
+                    .data(anime.thumbnail_url.orEmpty())
+                    .size(with(density) { width.roundToPx() }, with(density) { height.roundToPx() })
+                    .crossfade(false)
+                    .build()
+            } else {
+                anime.thumbnail_url.orEmpty()
+            }
+            AsyncImage(
+                model = imageModel,
+                contentDescription = anime.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth().height(height)
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = anime.title,
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Browse inside one installed source (plan Step 1c): Popular and
+ * Latest tabs fed by the source itself, plus a search box that
+ * searches inside this source only. A show opened here already
+ * knows its source — it hands off through [SourceShowStore].
+ */
+@Composable
+fun SourceBrowseScreen(
+    sourceId: Long,
+    isTv: Boolean,
+    db: AppDatabase,
+    onOpenShow: (String) -> Unit,
+    onPlaySession: (String, Int) -> Unit,
+    onBack: () -> Unit,
+    onOpenSources: () -> Unit = {}
+) {
+    val source = remember(sourceId) { LoadedExtensions.byId(sourceId) }
+    val sidePad = if (isTv) 48.dp else 16.dp
+
+    if (source == null) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                "This source isn't loaded right now. It may have failed its start-up check — see the Sources screen.",
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = onOpenSources,
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = Accent,
+                        contentColor = AccentDarkText
+                    ),
+                    modifier = Modifier.tvInitialFocusIf(isTv)
+                ) { Text("Go to Sources", fontWeight = FontWeight.Bold) }
+                Button(onClick = onBack) { Text("Back") }
+            }
+        }
+        return
+    }
+
+    val statuses by SourceHealth.statuses.collectAsState()
+    val health = statuses[sourceId] ?: SourceStatus.Unknown
+
+    var searchText by remember { mutableStateOf("") }
+    var activeQuery by remember { mutableStateOf("") }
+    var tab by remember { mutableStateOf(0) } // 0 = Popular, 1 = Latest
+    var items by remember { mutableStateOf<List<SAnime>>(emptyList()) }
+    var page by remember { mutableStateOf(1) }
+    var hasNext by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var moreError by remember { mutableStateOf<String?>(null) }
+    val gridState = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    // Long-press / Menu-key poster actions target, and a plain note
+    // line for when a poster action itself fails (its real reason).
+    var actionAnime by remember { mutableStateOf<SAnime?>(null) }
+    var actionNote by remember { mutableStateOf<String?>(null) }
+    // Returning from a show's page: focus goes back to its poster
+    // (TvFocusMemory), not to the search box.
+    val returningToPoster = remember {
+        com.xanyme.app.ui.components.TvFocusMemory.lastFocusKey?.startsWith("srcbrowse:") == true
+    }
+
+    /** Play a poster straight from here: episodes through the
+     *  source itself, then the shared session player — the same
+     *  road SourceDetailsScreen's Play takes. */
+    fun playAnime(anime: SAnime) {
+        scope.launch {
+            try {
+                val eps = com.xanyme.app.data.ExtensionBridge.episodes(source, anime)
+                    .sortedBy { it.episode_number }
+                if (eps.isEmpty()) {
+                    actionNote = "${source.name} lists no episodes for ${anime.title}."
+                    return@launch
+                }
+                val token = com.xanyme.app.data.PlaybackStore.put(
+                    com.xanyme.app.data.PlaybackRequest(
+                        source = source,
+                        anime = anime,
+                        episodes = eps,
+                        mediaId = null,
+                        title = anime.title,
+                        coverUrl = anime.thumbnail_url
+                    )
+                )
+                onPlaySession(token, eps.first().episode_number.toInt())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                actionNote = t.userReason()
+            }
+        }
+    }
+
+    /** Add a poster to the Library from here: resolve the AniList
+     *  id when one matches (the SourceDetailsScreen rule), else a
+     *  synthetic source-only id; either way the entry links back to
+     *  this exact source show. */
+    fun addToLibrary(anime: SAnime) {
+        scope.launch {
+            try {
+                val existingRef = db.sourceShow().refByShow(source.id, anime.url)
+                if (existingRef != null && db.library().get(existingRef.mediaId) != null) {
+                    actionNote = "${anime.title} is already in your Library."
+                    return@launch
+                }
+                val (results, _) = com.xanyme.app.data.AniListApi.search(anime.title, 1, 10)
+                val best = results.firstOrNull {
+                    it.title?.english.equals(anime.title, ignoreCase = true) ||
+                        it.title?.romaji.equals(anime.title, ignoreCase = true)
+                } ?: results.firstOrNull()
+                if (best != null) {
+                    val existing = db.library().get(best.id)
+                    db.library().upsert(
+                        com.xanyme.app.data.LibraryEntry(
+                            mediaId = best.id,
+                            title = best.titleText(),
+                            coverUrl = best.coverUrl(),
+                            status = existing?.status ?: "PLANNING",
+                            watchedEpisode = existing?.watchedEpisode ?: 0,
+                            totalEpisodes = best.episodes ?: existing?.totalEpisodes,
+                            score = existing?.score,
+                            lastWatched = existing?.lastWatched ?: 0L
+                        )
+                    )
+                    db.source().setPick(
+                        com.xanyme.app.data.AnimeSourcePick(best.id, source.id.toString())
+                    )
+                    db.sourceShow().upsert(
+                        com.xanyme.app.data.SourceShowRef(best.id, source.id, anime.url)
+                    )
+                } else {
+                    val synthetic = -1 - ((source.id.toString() + "|" + anime.url).hashCode() and 0x3FFFFFFF)
+                    db.library().upsert(
+                        com.xanyme.app.data.LibraryEntry(
+                            mediaId = synthetic,
+                            title = anime.title,
+                            coverUrl = anime.thumbnail_url,
+                            status = "PLANNING",
+                            totalEpisodes = null
+                        )
+                    )
+                    db.sourceShow().upsert(
+                        com.xanyme.app.data.SourceShowRef(synthetic, source.id, anime.url)
+                    )
+                }
+                actionNote = "Added ${anime.title} to your Library."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                actionNote = t.userReason()
+            }
+        }
+    }
+
+    suspend fun loadPage(p: Int, reset: Boolean) {
+        if (reset) {
+            loading = true; loadError = null; moreError = null
+        } else {
+            if (loadingMore) return
+            loadingMore = true; moreError = null
+        }
+        try {
+            val result = when {
+                activeQuery.isNotBlank() ->
+                    source.getSearchAnime(p, activeQuery, source.getFilterList())
+                tab == 0 -> source.getPopularAnime(p)
+                else -> source.getLatestUpdates(p)
+            }
+            if (reset) {
+                items = result.animes.distinctBy { it.url }
+                loading = false
+            } else {
+                items = (items + result.animes).distinctBy { it.url }
+                loadingMore = false
+            }
+            hasNext = result.hasNextPage
+            page = p
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            if (reset) {
+                loading = false
+                loadError = t.userReason()
+            } else {
+                loadingMore = false
+                moreError = t.userReason()
+            }
+        }
+    }
+
+    // Debounce the in-source search box (400 ms).
+    LaunchedEffect(searchText) {
+        delay(400)
+        activeQuery = searchText.trim()
+    }
+
+    // (Re)load the first page whenever the tab or the search changes.
+    LaunchedEffect(tab, activeQuery) { loadPage(1, true) }
+
+    // Infinite scroll: load the next page near the end of the grid.
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .distinctUntilChanged()
+            .filter { idx -> hasNext && !loading && !loadingMore && loadError == null && idx >= items.size - 6 }
+            .collect { loadPage(page + 1, false) }
+    }
+
+    val cardW = if (isTv) 280.dp else 112.dp
+    val cardH = if (isTv) 420.dp else 168.dp
+    // Primary action on a fresh visit is the search box; on a return
+    // from a show, the remembered poster takes focus instead.
+    val searchFocus = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Header: source name + health line + Back
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = sidePad, end = sidePad, top = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    source.name,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = when (health) {
+                        is SourceStatus.Working -> "Working"
+                        is SourceStatus.Failed -> health.reason
+                        SourceStatus.Testing -> "Checking…"
+                        SourceStatus.Unknown -> "Not checked yet"
+                    },
+                    color = if (health is SourceStatus.Failed) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            OutlinedButton(
+                onClick = onBack,
+                modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+            ) { Text("Back") }
+        }
+
+        // Outcome of a poster action (Play / Add to Library), in
+        // plain words under the header — never a silent failure.
+        actionNote?.let { note ->
+            Text(
+                note,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(start = sidePad, end = sidePad, top = 8.dp)
+            )
+        }
+
+        // In-source search
+        OutlinedTextField(
+            value = searchText,
+            onValueChange = { searchText = it },
+            placeholder = { Text("Search in ${source.name}…") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchText.isNotEmpty()) {
+                    IconButton(onClick = { searchText = "" }) {
+                        Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(32.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = sidePad, vertical = 12.dp)
+                .height(64.dp)
+                .then(searchFocus)
+        )
+
+        // Tabs (hidden while searching)
+        if (searchText.isBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    label = { Text("Popular") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Accent,
+                        selectedLabelColor = AccentDarkText
+                    )
+                )
+                FilterChip(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    label = { Text("Latest") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Accent,
+                        selectedLabelColor = AccentDarkText
+                    )
+                )
+            }
+        } else if (activeQuery.isNotBlank()) {
+            Text(
+                "Results for '$activeQuery'",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(start = sidePad, top = 4.dp, bottom = 4.dp)
+            )
+        }
+
+        when {
+            loading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
+            }
+            loadError != null -> {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        loadError!!,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(onClick = { scope.launch { loadPage(1, true) } }) { Text("Retry") }
+                }
+            }
+            items.isEmpty() -> {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        "This source returned nothing here.",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            else -> {
+                LazyVerticalGrid(
+                    columns = if (isTv) GridCells.Fixed(6) else GridCells.Fixed(3),
+                    state = gridState,
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    gridItems(items) { anime ->
+                        SourcePosterCard(
+                            anime = anime,
+                            width = cardW,
+                            height = cardH,
+                            isTv = isTv,
+                            onClick = {
+                                com.xanyme.app.ui.components.TvFocusMemory.lastFocusKey =
+                                    "srcbrowse:${anime.url}"
+                                onOpenShow(SourceShowStore.put(source, anime))
+                            },
+                            onLongClick = { actionAnime = anime },
+                            modifier = if (isTv) {
+                                Modifier.tvRestoreFocusKey("srcbrowse:${anime.url}")
+                            } else {
+                                Modifier
+                            }
+                        )
+                    }
+                    if (loadingMore) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = Accent)
+                            }
+                        }
+                    }
+                    if (moreError != null) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    moreError!!,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 14.sp
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(onClick = { scope.launch { loadPage(page + 1, false) } }) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Long-press poster actions — only what this screen can
+        // really do: play through this source, open the show's
+        // page, or add it to the Library.
+        actionAnime?.let { anime ->
+            PosterActionsDialog(
+                title = anime.title,
+                isTv = isTv,
+                onDismiss = { actionAnime = null },
+                onPlay = { playAnime(anime) },
+                playLabel = "Play",
+                libraryLabel = "Add to Library",
+                onToggleLibrary = { addToLibrary(anime) },
+                onDetails = {
+                    com.xanyme.app.ui.components.TvFocusMemory.lastFocusKey =
+                        "srcbrowse:${anime.url}"
+                    onOpenShow(SourceShowStore.put(source, anime))
+                },
+                detailsLabel = "Details"
+            )
+        }
+    }
+}

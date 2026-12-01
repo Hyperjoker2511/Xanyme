@@ -1,0 +1,492 @@
+package com.xanyme.app.ui.components
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.xanyme.app.data.Media
+import com.xanyme.app.ui.theme.Accent
+import kotlinx.coroutines.launch
+import com.xanyme.app.ui.theme.AccentDarkText
+import com.xanyme.app.ui.theme.SurfaceFill
+
+/**
+ * Section title in the DESIGN-V1 token style: 26sp semibold violet on
+ * TV (20sp on phone), used by every row/shelf heading app-wide so a
+ * screen is learned once.
+ */
+@Composable
+fun SectionTitle(text: String, isTv: Boolean, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        color = Accent,
+        fontSize = if (isTv) 26.sp else 20.sp,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+        modifier = modifier
+    )
+}
+
+/**
+ * Long-press / Menu-key poster actions (1.1.1): big focusable Play /
+ * library / Details buttons in a dialog. Only the actions a screen
+ * actually has callbacks for are shown. The first action takes focus
+ * on TV so the D-pad lands somewhere useful.
+ */
+@Composable
+fun PosterActionsDialog(
+    title: String,
+    isTv: Boolean,
+    onDismiss: () -> Unit,
+    onPlay: (() -> Unit)? = null,
+    playLabel: String = "Play",
+    libraryLabel: String? = null,
+    onToggleLibrary: (() -> Unit)? = null,
+    onDetails: (() -> Unit)? = null,
+    detailsLabel: String = "Details"
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = com.xanyme.app.ui.theme.SurfaceDark,
+        title = {
+            Text(
+                title,
+                color = androidx.compose.ui.graphics.Color.White,
+                fontSize = if (isTv) 26.sp else 20.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            // Exactly one action — the PRIMARY one — takes initial
+            // focus on TV. Play is primary when it exists. With no
+            // Play, an "Open" Details action is primary (Library's
+            // dialog: Open must win over Remove from Library — the
+            // 1.1.0 pass landed initial focus on Remove, a destructive
+            // action); the library toggle is primary only when it is
+            // the sole substantive action beside a plain Details.
+            val playFocus = onPlay != null
+            val openFocus = onPlay == null && onDetails != null && detailsLabel == "Open"
+            val detailsFocus = openFocus ||
+                (onPlay == null && onToggleLibrary == null && onDetails != null)
+            val libraryFocus = onPlay == null && !detailsFocus && onToggleLibrary != null
+            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                if (onPlay != null) {
+                    Button(
+                        onClick = { onDismiss(); onPlay() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = (if (isTv && playFocus) Modifier.tvInitialFocus() else Modifier)
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text("▶  $playLabel", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
+                }
+                if (onToggleLibrary != null && libraryLabel != null) {
+                    Button(
+                        onClick = { onDismiss(); onToggleLibrary() },
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = (if (isTv && libraryFocus) Modifier.tvInitialFocus() else Modifier)
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text(libraryLabel, fontSize = 18.sp) }
+                }
+                if (onDetails != null) {
+                    Button(
+                        onClick = { onDismiss(); onDetails() },
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = (if (isTv && detailsFocus) Modifier.tvInitialFocus() else Modifier)
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text(detailsLabel, fontSize = 18.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = Accent, fontSize = 16.sp) }
+        }
+    )
+}
+
+/**
+ * The TV focus treatment, after AnymeX's focus recipe: when a
+ * D-pad-focused element gains focus it grows slightly and gains a
+ * solid accent ring, so the viewer can always see where they are.
+ * On touch devices this is a no-op. Pair with a clickable/focusable
+ * element — the focus state is read from the focusable child.
+ */
+@Composable
+fun Modifier.tvFocus(
+    isTv: Boolean,
+    shape: Shape = RoundedCornerShape(12.dp),
+    focusedScale: Float = 1.06f,
+): Modifier {
+    if (!isTv) return this
+    var focused by remember { mutableStateOf(false) }
+    return this
+        .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
+        .graphicsLayer {
+            scaleX = if (focused) focusedScale else 1f
+            scaleY = if (focused) focusedScale else 1f
+        }
+        .then(
+            if (focused) Modifier.border(3.dp, Accent, shape) else Modifier
+        )
+}
+
+/**
+ * The TV ambient backdrop: the focused title's artwork washes the
+ * whole screen behind the rows. The image is requested tiny
+ * (96x54) and stretched full-screen, which reads as a soft blur on
+ * every Android version — a real blur filter needs API 31 and the
+ * TV box runs Android 11 — and costs the box's small GPU almost
+ * nothing. A scrim keeps the rows readable on top.
+ */
+@Composable
+fun TvBackdrop(url: String?) {
+    val context = LocalContext.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        androidx.compose.animation.Crossfade(
+            targetState = url,
+            animationSpec = androidx.compose.animation.core.tween(durationMillis = 400),
+            label = "tvBackdrop"
+        ) { target ->
+            if (target != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(target)
+                        .size(96, 54)
+                        .crossfade(false)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize())
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        colors = listOf(
+                            androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.40f),
+                            MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
+                        )
+                    )
+                )
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun PosterCard(
+    media: Media,
+    width: Dp,
+    height: Dp,
+    onClick: () -> Unit,
+    progress: Float? = null,
+    badge: String? = null,
+    subtitle: String? = null,
+    isTv: Boolean = false,
+    onFocused: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    val cardShape = RoundedCornerShape(14.dp)
+    // Bring-into-view: when D-pad focus lands on this card, ask the
+    // nearest scrollable ancestor to bring the WHOLE card into view
+    // (one item at a time — no half-screen scroll leaps).
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val cardScope = androidx.compose.runtime.rememberCoroutineScope()
+    Column(
+        modifier = modifier
+            .width(width)
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged { state ->
+                val nowFocused = state.isFocused || state.hasFocus
+                if (nowFocused && !focused) {
+                    onFocused?.invoke()
+                    if (isTv) {
+                        cardScope.launch { runCatching { bringIntoViewRequester.bringIntoView() } }
+                    }
+                }
+                focused = nowFocused
+            }
+            .then(
+                if (onLongClick != null) {
+                    Modifier
+                        .onPreviewKeyEvent { event ->
+                            // Remote Menu key, or a long-press of the
+                            // centre/OK button, opens poster actions.
+                            val isMenu = event.key == Key.Menu && event.type == KeyEventType.KeyDown
+                            val isLongCenter = event.type == KeyEventType.KeyUp &&
+                                (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                event.nativeKeyEvent.isLongPress
+                            if (isMenu || isLongCenter) {
+                                onLongClick()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                } else {
+                    Modifier.clickable { onClick() }
+                }
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .width(width)
+                .height(height)
+                .graphicsLayer {
+                    if (isTv && focused) {
+                        scaleX = 1.06f
+                        scaleY = 1.06f
+                    }
+                }
+                .then(
+                    if (isTv && focused) Modifier.border(3.dp, Accent, cardShape) else Modifier
+                )
+                .clip(cardShape)
+                .background(SurfaceFill)
+        ) {
+            val density = LocalDensity.current
+            val imageModel: Any = if (isTv) {
+                // Sized, no-crossfade requests keep the TV box's small
+                // GPU from stuttering while rows scroll.
+                ImageRequest.Builder(LocalContext.current)
+                    .data(media.coverUrl().orEmpty())
+                    .size(with(density) { width.roundToPx() }, with(density) { height.roundToPx() })
+                    .crossfade(false)
+                    .build()
+            } else {
+                media.coverUrl().orEmpty()
+            }
+            AsyncImage(
+                model = imageModel,
+                contentDescription = media.titleText(),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth().height(height)
+            )
+            if (badge != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Accent)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(badge, fontSize = 11.sp, color = com.xanyme.app.ui.theme.AccentDarkText, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                }
+            }
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(4.dp),
+                    color = Accent,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = media.titleText(),
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = if (isTv) 17.sp else 14.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        val sub = subtitle ?: run {
+            val score = media.scoreText()?.let { "★ $it" }
+            val eps = media.episodes?.let { "$it Ep" }
+            listOfNotNull(score, eps).joinToString("  •  ")
+        }
+        if (sub.isNotEmpty()) {
+            Text(
+                text = sub,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = if (isTv) 15.sp else 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun ErrorView(message: String, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = message,
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 16.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Button(onClick = onRetry) { Text("Retry") }
+    }
+}
+
+@Composable
+fun LoadingRow(cardWidth: Dp, cardHeight: Dp, count: Int = 6) {
+    androidx.compose.foundation.lazy.LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+    ) {
+        items(count) {
+            Box(
+                modifier = Modifier
+                    .size(cardWidth, cardHeight)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+        }
+    }
+}
+
+/**
+ * TV focus memory (plan Step 3): when the viewer opens a show and
+ * comes back, focus returns to the poster they came from instead of
+ * resetting to the top of the screen. The id is set by the caller
+ * right before navigating to Details.
+ */
+object TvFocusMemory {
+    @Volatile var lastDetailsId: Int? = null
+
+    /**
+     * Generic focus memory for lists whose items are not AniList ids
+     * (source-browse posters, search source hits, sources rows): the
+     * caller stores a stable key right before navigating away, and
+     * the matching item reclaims focus on return via
+     * [tvRestoreFocusKey]. Cleared when the item reclaims it.
+     */
+    @Volatile var lastFocusKey: String? = null
+}
+
+/**
+ * Attach to a focusable element identified by [key]; if that key is
+ * the one remembered in [TvFocusMemory] (the viewer is returning to
+ * the list they left), it takes focus once and clears the memory.
+ * This is the focus-restorer for lists that rebuild on return.
+ */
+@Composable
+fun Modifier.tvRestoreFocusKey(key: String): Modifier {
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(key) {
+        if (TvFocusMemory.lastFocusKey == key) {
+            TvFocusMemory.lastFocusKey = null
+            runCatching { requester.requestFocus() }
+        }
+    }
+    return this.focusRequester(requester)
+}
+
+/**
+ * Initial focus only when [condition] holds — used so a screen's
+ * primary action claims first focus on a fresh visit, but never
+ * steals it back when focus is being restored to a list item.
+ */
+@Composable
+fun Modifier.tvInitialFocusIf(condition: Boolean): Modifier {
+    // Hooks run unconditionally (the condition is read inside the
+    // effect) so a condition that flips as state changes — e.g. the
+    // first start-here row changing after an install — can never
+    // break composition.
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(condition) {
+        if (condition) runCatching { requester.requestFocus() }
+    }
+    return this.focusRequester(requester)
+}
+
+/**
+ * Attach to a focusable element that should take focus the first
+ * time its screen composes (plan Step 3: no dead first D-pad press).
+ */
+@Composable
+fun Modifier.tvInitialFocus(): Modifier {
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { requester.requestFocus() } }
+    return this.focusRequester(requester)
+}
+
+/**
+ * Attach to a focusable element representing [id]; if that id is the
+ * one remembered in [TvFocusMemory] (the viewer is returning from
+ * its Details), it takes focus once and clears the memory.
+ */
+@Composable
+fun Modifier.tvRestoreFocus(id: Int): Modifier {
+    val requester = remember { FocusRequester() }
+    LaunchedEffect(id) {
+        if (TvFocusMemory.lastDetailsId == id) {
+            TvFocusMemory.lastDetailsId = null
+            runCatching { requester.requestFocus() }
+        }
+    }
+    return this.focusRequester(requester)
+}

@@ -1,0 +1,368 @@
+package com.xanyme.app.data
+
+import android.content.Context
+import dalvik.system.DexClassLoader
+import dalvik.system.DexFile
+import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.util.system.ChildFirstPathClassLoader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.lang.reflect.Modifier
+
+/**
+ * The Aniyomi-style extension loader. Downloads a real extension APK
+ * from a repo index, stores it INSIDE Xanyme's private storage (never
+ * installed as a separate Android package — the Jio box has no
+ * installer), loads it with DexClassLoader, and instantiates its
+ * source classes. One loader, any extension — no per-source porting.
+ *
+ * How it works: the extension APK's classes link against Xanyme's own
+ * host API (eu.kanade.tachiyomi.* / keiyoushi.*), loaded child-first
+ * (the extension's own bundled classes win) exactly like Aniyomi, with
+ * a parent-first retry if child-first loading hits a LinkageError.
+ */
+object ExtensionLoader {
+
+    data class InstalledExtension(
+        val pkg: String,
+        val name: String,
+        val version: String,
+        val apkFile: File,
+        val sources: List<AnimeCatalogueSource>,
+    )
+
+    private val http = OkHttpClient.Builder().build()
+
+    private fun extensionsDir(context: Context): File =
+        File(context.filesDir, "extensions").apply { mkdirs() }
+
+    private fun optimizedDir(context: Context): File =
+        File(context.filesDir, "extensions-opt").apply { mkdirs() }
+
+    /** Download an extension APK from [apkUrl] into private storage. */
+    suspend fun downloadApk(context: Context, pkg: String, apkUrl: String): File =
+        withContext(Dispatchers.IO) {
+            val dir = extensionsDir(context)
+            val file = File(dir, "$pkg.apk")
+            // A previously loaded APK is read-only (see loadApk); make it
+            // writable again before overwriting it with the new download.
+            if (file.exists()) file.setWritable(true)
+            val req = Request.Builder().url(apkUrl).build()
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) throw java.io.IOException("HTTP ${res.code} downloading $apkUrl")
+                val body = res.body ?: throw java.io.IOException("Empty body for $apkUrl")
+                file.outputStream().use { out -> body.byteStream().copyTo(out) }
+            }
+            file.setReadOnly()
+            file
+        }
+
+    /**
+     * The extension's declared entry class, from its manifest
+     * meta-data `tachiyomi.animeextension.class` (package-relative,
+     * e.g. ".ExtensionGenerated" or ".Oneshows"). This is the real
+     * Aniyomi loading contract: the entry class either IS the source
+     * or is a factory whose createSources() returns the sources.
+     */
+    private fun entryClassName(context: Context, apkFile: File): String? = runCatching {
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val info = pm.getPackageArchiveInfo(apkFile.absolutePath, android.content.pm.PackageManager.GET_META_DATA)
+        val appInfo = info?.applicationInfo ?: return null
+        appInfo.sourceDir = apkFile.absolutePath
+        appInfo.publicSourceDir = apkFile.absolutePath
+        val meta = appInfo.metaData ?: return null
+        val raw = meta.getString("tachiyomi.animeextension.class") ?: return null
+        val pkg = info.packageName ?: return null
+        if (raw.startsWith(".")) pkg + raw else raw
+    }.getOrNull()
+
+    /** Collect sources from an instantiated entry class. */
+    private fun collectFromEntry(instance: Any, out: MutableList<AnimeCatalogueSource>) {
+        if (instance is AnimeCatalogueSource) {
+            out += instance
+            return
+        }
+        // Factory shape: a no-arg createSources() returning sources.
+        val method = runCatching {
+            instance.javaClass.methods.firstOrNull { it.name == "createSources" && it.parameterCount == 0 }
+        }.getOrNull() ?: return
+        val produced = runCatching { method.invoke(instance) }.getOrNull() ?: return
+        (produced as? Iterable<*>)?.forEach { item ->
+            if (item is AnimeCatalogueSource) out += item
+        }
+    }
+
+    /**
+     * Load an extension APK and instantiate its sources. Primary road:
+     * the manifest-declared entry class. Fallback: scan the DEX for
+     * concrete AnimeHttpSource subclasses (older extension shapes).
+     * Returns the sources (usually one per APK, sometimes more).
+     *
+     * The APK is made read-only before loading (Android 14+ refuses to
+     * load writable dex files). Classes load child-first via
+     * [ChildFirstPathClassLoader] so the extension's bundled library
+     * classes win over the host's; if that hits a [LinkageError], the
+     * whole load is retried with the old parent-first [DexClassLoader].
+     */
+    fun loadApk(context: Context, apkFile: File): List<AnimeCatalogueSource> {
+        runCatching {
+            if (apkFile.canWrite()) apkFile.setReadOnly()
+        }
+        val childFirst = ChildFirstPathClassLoader(
+            apkFile.absolutePath,
+            null,
+            ExtensionLoader::class.java.classLoader,
+        )
+        return try {
+            loadWithLoader(context, apkFile, childFirst)
+        } catch (e: LinkageError) {
+            val parentFirst = DexClassLoader(
+                apkFile.absolutePath,
+                optimizedDir(context).absolutePath,
+                null,
+                ExtensionLoader::class.java.classLoader,
+            )
+            loadWithLoader(context, apkFile, parentFirst)
+        }
+    }
+
+    private fun loadWithLoader(
+        context: Context,
+        apkFile: File,
+        loader: ClassLoader,
+    ): List<AnimeCatalogueSource> {
+        val sources = mutableListOf<AnimeCatalogueSource>()
+
+        // Primary: the declared entry class. A LinkageError here must
+        // reach loadApk so it can retry with the other classloader.
+        val entry = entryClassName(context, apkFile)
+        if (entry != null) {
+            val instance = try {
+                val clazz = loader.loadClass(entry)
+                clazz.getDeclaredConstructor().newInstance()
+            } catch (e: LinkageError) {
+                throw e
+            } catch (e: Throwable) {
+                null
+            }
+            if (instance != null) collectFromEntry(instance, sources)
+        }
+
+        // Fallback: DEX scan for source classes.
+        if (sources.isEmpty()) {
+            val dex = DexFile(apkFile)
+            try {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val className = entries.nextElement()
+                    if (className.startsWith("android.") || className.startsWith("androidx.") ||
+                        className.startsWith("kotlin.") || className.startsWith("java.") ||
+                        className.contains('$')
+                    ) continue
+                    val clazz = runCatching { loader.loadClass(className) }.getOrNull() ?: continue
+                    if (Modifier.isAbstract(clazz.modifiers) || Modifier.isInterface(clazz.modifiers)) continue
+                    if (!AnimeHttpSource::class.java.isAssignableFrom(clazz)) continue
+                    val instance = runCatching {
+                        clazz.getDeclaredConstructor().newInstance() as AnimeCatalogueSource
+                    }.getOrNull() ?: continue
+                    sources += instance
+                }
+            } finally {
+                runCatching { dex.close() }
+            }
+        }
+        return sources.distinctBy { it.id }
+    }
+
+    /**
+     * Load every APK already in private storage (on app start).
+     * Successes come back as [InstalledExtension]s; every failure —
+     * a thrown load or an APK that produced no sources — is recorded
+     * in [LoadedExtensions.loadErrors] with its real reason instead of
+     * being silently dropped.
+     */
+    fun loadAllInstalled(context: Context): List<InstalledExtension> {
+        val dir = extensionsDir(context)
+        if (!dir.exists()) return emptyList()
+        return dir.listFiles { f -> f.name.endsWith(".apk") }.orEmpty().mapNotNull { apk ->
+            val pkg = apk.nameWithoutExtension
+            val sources = try {
+                loadApk(context, apk)
+            } catch (t: Throwable) {
+                LoadedExtensions.recordLoadError(pkg, t.userReason())
+                return@mapNotNull null
+            }
+            if (sources.isEmpty()) {
+                LoadedExtensions.recordLoadError(pkg, "Loaded but produced no sources")
+                return@mapNotNull null
+            }
+            LoadedExtensions.clearLoadError(pkg)
+            InstalledExtension(
+                pkg = pkg,
+                name = sources.joinToString(", ") { it.name },
+                version = "",
+                apkFile = apk,
+                sources = sources,
+            )
+        }
+    }
+
+    /** Delete an installed extension APK (and its optimized dex). */
+    fun uninstall(context: Context, pkg: String): Boolean {
+        val apk = File(extensionsDir(context), "$pkg.apk")
+        val deleted = apk.delete()
+        // Clear optimized dex for this apk
+        optimizedDir(context).listFiles()?.forEach { f ->
+            if (f.name.contains(pkg)) f.delete()
+        }
+        return deleted
+    }
+
+    fun isInstalled(context: Context, pkg: String): Boolean =
+        File(extensionsDir(context), "$pkg.apk").exists()
+}
+
+/**
+ * In-memory registry of the extension sources currently loaded in this
+ * process. The Sources screen fills it on install; MainActivity fills
+ * it on startup from the APKs already in private storage. The player
+ * and Details screen read from it.
+ */
+object LoadedExtensions {
+    private val sources = mutableListOf<AnimeCatalogueSource>()
+    private val byId = mutableMapOf<Long, AnimeCatalogueSource>()
+    private val byName = mutableMapOf<String, AnimeCatalogueSource>()
+
+    private val _loadErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Per-package load failures (package name → plain reason), so a
+     *  source that failed to load says why instead of just vanishing. */
+    val loadErrors: StateFlow<Map<String, String>> = _loadErrors.asStateFlow()
+
+    fun recordLoadError(pkg: String, reason: String) {
+        _loadErrors.update { it + (pkg to reason) }
+    }
+
+    fun clearLoadError(pkg: String) {
+        _loadErrors.update { it - pkg }
+    }
+
+    @Synchronized
+    fun register(list: List<AnimeCatalogueSource>) {
+        for (s in list) {
+            if (byId.containsKey(s.id)) continue
+            sources += s
+            byId[s.id] = s
+            byName[s.name.lowercase()] = s
+        }
+    }
+
+    @Synchronized
+    fun unregister(pkgSources: List<AnimeCatalogueSource>) {
+        for (s in pkgSources) {
+            sources.remove(s)
+            byId.remove(s.id)
+            byName.remove(s.name.lowercase())
+        }
+    }
+
+    @Synchronized
+    fun all(): List<AnimeCatalogueSource> = sources.toList()
+
+    @Synchronized
+    fun byId(id: Long): AnimeCatalogueSource? = byId[id]
+
+    @Synchronized
+    fun byName(name: String): AnimeCatalogueSource? = byName[name.lowercase()]
+
+    @Synchronized
+    fun clear() {
+        sources.clear()
+        byId.clear()
+        byName.clear()
+        _loadErrors.value = emptyMap()
+    }
+}
+
+/**
+ * Bridge: call a loaded extension source the way Xanyme's player needs.
+ * Search -> pick a show -> episodes -> hosters -> videos -> best Video.
+ */
+object ExtensionBridge {
+
+    /** Search a loaded source by title. Returns the matching shows. */
+    suspend fun search(source: AnimeCatalogueSource, query: String): List<SAnime> {
+        val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
+        return page.animes
+    }
+
+    /** Episodes for a show the caller already holds as an [SAnime]. */
+    suspend fun episodes(source: AnimeCatalogueSource, anime: SAnime): List<SEpisode> =
+        source.getEpisodeList(anime)
+
+    /** Episodes for a show (by its source URL). */
+    suspend fun episodes(source: AnimeCatalogueSource, animeUrl: String): List<SEpisode> {
+        val anime = SAnime.create().apply { url = animeUrl }
+        return episodes(source, anime)
+    }
+
+    /** Full details for a show, from the source itself. */
+    suspend fun details(source: AnimeCatalogueSource, anime: SAnime): SAnime =
+        source.getAnimeDetails(anime)
+
+    /**
+     * Resolve an episode to playable videos. Walks hosters -> videos,
+     * resolves each video, and returns them best-first (by resolution).
+     * Failures are not swallowed: if no video could be produced at all
+     * and at least one attempt failed, the first failure is thrown so
+     * the caller can show its real reason.
+     */
+    suspend fun videos(source: AnimeCatalogueSource, episode: SEpisode): List<Video> {
+        val hosters = source.getHosterList(episode)
+        val out = mutableListOf<Video>()
+        var firstError: Throwable? = null
+        for (hoster in hosters) {
+            val vids = try {
+                source.getVideoList(hoster)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (firstError == null) firstError = e
+                emptyList()
+            }
+            for (v in vids) {
+                val resolved: Video = if (source is AnimeHttpSource) {
+                    try {
+                        source.resolveVideo(v) ?: v
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        if (firstError == null) firstError = e
+                        v
+                    }
+                } else {
+                    v
+                }
+                out += resolved
+            }
+        }
+        if (out.isEmpty()) firstError?.let { throw it }
+        return out.sortedByDescending { it.resolution ?: 0 }
+    }
+}

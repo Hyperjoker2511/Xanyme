@@ -1,0 +1,441 @@
+package com.xanyme.app
+
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Source
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import kotlinx.coroutines.launch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.ui.screens.BrowseScreen
+import com.xanyme.app.ui.screens.DetailsScreen
+import com.xanyme.app.ui.screens.HomeScreen
+import com.xanyme.app.ui.screens.LibraryScreen
+import com.xanyme.app.ui.screens.PlayerScreen
+import com.xanyme.app.ui.screens.SearchScreen
+import com.xanyme.app.ui.screens.SettingsScreen
+import com.xanyme.app.ui.screens.SourcesScreen
+import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.theme.Accent
+import com.xanyme.app.ui.theme.XanymeTheme
+
+fun Context.isTv(): Boolean {
+    val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
+    return uiMode == Configuration.UI_MODE_TYPE_TELEVISION
+}
+
+data class NavItem(val route: String, val label: String, val icon: ImageVector)
+
+val BOTTOM_NAV = listOf(
+    NavItem("home", "Home", Icons.Filled.Home),
+    NavItem("browse", "Browse", Icons.Filled.PlayArrow),
+    NavItem("search", "Search", Icons.Filled.Search),
+    NavItem("library", "Library", Icons.Filled.LibraryBooks),
+    NavItem("sources", "Sources", Icons.Filled.Source)
+)
+val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountCircle)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Host API for runtime-loaded extensions: gives every extension
+        // APK a shared OkHttp client through NetworkHelper.
+        eu.kanade.tachiyomi.network.NetworkHelper.init(this)
+        // The Injekt registry (Step 0): extensions fetch Application,
+        // NetworkHelper, Json and ProtoBuf through it at their first
+        // real work, so it must be populated before any source runs.
+        com.xanyme.app.di.initInjekt(application)
+        // Load any extension APKs already in private storage, so they are
+        // usable right after the app starts (no reinstall needed), then
+        // prove each one with the Step 1b self-test (a real catalogue
+        // call) so "installed" always means "working" — failures keep
+        // their real reason in SourceHealth / LoadedExtensions.loadErrors.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(this@MainActivity)
+            for (ext in installed) {
+                com.xanyme.app.data.LoadedExtensions.register(ext.sources)
+            }
+            for (source in com.xanyme.app.data.LoadedExtensions.all()) {
+                runCatching { com.xanyme.app.data.SourceHealth.selfTest(source) }
+            }
+        }
+        val db = AppDatabase.get(this)
+        setContent {
+            XanymeTheme(darkTheme = true) {
+                XanymeApp(db)
+            }
+        }
+    }
+}
+
+@Composable
+fun XanymeApp(db: AppDatabase) {
+    val context = LocalContext.current
+    val isTv = remember { context.isTv() }
+    val navController = rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route ?: "home"
+    // The pattern for routes with optional arguments (sources'
+    // highlight flag) — nav selected-state compares against this.
+    val currentRouteBase = currentRoute.substringBefore('?')
+    val isPlayer = currentRoute.startsWith("player")
+    val isDetails = currentRoute.startsWith("details") || currentRoute.startsWith("sdetails")
+
+    // No-source routing (1.1.1): any play attempt with no WORKING
+    // source lands on Sources with its start-here guidance visible,
+    // never on a bare player error.
+    fun openSourcesGuided() {
+        navController.navigate("sources?highlight=true") { launchSingleTop = true }
+    }
+
+    fun guardedPlay(route: String) {
+        if (com.xanyme.app.data.SourceHealth.hasWorkingSource()) {
+            navController.navigate(route)
+        } else {
+            openSourcesGuided()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            if (isTv && !isPlayer) {
+                TopBar(
+                    currentRoute = currentRouteBase,
+                    onNavigate = { route ->
+                        navController.navigate(route) {
+                            popUpTo("home") { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    }
+                )
+            }
+        },
+        bottomBar = {
+            if (!isTv && !isPlayer && !isDetails) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    for (item in BOTTOM_NAV) {
+                        val selected = currentRouteBase == item.route
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(item.route) {
+                                    popUpTo("home") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            },
+                            icon = { Icon(item.icon, contentDescription = item.label) },
+                            label = { Text(item.label) }
+                        )
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(padding)
+        ) {
+            NavHost(navController = navController, startDestination = "home") {
+                composable("home") {
+                    HomeScreen(
+                        isTv = isTv,
+                        db = db,
+                        onOpenDetails = { id ->
+                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
+                            navController.navigate("details/$id")
+                        },
+                        onPlay = { id, ep -> guardedPlay("player/$id/$ep") }
+                    )
+                }
+                composable("browse") {
+                    BrowseScreen(
+                        isTv = isTv,
+                        onOpenDetails = { id ->
+                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
+                            navController.navigate("details/$id")
+                        }
+                    )
+                }
+                composable("search") {
+                    SearchScreen(
+                        isTv = isTv,
+                        onOpenDetails = { id ->
+                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
+                            navController.navigate("details/$id")
+                        },
+                        onOpenSourceShow = { token -> navController.navigate("sdetails/$token") }
+                    )
+                }
+                composable("library") {
+                    LibraryScreen(
+                        isTv = isTv,
+                        db = db,
+                        onOpenDetails = { id ->
+                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
+                            navController.navigate("details/$id")
+                        },
+                        onPlay = { id, ep -> guardedPlay("player/$id/$ep") },
+                        onBrowse = {
+                            navController.navigate("browse") {
+                                popUpTo("home") { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenSourceShow = { token -> navController.navigate("sdetails/$token") }
+                    )
+                }
+                composable(
+                    "sources?highlight={highlight}",
+                    arguments = listOf(navArgument("highlight") {
+                        type = NavType.BoolType
+                        defaultValue = false
+                    })
+                ) { entry ->
+                    SourcesScreen(
+                        isTv = isTv,
+                        db = db,
+                        onOpenSourcePage = { sourceId -> navController.navigate("source/$sourceId") },
+                        highlightGuidance = entry.arguments?.getBoolean("highlight") ?: false
+                    )
+                }
+                composable("settings") {
+                    SettingsScreen(isTv = isTv)
+                }
+                composable(
+                    "source/{sourceId}",
+                    arguments = listOf(navArgument("sourceId") { type = NavType.LongType })
+                ) { entry ->
+                    val sourceId = entry.arguments?.getLong("sourceId") ?: 0L
+                    com.xanyme.app.ui.screens.SourceBrowseScreen(
+                        sourceId = sourceId,
+                        isTv = isTv,
+                        db = db,
+                        onOpenShow = { token -> navController.navigate("sdetails/$token") },
+                        onPlaySession = { t, ep -> navController.navigate("playerx/$t/$ep") },
+                        onBack = { navController.popBackStack() },
+                        onOpenSources = { openSourcesGuided() }
+                    )
+                }
+                composable(
+                    "sdetails/{token}",
+                    arguments = listOf(navArgument("token") { type = NavType.StringType })
+                ) { entry ->
+                    val token = entry.arguments?.getString("token") ?: ""
+                    com.xanyme.app.ui.screens.SourceDetailsScreen(
+                        token = token,
+                        isTv = isTv,
+                        db = db,
+                        onPlaySession = { t, ep -> navController.navigate("playerx/$t/$ep") },
+                        onBack = { navController.popBackStack() },
+                        onOpenSources = { openSourcesGuided() }
+                    )
+                }
+                composable(
+                    "details/{id}",
+                    arguments = listOf(navArgument("id") { type = NavType.IntType })
+                ) { entry ->
+                    val id = entry.arguments?.getInt("id") ?: 0
+                    DetailsScreen(
+                        isTv = isTv,
+                        mediaId = id,
+                        db = db,
+                        onPlay = { ep -> guardedPlay("player/$id/$ep") },
+                        onPlaySession = { token, ep -> navController.navigate("playerx/$token/$ep") },
+                        onOpenDetails = { other -> navController.navigate("details/$other") },
+                        onBack = { navController.popBackStack() },
+                        onOpenSources = { openSourcesGuided() }
+                    )
+                }
+                composable(
+                    "player/{id}/{episode}?sourceId={sourceId}",
+                    arguments = listOf(
+                        navArgument("id") { type = NavType.IntType },
+                        navArgument("episode") { type = NavType.IntType },
+                        navArgument("sourceId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
+                ) { entry ->
+                    val id = entry.arguments?.getInt("id") ?: 0
+                    val ep = entry.arguments?.getInt("episode") ?: 1
+                    val sourceId = entry.arguments?.getString("sourceId")
+                    PlayerScreen(
+                        mediaId = id,
+                        episode = ep,
+                        sourceId = sourceId,
+                        db = db,
+                        onBack = { navController.popBackStack() },
+                        onOpenSources = { openSourcesGuided() },
+                        onPlayEpisode = { nextEp ->
+                            val route = if (sourceId != null) {
+                                "player/$id/$nextEp?sourceId=$sourceId"
+                            } else {
+                                "player/$id/$nextEp"
+                            }
+                            navController.navigate(route) {
+                                popUpTo("player/$id/$ep") { inclusive = true }
+                            }
+                        }
+                    )
+                }
+                composable(
+                    "playerx/{token}/{episode}",
+                    arguments = listOf(
+                        navArgument("token") { type = NavType.StringType },
+                        navArgument("episode") { type = NavType.IntType }
+                    )
+                ) { entry ->
+                    val token = entry.arguments?.getString("token") ?: ""
+                    val ep = entry.arguments?.getInt("episode") ?: 1
+                    com.xanyme.app.ui.screens.SessionPlayerScreen(
+                        token = token,
+                        episodeNumber = ep,
+                        db = db,
+                        onBack = { navController.popBackStack() },
+                        onOpenSources = { openSourcesGuided() },
+                        onPlayEpisode = { t, nextEp ->
+                            navController.navigate("playerx/$t/$nextEp") {
+                                popUpTo("playerx/$token/$ep") { inclusive = true }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One TV top-nav entry: a pill that fills with the accent colour and
+ * grows when the D-pad focus lands on it, so the viewer can always
+ * see where they are. The current screen's label stays accent-tinted.
+ */
+@Composable
+private fun TopNavItem(label: String, selected: Boolean, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 6.dp)
+            .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
+            .graphicsLayer {
+                if (focused) {
+                    scaleX = 1.08f
+                    scaleY = 1.08f
+                }
+            }
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+            .background(if (focused) Accent else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable { onClick() }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = when {
+                focused -> com.xanyme.app.ui.theme.AccentDarkText
+                selected -> Accent
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+fun TopBar(currentRoute: String, onNavigate: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(72.dp)
+            // Full Bleed: the nav floats quietly over the artwork —
+            // a soft top scrim, never an opaque bar.
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(
+                        androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f),
+                        androidx.compose.ui.graphics.Color.Transparent
+                    )
+                )
+            )
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Xanyme",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(end = 48.dp)
+        )
+        for (item in TOP_NAV) {
+            TopNavItem(
+                label = item.label,
+                selected = currentRoute == item.route,
+                onClick = { onNavigate(item.route) }
+            )
+        }
+        Box(modifier = Modifier.weight(1f))
+        IconButton(
+            onClick = { onNavigate("search") },
+            modifier = Modifier.tvFocus(isTv = true, shape = androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+        ) {
+            Icon(Icons.Filled.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.onBackground)
+        }
+        IconButton(
+            onClick = { onNavigate("settings") },
+            modifier = Modifier.tvFocus(isTv = true, shape = androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+        ) {
+            Icon(Icons.Filled.AccountCircle, contentDescription = "Account", tint = MaterialTheme.colorScheme.onBackground)
+        }
+    }
+}

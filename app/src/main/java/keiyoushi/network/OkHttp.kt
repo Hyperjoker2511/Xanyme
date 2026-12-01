@@ -1,0 +1,90 @@
+package keiyoushi.network
+
+import eu.kanade.tachiyomi.network.await
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
+import okhttp3.Headers
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import java.util.concurrent.TimeUnit
+
+/**
+ * Suspend HTTP helpers, mirroring the extension API's keiyoushi.network.
+ * `get`/`head` default to a 10-minute cache; all default to
+ * `ensureSuccess = true` (throws on non-2xx).
+ */
+suspend fun OkHttpClient.get(
+    url: String,
+    headers: Headers? = null,
+    cache: CacheControl = CacheControl.Builder().maxAge(10, TimeUnit.MINUTES).build(),
+    ensureSuccess: Boolean = true,
+): Response = withContext(Dispatchers.IO) {
+    val req = Request.Builder().url(url).cacheControl(cache).apply {
+        if (headers != null) this.headers(headers)
+    }.build()
+    val res = newCall(req).await()
+    if (ensureSuccess && !res.isSuccessful) {
+        res.close()
+        throw java.io.IOException("HTTP ${res.code} ${res.message}")
+    }
+    res
+}
+
+suspend fun OkHttpClient.get(
+    url: String,
+    headers: Headers,
+    cache: CacheControl = CacheControl.Builder().maxAge(10, TimeUnit.MINUTES).build(),
+): Response = get(url, headers as Headers?, cache)
+
+suspend fun OkHttpClient.post(
+    url: String,
+    body: RequestBody,
+    headers: Headers? = null,
+    ensureSuccess: Boolean = true,
+): Response = withContext(Dispatchers.IO) {
+    val req = Request.Builder().url(url).post(body).apply {
+        if (headers != null) this.headers(headers)
+    }.build()
+    val res = newCall(req).await()
+    if (ensureSuccess && !res.isSuccessful) {
+        res.close()
+        throw java.io.IOException("HTTP ${res.code} ${res.message}")
+    }
+    res
+}
+
+suspend fun OkHttpClient.put(
+    url: String,
+    body: RequestBody,
+    headers: Headers? = null,
+    ensureSuccess: Boolean = true,
+): Response = withContext(Dispatchers.IO) {
+    val req = Request.Builder().url(url).put(body).apply {
+        if (headers != null) this.headers(headers)
+    }.build()
+    val res = newCall(req).await()
+    if (ensureSuccess && !res.isSuccessful) {
+        res.close()
+        throw java.io.IOException("HTTP ${res.code} ${res.message}")
+    }
+    res
+}
+
+suspend fun OkHttpClient.head(
+    url: String,
+    headers: Headers? = null,
+    ensureSuccess: Boolean = true,
+): Response = withContext(Dispatchers.IO) {
+    val req = Request.Builder().url(url).head().apply {
+        if (headers != null) this.headers(headers)
+    }.build()
+    val res = newCall(req).await()
+    if (ensureSuccess && !res.isSuccessful) {
+        res.close()
+        throw java.io.IOException("HTTP ${res.code} ${res.message}")
+    }
+    res
+}
