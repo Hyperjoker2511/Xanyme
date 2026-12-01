@@ -341,18 +341,31 @@ object LoadedExtensions {
 /**
  * Bridge: call a loaded extension source the way Xanyme's player needs.
  * Search -> pick a show -> episodes -> hosters -> videos -> best Video.
+ *
+ * EVERY bridge call runs on [Dispatchers.IO] (1.1.8). A source's
+ * suspend methods are not guaranteed to be non-blocking: some
+ * implementations do synchronous work inside (a blocking execute(),
+ * a runBlocking extractor), and when the caller is a composition
+ * effect — the Details per-source probe runs in a LaunchedEffect,
+ * i.e. on the main thread — that surfaces as a raw
+ * NetworkOnMainThreadException (AnimeSuge's picker row on 1.1.7,
+ * the owner's photo). The bridge is the one choke point every
+ * source call passes through, so the dispatcher lives here, once,
+ * for every source and every caller — present and future probes
+ * cannot re-introduce the failure by forgetting it.
  */
 object ExtensionBridge {
 
     /** Search a loaded source by title. Returns the matching shows. */
-    suspend fun search(source: AnimeCatalogueSource, query: String): List<SAnime> {
-        val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
-        return page.animes
-    }
+    suspend fun search(source: AnimeCatalogueSource, query: String): List<SAnime> =
+        withContext(Dispatchers.IO) {
+            val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
+            page.animes
+        }
 
     /** Episodes for a show the caller already holds as an [SAnime]. */
     suspend fun episodes(source: AnimeCatalogueSource, anime: SAnime): List<SEpisode> =
-        source.getEpisodeList(anime)
+        withContext(Dispatchers.IO) { source.getEpisodeList(anime) }
 
     /** Episodes for a show (by its source URL). */
     suspend fun episodes(source: AnimeCatalogueSource, animeUrl: String): List<SEpisode> {
@@ -362,7 +375,7 @@ object ExtensionBridge {
 
     /** Full details for a show, from the source itself. */
     suspend fun details(source: AnimeCatalogueSource, anime: SAnime): SAnime =
-        source.getAnimeDetails(anime)
+        withContext(Dispatchers.IO) { source.getAnimeDetails(anime) }
 
     /**
      * Resolve an episode to playable videos. Walks hosters -> videos,
@@ -371,12 +384,23 @@ object ExtensionBridge {
      * and at least one attempt failed, the first failure is thrown so
      * the caller can show its real reason.
      */
-    suspend fun videos(source: AnimeCatalogueSource, episode: SEpisode): List<Video> {
+    suspend fun videos(source: AnimeCatalogueSource, episode: SEpisode): List<Video> =
+        withContext(Dispatchers.IO) { videosOnIo(source, episode) }
+
+    private suspend fun videosOnIo(source: AnimeCatalogueSource, episode: SEpisode): List<Video> {
         val hosters = source.getHosterList(episode)
         val out = mutableListOf<Video>()
         var firstError: Throwable? = null
         for (hoster in hosters) {
-            val vids = try {
+            // A hoster that already carries its videos (the
+            // NO_HOSTER_LIST shape old-style sources produce) is
+            // used directly — asking the source to fetch that
+            // hoster again is what threw the scheme exception on
+            // 123Anime (its hosterUrl is empty by design). The
+            // host's getVideoList now honours the carried list
+            // too; the bridge checks first so the contract holds
+            // whatever a source's own getVideoList does.
+            val vids = hoster.videoList ?: try {
                 source.getVideoList(hoster)
             } catch (e: CancellationException) {
                 throw e

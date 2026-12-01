@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.awaitSuccess
+import eu.kanade.tachiyomi.network.normalizeUrlForHttp
 import keiyoushi.annotation.AnikkuOnly
 import keiyoushi.annotation.AnimiruOnly
 import okhttp3.Headers
@@ -93,7 +94,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     }
 
     open fun animeDetailsRequest(anime: SAnime): Request {
-        return Request.Builder().url(getAnimeUrl(anime)).headers(headers).build()
+        return Request.Builder().url(httpUrlOrRaw(getAnimeUrl(anime))).headers(headers).build()
     }
 
     protected abstract fun animeDetailsParse(response: Response): SAnime
@@ -106,7 +107,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     @AnikkuOnly
     protected open fun relatedAnimeListRequest(anime: SAnime): Request {
-        return Request.Builder().url(getAnimeUrl(anime)).headers(headers).build()
+        return Request.Builder().url(httpUrlOrRaw(getAnimeUrl(anime))).headers(headers).build()
     }
 
     @AnikkuOnly
@@ -119,7 +120,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     }
 
     protected open fun episodeListRequest(anime: SAnime): Request {
-        return Request.Builder().url(getAnimeUrl(anime)).headers(headers).build()
+        return Request.Builder().url(httpUrlOrRaw(getAnimeUrl(anime))).headers(headers).build()
     }
 
     protected abstract fun episodeListParse(response: Response): List<SEpisode>
@@ -131,7 +132,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     }
 
     protected open fun seasonListRequest(anime: SAnime): Request {
-        return Request.Builder().url(getAnimeUrl(anime)).headers(headers).build()
+        return Request.Builder().url(httpUrlOrRaw(getAnimeUrl(anime))).headers(headers).build()
     }
 
     protected abstract fun seasonListParse(response: Response): List<SAnime>
@@ -143,17 +144,33 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     }
 
     protected open fun hosterListRequest(episode: SEpisode): Request {
-        return Request.Builder().url(getEpisodeUrl(episode)).headers(headers).build()
+        return Request.Builder().url(httpUrlOrRaw(getEpisodeUrl(episode))).headers(headers).build()
     }
 
     protected abstract fun hosterListParse(response: Response): List<Hoster>
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
+        // A hoster that already CARRIES its videos is the answer,
+        // not a fetch. Old-style sources (the ParsedAnimeHttpSource
+        // shape) hand the host exactly one such hoster, built by
+        // Hoster.toHosterList: hosterUrl EMPTY by design, the videos
+        // riding in the object. This method used to ignore the
+        // carried list and build a request from the empty URL —
+        // OkHttp throws "Expected URL scheme 'http' or 'https' but
+        // no scheme was found for " and the whole episode dies.
+        // That is the 123Anime failure the owner photographed on
+        // 1.1.6 and again on 1.1.7 (traced 2026-12-01 from the
+        // published extension's own bytecode: its getHosterList
+        // shim wraps its episode-style video fetch into
+        // toHosterList, and the fetch this method then attempted
+        // was the throw — the 1.1.7 sanitizer never saw the path
+        // because no host String helper is involved).
+        hoster.videoList?.let { return it }
         return client.newCall(videoListRequest(hoster)).awaitSuccess().use { videoListParse(it, hoster) }
     }
 
     protected open fun videoListRequest(hoster: Hoster): Request {
-        return Request.Builder().url(hoster.hosterUrl).headers(headers).build()
+        return Request.Builder().url(httpUrlOrRaw(hoster.hosterUrl)).headers(headers).build()
     }
 
     protected open fun videoListParse(response: Response, hoster: Hoster): List<Video> = emptyList()
@@ -187,7 +204,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     @Deprecated("Use resolveVideo instead")
     protected open fun videoUrlRequest(video: Video): Request {
-        return Request.Builder().url(video.videoUrl).headers(headers).build()
+        return Request.Builder().url(httpUrlOrRaw(video.videoUrl)).headers(headers).build()
     }
 
     @Deprecated("Use resolveVideo instead")
@@ -214,6 +231,19 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
             orig
         }
     }
+
+    /**
+     * The URL a host request builder uses for a source-supplied
+     * string: normalized against this source's [baseUrl] with the
+     * shared sanitizer (1.1.7), falling back to the raw string —
+     * which then throws the strict OkHttp error it always threw —
+     * when nothing resolvable remains. Absolute URLs pass through
+     * byte-identical, so well-formed sources feel nothing. Every
+     * raw Request.Builder().url(...) default in this class routes
+     * through here since 1.1.8: the builders the sanitizer missed
+     * in 1.1.7 were exactly the ones that kept 123Anime broken.
+     */
+    protected fun httpUrlOrRaw(raw: String): String = normalizeUrlForHttp(raw, baseUrl) ?: raw
 
     open fun getAnimeUrl(anime: SAnime): String {
         return if (anime.url.startsWith("http")) anime.url else baseUrl + anime.url
