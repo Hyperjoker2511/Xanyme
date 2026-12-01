@@ -6,12 +6,14 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// kotlin-stdlib comes from the Kotlin Gradle plugin itself (2.4.0,
-// the extensions-lib v17 host contract version). Up to 1.1.4 the
-// stdlib was forced DOWN to 2.0.21 because the old compiler could
-// not read newer libraries' metadata; with the 2.4.0 compiler that
-// constraint is gone, and forcing 2.0.21 would strip stdlib members
-// the extensions link against (see the root build file).
+// kotlin-stdlib comes from the Kotlin Gradle plugin itself (2.2.21;
+// the extensions-lib v17 host contract asks hosts for stdlib 2.4.0
+// and 2.2.21 is the highest this AGP/KSP pairing ships — see the
+// root build file). Up to 1.1.4 the stdlib was forced DOWN to
+// 2.0.21 because the old compiler could not read newer libraries'
+// metadata; with the 2.2.21 compiler that constraint is gone, and
+// forcing 2.0.21 would strip stdlib members the extensions link
+// against.
 
 android {
     namespace = "com.xanyme.app"
