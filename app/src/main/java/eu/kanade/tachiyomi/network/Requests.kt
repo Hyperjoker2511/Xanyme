@@ -22,7 +22,11 @@ fun GET(
     headers: Headers = DEFAULT_HEADERS,
     cache: CacheControl = DEFAULT_CACHE_CONTROL,
 ): Request {
-    return GET(url.toHttpUrl(), headers, cache)
+    // Scheme-less scraped URLs are normalized first (1.1.7 — see
+    // UrlNormalize.kt); absolute URLs pass through byte-identical,
+    // and unresolvable input falls back to the raw string so the
+    // strict parse throws exactly what it always threw.
+    return GET((normalizeUrlForHttp(url) ?: url).toHttpUrl(), headers, cache)
 }
 
 /**
@@ -47,7 +51,7 @@ fun POST(
     cache: CacheControl = DEFAULT_CACHE_CONTROL,
 ): Request {
     return Request.Builder()
-        .url(url)
+        .url(normalizeUrlForHttp(url) ?: url)
         .post(body)
         .headers(headers)
         .cacheControl(cache)
@@ -61,7 +65,7 @@ fun PUT(
     cache: CacheControl = DEFAULT_CACHE_CONTROL,
 ): Request {
     return Request.Builder()
-        .url(url)
+        .url(normalizeUrlForHttp(url) ?: url)
         .put(body)
         .headers(headers)
         .cacheControl(cache)
@@ -75,7 +79,7 @@ fun DELETE(
     cache: CacheControl = DEFAULT_CACHE_CONTROL,
 ): Request {
     return Request.Builder()
-        .url(url)
+        .url(normalizeUrlForHttp(url) ?: url)
         .delete(body)
         .headers(headers)
         .cacheControl(cache)

@@ -1,6 +1,7 @@
 package keiyoushi.utils
 
 import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.network.normalizeUrlForHttp
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -36,7 +37,7 @@ suspend fun OkHttpClient.get(
 ): Response {
     return newCall(
         Request.Builder()
-            .url(url)
+            .url(normalizeUrlForHttp(url) ?: url)
             .headers(headers)
             .cacheControl(cache)
             .build(),
@@ -65,7 +66,7 @@ suspend fun OkHttpClient.post(
 ): Response {
     return newCall(
         Request.Builder()
-            .url(url)
+            .url(normalizeUrlForHttp(url) ?: url)
             .headers(headers)
             .cacheControl(cache)
             .post(body)

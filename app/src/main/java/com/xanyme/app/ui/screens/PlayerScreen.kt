@@ -108,33 +108,7 @@ sealed interface ResolveOutcome {
 private const val DEFAULT_UA =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
 
-/**
- * A URL the player can actually open, or null. Sources hand back
- * track URLs in shapes the HTTP stack refuses outright — blank, or
- * protocol-relative ("//host/file") with no scheme: OkHttp throws
- * `IllegalArgumentException: Expected URL scheme 'http' or 'https'
- * but no scheme was found for …` the moment such a URL is opened.
- * Up to 1.1.5 that could not bite (audio tracks were dropped here
- * and subtitle URLs from the working sources were absolute); 1.1.6
- * started merging the separate audio files by default, so a
- * scheme-less audio URL killed the WHOLE playback item — the
- * owner's 1.1.6 box report ("exception https and http something").
- * Protocol-relative URLs are repaired with https; anything else
- * unusable is dropped from the track maps — a missing dub option
- * is a smaller loss than a dead episode.
- */
-private fun playableUrl(raw: String): String? {
-    val u = raw.trim()
-    if (u.isEmpty()) return null
-    return when {
-        u.startsWith("http://", ignoreCase = true) ||
-            u.startsWith("https://", ignoreCase = true) -> u
-        u.startsWith("//") -> "https:$u"
-        else -> null
-    }
-}
-
-private fun Video.toLink(): VideoLink {
+private fun Video.toLink(baseUrl: String?): VideoLink? {
     // ALL headers the source sent ride along to playback, not just
     // UA/Referer — some hosters refuse to stream without the rest.
     val headers = mutableMapOf<String, String>()
@@ -142,22 +116,34 @@ private fun Video.toLink(): VideoLink {
     if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
         headers["User-Agent"] = DEFAULT_UA
     }
+    // Every URL is normalized by the one shared sanitizer
+    // (eu.kanade.tachiyomi.network.normalizeUrlForHttp, 1.1.7):
+    // absolute URLs pass through byte-identical, scheme-less
+    // shapes are repaired, and a video whose own URL can't be
+    // made usable is skipped by the caller (per-item tolerance) —
+    // one malformed link never kills the whole list.
+    val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(videoUrl, baseUrl) ?: return null
     return VideoLink(
-        url = videoUrl,
+        url = url,
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
         headers = headers,
         subtitleUrls = subtitleTracks.mapNotNull { t ->
-            playableUrl(t.url)?.let { t.lang to it }
+            eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)?.let { t.lang to it }
         }.toMap(),
         // The source's separate audio files (usually the dub) ride
         // along too — up to 1.1.5 they were dropped here, so a source
         // could offer a dub the viewer could never hear.
         audioUrls = audioTracks.mapNotNull { t ->
-            playableUrl(t.url)?.let { t.lang to it }
+            eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)?.let { t.lang to it }
         }.toMap(),
         hardSubbed = false
     )
 }
+
+/** Map a source's videos to playable links, skipping any single
+ *  malformed item instead of failing the whole list (1.1.7). */
+private fun List<Video>.toLinks(baseUrl: String?): List<VideoLink> =
+    mapNotNull { v -> runCatching { v.toLink(baseUrl) }.getOrNull() }
 
 /**
  * Staged resolver for the AniList road. Tries the preferred source
@@ -217,7 +203,10 @@ object VideoResolver {
                 val videos = ExtensionBridge.videos(source, ep)
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
                 // Bridge returns best-first already; keep that order.
-                return@withContext ResolveOutcome.Success(videos.map { it.toLink() }, source.name)
+                // Malformed individual links are skipped, not fatal.
+                val links = videos.toLinks((source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl)
+                if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
+                return@withContext ResolveOutcome.Success(links, source.name)
             } catch (e: StageException) {
                 if ((stageRank[e.stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = e.stage
                 failures += "${source.name} — ${e.stage}: ${e.reason}"
@@ -444,10 +433,15 @@ fun SessionPlayerScreen(
                 ExtensionBridge.videos(req.source, ep)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                throw StageException(stage, t.userReason())
+                // Full cause chain, untruncated (1.1.7): the short
+                // form cut the 123Anime scheme exception off at
+                // 140 characters on the owner's TV.
+                throw StageException(stage, t.fullReason())
             }
             if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
-            videos.map { it.toLink() }
+            val links = videos.toLinks((req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl)
+            if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
+            links
         },
         mediaId = req.mediaId,
         episodeNumber = episodeNumber,
@@ -478,7 +472,7 @@ private fun PlayerErrorView(
         stage.contains("source", ignoreCase = true)
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         Column(
-            modifier = Modifier.align(Alignment.Center).padding(32.dp),
+            modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -497,6 +491,7 @@ private fun PlayerErrorView(
                     color = Color(0xFFCCCCCC),
                     fontSize = 14.sp,
                     modifier = Modifier
+                        .fillMaxWidth()
                         .padding(top = 4.dp)
                         .heightIn(max = 300.dp)
                         .verticalScroll(rememberScrollState())
@@ -931,7 +926,7 @@ private fun PlayerCore(
             loadError = e
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            loadError = StageException("Loading videos", t.userReason())
+            loadError = StageException("Loading videos", t.fullReason())
         }
         loading = false
     }
@@ -1103,7 +1098,7 @@ private fun PlayerCore(
             }
         } else if (streamError != null) {
             Column(
-                modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -1125,6 +1120,7 @@ private fun PlayerCore(
                         color = Color(0xFFCCCCCC),
                         fontSize = 14.sp,
                         modifier = Modifier
+                            .fillMaxWidth()
                             .padding(top = 4.dp)
                             .heightIn(max = 300.dp)
                             .verticalScroll(rememberScrollState())

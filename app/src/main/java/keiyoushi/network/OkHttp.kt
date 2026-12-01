@@ -1,6 +1,7 @@
 package keiyoushi.network
 
 import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.network.normalizeUrlForHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
@@ -22,7 +23,7 @@ suspend fun OkHttpClient.get(
     cache: CacheControl = CacheControl.Builder().maxAge(10, TimeUnit.MINUTES).build(),
     ensureSuccess: Boolean = true,
 ): Response = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(url).cacheControl(cache).apply {
+    val req = Request.Builder().url(normalizeUrlForHttp(url) ?: url).cacheControl(cache).apply {
         if (headers != null) this.headers(headers)
     }.build()
     val res = newCall(req).await()
@@ -45,7 +46,7 @@ suspend fun OkHttpClient.post(
     headers: Headers? = null,
     ensureSuccess: Boolean = true,
 ): Response = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(url).post(body).apply {
+    val req = Request.Builder().url(normalizeUrlForHttp(url) ?: url).post(body).apply {
         if (headers != null) this.headers(headers)
     }.build()
     val res = newCall(req).await()
@@ -62,7 +63,7 @@ suspend fun OkHttpClient.put(
     headers: Headers? = null,
     ensureSuccess: Boolean = true,
 ): Response = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(url).put(body).apply {
+    val req = Request.Builder().url(normalizeUrlForHttp(url) ?: url).put(body).apply {
         if (headers != null) this.headers(headers)
     }.build()
     val res = newCall(req).await()
@@ -78,7 +79,7 @@ suspend fun OkHttpClient.head(
     headers: Headers? = null,
     ensureSuccess: Boolean = true,
 ): Response = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(url).head().apply {
+    val req = Request.Builder().url(normalizeUrlForHttp(url) ?: url).head().apply {
         if (headers != null) this.headers(headers)
     }.build()
     val res = newCall(req).await()
