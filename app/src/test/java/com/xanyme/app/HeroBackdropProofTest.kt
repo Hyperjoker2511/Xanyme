@@ -24,11 +24,9 @@ import androidx.compose.ui.unit.dp
 import coil.Coil
 import coil.ImageLoader
 import coil.compose.AsyncImage
-import coil.fetch.DrawableResult
-import coil.fetch.FetchResult
-import coil.fetch.Fetcher
+import coil.decode.DataSource
+import coil.intercept.Interceptor
 import coil.request.ImageRequest
-import coil.request.Options
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
@@ -81,20 +79,23 @@ class HeroBackdropProofTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    private class SolidFetcher(private val options: Options, private val banner: Boolean) : Fetcher {
-        override suspend fun fetch(): FetchResult {
+    /**
+     * Short-circuits EVERY Coil request with a solid bitmap — green
+     * for banner/backdrop data, blue for covers — before any fetcher
+     * or network is consulted. (An interceptor, not a Fetcher.Factory:
+     * the factory route never delivered under this harness, while the
+     * interceptor chain runs inline in the request coroutine.)
+     */
+    private class SolidImageInterceptor : Interceptor {
+        override suspend fun intercept(chain: Interceptor.Chain): Interceptor.Result {
+            val banner = chain.request.data.toString().contains("banner")
             val bmp = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(if (banner) AndroidColor.rgb(0, 220, 0) else AndroidColor.rgb(0, 0, 220))
-            return DrawableResult(
-                BitmapDrawable(options.context.resources, bmp),
+            return Interceptor.Result(
+                BitmapDrawable(chain.request.context.resources, bmp),
                 isSampled = false,
-                dataSource = coil.decode.DataSource.MEMORY
+                dataSource = DataSource.MEMORY
             )
-        }
-
-        class Factory : Fetcher.Factory<Any> {
-            override fun create(data: Any, options: Options, imageLoader: ImageLoader): Fetcher =
-                SolidFetcher(options, data.toString().contains("banner"))
         }
     }
 
@@ -102,7 +103,7 @@ class HeroBackdropProofTest {
     fun fakeCoil() {
         Coil.setImageLoader(
             ImageLoader.Builder(RuntimeEnvironment.getApplication())
-                .components { add(SolidFetcher.Factory()) }
+                .components { add(SolidImageInterceptor()) }
                 .build()
         )
     }
