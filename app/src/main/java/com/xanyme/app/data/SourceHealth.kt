@@ -20,6 +20,30 @@ fun Throwable.userReason(): String {
     return if (msg.isBlank() || msg == name) name else "$name: $msg".take(140)
 }
 
+/**
+ * The FULL cause chain, one line per cause — the player's error
+ * surface shows this verbatim (1.1.7). The short [userReason] form
+ * cost a diagnosis round in 1.1.6: the owner could only read
+ * "https and http something" off the TV because the screen showed
+ * a friendly summary plus an error-code name, while the real
+ * exception text (which names the exact cause) stayed hidden.
+ * Nothing here is truncated per-line; the chain is capped at 8
+ * causes so a pathological chain can't flood the screen (the view
+ * scrolls and the text is selectable regardless).
+ */
+fun Throwable.fullReason(): String {
+    val parts = mutableListOf<String>()
+    var t: Throwable? = this
+    val seen = mutableSetOf<Throwable>()
+    while (t != null && seen.add(t) && parts.size < 8) {
+        val name = t::class.simpleName ?: "Error"
+        val msg = t.message?.trim().orEmpty()
+        parts += if (msg.isBlank() || msg == name) name else "$name: $msg"
+        t = t.cause
+    }
+    return parts.joinToString("\ncaused by: ")
+}
+
 /** Proven-working state of one loaded source (plan Step 1b). */
 sealed interface SourceStatus {
     data object Unknown : SourceStatus

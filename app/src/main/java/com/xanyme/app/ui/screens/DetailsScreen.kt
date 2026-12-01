@@ -25,6 +25,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -127,11 +128,18 @@ fun DetailsScreen(
     // Bumped to send focus to the Watch-from picker (Play pressed with
     // a choice still to make).
     var focusPickerTick by remember { mutableStateOf(0) }
-    // Details tabs (1.1.5, Anilumos adoption): Overview (synopsis +
-    // genres) / Episodes (source picker + episodes) / Related
+    // Details tabs: Overview (synopsis + genres) / Episodes
+    // (episodes ONLY) / Sources (the Watch-from picker) / Related
     // (AniList relations; the tab exists only when relations data
-    // came back — never a fake tab).
+    // came back — never a fake tab). Sources got its own tab in
+    // 1.1.7 on the owner's word: tapping Episodes used to land on
+    // the installed-sources list, which belongs in its own place.
     var tab by remember { mutableStateOf(0) }
+    // Episode range chunk state (1.1.7): which 50-episode block the
+    // Episodes tab shows (-1 = the block holding the next unwatched
+    // episode), and the jump-to-episode field's text.
+    var epRangeIdx by remember { mutableStateOf(-1) }
+    var jumpText by remember { mutableStateOf("") }
     // Minute-granularity clock for the next-episode countdown.
     var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(media?.nextAiringEpisode?.airingAt) {
@@ -255,6 +263,44 @@ fun DetailsScreen(
     }
     val hasRelated = related.isNotEmpty()
 
+    // AniList per-episode titles + thumbnails (1.1.7), mapped by
+    // episode number. AniList's titles arrive as "Episode 12 - The
+    // Real Title"; the number is parsed out and the prefix stripped
+    // so rows can show "Episode 12" and the real title separately.
+    // Entries whose title carries no number fall back to their list
+    // position. Coverage is AniList's — partial, and absence is
+    // graceful (the rows fall back to the source's own title).
+    val streamEps: Map<Int, com.xanyme.app.data.StreamingEpisode> = remember(m.streamingEpisodes) {
+        val out = mutableMapOf<Int, com.xanyme.app.data.StreamingEpisode>()
+        val numRe = Regex("""^Episode\s+(\d+)\s*(?:[-:–—]\s*)?(.*)$""", RegexOption.IGNORE_CASE)
+        m.streamingEpisodes.orEmpty().forEachIndexed { idx, se ->
+            val raw = se.title?.trim().orEmpty()
+            val match = numRe.matchEntire(raw)
+            val num = match?.groupValues?.get(1)?.toIntOrNull() ?: (idx + 1)
+            val clean = match?.groupValues?.get(2)?.trim()?.takeIf { it.isNotBlank() }
+                ?: raw.takeIf { it.isNotBlank() && !it.equals("Episode $num", ignoreCase = true) }
+            if (!out.containsKey(num)) {
+                out[num] = com.xanyme.app.data.StreamingEpisode(title = clean, thumbnail = se.thumbnail)
+            }
+        }
+        out
+    }
+
+    // Episode ranges (1.1.7): the selected source's episodes in
+    // blocks of 50, so a 1,000-episode show stays navigable. The
+    // effective block defaults to the one holding the next
+    // unwatched episode; watched/progress state lives outside the
+    // blocks (epProgress / watchedEp), so it survives switching.
+    val epChunks: List<List<eu.kanade.tachiyomi.animesource.model.SEpisode>> =
+        selected?.episodes?.chunked(50) ?: emptyList()
+    val autoChunkIdx = if (epChunks.isEmpty()) 0 else {
+        val nextNum = watchedEp + 1
+        epChunks.indexOfFirst { chunk -> chunk.any { it.episode_number.toInt() == nextNum } }
+            .takeIf { it >= 0 } ?: 0
+    }
+    val activeChunkIdx = if (epRangeIdx in epChunks.indices) epRangeIdx else autoChunkIdx
+    val activeChunk = epChunks.getOrNull(activeChunkIdx) ?: emptyList()
+
     // LazyColumn index of the "Watch from" header item in the
     // tabbed layout (1.1.5): header item, actions item, tabs item,
     // then the header — constant, since genres/synopsis now live
@@ -265,6 +311,27 @@ fun DetailsScreen(
         if (focusPickerTick > 0) {
             listState.animateScrollToItem(watchFromItemIndex)
             autoRowFocus.requestFocus()
+        }
+    }
+
+    // A new title (or a new effective source) starts the Episodes
+    // tab back on its automatic range.
+    LaunchedEffect(mediaId, selected?.source?.id) {
+        epRangeIdx = -1
+        jumpText = ""
+    }
+
+    // Jump-to-episode (1.1.7): once the target's range is active,
+    // scroll its row into view. Items above the episode rows on
+    // this tab: header, actions, tabs, episodes header, range
+    // chips, jump row — rows start at index 6.
+    var pendingJumpEp by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pendingJumpEp, activeChunkIdx) {
+        val n = pendingJumpEp ?: return@LaunchedEffect
+        val pos = activeChunk.indexOfFirst { it.episode_number.toInt() == n }
+        if (pos >= 0) {
+            listState.animateScrollToItem(6 + pos)
+            pendingJumpEp = null
         }
     }
 
@@ -292,10 +359,10 @@ fun DetailsScreen(
         } else {
             // A choice is his to make (nothing picked yet, or his
             // picked source no longer has this title): switch to the
-            // Episodes tab (the picker lives there since 1.1.5),
+            // Sources tab (the picker has its own tab since 1.1.7),
             // scroll to the Watch-from picker and put focus on it —
             // never pick a source for him.
-            tab = 1
+            tab = 2
             focusPickerTick++
         }
     }
@@ -528,9 +595,11 @@ fun DetailsScreen(
                 }
             }
         }
-        // Tabs (1.1.5): Overview / Episodes / Related — big TV
+        // Tabs: Overview / Episodes / Sources / Related — big TV
         // targets under the actions; the selected tab is the violet
-        // pill. Related exists only when relations data came back.
+        // pill. Sources has its own tab since 1.1.7 (the picker used
+        // to sit inside Episodes). Related exists only when
+        // relations data came back.
         item {
             Row(
                 modifier = Modifier.padding(start = sidePad, end = sidePad, top = 26.dp),
@@ -538,12 +607,13 @@ fun DetailsScreen(
             ) {
                 DetailsTabButton("Overview", tab == 0, isTv) { tab = 0 }
                 DetailsTabButton("Episodes", tab == 1, isTv) { tab = 1 }
+                DetailsTabButton("Sources", tab == 2, isTv) { tab = 2 }
                 if (hasRelated) {
-                    DetailsTabButton("Related", tab == 2, isTv) { tab = 2 }
+                    DetailsTabButton("Related", tab == 3, isTv) { tab = 3 }
                 }
             }
         }
-        if (tab == 1) {
+        if (tab == 2) {
         // "Watch from" picker — one row per installed source (Step 1).
         item {
             SectionTitle(
@@ -721,7 +791,11 @@ fun DetailsScreen(
                 }
             }
         }
-        // Episodes — always from the selected source.
+        }
+        if (tab == 1) {
+        // Episodes — from the selected (effective) source only, in
+        // ranges of 50 (1.1.7), each row carrying the real episode
+        // title + thumbnail AniList has for it when it has them.
         if (selected != null) {
             item {
                 SectionTitle(
@@ -734,7 +808,63 @@ fun DetailsScreen(
                     modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
-            items(selected.episodes, key = { it.url }) { ep ->
+            // Range selector + jump, only when the show is long
+            // enough to need them (more than one block of 50).
+            if (epChunks.size > 1) {
+                item {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().padding(start = sidePad, top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(epChunks.indices.toList()) { ci ->
+                            val first = epChunks[ci].first().episode_number.toInt()
+                            val last = epChunks[ci].last().episode_number.toInt()
+                            FilterChip(
+                                selected = ci == activeChunkIdx,
+                                onClick = { epRangeIdx = ci },
+                                label = { Text("$first–$last", fontSize = 15.sp) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Accent)
+                            )
+                        }
+                    }
+                }
+                item {
+                    Row(
+                        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = jumpText,
+                            onValueChange = { jumpText = it.filter { c -> c.isDigit() }.take(5) },
+                            label = { Text("Go to episode") },
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                            ),
+                            modifier = Modifier.width(200.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Button(
+                            onClick = {
+                                val n = jumpText.toIntOrNull() ?: return@Button
+                                val ci = epChunks.indexOfFirst { ch ->
+                                    ch.any { it.episode_number.toInt() == n }
+                                }
+                                if (ci >= 0) {
+                                    epRangeIdx = ci
+                                    pendingJumpEp = n
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                        ) {
+                            Text("Go", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            items(activeChunk, key = { it.url }) { ep ->
                 val epNum = ep.episode_number.toInt()
                 val isNext = epNum == watchedEp + 1
                 var epFocused by remember { mutableStateOf(false) }
@@ -752,14 +882,68 @@ fun DetailsScreen(
                         )
                         .clip(RoundedCornerShape(12.dp))
                         .background(
-                            if (isTv && epFocused) SurfaceFillRaised else SurfaceFill
+                            when {
+                                isTv && epFocused -> SurfaceFillRaised
+                                // The next episode is tinted so the
+                                // viewer's place in a long list reads
+                                // at a glance (1.1.7).
+                                isNext -> Accent.copy(alpha = 0.10f)
+                                else -> SurfaceFill
+                            }
                         )
                         .clickable { playEpisode(epNum) }
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Episode thumbnail: AniList's when it has one,
+                    // else the source's own preview image.
+                    val thumb = streamEps[epNum]?.thumbnail ?: ep.preview_url
+                    if (!thumb.isNullOrBlank()) {
+                        AsyncImage(
+                            model = thumb,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(if (isTv) 118.dp else 96.dp)
+                                .height(if (isTv) 66.dp else 54.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SurfaceFillRaised)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Episode $epNum", color = Color.White, fontSize = if (isTv) 18.sp else 16.sp, fontWeight = FontWeight.Medium)
+                        // The real episode title: AniList's first,
+                        // then the source's own episode name.
+                        val aniTitle = streamEps[epNum]?.title?.trim()
+                        val srcName = ep.name.trim()
+                        val epTitle = aniTitle?.takeIf { it.isNotBlank() }
+                            ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
+                        if (epTitle != null) {
+                            Text(
+                                epTitle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        // A synopsis line only when the SOURCE
+                        // provides one for this episode — AniList
+                        // has no per-episode synopsis field, and an
+                        // invented one would be a fabrication.
+                        val epSummary = ep.summary?.trim()
+                        if (!epSummary.isNullOrBlank()) {
+                            Text(
+                                epSummary,
+                                color = TextSecondary,
+                                fontSize = 14.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
                         val prog = epProgress[epNum]
                         if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
                             val leftSec = (prog.positionMs / 1000).toInt()
@@ -780,17 +964,6 @@ fun DetailsScreen(
                                     .clip(RoundedCornerShape(2.dp))
                             )
                         }
-                        val epName = ep.name.trim()
-                        if (epName.isNotBlank() && !epName.equals("Episode $epNum", ignoreCase = true)) {
-                            Text(
-                                epName,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 15.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
                     }
                     if (isNext) {
                         Text("NEXT UP", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -803,7 +976,7 @@ fun DetailsScreen(
         } else {
             item {
                 Text(
-                    "Episodes appear here once a working source has this anime.",
+                    "Episodes appear here once a source is picked for this anime — the Sources tab lists them.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 15.sp,
                     modifier = Modifier.padding(start = sidePad, end = sidePad, top = 8.dp)
@@ -813,7 +986,7 @@ fun DetailsScreen(
         }
         // Related tab content (1.1.5): AniList relations as poster
         // cards; a tap opens that title's Details.
-        if (tab == 2 && hasRelated) {
+        if (tab == 3 && hasRelated) {
             item {
                 SectionTitle(
                     "Related",

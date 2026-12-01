@@ -4,6 +4,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,6 +80,7 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.VideoLink
 import com.xanyme.app.data.WatchProgress
+import com.xanyme.app.data.fullReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.isTv
 import com.xanyme.app.ui.components.tvFocus
@@ -104,6 +108,32 @@ sealed interface ResolveOutcome {
 private const val DEFAULT_UA =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
 
+/**
+ * A URL the player can actually open, or null. Sources hand back
+ * track URLs in shapes the HTTP stack refuses outright — blank, or
+ * protocol-relative ("//host/file") with no scheme: OkHttp throws
+ * `IllegalArgumentException: Expected URL scheme 'http' or 'https'
+ * but no scheme was found for …` the moment such a URL is opened.
+ * Up to 1.1.5 that could not bite (audio tracks were dropped here
+ * and subtitle URLs from the working sources were absolute); 1.1.6
+ * started merging the separate audio files by default, so a
+ * scheme-less audio URL killed the WHOLE playback item — the
+ * owner's 1.1.6 box report ("exception https and http something").
+ * Protocol-relative URLs are repaired with https; anything else
+ * unusable is dropped from the track maps — a missing dub option
+ * is a smaller loss than a dead episode.
+ */
+private fun playableUrl(raw: String): String? {
+    val u = raw.trim()
+    if (u.isEmpty()) return null
+    return when {
+        u.startsWith("http://", ignoreCase = true) ||
+            u.startsWith("https://", ignoreCase = true) -> u
+        u.startsWith("//") -> "https:$u"
+        else -> null
+    }
+}
+
 private fun Video.toLink(): VideoLink {
     // ALL headers the source sent ride along to playback, not just
     // UA/Referer — some hosters refuse to stream without the rest.
@@ -116,11 +146,15 @@ private fun Video.toLink(): VideoLink {
         url = videoUrl,
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
         headers = headers,
-        subtitleUrls = subtitleTracks.associate { it.lang to it.url },
+        subtitleUrls = subtitleTracks.mapNotNull { t ->
+            playableUrl(t.url)?.let { t.lang to it }
+        }.toMap(),
         // The source's separate audio files (usually the dub) ride
         // along too — up to 1.1.5 they were dropped here, so a source
         // could offer a dub the viewer could never hear.
-        audioUrls = audioTracks.associate { it.lang to it.url },
+        audioUrls = audioTracks.mapNotNull { t ->
+            playableUrl(t.url)?.let { t.lang to it }
+        }.toMap(),
         hardSubbed = false
     )
 }
@@ -454,7 +488,20 @@ private fun PlayerErrorView(
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
             )
             Text(stage, color = com.xanyme.app.ui.theme.Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
-            Text(reason, color = Color(0xFFCCCCCC), fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+            // Selectable + scrollable (1.1.7): the reason can be a
+            // full exception cause chain, and it must be readable
+            // word-for-word on the TV.
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(
+                    reason,
+                    color = Color(0xFFCCCCCC),
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState())
+                )
+            }
             Row(modifier = Modifier.padding(top = 24.dp)) {
                 TextButton(onClick = onBack) { Text("Back", color = com.xanyme.app.ui.theme.Accent) }
                 if (onRetry != null) {
@@ -534,6 +581,13 @@ private fun PlayerCore(
         mutableStateOf(prefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto") ?: "auto")
     }
     var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
+    // Stream failover (1.1.7): when a merged separate-audio playback
+    // dies, it gets ONE automatic retry as the plain video before
+    // anything is shown as an error; when a video link itself dies,
+    // the player walks to the next link the source returned. A
+    // transient note over the picture says what it did.
+    var mergeFallbackUsed by remember { mutableStateOf(false) }
+    var playerNote by remember { mutableStateOf<String?>(null) }
     var pendingSeekMs by remember { mutableLongStateOf(0L) }
     var historyLogged by remember { mutableStateOf(false) }
     var watchedMarked by remember { mutableStateOf(false) }
@@ -773,7 +827,39 @@ private fun PlayerCore(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                streamError = "This stream wouldn't play. The source may be down, or the link has expired. (${error.errorCodeName})"
+                // The full cause chain is logged AND shown (1.1.7):
+                // 1.1.6's friendly one-liner hid the real exception
+                // text, and the owner could only report "https and
+                // http something" from his TV.
+                val chain = "${error.errorCodeName}\n${error.fullReason()}"
+                android.util.Log.e("XanymePlayer", "Playback error: $chain")
+                when {
+                    // A merged separate-audio item that dies retries
+                    // ONCE as the plain video — a bad dub file (dead
+                    // host, unusable URL) must never kill the whole
+                    // episode (the 1.1.6 breakage).
+                    audioPick >= 0 && !mergeFallbackUsed -> {
+                        mergeFallbackUsed = true
+                        audioPick = -1
+                        playerNote = "That audio track wouldn't play — switched to the video's own audio."
+                        val link = videos.getOrNull(currentIndex)
+                        if (link != null) {
+                            prepare(link, exoPlayer.currentPosition.coerceAtLeast(0L), true)
+                        } else {
+                            streamError = chain
+                        }
+                    }
+                    // This link is dead; the source returned more —
+                    // walk to the next one before giving up.
+                    currentIndex < videos.lastIndex -> {
+                        currentIndex += 1
+                        mergeFallbackUsed = false
+                        audioPick = -1
+                        playerNote = "That link wouldn't play — trying link ${currentIndex + 1} of ${videos.size}."
+                        prepare(videos[currentIndex], positionMs, true)
+                    }
+                    else -> streamError = chain
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -830,11 +916,16 @@ private fun PlayerCore(
             if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
             videos = vids
             currentIndex = 0
-            // A source that offers separate audio files means for
-            // them to be heard: start on the first one (usually the
-            // dub); the sheet can switch back to the video's own
-            // audio at any time.
-            audioPick = if (vids[0].audioUrls.isNotEmpty()) 0 else -1
+            mergeFallbackUsed = false
+            // Playback starts on the video's OWN audio — the path
+            // that played on the box in 1.1.5. 1.1.6 defaulted to
+            // merging the first separate audio file (usually the
+            // dub), and when that file's URL was unusable the whole
+            // item died before a frame played. The dub is one tap
+            // away in the settings sheet, and picking it there arms
+            // the automatic fall-back to the plain video if the
+            // merged item fails.
+            audioPick = -1
             prepare(vids[0], 0L, true)
         } catch (e: StageException) {
             loadError = e
@@ -851,6 +942,14 @@ private fun PlayerCore(
         if (controlsVisible && isPlaying && !settingsOpen) {
             delay(5000)
             controlsVisible = false
+        }
+    }
+
+    // The failover note (1.1.7) fades on its own.
+    LaunchedEffect(playerNote) {
+        if (playerNote != null) {
+            delay(6000)
+            playerNote = null
         }
     }
 
@@ -932,6 +1031,9 @@ private fun PlayerCore(
         when {
             option.externalAudioIndex >= 0 -> {
                 audioPick = option.externalAudioIndex
+                // A fresh deliberate pick gets its own fall-back
+                // chance if the merged item fails.
+                mergeFallbackUsed = false
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
                 currentLink?.let { prepare(it, positionMs, isPlaying) }
@@ -1011,7 +1113,23 @@ private fun PlayerCore(
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
                 )
                 Text("Playing the stream", color = com.xanyme.app.ui.theme.Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
-                Text(streamError!!, color = Color(0xFFCCCCCC), fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                // The FULL exception cause chain (1.1.7), selectable
+                // and scrollable: whatever the player died of is
+                // readable word-for-word on the TV and copyable, so
+                // a failure is exactly reportable — 1.1.6 showed a
+                // friendly summary here and the real cause (an
+                // http/https exception) never reached the screen.
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        streamError!!,
+                        color = Color(0xFFCCCCCC),
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
                 Row(modifier = Modifier.padding(top = 24.dp)) {
                     TextButton(onClick = onBack) { Text("Back", color = com.xanyme.app.ui.theme.Accent) }
                     Spacer(modifier = Modifier.padding(8.dp))
@@ -1247,6 +1365,22 @@ private fun PlayerCore(
                     Icon(Icons.Filled.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(72.dp))
                 }
             }
+            // Failover note (1.1.7): a quiet pill low on the picture
+            // when the player recovered on its own (bad audio track
+            // dropped, next link taken) — the viewer is told what
+            // happened without playback stopping for an error screen.
+            playerNote?.let { note ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 120.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                ) {
+                    Text(note, color = Color.White, fontSize = 15.sp)
+                }
+            }
             // Settings & tracks sheet (1.1.6) — replaces the old
             // gear DropdownMenu (quality + speed only, pointer-sized
             // rows, no tracks at all: the owner's "no control
@@ -1263,7 +1397,7 @@ private fun PlayerCore(
                             if (link.audioUrls.isEmpty()) {
                                 audioPick = -1
                             } else if (audioPick >= link.audioUrls.size) {
-                                audioPick = 0
+                                audioPick = -1
                             }
                             prepare(link, positionMs, isPlaying)
                         }

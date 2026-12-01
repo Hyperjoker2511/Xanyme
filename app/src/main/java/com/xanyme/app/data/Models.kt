@@ -14,6 +14,17 @@ data class CoverImage(val large: String? = null, val extraLarge: String? = null)
 /** AniList nextAiringEpisode: when the next episode airs (epoch seconds). */
 data class NextAiringEpisode(val airingAt: Long? = null, val episode: Int? = null)
 
+/**
+ * AniList streamingEpisodes entry (Details only, 1.1.7): the real
+ * per-episode title + thumbnail AniList carries for many shows.
+ * AniList has NO per-episode synopsis field — titles and thumbnails
+ * are all that exist there, and coverage is partial (long-running
+ * and less-documented shows may have none). Absence is graceful:
+ * the episode rows fall back to the source's own title, then to a
+ * plain "Episode N".
+ */
+data class StreamingEpisode(val title: String? = null, val thumbnail: String? = null)
+
 /** AniList relations connection (Details only): prequels, sequels, side stories… */
 data class RelationEdge(val relationType: String? = null, val node: Media? = null)
 data class Relations(val edges: List<RelationEdge>? = null)
@@ -39,7 +50,9 @@ data class Media(
     // from manga sources.
     val type: String? = null,
     val nextAiringEpisode: NextAiringEpisode? = null,
-    val relations: Relations? = null
+    val relations: Relations? = null,
+    // Details only (1.1.7): AniList's per-episode titles/thumbnails.
+    val streamingEpisodes: List<StreamingEpisode>? = null
 ) {
     fun scoreText(): String? = averageScore?.let { "%.1f".format(it / 10.0) }
     fun titleText(): String = title?.display() ?: "Unknown"

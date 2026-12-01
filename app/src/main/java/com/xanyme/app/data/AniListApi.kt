@@ -47,6 +47,7 @@ private const val MEDIA_FIELDS = """
 private const val DETAILS_FIELDS = """
     $MEDIA_FIELDS
     relations { edges { relationType node { type $MEDIA_FIELDS } } }
+    streamingEpisodes { title thumbnail }
 """
 
 object AniListApi {
