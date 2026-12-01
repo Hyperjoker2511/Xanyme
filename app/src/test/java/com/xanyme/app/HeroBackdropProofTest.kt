@@ -3,6 +3,7 @@ package com.xanyme.app
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.BitmapDrawable
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -14,12 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import coil.Coil
 import coil.ImageLoader
@@ -138,9 +136,32 @@ class HeroBackdropProofTest {
         return b >= 40 && b > r + 30 && b > g + 30
     }
 
+    /**
+     * Render the activity's view hierarchy into a Bitmap by drawing
+     * it directly. (captureToImage is NOT used: its window-capture
+     * path waits for a redraw pass that never completes under
+     * Robolectric — every capture threw before returning a pixel.
+     * Drawing the hierarchy into a software canvas is the
+     * screenshot-test route and rasterizes for real under native
+     * graphics.) Robolectric's main scheduler is pumped first so
+     * Coil's image delivery, posted to the main looper, has landed.
+     */
     private fun capture(): Bitmap {
         composeRule.waitForIdle()
-        return composeRule.onRoot().captureToImage().asAndroidBitmap()
+        repeat(3) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            composeRule.waitForIdle()
+        }
+        val root = composeRule.activity.window.decorView
+        if (root.width == 0 || root.height == 0) {
+            val w = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+            val h = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+            root.measure(w, h)
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        }
+        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(android.graphics.Canvas(bmp))
+        return bmp
     }
 
     /** Let the composition settle: waitForIdle advances the test
