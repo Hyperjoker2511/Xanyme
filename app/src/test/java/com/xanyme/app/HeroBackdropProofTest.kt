@@ -143,12 +143,12 @@ class HeroBackdropProofTest {
         return composeRule.onRoot().captureToImage().asAndroidBitmap()
     }
 
-    /** Let the composition settle: advance the test clock past the
-     *  backdrop's 400 ms crossfade and wait for idle. The fake Coil
-     *  interceptor answers requests inline, so no network-style
-     *  waiting is involved. */
+    /** Let the composition settle: waitForIdle advances the test
+     *  clock through finite animations (the backdrop's 400 ms
+     *  crossfade) until the tree is idle. The fake Coil interceptor
+     *  answers requests inline, so no network-style waiting is
+     *  involved. */
     private fun settle() {
-        composeRule.mainClock.advanceBy(2_000)
         composeRule.waitForIdle()
     }
 
