@@ -158,6 +158,15 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     protected open fun videoListParse(response: Response, hoster: Hoster): List<Video> = emptyList()
 
+    /**
+     * The single-response video list parse from the upstream API
+     * (used by [ParsedAnimeHttpSource] and by sources compiled
+     * against it). It was missing here — the host carried only the
+     * hoster-based form above — so a Parsed source's override had
+     * nothing to override.
+     */
+    protected open fun videoListParse(response: Response): List<Video> = emptyList()
+
     open suspend fun resolveVideo(video: Video): Video? = video
 
     @AnimiruOnly

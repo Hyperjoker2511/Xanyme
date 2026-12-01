@@ -224,8 +224,12 @@ fun PlayerScreen(
             // An explicit route argument wins; otherwise honour the
             // source the user picked on the Details page (saved pick),
             // so Home / Continue Watching play through their choice too.
+            // A saved pick of "auto" is the Auto choice: no preferred
+            // source — the resolver's own order IS Auto (first source
+            // that returns videos, then the next).
             val preferred = sourceId
                 ?: runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
+                    ?.takeUnless { it == "auto" }
             when (val out = VideoResolver.resolveDetailed(mediaId, episode, preferred)) {
                 is ResolveOutcome.Success -> out.videos
                 is ResolveOutcome.Failure -> throw StageException(out.stage, out.reason)

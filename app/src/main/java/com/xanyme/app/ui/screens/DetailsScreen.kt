@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -118,7 +119,16 @@ fun DetailsScreen(
     var posterActionsOpen by remember { mutableStateOf(false) }
     // Per-source match state for the "Watch from" picker.
     var matches by remember { mutableStateOf<List<SourceMatch>>(emptyList()) }
-    var selectedSourceId by remember { mutableStateOf<Long?>(null) }
+    // The user's Watch-from choice for this title, exactly as stored:
+    // null = he has not picked anything yet; "auto" = the Auto choice;
+    // otherwise the picked source's id. Nothing is ever defaulted into
+    // this — a value appears only from his saved pick or his tap.
+    var pickChoice by remember { mutableStateOf<String?>(null) }
+    // Bumped to send focus to the Watch-from picker (Play pressed with
+    // a choice still to make).
+    var focusPickerTick by remember { mutableStateOf(0) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val autoRowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val healthStatuses by SourceHealth.statuses.collectAsState()
     val scope = rememberCoroutineScope()
     val sidePad = if (isTv) 48.dp else 16.dp
@@ -179,14 +189,12 @@ fun DetailsScreen(
             }
             matches = matches.map { if (it.source.id == source.id) result else it }
         }
-        // Selection: the saved pick when it still has the anime, else
-        // the first source that has it.
-        val hasList = matches.filterIsInstance<SourceMatch.Has>()
-        if (hasList.isNotEmpty()) {
-            val pick = db.source().pick(mediaId)?.sourceId
-            val picked = hasList.firstOrNull { it.source.id.toString() == pick }
-            selectedSourceId = (picked ?: hasList.first()).source.id
-        }
+        // Load the saved Watch-from choice for this title — and ONLY
+        // that. The previous shape silently fell back to the first
+        // source that had the anime when no pick existed; the owner's
+        // rule is that the choice is his tap (Auto included), so an
+        // unpicked title stays unpicked until he chooses.
+        pickChoice = db.source().pick(mediaId)?.sourceId
     }
 
     if (loading) {
@@ -211,13 +219,45 @@ fun DetailsScreen(
             match
         }
     }
-    val selected = displayMatches.filterIsInstance<SourceMatch.Has>()
-        .firstOrNull { it.source.id == selectedSourceId }
+    // The effective source — what the episode list shows and Play
+    // uses, derived ONLY from the user's choice:
+    //  - manual pick: exactly that source, no substitution;
+    //  - Auto: the first source (in match order) that returned
+    //    episodes for this title — a source that fails to return
+    //    episodes is skipped, which is Auto's failover;
+    //  - no pick yet: no effective source, and Play takes him to the
+    //    picker instead of choosing for him.
+    val hasList = displayMatches.filterIsInstance<SourceMatch.Has>()
+    val selected = when {
+        pickChoice == null -> null
+        pickChoice == "auto" -> hasList.firstOrNull()
+        else -> hasList.firstOrNull { it.source.id.toString() == pickChoice }
+    }
+
+    // LazyColumn index of the "Watch from" header item: poster item,
+    // genres item (when present), synopsis item (when present),
+    // actions item, then the header.
+    val cleanDesc = m.description
+        ?.replace(Regex("<[^>]*>"), "")
+        ?.replace(Regex("\\s+"), " ")
+        ?.trim()
+        .orEmpty()
+    val watchFromItemIndex = 1 +
+        (if (!m.genres.isNullOrEmpty()) 1 else 0) +
+        (if (cleanDesc.isNotBlank()) 1 else 0) +
+        1
+
+    LaunchedEffect(focusPickerTick) {
+        if (focusPickerTick > 0) {
+            listState.animateScrollToItem(watchFromItemIndex)
+            autoRowFocus.requestFocus()
+        }
+    }
 
     fun playEpisode(epNum: Int) {
         if (selected != null) {
-            // A source that has this anime with episodes has just
-            // proven itself for this play — go straight through it.
+            // Play through the effective source — the one he picked,
+            // or the one Auto resolved to.
             val token = PlaybackStore.put(
                 PlaybackRequest(
                     source = selected.source,
@@ -236,7 +276,11 @@ fun DetailsScreen(
             // bare player error.
             onOpenSources()
         } else {
-            onPlay(epNum)
+            // A choice is his to make (nothing picked yet, or his
+            // picked source no longer has this title): scroll to the
+            // Watch-from picker and put focus on it — never pick a
+            // source for him.
+            focusPickerTick++
         }
     }
 
@@ -278,7 +322,7 @@ fun DetailsScreen(
                 )
             )
         )
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         // Poster + titles — the poster sits over the backdrop wash,
         // large, corner 20, with a real shadow (DESIGN-V1 Details).
         item {
@@ -461,10 +505,11 @@ fun DetailsScreen(
                                     )
                                 )
                                 inLibrary = true
-                                // Keep the source pick with the library entry.
-                                selected?.let { sel ->
-                                    db.source().setPick(AnimeSourcePick(mediaId, sel.source.id.toString()))
-                                }
+                                // The Watch-from pick is NOT written
+                                // here: it is stored at the moment he
+                                // taps a picker row, and adding to the
+                                // library must not manufacture a pick
+                                // he never made.
                             }
                         }
                     },
@@ -505,8 +550,71 @@ fun DetailsScreen(
                 }
             }
         } else {
+            // Auto — always the first choice in the list. Picking it
+            // is a real, persisted choice like any other: Auto means
+            // "the first source that returns episodes for this title,
+            // else the next" — and the row names the source Auto
+            // currently resolves to, so he can see what it picked.
+            item {
+                val autoSelected = pickChoice == "auto"
+                val autoResolved = hasList.firstOrNull()
+                var autoFocused by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = sidePad, vertical = 4.dp)
+                        .onFocusChanged { state -> autoFocused = state.isFocused || state.hasFocus }
+                        .then(
+                            if (isTv && autoFocused) {
+                                Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp))
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            when {
+                                autoSelected -> SurfaceFillRaised
+                                isTv && autoFocused -> SurfaceFillRaised
+                                else -> SurfaceFill
+                            }
+                        )
+                        .focusRequester(autoRowFocus)
+                        .clickable {
+                            pickChoice = "auto"
+                            scope.launch {
+                                db.source().setPick(AnimeSourcePick(mediaId, "auto"))
+                            }
+                        }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Auto",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                        Text(
+                            if (autoResolved != null) {
+                                "Plays from ${autoResolved.source.name} — the first source that has this anime"
+                            } else {
+                                "No source has this anime yet"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 15.sp,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    if (autoSelected) {
+                        Text("Selected", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             items(displayMatches, key = { it.source.id }) { match ->
-                val isSelected = selected?.source?.id == match.source.id
+                val isSelected = pickChoice == match.source.id.toString()
                 var rowFocused by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
@@ -531,7 +639,7 @@ fun DetailsScreen(
                         .then(
                             if (match is SourceMatch.Has) {
                                 Modifier.clickable {
-                                    selectedSourceId = match.source.id
+                                    pickChoice = match.source.id.toString()
                                     scope.launch {
                                         db.source().setPick(
                                             AnimeSourcePick(mediaId, match.source.id.toString())
@@ -583,6 +691,9 @@ fun DetailsScreen(
                     if (isSelected) {
                         Text("Selected", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
+                    if (pickChoice == "auto" && selected?.source?.id == match.source.id) {
+                        Text("Auto's pick", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -590,7 +701,11 @@ fun DetailsScreen(
         if (selected != null) {
             item {
                 SectionTitle(
-                    "Episodes  •  ${selected.episodes.size} episodes",
+                    if (pickChoice == "auto") {
+                        "Episodes  •  ${selected.episodes.size} episodes  •  via Auto (${selected.source.name})"
+                    } else {
+                        "Episodes  •  ${selected.episodes.size} episodes  •  ${selected.source.name}"
+                    },
                     isTv,
                     modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
