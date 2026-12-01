@@ -38,6 +38,15 @@ private const val MEDIA_FIELDS = """
     id title { romaji english native } description
     coverImage { large extraLarge } bannerImage
     averageScore genres episodes duration status format season seasonYear isAdult
+    nextAiringEpisode { airingAt episode }
+"""
+
+// Details fetches more than the lists: the relations graph for the
+// Related tab (1.1.5). Relation nodes carry `type` so manga sources
+// can be filtered out of an anime Details screen.
+private const val DETAILS_FIELDS = """
+    $MEDIA_FIELDS
+    relations { edges { relationType node { type $MEDIA_FIELDS } } }
 """
 
 object AniListApi {
@@ -142,7 +151,7 @@ object AniListApi {
 
     suspend fun mediaById(id: Int): Media? {
         val q = """query(${'$'}id: Int) {
-            Media(id: ${'$'}id, type: ANIME) { $MEDIA_FIELDS }
+            Media(id: ${'$'}id, type: ANIME) { $DETAILS_FIELDS }
         }"""
         return runCatching {
             service.media(GraphQlRequest(q, mapOf("id" to id))).data?.Media

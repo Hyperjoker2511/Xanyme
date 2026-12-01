@@ -127,6 +127,19 @@ fun DetailsScreen(
     // Bumped to send focus to the Watch-from picker (Play pressed with
     // a choice still to make).
     var focusPickerTick by remember { mutableStateOf(0) }
+    // Details tabs (1.1.5, Anilumos adoption): Overview (synopsis +
+    // genres) / Episodes (source picker + episodes) / Related
+    // (AniList relations; the tab exists only when relations data
+    // came back — never a fake tab).
+    var tab by remember { mutableStateOf(0) }
+    // Minute-granularity clock for the next-episode countdown.
+    var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(media?.nextAiringEpisode?.airingAt) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000)
+            nowSec = System.currentTimeMillis() / 1000
+        }
+    }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val autoRowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val healthStatuses by SourceHealth.statuses.collectAsState()
@@ -234,18 +247,19 @@ fun DetailsScreen(
         else -> hasList.firstOrNull { it.source.id.toString() == pickChoice }
     }
 
-    // LazyColumn index of the "Watch from" header item: poster item,
-    // genres item (when present), synopsis item (when present),
-    // actions item, then the header.
-    val cleanDesc = m.description
-        ?.replace(Regex("<[^>]*>"), "")
-        ?.replace(Regex("\\s+"), " ")
-        ?.trim()
-        .orEmpty()
-    val watchFromItemIndex = 1 +
-        (if (!m.genres.isNullOrEmpty()) 1 else 0) +
-        (if (cleanDesc.isNotBlank()) 1 else 0) +
-        1
+    // Related titles from AniList's relations graph (ANIME nodes
+    // only — manga sources are filtered by the fetched `type`).
+    val related = m.relations?.edges.orEmpty().mapNotNull { e ->
+        val n = e.node ?: return@mapNotNull null
+        if (n.id == 0 || n.id == mediaId || n.type != "ANIME") null else e to n
+    }
+    val hasRelated = related.isNotEmpty()
+
+    // LazyColumn index of the "Watch from" header item in the
+    // tabbed layout (1.1.5): header item, actions item, tabs item,
+    // then the header — constant, since genres/synopsis now live
+    // under the Overview tab instead of preceding the picker.
+    val watchFromItemIndex = 3
 
     LaunchedEffect(focusPickerTick) {
         if (focusPickerTick > 0) {
@@ -277,9 +291,11 @@ fun DetailsScreen(
             onOpenSources()
         } else {
             // A choice is his to make (nothing picked yet, or his
-            // picked source no longer has this title): scroll to the
-            // Watch-from picker and put focus on it — never pick a
-            // source for him.
+            // picked source no longer has this title): switch to the
+            // Episodes tab (the picker lives there since 1.1.5),
+            // scroll to the Watch-from picker and put focus on it —
+            // never pick a source for him.
+            tab = 1
             focusPickerTick++
         }
     }
@@ -326,7 +342,8 @@ fun DetailsScreen(
         // Poster + titles — the poster sits over the backdrop wash,
         // large, corner 20, with a real shadow (DESIGN-V1 Details).
         item {
-            Row(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 32.dp)) {
+            Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 32.dp)) {
+            Row {
                 Column {
                     AsyncImage(
                         model = m.coverUrl(),
@@ -398,33 +415,23 @@ fun DetailsScreen(
                                 Text("★ $sc", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                        m.seasonYear?.let { yr ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(SurfaceFillRaised)
-                                    .padding(horizontal = 12.dp, vertical = 5.dp)
-                            ) {
-                                Text(yr.toString(), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
                     }
                     Text(m.titleText(), color = Color.White, fontSize = if (isTv) 48.sp else 24.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
                     val romaji = m.title?.romaji
                     if (!romaji.isNullOrBlank() && romaji != m.titleText()) {
                         Text(romaji, color = TextSecondary, fontSize = if (isTv) 18.sp else 15.sp, modifier = Modifier.padding(top = 4.dp))
                     }
-                    val info = listOfNotNull(
-                        m.episodes?.let { "$it Episodes" },
-                        m.duration?.let { "$it min" },
-                        m.format
-                    ).joinToString("  •  ")
-                    if (info.isNotEmpty()) {
-                        Text(info, color = TextSecondary, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
-                    }
                 }
             }
+            // Stats row + next-episode countdown (1.1.5, Anilumos
+            // Details adoption): Status · Format · Year · Episodes
+            // (+ Duration) as labelled stats under the header, and a
+            // live countdown for releasing titles.
+            StatsRow(m)
+            CountdownLine(m, nowSec)
+            }
         }
+        if (tab == 0) {
         // Genres
         if (!m.genres.isNullOrEmpty()) {
             item {
@@ -467,6 +474,7 @@ fun DetailsScreen(
                     }
                 }
             }
+        }
         }
         // Actions
         item {
@@ -520,6 +528,22 @@ fun DetailsScreen(
                 }
             }
         }
+        // Tabs (1.1.5): Overview / Episodes / Related — big TV
+        // targets under the actions; the selected tab is the violet
+        // pill. Related exists only when relations data came back.
+        item {
+            Row(
+                modifier = Modifier.padding(start = sidePad, end = sidePad, top = 26.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DetailsTabButton("Overview", tab == 0, isTv) { tab = 0 }
+                DetailsTabButton("Episodes", tab == 1, isTv) { tab = 1 }
+                if (hasRelated) {
+                    DetailsTabButton("Related", tab == 2, isTv) { tab = 2 }
+                }
+            }
+        }
+        if (tab == 1) {
         // "Watch from" picker — one row per installed source (Step 1).
         item {
             SectionTitle(
@@ -786,6 +810,43 @@ fun DetailsScreen(
                 )
             }
         }
+        }
+        // Related tab content (1.1.5): AniList relations as poster
+        // cards; a tap opens that title's Details.
+        if (tab == 2 && hasRelated) {
+            item {
+                SectionTitle(
+                    "Related",
+                    isTv,
+                    modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                )
+            }
+            item {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(start = sidePad),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(related, key = { it.second.id }) { (edge, node) ->
+                        Column {
+                            com.xanyme.app.ui.components.PosterCard(
+                                media = node,
+                                width = if (isTv) 150.dp else 110.dp,
+                                height = if (isTv) 225.dp else 165.dp,
+                                isTv = isTv,
+                                onClick = { onOpenDetails(node.id) }
+                            )
+                            Text(
+                                edge.relationType?.replace("_", " ")?.lowercase()
+                                    ?.replaceFirstChar { it.uppercase() } ?: "",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item { Spacer(modifier = Modifier.height(48.dp)) }
     }
     // Long-press poster actions: Play / library toggle (Details is
@@ -821,5 +882,115 @@ fun DetailsScreen(
             }
         )
     }
+    }
+}
+
+/** AniList status, in plain words for the stats row. */
+private fun prettyStatus(s: String?): String = when (s?.uppercase()) {
+    "RELEASING" -> "Releasing"
+    "FINISHED" -> "Finished"
+    "NOT_YET_RELEASED" -> "Not yet released"
+    "CANCELLED" -> "Cancelled"
+    else -> s?.replace("_", " ") ?: "—"
+}
+
+/** AniList format, in plain words for the stats row. */
+private fun prettyFormat(f: String?): String = when (f?.uppercase()) {
+    "TV" -> "TV"
+    "TV_SHORT" -> "TV Short"
+    "MOVIE" -> "Movie"
+    "SPECIAL" -> "Special"
+    "OVA" -> "OVA"
+    "ONA" -> "ONA"
+    "MUSIC" -> "Music"
+    else -> f?.replace("_", " ") ?: "—"
+}
+
+/**
+ * The stats strip (1.1.5, Anilumos Details adoption): Status ·
+ * Format · Year · Episodes (+ Duration when AniList gives one) as
+ * labelled stats in one surface card under the header.
+ */
+@Composable
+private fun StatsRow(m: Media) {
+    val stats = mutableListOf<Pair<String, String>>()
+    stats += "Status" to prettyStatus(m.status)
+    stats += "Format" to prettyFormat(m.format)
+    val yearText = when {
+        m.seasonYear != null && !m.season.isNullOrBlank() ->
+            "${m.season.lowercase().replaceFirstChar { it.uppercase() }} ${m.seasonYear}"
+        m.seasonYear != null -> m.seasonYear.toString()
+        else -> "—"
+    }
+    stats += "Year" to yearText
+    stats += "Episodes" to (m.episodes?.toString() ?: "—")
+    m.duration?.let { stats += "Duration" to "$it min" }
+    Row(
+        modifier = Modifier
+            .padding(top = 22.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(SurfaceFill)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(28.dp)
+    ) {
+        for ((label, value) in stats) {
+            Column {
+                Text(label.uppercase(), color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(value, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp))
+            }
+        }
+    }
+}
+
+/**
+ * The next-episode countdown (1.1.5): for a RELEASING title with
+ * AniList airing data, "Episode N in D days H hrs M mins" against
+ * the screen's minute-granularity clock. Absent for finished
+ * titles and when AniList gives no airing time.
+ */
+@Composable
+private fun CountdownLine(m: Media, nowSec: Long) {
+    if (!m.status.equals("RELEASING", ignoreCase = true)) return
+    val next = m.nextAiringEpisode ?: return
+    val airingAt = next.airingAt ?: return
+    val ep = next.episode ?: return
+    val remain = airingAt - nowSec
+    if (remain <= 0) return
+    val days = remain / 86400
+    val hrs = (remain % 86400) / 3600
+    val mins = (remain % 3600) / 60
+    val parts = mutableListOf<String>()
+    if (days > 0) parts += "$days ${if (days == 1L) "day" else "days"}"
+    if (hrs > 0 || days > 0) parts += "$hrs ${if (hrs == 1L) "hr" else "hrs"}"
+    parts += "$mins ${if (mins == 1L) "min" else "mins"}"
+    Text(
+        "Episode $ep in ${parts.joinToString(" ")}",
+        color = Accent,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 14.dp)
+    )
+}
+
+/** One Details tab: violet pill when selected, outline otherwise; TV focus ring via tvFocus. */
+@Composable
+private fun DetailsTabButton(label: String, selected: Boolean, isTv: Boolean, onClick: () -> Unit) {
+    if (selected) {
+        Button(
+            onClick = onClick,
+            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
+        ) {
+            Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
+        ) {
+            Text(label, fontSize = 16.sp, color = Color.White)
+        }
     }
 }

@@ -3,6 +3,7 @@ package com.xanyme.app.ui.screens
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,13 +62,14 @@ import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.BackgroundDark
+import com.xanyme.app.ui.theme.SurfaceFillRaised
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
-fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onPlay: (Int, Int) -> Unit) {
+fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onPlay: (Int, Int) -> Unit, onBrowseGenre: (String?) -> Unit = {}) {
     // TV-class hardening: MainActivity decides isTv from the UI mode
     // alone, and some TV boxes (the Jio box is the primary target)
     // report a non-television UI mode. The Leanback system feature is
@@ -232,6 +234,7 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                         onInitialFocusClaimed = { initialFocusClaimed = true },
                         onPlay = { onPlay(h.id, 1) },
                         onMoreInfo = { onOpenDetails(h.id) },
+                        onGenreClick = onBrowseGenre,
                         onToggleList = {
                             scope.launch {
                                 if (heroInList) {
@@ -436,7 +439,8 @@ fun FullBleedHero(
     onInitialFocusClaimed: () -> Unit,
     onPlay: () -> Unit,
     onMoreInfo: () -> Unit,
-    onToggleList: () -> Unit
+    onToggleList: () -> Unit,
+    onGenreClick: (String?) -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Spacer(modifier = Modifier.height(290.dp))
@@ -500,7 +504,46 @@ fun FullBleedHero(
                     Text(if (inList) "✓  My List" else "+  My List", fontSize = 16.sp, color = Color.White)
                 }
             }
+            // Genre chips under the hero actions (1.1.5, Anilumos
+            // Home adoption): "All" + the hero title's own genres.
+            // The hero follows focus, so the chips are the focused
+            // show's genres; a chip opens Browse filtered to it
+            // ("All" opens Browse unfiltered).
+            val heroGenres = media.genres.orEmpty()
+            if (heroGenres.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.padding(top = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        GenreChip("All", selected = true) { onGenreClick(null) }
+                    }
+                    items(heroGenres) { g ->
+                        GenreChip(g, selected = false) { onGenreClick(g) }
+                    }
+                }
+            }
         }
+    }
+}
+
+/** A pill chip in the hero's genre row: big enough for TV, focus ring via tvFocus. */
+@Composable
+private fun GenreChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) Accent else SurfaceFillRaised.copy(alpha = 0.85f))
+            .clickable { onClick() }
+            .tvFocus(true, RoundedCornerShape(20.dp), focusedScale = 1.08f)
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+    ) {
+        Text(
+            label,
+            color = if (selected) AccentDarkText else Color.White,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 

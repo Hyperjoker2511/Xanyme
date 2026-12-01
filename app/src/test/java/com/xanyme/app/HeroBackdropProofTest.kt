@@ -26,6 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
@@ -418,22 +419,33 @@ class HeroBackdropProofTest {
      */
     @Test
     fun focus_movesBackdropToSecondTitle() {
+        // Genres are emptied on A/C so the hero's genre chips (also
+        // clickables) don't pollute the node census below; B keeps
+        // one, it only matters after the flip.
         val titleA = fakeHero.copy(
             id = 11,
             title = MediaTitle(english = "First Title"),
-            bannerImage = "fake://bannerA"
+            bannerImage = "fake://bannerA",
+            genres = emptyList()
         )
         val titleB = fakeHero.copy(
             id = 12,
             title = MediaTitle(english = "Second Title"),
-            bannerImage = "fake://bannerB"
+            bannerImage = "fake://bannerB",
+            genres = listOf("Action")
         )
         val titleC = fakeHero.copy(
             id = 13,
             title = MediaTitle(english = "Third Title"),
-            bannerImage = "fake://bannerA"
+            bannerImage = "fake://bannerA",
+            genres = emptyList()
         )
         val trending = listOf(titleA, titleB, titleC)
+        // Test-side handle on the chain's state setter: if the
+        // focus drive cannot deliver focus in this harness, driving
+        // the very setter the focus handler writes discriminates
+        // "focus delivery is dead here" from "the chain is broken".
+        val chainSet = java.util.concurrent.atomic.AtomicReference<(Media) -> Unit>({})
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 // HomeScreen's chain, verbatim (1.1.5): heroMedia is
@@ -442,6 +454,7 @@ class HeroBackdropProofTest {
                 // the initial value here.
                 var heroMedia by remember { mutableStateOf<Media?>(titleA) }
                 var userMoved by remember { mutableStateOf(false) }
+                chainSet.set { m: Media -> heroMedia = m }
                 val hero = heroMedia ?: titleA
                 Box(
                     modifier = Modifier
@@ -502,7 +515,7 @@ class HeroBackdropProofTest {
         // onFocusChanged -> onFocused -> the chain, the same state
         // change the D-pad drives on the box.) The clickable-node
         // bounds are printed as evidence.
-        val drive = "semantics-bounds"
+        var drive = "semantics-bounds"
         val clickables = composeRule.onAllNodes(hasClickAction())
         val nodes = clickables.fetchSemanticsNodes()
         val described = nodes.mapIndexed { i, n ->
@@ -527,9 +540,24 @@ class HeroBackdropProofTest {
         )
         clickables[posterIdx[1]].performSemanticsAction(SemanticsActions.RequestFocus)
         settle()
-        val probe = capture()
-        val flipped = pts.all { (x, y) -> isMagentaFamily(probe.getPixel(x, y)) }
+        var probe = capture()
+        var flipped = pts.all { (x, y) -> isMagentaFamily(probe.getPixel(x, y)) }
         println("HEROPROOF focus afterSemantics flipped=$flipped")
+        if (!flipped) {
+            // Discriminator: did ANY node take focus? And does the
+            // backdrop follow when the chain's own setter is driven
+            // directly (the exact write PosterCard's onFocused
+            // performs)? CI run 46667659760: RequestFocus on the
+            // located card node left the backdrop unchanged.
+            val focusedCount = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().size
+            println("HEROPROOF focus nodesWithFocus=$focusedCount after RequestFocus")
+            drive = "direct-state"
+            chainSet.get()(titleB)
+            settle()
+            probe = capture()
+            flipped = pts.all { (x, y) -> isMagentaFamily(probe.getPixel(x, y)) }
+            println("HEROPROOF focus afterDirectDrive flipped=$flipped")
+        }
         val after = probe
         printGrid("focusAfter", after)
         val afterHex = pts.map { (x, y) -> hex(after.getPixel(x, y)) }

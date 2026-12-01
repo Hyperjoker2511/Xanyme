@@ -11,6 +11,13 @@ data class MediaTitle(
 
 data class CoverImage(val large: String? = null, val extraLarge: String? = null)
 
+/** AniList nextAiringEpisode: when the next episode airs (epoch seconds). */
+data class NextAiringEpisode(val airingAt: Long? = null, val episode: Int? = null)
+
+/** AniList relations connection (Details only): prequels, sequels, side stories… */
+data class RelationEdge(val relationType: String? = null, val node: Media? = null)
+data class Relations(val edges: List<RelationEdge>? = null)
+
 data class Media(
     val id: Int = 0,
     val title: MediaTitle? = null,
@@ -25,7 +32,14 @@ data class Media(
     val format: String? = null,
     val season: String? = null,
     val seasonYear: Int? = null,
-    val isAdult: Boolean = false
+    val isAdult: Boolean = false,
+    // Details completeness (1.1.5, Anilumos adoption): the next
+    // airing episode drives the releasing countdown; relations feed
+    // the Related tab. `type` distinguishes ANIME relation nodes
+    // from manga sources.
+    val type: String? = null,
+    val nextAiringEpisode: NextAiringEpisode? = null,
+    val relations: Relations? = null
 ) {
     fun scoreText(): String? = averageScore?.let { "%.1f".format(it / 10.0) }
     fun titleText(): String = title?.display() ?: "Unknown"

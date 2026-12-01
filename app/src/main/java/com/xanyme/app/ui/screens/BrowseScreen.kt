@@ -59,8 +59,10 @@ private val SORTS = listOf(
 )
 
 @Composable
-fun BrowseScreen(isTv: Boolean, onOpenDetails: (Int) -> Unit) {
-    var genre by remember { mutableStateOf<String?>(null) }
+fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (Int) -> Unit) {
+    // Arriving from a Home hero genre chip (1.1.5) starts Browse
+    // filtered to that genre; the plain tab starts unfiltered.
+    var genre by remember(initialGenre) { mutableStateOf(initialGenre) }
     var sort by remember { mutableStateOf("TRENDING_DESC") }
     var items by remember { mutableStateOf<List<Media>>(emptyList()) }
     var page by remember { mutableStateOf(1) }

@@ -199,12 +199,35 @@ fun XanymeApp(db: AppDatabase) {
                             com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
                             navController.navigate("details/$id")
                         },
-                        onPlay = { id, ep -> guardedPlay("player/$id/$ep") }
+                        onPlay = { id, ep -> guardedPlay("player/$id/$ep") },
+                        onBrowseGenre = { genre ->
+                            // A hero genre chip (1.1.5) opens Browse
+                            // filtered to that genre; "All" opens it
+                            // unfiltered.
+                            if (genre == null) {
+                                navController.navigate("browse") {
+                                    popUpTo("home") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            } else {
+                                navController.navigate(
+                                    "browse?genre=${android.net.Uri.encode(genre)}"
+                                )
+                            }
+                        }
                     )
                 }
-                composable("browse") {
+                composable(
+                    "browse?genre={genre}",
+                    arguments = listOf(navArgument("genre") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    })
+                ) { entry ->
                     BrowseScreen(
                         isTv = isTv,
+                        initialGenre = entry.arguments?.getString("genre"),
                         onOpenDetails = { id ->
                             com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
                             navController.navigate("details/$id")
