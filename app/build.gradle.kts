@@ -58,6 +58,15 @@ android {
         compose = true
     }
 
+    packaging {
+        resources {
+            // okhttp-dnsoverhttps 5.4.0 and jspecify 1.0.0 both ship
+            // this multi-release OSGi manifest; it is metadata no
+            // Android runtime reads, so one copy is excluded.
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        }
+    }
+
     // Leanback (Android TV) support
     lint {
         abortOnError = false

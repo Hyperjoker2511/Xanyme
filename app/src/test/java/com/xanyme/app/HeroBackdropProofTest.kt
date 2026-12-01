@@ -85,7 +85,11 @@ class HeroBackdropProofTest {
         override suspend fun fetch(): FetchResult {
             val bmp = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(if (banner) AndroidColor.rgb(0, 220, 0) else AndroidColor.rgb(0, 0, 220))
-            return DrawableResult(BitmapDrawable(options.context.resources, bmp), isSampled = false)
+            return DrawableResult(
+                BitmapDrawable(options.context.resources, bmp),
+                isSampled = false,
+                dataSource = coil.decode.DataSource.MEMORY
+            )
         }
 
         class Factory : Fetcher.Factory<Any> {
