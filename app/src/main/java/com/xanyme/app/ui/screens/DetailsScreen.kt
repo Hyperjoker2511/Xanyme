@@ -23,13 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -68,11 +64,12 @@ import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.BackgroundDark
-import com.xanyme.app.ui.theme.SurfaceFill
-import com.xanyme.app.ui.theme.SurfaceFillRaised
+import com.xanyme.app.ui.theme.SurfaceDark
+import com.xanyme.app.ui.theme.SurfaceVariantDark
 import com.xanyme.app.ui.theme.TextSecondary
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
@@ -321,17 +318,18 @@ fun DetailsScreen(
         jumpText = ""
     }
 
-    // Jump-to-episode (1.1.7): once the target's range is active,
-    // scroll its row into view. Items above the episode rows on
-    // this tab: header, actions, tabs, episodes header, range
-    // chips, jump row — rows start at index 6.
+    // Jump-to-episode: once the target's range is active, scroll
+    // the two-pane block into view (on this tab the items are:
+    // header, actions, tabs, episodes header, jump row, pane —
+    // the pane is index 5 whenever the jump row exists, and the
+    // jump row only exists on multi-range shows, which are the
+    // only shows a jump can target). The target row itself takes
+    // focus and clears [pendingJumpEp] once composed.
     var pendingJumpEp by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(pendingJumpEp, activeChunkIdx) {
         val n = pendingJumpEp ?: return@LaunchedEffect
-        val pos = activeChunk.indexOfFirst { it.episode_number.toInt() == n }
-        if (pos >= 0) {
-            listState.animateScrollToItem(6 + pos)
-            pendingJumpEp = null
+        if (activeChunk.any { it.episode_number.toInt() == n }) {
+            listState.animateScrollToItem(5)
         }
     }
 
@@ -369,10 +367,14 @@ fun DetailsScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
         // Full Bleed backdrop (DESIGN-V1 Details): the show's art as a
-        // blurred, faded wash behind everything — the cover requested
-        // tiny (96x54) and stretched, which reads as blur on the box —
-        // with a left-to-right scrim so the left side stays calm
-        // behind the poster and text never sits on raw art.
+        // blurred, faded wash behind the HEADER — the cover requested
+        // tiny (96x54) and stretched, which reads as blur on the box.
+        // 1.1.8: the scrims are stronger and the wash dies out by
+        // mid-screen, because everything below the header now sits
+        // on the opaque content sheet (see detailsSheet) — on 1.1.7
+        // the art stayed at 45% under the tab content and bled
+        // through the translucent rows, which is half of why the
+        // owner called the page "very bad".
         AsyncImage(
             model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                 .data(m.bannerImage ?: m.coverUrl())
@@ -387,9 +389,9 @@ fun DetailsScreen(
             modifier = Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
                     colorStops = arrayOf(
-                        0f to BackgroundDark.copy(alpha = 0.92f),
-                        0.55f to BackgroundDark.copy(alpha = 0.72f),
-                        1f to BackgroundDark.copy(alpha = 0.45f)
+                        0f to BackgroundDark.copy(alpha = 0.95f),
+                        0.55f to BackgroundDark.copy(alpha = 0.84f),
+                        1f to BackgroundDark.copy(alpha = 0.68f)
                     )
                 )
             )
@@ -399,7 +401,8 @@ fun DetailsScreen(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
                         0f to Color.Transparent,
-                        0.6f to Color.Transparent,
+                        0.45f to Color.Transparent,
+                        0.75f to BackgroundDark,
                         1f to BackgroundDark
                     )
                 )
@@ -421,7 +424,7 @@ fun DetailsScreen(
                             .height(if (isTv) 270.dp else 210.dp)
                             .shadow(24.dp, RoundedCornerShape(20.dp))
                             .clip(RoundedCornerShape(20.dp))
-                            .background(SurfaceFill)
+                            .background(SurfaceVariantDark)
                             .combinedClickable(
                                 onClick = {},
                                 onLongClick = { posterActionsOpen = true }
@@ -439,7 +442,7 @@ fun DetailsScreen(
                         androidx.compose.material3.LinearProgressIndicator(
                             progress = { watchedEp.toFloat() / totalEps },
                             color = Accent,
-                            trackColor = SurfaceFillRaised,
+                            trackColor = SurfaceVariantDark,
                             modifier = Modifier
                                 .padding(top = 6.dp)
                                 .width(if (isTv) 180.dp else 140.dp)
@@ -455,7 +458,7 @@ fun DetailsScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(SurfaceFillRaised)
+                                    .background(SurfaceVariantDark)
                                     .padding(horizontal = 12.dp, vertical = 5.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -473,10 +476,16 @@ fun DetailsScreen(
                             }
                         }
                         m.scoreText()?.let { sc ->
+                            // Neutral pill (accent discipline,
+                            // 1.1.8): violet is reserved for the
+                            // primary CTA, the active tab, progress
+                            // fills and focus — a score is none of
+                            // those, so it sits on the solid card
+                            // colour like the status pill beside it.
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(Accent.copy(alpha = 0.18f))
+                                    .background(SurfaceVariantDark)
                                     .padding(horizontal = 12.dp, vertical = 5.dp)
                             ) {
                                 Text("★ $sc", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -499,20 +508,26 @@ fun DetailsScreen(
             }
         }
         if (tab == 0) {
-        // Genres
+        // Genres — solid label pills on the sheet (1.1.8). They are
+        // labels, not controls: the old FilterChip carried a dead
+        // no-op click, a touch-shaped target that did nothing when
+        // the viewer landed on it. (Home's genre chips DO navigate;
+        // they live on Home's hero, not here.)
         if (!m.genres.isNullOrEmpty()) {
             item {
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().padding(start = sidePad, top = 20.dp),
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(m.genres) { g ->
-                        FilterChip(
-                            selected = false,
-                            onClick = { /* opens Browse filtered — wired in v1.1 */ },
-                            label = { Text(g) },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Accent)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(SurfaceVariantDark)
+                                .padding(horizontal = 16.dp, vertical = 9.dp)
+                        ) {
+                            Text(g, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }
@@ -522,8 +537,8 @@ fun DetailsScreen(
             val clean = desc.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
             if (clean.isNotBlank()) {
                 item {
-                    Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp)) {
-                        SectionTitle("Synopsis", isTv)
+                    Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp)) {
+                        DetailsSectionTitle("Synopsis", isTv)
                         Text(
                             text = clean,
                             color = TextSecondary,
@@ -534,8 +549,19 @@ fun DetailsScreen(
                             modifier = Modifier.padding(top = 8.dp)
                         )
                         if (clean.length > 300) {
-                            TextButton(onClick = { expanded = !expanded }) {
-                                Text(if (expanded) "Show less" else "Read more", color = Accent)
+                            OutlinedButton(
+                                onClick = { expanded = !expanded },
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = SurfaceVariantDark,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .padding(top = 12.dp)
+                                    .height(48.dp)
+                                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            ) {
+                                Text(if (expanded) "Show less" else "Read more", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -547,7 +573,7 @@ fun DetailsScreen(
         item {
             val nextEp = (watchedEp + 1).coerceAtLeast(1)
             Row(
-                modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp),
+                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Button(
@@ -559,9 +585,26 @@ fun DetailsScreen(
                         .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
                         .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
-                    Text(if (watchedEp > 0) "Continue Episode $nextEp" else "Play Episode $nextEp", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    // Resume-aware label (owner ruling, 1.1.8): a
+                    // saved position on the episode this button
+                    // plays names the resume point; some episodes
+                    // watched but nothing saved on the next one
+                    // still names the episode; a fresh title just
+                    // says Play. The click target never changes —
+                    // it always plays the next unwatched episode.
+                    val nextProg = epProgress[nextEp]
+                    val playLabel = when {
+                        nextProg != null && nextProg.positionMs > 0 -> {
+                            val s = (nextProg.positionMs / 1000).toInt()
+                            "Resume Episode $nextEp · Left at ${s / 60}:${"%02d".format(s % 60)}"
+                        }
+                        watchedEp > 0 -> "Resume Episode $nextEp"
+                        else -> "Play"
+                    }
+                    Text(playLabel, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
                     onClick = {
                         scope.launch {
                             if (inLibrary) {
@@ -595,36 +638,45 @@ fun DetailsScreen(
                 }
             }
         }
-        // Tabs: Overview / Episodes / Sources / Related — big TV
-        // targets under the actions; the selected tab is the violet
-        // pill. Sources has its own tab since 1.1.7 (the picker used
-        // to sit inside Episodes). Related exists only when
+        // Tabs: Overview / Episodes / Sources / Related — one
+        // segmented bar on the sheet (1.1.8): equal-width segments,
+        // big D-pad targets, the selected segment filled with the
+        // accent. Sources has its own tab since 1.1.7 (the picker
+        // used to sit inside Episodes). Related exists only when
         // relations data came back.
         item {
             Row(
-                modifier = Modifier.padding(start = sidePad, end = sidePad, top = 26.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 26.dp)
             ) {
-                DetailsTabButton("Overview", tab == 0, isTv) { tab = 0 }
-                DetailsTabButton("Episodes", tab == 1, isTv) { tab = 1 }
-                DetailsTabButton("Sources", tab == 2, isTv) { tab = 2 }
-                if (hasRelated) {
-                    DetailsTabButton("Related", tab == 3, isTv) { tab = 3 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(SurfaceVariantDark)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DetailsTabButton("Overview", tab == 0, isTv, Modifier.weight(1f)) { tab = 0 }
+                    DetailsTabButton("Episodes", tab == 1, isTv, Modifier.weight(1f)) { tab = 1 }
+                    DetailsTabButton("Sources", tab == 2, isTv, Modifier.weight(1f)) { tab = 2 }
+                    if (hasRelated) {
+                        DetailsTabButton("Related", tab == 3, isTv, Modifier.weight(1f)) { tab = 3 }
+                    }
                 }
             }
         }
         if (tab == 2) {
         // "Watch from" picker — one row per installed source (Step 1).
         item {
-            SectionTitle(
+            DetailsSectionTitle(
                 "Watch from",
                 isTv,
-                modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
             )
         }
         if (LoadedExtensions.all().isEmpty()) {
             item {
-                Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 4.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 4.dp)) {
                     Text(
                         "No sources are installed yet. Install a source from the Sources screen to play this anime.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -632,7 +684,10 @@ fun DetailsScreen(
                     )
                     Button(
                         onClick = onOpenSources,
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                        // Neutral, not the accent (accent discipline,
+                        // 1.1.8): this is a navigation button, not
+                        // the page's primary CTA.
+                        colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = Color.White),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .padding(top = 12.dp)
@@ -652,25 +707,19 @@ fun DetailsScreen(
             item {
                 val autoSelected = pickChoice == "auto"
                 val autoResolved = hasList.firstOrNull()
-                var autoFocused by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .detailsSheet()
                         .padding(horizontal = sidePad, vertical = 4.dp)
-                        .onFocusChanged { state -> autoFocused = state.isFocused || state.hasFocus }
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SurfaceVariantDark)
+                        .tvRowFocus(isTv, RoundedCornerShape(16.dp))
                         .then(
-                            if (isTv && autoFocused) {
-                                Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp))
+                            if (autoSelected) {
+                                Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp))
                             } else {
                                 Modifier
-                            }
-                        )
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            when {
-                                autoSelected -> SurfaceFillRaised
-                                isTv && autoFocused -> SurfaceFillRaised
-                                else -> SurfaceFill
                             }
                         )
                         .focusRequester(autoRowFocus)
@@ -680,15 +729,15 @@ fun DetailsScreen(
                                 db.source().setPick(AnimeSourcePick(mediaId, "auto"))
                             }
                         }
-                        .padding(16.dp),
+                        .padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "Auto",
                             color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
                         Text(
@@ -703,31 +752,25 @@ fun DetailsScreen(
                         )
                     }
                     if (autoSelected) {
-                        Text("Selected", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        DetailsTag("Selected")
                     }
                 }
             }
             items(displayMatches, key = { it.source.id }) { match ->
                 val isSelected = pickChoice == match.source.id.toString()
-                var rowFocused by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .detailsSheet()
                         .padding(horizontal = sidePad, vertical = 4.dp)
-                        .onFocusChanged { state -> rowFocused = state.isFocused || state.hasFocus }
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SurfaceVariantDark)
+                        .tvRowFocus(isTv, RoundedCornerShape(16.dp))
                         .then(
-                            if (isTv && rowFocused) {
-                                Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp))
+                            if (isSelected) {
+                                Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp))
                             } else {
                                 Modifier
-                            }
-                        )
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            when {
-                                isSelected -> SurfaceFillRaised
-                                isTv && rowFocused -> SurfaceFillRaised
-                                else -> SurfaceFill
                             }
                         )
                         .then(
@@ -744,15 +787,15 @@ fun DetailsScreen(
                                 Modifier
                             }
                         )
-                        .padding(16.dp),
+                        .padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             match.source.name,
                             color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -768,11 +811,23 @@ fun DetailsScreen(
                                 stateColor = MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             is SourceMatch.Errored -> {
-                                stateText = match.reason
-                                stateColor = MaterialTheme.colorScheme.error
+                                // Plain words, never the raw
+                                // exception (1.1.7 showed
+                                // "NetworkOnMainThreadException"
+                                // verbatim — the owner's photo).
+                                // The probe itself now runs on IO
+                                // via ExtensionBridge, so this state
+                                // is for genuine check failures.
+                                stateText = "Couldn't check"
+                                stateColor = MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             is SourceMatch.HealthFailed -> {
-                                stateText = "Didn't pass its check: ${match.reason}"
+                                val r = showableReason(match.reason)
+                                stateText = if (r != null) {
+                                    "Didn't pass its check: $r"
+                                } else {
+                                    "Didn't pass its check"
+                                }
                                 stateColor = MaterialTheme.colorScheme.error
                             }
                             is SourceMatch.Checking -> {
@@ -783,10 +838,10 @@ fun DetailsScreen(
                         Text(stateText, color = stateColor, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                     if (isSelected) {
-                        Text("Selected", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        DetailsTag("Selected")
                     }
                     if (pickChoice == "auto" && selected?.source?.id == match.source.id) {
-                        Text("Auto's pick", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        DetailsTag("Auto's pick")
                     }
                 }
             }
@@ -798,39 +853,23 @@ fun DetailsScreen(
         // title + thumbnail AniList has for it when it has them.
         if (selected != null) {
             item {
-                SectionTitle(
+                DetailsSectionTitle(
                     if (pickChoice == "auto") {
                         "Episodes  •  ${selected.episodes.size} episodes  •  via Auto (${selected.source.name})"
                     } else {
                         "Episodes  •  ${selected.episodes.size} episodes  •  ${selected.source.name}"
                     },
                     isTv,
-                    modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
-            // Range selector + jump, only when the show is long
-            // enough to need them (more than one block of 50).
+            // Jump row, only when the show is long enough to need
+            // it (more than one block of 50 — the blocks themselves
+            // are the two-pane block's left rail, below).
             if (epChunks.size > 1) {
                 item {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth().padding(start = sidePad, top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(epChunks.indices.toList()) { ci ->
-                            val first = epChunks[ci].first().episode_number.toInt()
-                            val last = epChunks[ci].last().episode_number.toInt()
-                            FilterChip(
-                                selected = ci == activeChunkIdx,
-                                onClick = { epRangeIdx = ci },
-                                label = { Text("$first–$last", fontSize = 15.sp) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Accent)
-                            )
-                        }
-                    }
-                }
-                item {
                     Row(
-                        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 12.dp),
+                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedTextField(
@@ -838,6 +877,12 @@ fun DetailsScreen(
                             onValueChange = { jumpText = it.filter { c -> c.isDigit() }.take(5) },
                             label = { Text("Go to episode") },
                             singleLine = true,
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = SurfaceVariantDark,
+                                unfocusedContainerColor = SurfaceVariantDark,
+                                focusedBorderColor = Accent,
+                                unfocusedBorderColor = SurfaceVariantDark
+                            ),
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
                             ),
@@ -855,7 +900,11 @@ fun DetailsScreen(
                                     pendingJumpEp = n
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                            // Neutral fill (accent discipline,
+                            // 1.1.8): a utility button, not the
+                            // page's primary CTA — its focus ring
+                            // carries the accent, as focus does.
+                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = Color.White),
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) {
@@ -864,112 +913,223 @@ fun DetailsScreen(
                     }
                 }
             }
-            items(activeChunk, key = { it.url }) { ep ->
-                val epNum = ep.episode_number.toInt()
-                val isNext = epNum == watchedEp + 1
-                var epFocused by remember { mutableStateOf(false) }
+            item {
+                // Episodes two-pane (owner ruling, 1.1.8 — the
+                // Crunchyroll study's lead adoption): a range RAIL
+                // on the left (the ranges of 50 as plain text
+                // entries — selected bright white, the rest grey,
+                // one D-pad column) and the episode rows on the
+                // right. Rows follow the study's spec: a 16:9
+                // thumbnail with a duration chip where data
+                // provides one, a bold "E# - Title" line, a
+                // two-line grey synopsis where the source provides
+                // a real one, the progress bar pinned to the
+                // thumbnail's bottom edge, and the watched /
+                // left-at state in the row. Rows sit directly on
+                // the sheet, separated by hairlines and space
+                // rather than boxes — the sheet is the solid
+                // surface, so art never bleeds through (the
+                // owner's photo-2 complaint), and focus is the
+                // shared tvRowFocus ring + lift.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = sidePad, vertical = 4.dp)
-                        .onFocusChanged { state -> epFocused = state.isFocused || state.hasFocus }
-                        .then(
-                            if (isTv && epFocused) {
-                                Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp))
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            when {
-                                isTv && epFocused -> SurfaceFillRaised
-                                // The next episode is tinted so the
-                                // viewer's place in a long list reads
-                                // at a glance (1.1.7).
-                                isNext -> Accent.copy(alpha = 0.10f)
-                                else -> SurfaceFill
-                            }
-                        )
-                        .clickable { playEpisode(epNum) }
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .detailsSheet()
+                        .padding(start = sidePad, end = sidePad, top = 8.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    // Episode thumbnail: AniList's when it has one,
-                    // else the source's own preview image.
-                    val thumb = streamEps[epNum]?.thumbnail ?: ep.preview_url
-                    if (!thumb.isNullOrBlank()) {
-                        AsyncImage(
-                            model = thumb,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .width(if (isTv) 118.dp else 96.dp)
-                                .height(if (isTv) 66.dp else 54.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(SurfaceFillRaised)
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
+                    if (epChunks.size > 1) {
+                        Column(modifier = Modifier.width(if (isTv) 168.dp else 124.dp)) {
+                            epChunks.indices.forEach { ci ->
+                                val first = epChunks[ci].first().episode_number.toInt()
+                                val last = epChunks[ci].last().episode_number.toInt()
+                                val rangeSelected = ci == activeChunkIdx
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { epRangeIdx = ci }
+                                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 14.dp, vertical = 13.dp)
+                                ) {
+                                    Text(
+                                        "$first – $last",
+                                        color = if (rangeSelected) Color.White else TextSecondary,
+                                        fontSize = 16.sp,
+                                        fontWeight = if (rangeSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Episode $epNum", color = Color.White, fontSize = if (isTv) 18.sp else 16.sp, fontWeight = FontWeight.Medium)
-                        // The real episode title: AniList's first,
-                        // then the source's own episode name.
-                        val aniTitle = streamEps[epNum]?.title?.trim()
-                        val srcName = ep.name.trim()
-                        val epTitle = aniTitle?.takeIf { it.isNotBlank() }
-                            ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
-                        if (epTitle != null) {
-                            Text(
-                                epTitle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 15.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-                        // A synopsis line only when the SOURCE
-                        // provides one for this episode — AniList
-                        // has no per-episode synopsis field, and an
-                        // invented one would be a fabrication.
-                        val epSummary = ep.summary?.trim()
-                        if (!epSummary.isNullOrBlank()) {
-                            Text(
-                                epSummary,
-                                color = TextSecondary,
-                                fontSize = 14.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-                        val prog = epProgress[epNum]
-                        if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
-                            val leftSec = (prog.positionMs / 1000).toInt()
-                            Text(
-                                "Left at ${leftSec / 60}:${"%02d".format(leftSec % 60)}",
-                                color = TextSecondary,
-                                fontSize = 15.sp,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = { (prog.positionMs.toFloat() / prog.durationMs.toFloat()).coerceIn(0f, 1f) },
-                                color = Accent,
-                                trackColor = SurfaceFillRaised,
+                        activeChunk.forEachIndexed { rowIdx, ep ->
+                            val epNum = ep.episode_number.toInt()
+                            val isNext = epNum == watchedEp + 1
+                            val prog = epProgress[epNum]
+                            val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                            // Go-to-episode landing: once the jump
+                            // target's row is composed (its range
+                            // made active first), focus moves to it.
+                            if (pendingJumpEp == epNum) {
+                                LaunchedEffect(pendingJumpEp) {
+                                    runCatching { rowFocus.requestFocus() }
+                                    pendingJumpEp = null
+                                }
+                            }
+                            Row(
                                 modifier = Modifier
-                                    .padding(top = 6.dp)
-                                    .fillMaxWidth(0.5f)
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                            )
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                                    .focusRequester(rowFocus)
+                                    .clickable { playEpisode(epNum) }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // 16:9 thumbnail: AniList's still
+                                // when it has one, else the source's
+                                // own preview image, else a clean
+                                // "EP n" placeholder block — the slot
+                                // is ALWAYS present (on 1.1.7 it
+                                // existed only when a URL did, so
+                                // whole shows collapsed to bare text
+                                // bars).
+                                val thumb = streamEps[epNum]?.thumbnail ?: ep.preview_url
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (isTv) 150.dp else 112.dp)
+                                        .height(if (isTv) 84.dp else 63.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(SurfaceVariantDark),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (!thumb.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = thumb,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            "EP $epNum",
+                                            color = com.xanyme.app.ui.theme.TextFaint,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    // Watched marker on the art.
+                                    if (epNum <= watchedEp && watchedEp > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(6.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(Color.Black.copy(alpha = 0.72f))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    // Duration chip, bottom-right —
+                                    // only where data provides one:
+                                    // the exact runtime of an episode
+                                    // already started (its saved
+                                    // WatchProgress duration), else
+                                    // AniList's per-episode duration
+                                    // for the show.
+                                    val chipMins = prog?.durationMs?.takeIf { it > 0 }?.let { maxOf(1L, it / 60000) }
+                                        ?: m.duration?.takeIf { it > 0 }?.toLong()
+                                    if (chipMins != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(6.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color.Black.copy(alpha = 0.78f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("${chipMins}m", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    // Progress pinned to the
+                                    // thumbnail's bottom edge.
+                                    if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
+                                        androidx.compose.material3.LinearProgressIndicator(
+                                            progress = { (prog.positionMs.toFloat() / prog.durationMs.toFloat()).coerceIn(0f, 1f) },
+                                            color = Accent,
+                                            trackColor = Color.Black.copy(alpha = 0.5f),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    // Bold "E# - Title" (study
+                                    // spec): the real title is
+                                    // AniList's first, then the
+                                    // source's own episode name; a
+                                    // title-less episode reads
+                                    // "Episode n".
+                                    val aniTitle = streamEps[epNum]?.title?.trim()
+                                    val srcName = ep.name.trim()
+                                    val epTitle = aniTitle?.takeIf { it.isNotBlank() }
+                                        ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
+                                    Text(
+                                        if (epTitle != null) "E$epNum - $epTitle" else "Episode $epNum",
+                                        color = Color.White,
+                                        fontSize = if (isTv) 17.sp else 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    // Two-line grey synopsis — only
+                                    // when the SOURCE provides one
+                                    // for this episode (AniList has
+                                    // no per-episode synopsis field;
+                                    // an invented one would be a
+                                    // fabrication).
+                                    val epSummary = ep.summary?.trim()
+                                    if (!epSummary.isNullOrBlank()) {
+                                        Text(
+                                            epSummary,
+                                            color = TextSecondary,
+                                            fontSize = 14.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 3.dp)
+                                        )
+                                    }
+                                    if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
+                                        val leftSec = (prog.positionMs / 1000).toInt()
+                                        Text(
+                                            "Left at ${leftSec / 60}:${"%02d".format(leftSec % 60)}",
+                                            color = TextSecondary,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(top = 3.dp)
+                                        )
+                                    }
+                                }
+                                if (isNext) {
+                                    DetailsTag("NEXT UP")
+                                }
+                            }
+                            if (rowIdx < activeChunk.lastIndex) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp)
+                                        .height(1.dp)
+                                        .background(com.xanyme.app.ui.theme.DividerDark)
+                                )
+                            }
                         }
-                    }
-                    if (isNext) {
-                        Text("NEXT UP", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                    if (epNum <= watchedEp && watchedEp > 0) {
-                        Text("✓", color = Accent, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
                     }
                 }
             }
@@ -979,7 +1139,7 @@ fun DetailsScreen(
                     "Episodes appear here once a source is picked for this anime — the Sources tab lists them.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 15.sp,
-                    modifier = Modifier.padding(start = sidePad, end = sidePad, top = 8.dp)
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
                 )
             }
         }
@@ -988,15 +1148,15 @@ fun DetailsScreen(
         // cards; a tap opens that title's Details.
         if (tab == 3 && hasRelated) {
             item {
-                SectionTitle(
+                DetailsSectionTitle(
                     "Related",
                     isTv,
-                    modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
             item {
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().padding(start = sidePad),
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(related, key = { it.second.id }) { (edge, node) ->
@@ -1020,7 +1180,7 @@ fun DetailsScreen(
                 }
             }
         }
-        item { Spacer(modifier = Modifier.height(48.dp)) }
+        item { Spacer(modifier = Modifier.fillMaxWidth().detailsSheet().height(48.dp)) }
     }
     // Long-press poster actions: Play / library toggle (Details is
     // where the viewer already is, so no Details action here).
@@ -1056,6 +1216,35 @@ fun DetailsScreen(
         )
     }
     }
+}
+
+/**
+ * The Details content sheet (1.1.8): every LazyColumn item below
+ * the header carries this opaque surface, edge to edge, so the
+ * page reads as one designed surface — art hero on top, solid
+ * sheet under it — and content NEVER sits on the backdrop wash.
+ * On 1.1.7 the rows were white-at-6% fills over art that stayed
+ * at 45% under the content; bright banner art bled straight
+ * through them (the owner's Episodes/Sources photos). Apply
+ * BEFORE the item's own padding so the surface is full-bleed;
+ * the item's cards then inset inside it.
+ */
+private fun Modifier.detailsSheet(): Modifier = background(SurfaceDark)
+
+/**
+ * A stored failure reason, fit to show on a picker row — or null
+ * when it isn't. [userReason] returns the bare exception class
+ * name when the exception carried no message, and a raw class
+ * name is never fit to show the viewer (1.1.7's Sources tab
+ * literally displayed "NetworkOnMainThreadException"). Rows fall
+ * back to plain words instead.
+ */
+private fun showableReason(reason: String): String? {
+    val r = reason.trim()
+    if (r.isEmpty()) return null
+    val looksRaw = !r.contains(' ') &&
+        (r.endsWith("Exception") || r.endsWith("Error") || r.contains('.'))
+    return if (looksRaw) null else r
 }
 
 /** AniList status, in plain words for the stats row. */
@@ -1102,7 +1291,7 @@ private fun StatsRow(m: Media) {
         modifier = Modifier
             .padding(top = 22.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(SurfaceFill)
+            .background(SurfaceVariantDark)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(28.dp)
     ) {
@@ -1138,32 +1327,80 @@ private fun CountdownLine(m: Media, nowSec: Long) {
     parts += "$mins ${if (mins == 1L) "min" else "mins"}"
     Text(
         "Episode $ep in ${parts.joinToString(" ")}",
-        color = Accent,
+        color = Color.White,
         fontSize = 16.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(top = 14.dp)
     )
 }
 
-/** One Details tab: violet pill when selected, outline otherwise; TV focus ring via tvFocus. */
+/**
+ * A Details section title (1.1.8): PLAIN WHITE, per the owner's
+ * accent discipline — section titles are not one of the accent's
+ * four jobs (primary CTA, active tab, progress fill, focus), so
+ * the shared violet SectionTitle is not used on this page. (This
+ * supersedes DESIGN-V1's violet section titles here.)
+ */
 @Composable
-private fun DetailsTabButton(label: String, selected: Boolean, isTv: Boolean, onClick: () -> Unit) {
-    if (selected) {
-        Button(
-            onClick = onClick,
-            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
-        ) {
-            Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        }
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
-        ) {
-            Text(label, fontSize = 16.sp, color = Color.White)
-        }
+private fun DetailsSectionTitle(text: String, isTv: Boolean, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        color = Color.White,
+        fontSize = if (isTv) 24.sp else 19.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = modifier
+    )
+}
+
+/**
+ * A small state pill on a Details row ("Selected", "Auto's pick",
+ * "NEXT UP"). WHITE, not violet (accent discipline, 1.1.8): the
+ * accent has exactly four jobs on this page — the primary CTA,
+ * the active tab, progress fills and focus — and a state marker
+ * is none of them. White on the dark card reads at TV distance
+ * without spending the accent.
+ */
+@Composable
+private fun DetailsTag(text: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(text, color = AccentDarkText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
+ * One segment of the Details tab bar (1.1.8): an equal-width,
+ * full-height D-pad target inside the segmented container —
+ * accent-filled when selected, plain when not, focus ring via
+ * tvFocus. (Pre-1.1.8 these were two different button shapes —
+ * a filled pill beside outline pills — sized by their labels.)
+ */
+@Composable
+private fun DetailsTabButton(
+    label: String,
+    selected: Boolean,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(if (isTv) 52.dp else 44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(if (selected) Accent else Color.Transparent)
+            .clickable { onClick() }
+            .tvFocus(isTv, RoundedCornerShape(22.dp), focusedScale = 1.04f),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (selected) AccentDarkText else Color.White,
+            fontSize = if (isTv) 17.sp else 15.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

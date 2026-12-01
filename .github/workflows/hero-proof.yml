@@ -30,7 +30,7 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Render TV Home and sample pixels
-        run: gradle testDebugUnitTest --tests "com.xanyme.app.HeroBackdropProofTest" --info
+        run: gradle testDebugUnitTest --tests "com.xanyme.app.HeroBackdropProofTest" --tests "com.xanyme.app.VideoFetchContractTest" --info
 
       - name: Upload test reports
         if: always()

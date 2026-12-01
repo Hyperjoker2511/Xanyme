@@ -235,7 +235,6 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                         onInitialFocusClaimed = { initialFocusClaimed = true },
                         onPlay = { onPlay(h.id, 1) },
                         onMoreInfo = { onOpenDetails(h.id) },
-                        onGenreClick = onBrowseGenre,
                         // Rotation lives in the effect above (8 s
                         // cycle through the first five trending
                         // titles, stopping permanently at the first
@@ -456,7 +455,6 @@ fun FullBleedHero(
     onPlay: () -> Unit,
     onMoreInfo: () -> Unit,
     onToggleList: () -> Unit,
-    onGenreClick: (String?) -> Unit = {},
     // Rotation indicator (1.1.6): while the featured hero is still
     // auto-rotating (before the viewer's first key press), the dots
     // show which of the rotating titles is up. -1 / 0 = not rotating.
@@ -535,25 +533,12 @@ fun FullBleedHero(
                     Text(if (inList) "✓  My List" else "+  My List", fontSize = 16.sp, color = Color.White)
                 }
             }
-            // Genre chips under the hero actions (1.1.5, Anilumos
-            // Home adoption): "All" + the hero title's own genres.
-            // The hero follows focus, so the chips are the focused
-            // show's genres; a chip opens Browse filtered to it
-            // ("All" opens Browse unfiltered).
-            val heroGenres = m.genres.orEmpty()
-            if (heroGenres.isNotEmpty()) {
-                LazyRow(
-                    modifier = Modifier.padding(top = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item {
-                        GenreChip("All", selected = true) { onGenreClick(null) }
-                    }
-                    items(heroGenres) { g ->
-                        GenreChip(g, selected = false) { onGenreClick(g) }
-                    }
-                }
-            }
+            // Genre chips REMOVED from the hero (owner ruling,
+            // 1.1.8): the hero keeps title, meta, and Play / More
+            // Info / My List only — nothing else competes with the
+            // art. Genres still live on the Details Overview and in
+            // Browse; only the hero row is gone (which also retires
+            // the 1.1.6 chip-readability problem on this surface).
             // Rotation dots (1.1.6): while the hero auto-rotates,
             // one dot per rotating title, the current one lit.
             if (rotationCount > 1) {
@@ -577,39 +562,6 @@ fun FullBleedHero(
             }
         }
         }
-    }
-}
-
-/** A pill chip in the hero's genre row: big enough for TV, focus ring via tvFocus. */
-@Composable
-private fun GenreChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    // Readability (1.1.6): up to 1.1.5 the unselected chip was a
-    // TRANSLUCENT WHITE fill (SurfaceFillRaised = white at 12%,
-    // shown at 0.85 alpha) over the banner art. Over a bright
-    // banner it washed out to a pale smudge carrying white text —
-    // unreadable at TV distance (owner's 1.1.5 box proof: "the
-    // genres titles can't read"). The chip is now a SOLID dark
-    // pill with a light edge and 16sp semibold white text, so it
-    // reads the same over any artwork, bright or dark.
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) Accent else Color(0xFF14141C))
-            .border(
-                1.dp,
-                if (selected) Accent else Color.White.copy(alpha = 0.35f),
-                RoundedCornerShape(20.dp)
-            )
-            .clickable { onClick() }
-            .tvFocus(true, RoundedCornerShape(20.dp), focusedScale = 1.08f)
-            .padding(horizontal = 20.dp, vertical = 11.dp)
-    ) {
-        Text(
-            label,
-            color = if (selected) AccentDarkText else Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold
-        )
     }
 }
 

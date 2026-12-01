@@ -301,6 +301,32 @@ private fun audioTrackLabel(format: Format): String {
     return if (details.isEmpty()) base else "$base • ${details.joinToString(" • ")}"
 }
 
+/**
+ * The full technical label of one audio format (1.1.8): codec
+ * (mime + codec string), channel layout, sample rate and bitrate
+ * — everything the stream itself declares. Shown in the settings
+ * sheet as the "Playing now" line so a sound failure can be
+ * reported with the file's real audio format attached.
+ */
+private fun audioFormatDetail(format: Format): String {
+    val parts = mutableListOf<String>()
+    val codec = format.codecs?.takeIf { it.isNotBlank() }
+        ?: format.sampleMimeType?.substringAfter('/')?.uppercase()
+    codec?.let { parts += it }
+    format.sampleMimeType?.let { parts += it }
+    when (format.channelCount) {
+        6 -> parts += "5.1"
+        8 -> parts += "7.1"
+        2 -> parts += "Stereo"
+        1 -> parts += "Mono"
+        else -> if (format.channelCount > 0) parts += "${format.channelCount} ch"
+    }
+    if (format.sampleRate > 0) parts += "${format.sampleRate / 1000.0} kHz"
+    if (format.averageBitrate > 0) parts += "${format.averageBitrate / 1000} kbps"
+    format.language?.takeIf { it.isNotBlank() }?.let { parts += displayLanguageName(it) }
+    return parts.joinToString(" • ").ifBlank { "Unknown format" }
+}
+
 private fun subtitleTrackLabel(format: Format): String {
     val base = format.label?.takeIf { it.isNotBlank() }
         ?: format.language?.let { displayLanguageName(it) }
@@ -576,6 +602,7 @@ private fun PlayerCore(
         mutableStateOf(prefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto") ?: "auto")
     }
     var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
+    var appliedAudioKey by remember { mutableStateOf<String?>(null) }
     // Stream failover (1.1.7): when a merged separate-audio playback
     // dies, it gets ONE automatic retry as the plain video before
     // anything is shown as an error; when a video link itself dies,
@@ -596,21 +623,33 @@ private fun PlayerCore(
     val isTv = remember { context.isTv() }
     val sidePad = if (isTv) 48.dp else 16.dp
 
-    // The player (1.1.6): the renderers factory runs in
-    // EXTENSION_RENDERER_MODE_ON so the bundled FFmpeg audio decoder
-    // joins the audio renderer chain — without it, streams whose
-    // audio is AC-3 / E-AC-3 / DTS / TrueHD (the normal case for the
-    // file hosts the sources scrape) have no decoder on the box at
-    // all and play in silence, which is exactly what the owner's
-    // 1.1.5 box proof reported. Decoder fallback lets a failed
-    // platform decoder hand over to software instead of erroring,
-    // and the audio attributes give playback proper media focus
-    // (previously unset — no focus handling at all).
+    // The player. 1.1.6 ran the renderers factory in
+    // EXTENSION_RENDERER_MODE_ON so the bundled FFmpeg audio
+    // decoder joined the audio renderer chain — but ON only uses
+    // the extension renderer when NO platform renderer claims the
+    // codec. The owner's 1.1.7 box proof still had no sound on the
+    // sources that play: on a cheap STB the platform decoder can
+    // CLAIM AC-3 / E-AC-3 / DTS (it lists the codec) while its
+    // actual output path is passthrough-only or unlicensed, which
+    // yields exactly "video plays, silence" with the FFmpeg
+    // renderer never engaged. 1.1.8 therefore runs
+    // EXTENSION_RENDERER_MODE_PREFER: the FFmpeg software audio
+    // renderer is tried FIRST for every audio track and the
+    // platform decoder is only the fallback (decoder fallback
+    // stays on, so a software failure still hands over instead of
+    // erroring). Software audio decode is cheap — well within the
+    // box's budget. The bundled decoder package carries no video
+    // renderer, so video still uses the platform path. Volume is
+    // pinned to full at build — nothing in the app ever lowers it,
+    // and the player must not inherit a stale level. The audio
+    // attributes give playback proper media focus (pre-1.1.6 there
+    // was no focus handling at all).
     val exoPlayer = remember {
         val renderersFactory = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(context, renderersFactory).build().apply {
+            volume = 1f
             setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -668,6 +707,7 @@ private fun PlayerCore(
         }
         tracks = null
         appliedSubPrefKey = null
+        appliedAudioKey = null
         exoPlayer.setMediaSource(playSource)
         exoPlayer.setPlaybackSpeed(speed)
         exoPlayer.prepare()
@@ -799,6 +839,31 @@ private fun PlayerCore(
                 if (itemKey != null && appliedSubPrefKey != itemKey) {
                     appliedSubPrefKey = itemKey
                     applySubtitlePref(newTracks)
+                }
+                // Explicit audio selection (1.1.8): if the track
+                // selector left NOTHING selected in the audio
+                // groups — a heuristic miss some muxes trigger —
+                // pin the first track of the first audio group
+                // ourselves instead of playing in silence. Runs
+                // once per prepared item; a viewer's own pick in
+                // the settings sheet (an override) is respected
+                // because a selected track then exists.
+                if (itemKey != null && appliedAudioKey != itemKey) {
+                    appliedAudioKey = itemKey
+                    val audioGroups = newTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                    val anySelected = audioGroups.any { g ->
+                        (0 until g.length).any { g.isTrackSelected(it) }
+                    }
+                    val firstGroup = audioGroups.firstOrNull { it.length > 0 }
+                    if (!anySelected && firstGroup != null) {
+                        exoPlayer.trackSelectionParameters =
+                            exoPlayer.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                .setOverrideForType(
+                                    TrackSelectionOverride(firstGroup.mediaTrackGroup, listOf(0))
+                                )
+                                .build()
+                    }
                 }
             }
 
@@ -1505,6 +1570,23 @@ private fun PlayerSettingsPanel(
                 }
                 if (audioOptions.isNotEmpty()) {
                     item { PlayerSettingsHeader("Audio") }
+                    // The playing track's real format (1.1.8): codec,
+                    // channels, sample rate, bitrate — read from the
+                    // stream's own Format data, so if sound ever
+                    // fails again the owner can read us exactly what
+                    // the file carries instead of guessing.
+                    val nowPlayingFormat = audioOptions
+                        .firstOrNull { it.selected && it.format != null }?.format
+                    if (nowPlayingFormat != null) {
+                        item {
+                            Text(
+                                "Playing now: ${audioFormatDetail(nowPlayingFormat)}",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                     items(audioOptions.size) { i ->
                         val option = audioOptions[i]
                         PlayerSettingsRow(
