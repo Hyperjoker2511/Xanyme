@@ -203,16 +203,29 @@ fun Modifier.tvRowFocus(
     var focused by remember { mutableStateOf(false) }
     return this
         .onFocusChanged { state -> focused = state.hasFocus || state.isFocused }
-        .then(
-            if (focused) {
-                Modifier
-                    .border(3.dp, Accent, shape)
-                    .background(Accent.copy(alpha = 0.14f), shape)
-            } else {
-                Modifier
-            }
-        )
+        .tvRowFocusRing(focused, shape)
 }
+
+/**
+ * The focused look itself — accent ring + tint — split out from
+ * [tvRowFocus] so the render harness can compose it directly:
+ * focus DELIVERY is dead under Robolectric (semantics RequestFocus
+ * leaves zero nodes focused, measured in the 1.1.5 and 1.1.6 proof
+ * runs), so the harness applies this exact production branch with
+ * the state the focus handler would have written, and says so.
+ * The handler mechanism itself (onFocusChanged hasFocus) is the
+ * same one tvFocus/PosterCard already ride on the box.
+ */
+fun Modifier.tvRowFocusRing(focused: Boolean, shape: Shape): Modifier =
+    then(
+        if (focused) {
+            Modifier
+                .border(3.dp, Accent, shape)
+                .background(Accent.copy(alpha = 0.14f), shape)
+        } else {
+            Modifier
+        }
+    )
 
 /**
  * The TV ambient backdrop: the focused title's artwork washes the
