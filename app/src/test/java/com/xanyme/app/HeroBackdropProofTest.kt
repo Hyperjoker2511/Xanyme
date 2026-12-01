@@ -92,8 +92,9 @@ class HeroBackdropProofTest {
             val bmp = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(if (banner) AndroidColor.rgb(0, 220, 0) else AndroidColor.rgb(0, 0, 220))
             return coil.request.SuccessResult(
-                BitmapDrawable(chain.request.context.resources, bmp),
-                DataSource.MEMORY
+                drawable = BitmapDrawable(chain.request.context.resources, bmp),
+                request = chain.request,
+                dataSource = DataSource.MEMORY
             )
         }
     }
