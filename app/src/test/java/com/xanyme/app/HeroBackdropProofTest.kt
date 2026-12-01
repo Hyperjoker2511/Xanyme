@@ -87,14 +87,13 @@ class HeroBackdropProofTest {
      * interceptor chain runs inline in the request coroutine.)
      */
     private class SolidImageInterceptor : Interceptor {
-        override suspend fun intercept(chain: Interceptor.Chain): Interceptor.Result {
+        override suspend fun intercept(chain: Interceptor.Chain): coil.request.ImageResult {
             val banner = chain.request.data.toString().contains("banner")
             val bmp = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(if (banner) AndroidColor.rgb(0, 220, 0) else AndroidColor.rgb(0, 0, 220))
-            return Interceptor.Result(
+            return coil.request.SuccessResult(
                 BitmapDrawable(chain.request.context.resources, bmp),
-                isSampled = false,
-                dataSource = DataSource.MEMORY
+                DataSource.MEMORY
             )
         }
     }
