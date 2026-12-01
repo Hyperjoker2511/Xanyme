@@ -73,10 +73,7 @@ private suspend fun Call.await(callStack: Array<StackTraceElement>): Response {
             object : Callback {
                 override fun onResponse(call: Call, response: Response) {
                     continuation.resume(response) {
-                        // OkHttp 4.12 types Response.body as nullable (upstream
-                        // compiles against OkHttp 5, where it is non-null); a
-                        // real response always carries a body to close here.
-                        response.body?.close()
+                        response.body.close()
                     }
                 }
 
@@ -125,8 +122,7 @@ fun OkHttpClient.newCachelessCallWithProgress(request: Request, listener: Progre
         .addNetworkInterceptor { chain ->
             val originalResponse = chain.proceed(chain.request())
             originalResponse.newBuilder()
-                // Same OkHttp 4.12 body-nullability adaptation as above.
-                .body(ProgressResponseBody(originalResponse.body!!, listener))
+                .body(ProgressResponseBody(originalResponse.body, listener))
                 .build()
         }
         .build()

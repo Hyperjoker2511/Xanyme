@@ -27,8 +27,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.2"
+        versionCode = 5
+        versionName = "1.1.3"
         // Universal APK for the owner's two devices: the Jio box runs the
         // 32-bit (armeabi-v7a) code; the phone runs arm64-v8a. A 32-bit-only
         // APK is refused by 64-bit-only Android 16 ROMs. x86/x86_64 stay
@@ -85,7 +85,13 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.retrofit2:converter-gson:2.11.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // OkHttp aligned to the version Aniyomi and the anime extensions-lib
+    // pin (both: 5.4.0). Extensions are compiled against it and call its
+    // Duration-based APIs (CacheControl.Builder.maxAge(Duration),
+    // OkHttpClient.Builder.readTimeout(Duration), ...), which do not
+    // exist in 4.12 — AniDB's install died on exactly that. OkHttp
+    // 5.4.0's POM pairs Okio 3.17.0, which Gradle resolves transitively.
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     // Jsoup — HTML parsing used by the extension runtime (keiyoushi utils).
     // Same library Aniyomi's extensions use.

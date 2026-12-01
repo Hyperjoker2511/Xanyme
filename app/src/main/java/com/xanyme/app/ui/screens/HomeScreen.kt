@@ -388,6 +388,12 @@ fun FullBleedBackdrop(media: Media?) {
                 )
         )
         // Top scrim (under the nav) + bottom scrim (behind the rows).
+        // The bottom scrim darkens for row readability but must NEVER
+        // reach the opaque canvas colour: the moment it did (it used to
+        // end at 1f to BackgroundDark), the artwork was erased well
+        // before the bottom edge and Home read as a hero band over a
+        // black void. Capped at 50% black, the art stays visible —
+        // darkened, but present — all the way to the bottom edge.
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -397,7 +403,7 @@ fun FullBleedBackdrop(media: Media?) {
                             0f to Color.Black.copy(alpha = 0.55f),
                             0.15f to Color.Transparent,
                             0.55f to Color.Transparent,
-                            1f to BackgroundDark
+                            1f to Color.Black.copy(alpha = 0.5f)
                         )
                     )
                 )
