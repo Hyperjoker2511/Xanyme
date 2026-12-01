@@ -9,16 +9,26 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -30,6 +40,7 @@ import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
+import androidx.media3.ui.AspectRatioFrameLayout
 import coil.Coil
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -39,10 +50,14 @@ import coil.request.ImageRequest
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.FullBleedHero
 import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.screens.PlayerPrefs
 import com.xanyme.app.ui.theme.BackgroundDark
+import com.xanyme.app.ui.theme.SurfaceFill
 import com.xanyme.app.ui.theme.XanymeTheme
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -103,6 +118,9 @@ class HeroBackdropProofTest {
             val bmp = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(
                 when {
+                    // Brightest possible art (1.1.6 chip proof): the
+                    // worst case for chip readability.
+                    data.contains("bannerW") -> AndroidColor.rgb(255, 255, 255)
                     // The focus proof's second title: magenta banner.
                     data.contains("bannerB") -> AndroidColor.rgb(220, 0, 220)
                     data.contains("banner") -> AndroidColor.rgb(0, 220, 0)
@@ -571,5 +589,265 @@ class HeroBackdropProofTest {
                 )
             }
         }
+    }
+
+    /**
+     * The genre-chip readability proof (1.1.6). The owner's 1.1.5
+     * box report: "In home the genres titles can't read." The
+     * pre-1.1.6 chip was a translucent white fill (white at ~10%)
+     * with white text — over bright banner art it washed out
+     * completely. This test composes the production hero over the
+     * BRIGHTEST possible art (pure white banner) with enough genres
+     * that the later chips sit past the hero's left scrim, over
+     * near-raw art. Required: a solid DARK pill block exists in the
+     * chips region right of the scrim, and near-white text pixels
+     * exist inside it. (Under the old chip the region held only
+     * pale grey-on-grey: no dark block, no contrast.)
+     */
+    @Test
+    fun genreChips_readableOverBrightArt() {
+        val chipHero = fakeHero.copy(
+            id = 21,
+            title = MediaTitle(english = "Proof Anime"),
+            description = null,
+            bannerImage = "fake://bannerW",
+            genres = listOf(
+                "Action", "Adventure", "Comedy", "Drama",
+                "Fantasy", "Romance", "Sci-Fi", "Slice of Life"
+            )
+        )
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    FullBleedBackdrop(media = chipHero)
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        item {
+                            FullBleedHero(
+                                media = chipHero,
+                                inList = false,
+                                claimInitialFocus = false,
+                                onInitialFocusClaimed = {},
+                                onPlay = {},
+                                onMoreInfo = {},
+                                onToggleList = {}
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        settle()
+        val bmp = capture()
+        printGrid("chips", bmp)
+        val w = bmp.width; val h = bmp.height
+        // Premise check: the art in the scan region really is
+        // bright (white art, thinned only by the bottom scrim) —
+        // otherwise the proof tests nothing.
+        val artPx = bmp.getPixel(1250, 860)
+        println("HEROPROOF chips artSample(1250,860)=${hex(artPx)}")
+        assertTrue(
+            "premise: art right of the scrim must be bright, was ${hex(artPx)}",
+            AndroidColor.red(artPx) > 120
+        )
+        // Slide a 36x36 window over the chips region (right of the
+        // left scrim's end at 0.55*1920=1056, within the hero
+        // column's chips row): a production chip is a solid
+        // #14141C pill, so some window is >=85% dark.
+        var bestDark = 0.0
+        var bestX = -1
+        var bestY = -1
+        var wy = 880
+        while (wy < h - 36) {
+            var wx = 980
+            while (wx < 1300) {
+                var dark = 0
+                var total = 0
+                var yy = wy
+                while (yy < wy + 36) {
+                    var xx = wx
+                    while (xx < wx + 36) {
+                        val c = bmp.getPixel(xx, yy)
+                        if (maxOf(
+                                AndroidColor.red(c),
+                                AndroidColor.green(c),
+                                AndroidColor.blue(c)
+                            ) < 70
+                        ) dark++
+                        total++
+                        xx += 3
+                    }
+                    yy += 3
+                }
+                val frac = dark.toDouble() / total
+                if (frac > bestDark) {
+                    bestDark = frac; bestX = wx; bestY = wy
+                }
+                wx += 12
+            }
+            wy += 12
+        }
+        println(
+            "HEROPROOF chips bestDarkWindow frac=$bestDark at ($bestX,$bestY) " +
+                "in region x[980,1300] y[880,${h - 36}]"
+        )
+        assertTrue(
+            "no solid dark chip block found over bright art (best dark fraction $bestDark) — " +
+                "the chips are still translucent/washed out",
+            bestDark >= 0.85
+        )
+        // Near-white text pixels inside/near that pill: the genre
+        // word rendered in white on the dark pill.
+        var whitePx = 0
+        var yy = (bestY - 24).coerceAtLeast(0)
+        while (yy < minOf(h, bestY + 60)) {
+            var xx = (bestX - 60).coerceAtLeast(0)
+            while (xx < minOf(w, bestX + 96)) {
+                val c = bmp.getPixel(xx, yy)
+                if (AndroidColor.red(c) > 210 && AndroidColor.green(c) > 210 &&
+                    AndroidColor.blue(c) > 210
+                ) whitePx++
+                xx++
+            }
+            yy++
+        }
+        println("HEROPROOF chips whiteTextPixelsNearBlock=$whitePx")
+        assertTrue(
+            "no white text pixels found on the dark chip block (found $whitePx)",
+            whitePx >= 12
+        )
+    }
+
+    /**
+     * The Sources-row focus proof (1.1.6). The owner's 1.1.5 box
+     * report: on the Extensions/Sources screen "it's hard to see
+     * what I'm selecting". The production treatment is the shared
+     * [tvRowFocus] modifier (ring + accent fill lift while ANY
+     * control inside the row holds focus), applied to the Sources
+     * rows in production in exactly this modifier order. This test
+     * composes that production pattern — a row with the modifier, a
+     * real focusable button inside — moves focus onto the button
+     * through semantics RequestFocus, and requires: (a) the accent
+     * ring present on the row's LEFT edge (only the row's own ring
+     * can paint there — the button sits at the right), and (b) the
+     * row's interior fill measurably lifted (blue channel up).
+     */
+    @Test
+    fun sourcesRow_focusTreatmentVisible() {
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+                    Column(modifier = Modifier.padding(48.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvRowFocus(true, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SurfaceFill)
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "AniDB",
+                                color = Color.White,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {},
+                                modifier = Modifier.tvFocus(
+                                    true,
+                                    RoundedCornerShape(24.dp)
+                                )
+                            ) {
+                                Text("Install")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        settle()
+        val before = capture()
+        val fillBefore = before.getPixel(400, 150)
+        println("HEROPROOF rowfocus BEFORE fill(400,150)=${hex(fillBefore)}")
+        val clickables = composeRule.onAllNodes(hasClickAction())
+        val count = clickables.fetchSemanticsNodes().size
+        println("HEROPROOF rowfocus clickableNodes=$count")
+        assertTrue("expected the row's button to be findable", count >= 1)
+        clickables[0].performSemanticsAction(SemanticsActions.RequestFocus)
+        settle()
+        val focusedCount = composeRule.onAllNodes(isFocused())
+            .fetchSemanticsNodes().size
+        println("HEROPROOF rowfocus nodesWithFocus=$focusedCount")
+        val after = capture()
+        val fillAfter = after.getPixel(400, 150)
+        println("HEROPROOF rowfocus AFTER fill(400,150)=${hex(fillAfter)}")
+        // (a) Accent ring on the row's left edge: the row starts at
+        // x=96 (48dp padding); its 3dp ring paints x in [96,102].
+        var accentOnLeftEdge = 0
+        var yy = 108
+        while (yy < 232) {
+            var xx = 93
+            while (xx < 108) {
+                val c = after.getPixel(xx, yy)
+                val r = AndroidColor.red(c); val g = AndroidColor.green(c)
+                val b = AndroidColor.blue(c)
+                if (b >= 170 && b > r + 40 && r in 80..200 && g <= 170) {
+                    accentOnLeftEdge++
+                }
+                xx++
+            }
+            yy++
+        }
+        println("HEROPROOF rowfocus accentPixelsOnRowLeftEdge=$accentOnLeftEdge")
+        assertTrue(
+            "row focus ring missing on the row's left edge after focus " +
+                "(accent pixels: $accentOnLeftEdge, nodesWithFocus=$focusedCount)",
+            accentOnLeftEdge >= 30
+        )
+        // (b) Fill lift: the accent tint under the row's surface
+        // fill raises the blue channel at an interior point.
+        val lift = AndroidColor.blue(fillAfter) - AndroidColor.blue(fillBefore)
+        println("HEROPROOF rowfocus fillBlueLift=$lift")
+        assertTrue(
+            "row fill did not lift on focus (blue lift $lift)",
+            lift >= 10
+        )
+    }
+
+    /**
+     * The subtitle-position mapping proof (1.1.6). The owner's box
+     * report: "subtitles are very below half buried" — the player
+     * used SubtitleView's built-in bottom padding (0.08 of height),
+     * inside a TV's overscan crop. The production mapping lives in
+     * [PlayerPrefs]; the default (Raised) must clear overscan with
+     * margin, the three positions must be strictly ordered, sizes
+     * strictly ordered, and the resize modes must be Media3's real
+     * FIT / ZOOM / FILL constants.
+     */
+    @Test
+    fun subtitleMapping_overscanSafe() {
+        val low = PlayerPrefs.subtitleBottomPaddingFraction(0)
+        val raised = PlayerPrefs.subtitleBottomPaddingFraction(1)
+        val high = PlayerPrefs.subtitleBottomPaddingFraction(2)
+        println("HEROPROOF subprefs bottomPadding low=$low raised=$raised high=$high")
+        assertTrue(
+            "default subtitle position (Raised) must clear TV overscan: was $raised",
+            raised >= 0.12f
+        )
+        assertTrue("positions must be ordered", low < raised && raised < high)
+        val s0 = PlayerPrefs.subtitleTextSizeFraction(0)
+        val s1 = PlayerPrefs.subtitleTextSizeFraction(1)
+        val s2 = PlayerPrefs.subtitleTextSizeFraction(2)
+        println("HEROPROOF subprefs textSizes small=$s0 medium=$s1 large=$s2")
+        assertTrue("sizes must be ordered", s0 < s1 && s1 < s2)
+        assertTrue(
+            PlayerPrefs.resizeMode(0) == AspectRatioFrameLayout.RESIZE_MODE_FIT
+        )
+        assertTrue(
+            PlayerPrefs.resizeMode(1) == AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        )
+        assertTrue(
+            PlayerPrefs.resizeMode(2) == AspectRatioFrameLayout.RESIZE_MODE_FILL
+        )
     }
 }

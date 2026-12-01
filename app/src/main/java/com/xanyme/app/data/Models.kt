@@ -73,6 +73,12 @@ data class VideoLink(
     val quality: String,     // e.g. "1080p", "720p", "Auto"
     val headers: Map<String, String> = emptyMap(),
     val subtitleUrls: Map<String, String> = emptyMap(), // lang -> url (soft subs)
+    // Separate audio files the source offers for this video (the
+    // extension Video model's audioTracks — usually dub audio).
+    // lang -> url, in the source's own order. Dropped on the floor
+    // up to 1.1.5; the player now merges the chosen one into
+    // playback and offers the rest in its track sheet (1.1.6).
+    val audioUrls: Map<String, String> = emptyMap(),
     val hardSubbed: Boolean = false
 )
 

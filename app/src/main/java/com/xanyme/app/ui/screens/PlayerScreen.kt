@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -24,8 +26,6 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -44,21 +44,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.xanyme.app.data.AniListApi
@@ -110,6 +117,10 @@ private fun Video.toLink(): VideoLink {
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
         headers = headers,
         subtitleUrls = subtitleTracks.associate { it.lang to it.url },
+        // The source's separate audio files (usually the dub) ride
+        // along too — up to 1.1.5 they were dropped here, so a source
+        // could offer a dub the viewer could never hear.
+        audioUrls = audioTracks.associate { it.lang to it.url },
         hardSubbed = false
     )
 }
@@ -194,6 +205,105 @@ private fun subtitleMime(url: String): String = when {
     url.contains(".ass", ignoreCase = true) || url.contains(".ssa", ignoreCase = true) -> MimeTypes.TEXT_SSA
     else -> MimeTypes.TEXT_VTT
 }
+
+/**
+ * Player preferences (1.1.6): subtitle appearance, resize mode,
+ * speed and the subtitle choice persist in the default
+ * SharedPreferences — the same store the DNS mode lives in — so the
+ * viewer's choices survive across episodes and app restarts. The
+ * size/position mappings are the contract the render harness checks:
+ * the DEFAULT subtitle position ("Raised") must keep captions clear
+ * of a TV's overscan crop, which is what left them half buried at
+ * the player's old built-in bottom padding.
+ */
+internal object PlayerPrefs {
+    const val KEY_SUB_SIZE = "player_sub_size" // 0 Small, 1 Medium, 2 Large
+    const val KEY_SUB_POSITION = "player_sub_position" // 0 Low, 1 Raised, 2 High
+    const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
+    const val KEY_SPEED = "player_speed" // float
+    const val KEY_SUB_PREF = "player_sub_pref" // "auto" | "off" | "track:<key>"
+
+    /** Caption text height as a fraction of the video view height
+     *  (SubtitleView's own default is 0.0533 — our Medium). */
+    fun subtitleTextSizeFraction(size: Int): Float = when (size) {
+        0 -> 0.042f
+        2 -> 0.068f
+        else -> 0.0533f
+    }
+
+    /** Caption block's distance from the bottom edge, as a fraction
+     *  of the view height. SubtitleView's built-in default is 0.08,
+     *  which a TV's overscan crop eats into — captions rendered
+     *  half buried (owner, 1.1.5 box proof). Raised (0.13) is the
+     *  default here: clear of overscan, not floating mid-screen. */
+    fun subtitleBottomPaddingFraction(position: Int): Float = when (position) {
+        0 -> 0.06f
+        2 -> 0.22f
+        else -> 0.13f
+    }
+
+    fun resizeMode(mode: Int): Int = when (mode) {
+        1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+}
+
+/** A display name for a language value, which sources send as a
+ *  code ("en"), a name ("English") or a tag ("en-US"). */
+internal fun displayLanguageName(lang: String): String {
+    val trimmed = lang.trim()
+    if (trimmed.isEmpty() || trimmed.equals("und", ignoreCase = true)) return "Unknown"
+    val name = runCatching {
+        java.util.Locale.forLanguageTag(trimmed).getDisplayLanguage(java.util.Locale.ENGLISH)
+    }.getOrNull()
+    return if (!name.isNullOrBlank() && !name.equals(trimmed, ignoreCase = true)) name else trimmed
+}
+
+private fun trackKey(format: Format): String =
+    (format.language ?: format.label ?: "track") + "|" + (format.id ?: "")
+
+private fun audioTrackLabel(format: Format): String {
+    val base = format.label?.takeIf { it.isNotBlank() }
+        ?: format.language?.let { displayLanguageName(it) }
+        ?: "Audio"
+    val details = mutableListOf<String>()
+    when (format.channelCount) {
+        6 -> details += "5.1"
+        8 -> details += "7.1"
+        2 -> details += "Stereo"
+        1 -> details += "Mono"
+    }
+    format.sampleMimeType?.substringAfter('/')?.uppercase()?.let { details += it }
+    return if (details.isEmpty()) base else "$base • ${details.joinToString(" • ")}"
+}
+
+private fun subtitleTrackLabel(format: Format): String {
+    val base = format.label?.takeIf { it.isNotBlank() }
+        ?: format.language?.let { displayLanguageName(it) }
+        ?: "Subtitles"
+    val details = mutableListOf<String>()
+    if (format.selectionFlags and C.SELECTION_FLAG_FORCED != 0) details += "Forced"
+    if (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) details += "SDH"
+    return if (details.isEmpty()) base else "$base • ${details.joinToString(" • ")}"
+}
+
+/**
+ * One selectable row in the player's track sheet. [group] +
+ * [trackIndex] address a real track inside the playing stream;
+ * [externalAudioIndex] >= 0 addresses one of the source's separate
+ * audio files instead, and -1 is the synthetic "the video's own
+ * audio" entry shown when separate files exist. Nothing is listed
+ * that the stream or the source does not actually carry.
+ */
+private data class TrackOption(
+    val label: String,
+    val selected: Boolean,
+    val group: Tracks.Group? = null,
+    val trackIndex: Int = -1,
+    val format: Format? = null,
+    val externalAudioIndex: Int = -2
+)
 
 /** AniList road: resolve by AniList id + episode number. */
 @Composable
@@ -393,6 +503,10 @@ private fun PlayerCore(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
+    val prefs = remember {
+        android.preference.PreferenceManager.getDefaultSharedPreferences(context)
+    }
     var videos by remember { mutableStateOf<List<VideoLink>>(emptyList()) }
     var currentIndex by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
@@ -404,8 +518,22 @@ private fun PlayerCore(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var speed by remember { mutableStateOf(1f) }
+    var speed by remember { mutableStateOf(prefs.getFloat(PlayerPrefs.KEY_SPEED, 1f)) }
     var settingsOpen by remember { mutableStateOf(false) }
+    // Player settings + tracks (1.1.6): the stream's real track
+    // list, refreshed on every onTracksChanged; the separate-file
+    // audio pick (-1 = the video's own audio, >= 0 = an index into
+    // the current link's audioUrls); and the persisted appearance /
+    // resize / subtitle choices from PlayerPrefs.
+    var tracks by remember { mutableStateOf<Tracks?>(null) }
+    var audioPick by remember { mutableStateOf(-1) }
+    var subSize by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1)) }
+    var subPos by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_POSITION, 1)) }
+    var resizePref by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_RESIZE, 0)) }
+    var subPref by remember {
+        mutableStateOf(prefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto") ?: "auto")
+    }
+    var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
     var pendingSeekMs by remember { mutableLongStateOf(0L) }
     var historyLogged by remember { mutableStateOf(false) }
     var watchedMarked by remember { mutableStateOf(false) }
@@ -419,7 +547,31 @@ private fun PlayerCore(
     val isTv = remember { context.isTv() }
     val sidePad = if (isTv) 48.dp else 16.dp
 
-    val exoPlayer = remember { ExoPlayer.Builder(context).build() }
+    // The player (1.1.6): the renderers factory runs in
+    // EXTENSION_RENDERER_MODE_ON so the bundled FFmpeg audio decoder
+    // joins the audio renderer chain — without it, streams whose
+    // audio is AC-3 / E-AC-3 / DTS / TrueHD (the normal case for the
+    // file hosts the sources scrape) have no decoder on the box at
+    // all and play in silence, which is exactly what the owner's
+    // 1.1.5 box proof reported. Decoder fallback lets a failed
+    // platform decoder hand over to software instead of erroring,
+    // and the audio attributes give playback proper media focus
+    // (previously unset — no focus handling at all).
+    val exoPlayer = remember {
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderersFactory).build().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                /* handleAudioFocus = */ true
+            )
+            setHandleAudioBecomingNoisy(true)
+        }
+    }
 
     fun prepare(link: VideoLink, startAtMs: Long, play: Boolean) {
         // Streams ride the shared OkHttp client (1.1.4) — the same
@@ -434,23 +586,84 @@ private fun PlayerCore(
         ).setDefaultRequestProperties(link.headers)
         val sourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(DefaultDataSource.Factory(context, httpFactory))
-        val subtitles = link.subtitleUrls.map { (lang, url) ->
+        // Only the FIRST soft sub is flagged default: flagging them
+        // all (the pre-1.1.6 behaviour) left which one plays to the
+        // track selector's tie-breaking. "Auto" now means the
+        // source's first soft sub; the sheet offers the rest.
+        val subtitles = link.subtitleUrls.entries.mapIndexed { idx, (lang, url) ->
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
                 .setMimeType(subtitleMime(url))
                 .setLanguage(lang)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
                 .build()
         }
         val item = MediaItem.Builder()
             .setUri(link.url)
             .setSubtitleConfigurations(subtitles)
             .build()
-        exoPlayer.setMediaSource(sourceFactory.createMediaSource(item))
+        val mainSource = sourceFactory.createMediaSource(item)
+        // Separate-file audio (the source's dub): merged with the
+        // video as a parallel source — the way the extension model
+        // intends audioTracks to be heard. audioPick < 0 plays the
+        // video's own audio untouched.
+        val audioEntry = if (audioPick >= 0) {
+            link.audioUrls.entries.toList().getOrNull(audioPick)
+        } else {
+            null
+        }
+        val playSource = if (audioEntry != null) {
+            val audioItem = MediaItem.Builder().setUri(audioEntry.value).build()
+            MergingMediaSource(mainSource, sourceFactory.createMediaSource(audioItem))
+        } else {
+            mainSource
+        }
+        tracks = null
+        appliedSubPrefKey = null
+        exoPlayer.setMediaSource(playSource)
         exoPlayer.setPlaybackSpeed(speed)
         exoPlayer.prepare()
         if (startAtMs > 0) exoPlayer.seekTo(startAtMs)
         exoPlayer.playWhenReady = play
         streamError = null
+    }
+
+    /**
+     * Apply the persisted subtitle choice: Off disables text
+     * tracks, Auto clears any override (the player's default — the
+     * first soft sub — wins), and a stored track key pins exactly
+     * that track when the current stream carries it. If the pinned
+     * track is absent from this stream, parameters stay untouched
+     * and the sheet shows the stream's real selection instead.
+     */
+    fun applySubtitlePref(current: Tracks?) {
+        val t = current ?: return
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        when {
+            subPref == "off" -> builder
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            subPref == "auto" -> builder
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            subPref.startsWith("track:") -> {
+                val key = subPref.removePrefix("track:")
+                var found: TrackSelectionOverride? = null
+                for (group in t.groups) {
+                    if (group.type != C.TRACK_TYPE_TEXT) continue
+                    for (i in 0 until group.length) {
+                        if (trackKey(group.getTrackFormat(i)) == key) {
+                            found = TrackSelectionOverride(group.mediaTrackGroup, listOf(i))
+                        }
+                    }
+                }
+                val override = found ?: return
+                builder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(override)
+            }
+            else -> return
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
     }
 
     suspend fun markWatched() {
@@ -525,6 +738,18 @@ private fun PlayerCore(
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
                     scope.launch { persist(pos, dur) }
+                }
+            }
+
+            override fun onTracksChanged(newTracks: Tracks) {
+                tracks = newTracks
+                // The persisted subtitle choice applies once per
+                // prepared item (prepare() resets the key).
+                val link = videos.getOrNull(currentIndex)
+                val itemKey = link?.let { "${it.url}#$currentIndex" }
+                if (itemKey != null && appliedSubPrefKey != itemKey) {
+                    appliedSubPrefKey = itemKey
+                    applySubtitlePref(newTracks)
                 }
             }
 
@@ -605,6 +830,11 @@ private fun PlayerCore(
             if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
             videos = vids
             currentIndex = 0
+            // A source that offers separate audio files means for
+            // them to be heard: start on the first one (usually the
+            // dub); the sheet can switch back to the video's own
+            // audio at any time.
+            audioPick = if (vids[0].audioUrls.isNotEmpty()) 0 else -1
             prepare(vids[0], 0L, true)
         } catch (e: StageException) {
             loadError = e
@@ -644,6 +874,98 @@ private fun PlayerCore(
         val m = s / 60
         val sec = s % 60
         return "%d:%02d".format(m, sec)
+    }
+
+    // Track sheet data (1.1.6) — derived from the stream's REAL
+    // track list plus the current link's separate audio files.
+    // Nothing is offered that is not actually there.
+    val currentLink = videos.getOrNull(currentIndex)
+    val subtitleOptions = tracks?.groups
+        ?.filter { it.type == C.TRACK_TYPE_TEXT }
+        ?.flatMap { g ->
+            (0 until g.length)
+                .filter { g.isTrackSupported(it) }
+                .map { i ->
+                    val format = g.getTrackFormat(i)
+                    TrackOption(subtitleTrackLabel(format), g.isTrackSelected(i), g, i, format)
+                }
+        } ?: emptyList()
+    // While a separate audio file is merged in, IT is the audio —
+    // listing the embedded tracks would just describe that same
+    // file back, so the embedded list only shows for native audio.
+    val embeddedAudioOptions = if (audioPick >= 0) {
+        emptyList()
+    } else {
+        tracks?.groups
+            ?.filter { it.type == C.TRACK_TYPE_AUDIO }
+            ?.flatMap { g ->
+                (0 until g.length)
+                    .filter { g.isTrackSupported(it) }
+                    .map { i ->
+                        val format = g.getTrackFormat(i)
+                        TrackOption(audioTrackLabel(format), g.isTrackSelected(i), g, i, format)
+                    }
+            } ?: emptyList()
+    }
+    val externalAudioOptions = currentLink?.audioUrls?.entries?.mapIndexed { idx, entry ->
+        TrackOption(
+            label = "Dub • ${displayLanguageName(entry.key)}",
+            selected = audioPick == idx,
+            externalAudioIndex = idx
+        )
+    } ?: emptyList()
+    val audioOptions = buildList {
+        if (currentLink?.audioUrls?.isNotEmpty() == true) {
+            add(
+                TrackOption(
+                    label = "Original audio (in the video)",
+                    selected = audioPick == -1,
+                    externalAudioIndex = -1
+                )
+            )
+            addAll(externalAudioOptions)
+        }
+        addAll(embeddedAudioOptions)
+    }
+
+    fun selectAudio(option: TrackOption) {
+        when {
+            option.externalAudioIndex >= 0 -> {
+                audioPick = option.externalAudioIndex
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
+                currentLink?.let { prepare(it, positionMs, isPlaying) }
+            }
+            option.externalAudioIndex == -1 -> {
+                if (audioPick != -1) {
+                    audioPick = -1
+                    currentLink?.let { prepare(it, positionMs, isPlaying) }
+                }
+            }
+            else -> {
+                val group = option.group ?: return
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setOverrideForType(
+                        TrackSelectionOverride(group.mediaTrackGroup, listOf(option.trackIndex))
+                    )
+                    .build()
+            }
+        }
+    }
+
+    fun selectSubtitleMode(mode: String) {
+        subPref = mode
+        prefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, mode).apply()
+        // The once-per-item guard must not swallow the viewer's own
+        // tap: mark this item applied, then apply right now.
+        appliedSubPrefKey = currentLink?.let { "${it.url}#$currentIndex" }
+        applySubtitlePref(tracks)
+    }
+
+    fun selectSubtitle(option: TrackOption) {
+        val format = option.format ?: return
+        selectSubtitleMode("track:" + trackKey(format))
     }
 
     if (loadError != null) {
@@ -709,7 +1031,21 @@ private fun PlayerCore(
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        resizeMode = PlayerPrefs.resizeMode(resizePref)
+                    }
+                },
+                update = { view ->
+                    // The viewer's resize + caption choices apply
+                    // live. The caption position/size are the fix
+                    // for the half-buried subtitles: SubtitleView's
+                    // built-in bottom padding (0.08 of height) sits
+                    // inside a TV's overscan crop, so the persisted
+                    // Raised position (0.13) is applied instead,
+                    // at the persisted text size.
+                    view.resizeMode = PlayerPrefs.resizeMode(resizePref)
+                    view.subtitleView?.apply {
+                        setBottomPaddingFraction(PlayerPrefs.subtitleBottomPaddingFraction(subPos))
+                        setFractionalTextSize(PlayerPrefs.subtitleTextSizeFraction(subSize))
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -808,50 +1144,11 @@ private fun PlayerCore(
                     }
                     Text(episodeLabel, color = Color.White, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
                 }
-                Box {
-                    IconButton(
-                        onClick = { settingsOpen = true },
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Quality and speed", tint = Color.White)
-                    }
-                    DropdownMenu(expanded = settingsOpen, onDismissRequest = { settingsOpen = false }) {
-                        videos.forEachIndexed { idx, link ->
-                            DropdownMenuItem(
-                                text = { Text(link.quality) },
-                                trailingIcon = {
-                                    if (idx == currentIndex) {
-                                        Icon(Icons.Filled.Check, contentDescription = "Selected")
-                                    }
-                                },
-                                onClick = {
-                                    settingsOpen = false
-                                    if (idx != currentIndex) {
-                                        currentIndex = idx
-                                        prepare(link, positionMs, isPlaying)
-                                    }
-                                }
-                            )
-                        }
-                        if (videos.isNotEmpty()) {
-                            androidx.compose.material3.HorizontalDivider()
-                        }
-                        listOf(0.5f, 1f, 1.25f, 1.5f, 2f).forEach { s ->
-                            DropdownMenuItem(
-                                text = { Text("Speed ${s}x") },
-                                trailingIcon = {
-                                    if (s == speed) {
-                                        Icon(Icons.Filled.Check, contentDescription = "Selected")
-                                    }
-                                },
-                                onClick = {
-                                    settingsOpen = false
-                                    speed = s
-                                    exoPlayer.setPlaybackSpeed(s)
-                                }
-                            )
-                        }
-                    }
+                IconButton(
+                    onClick = { settingsOpen = true },
+                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = "Playback settings", tint = Color.White)
                 }
             }
             // Bottom bar — seek first, on a bottom gradient scrim.
@@ -932,6 +1229,7 @@ private fun PlayerCore(
                     TextButton(onClick = {
                         speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
                         exoPlayer.setPlaybackSpeed(speed)
+                        prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, speed).apply()
                     }) {
                         Text("${speed}x", color = Color.White)
                     }
@@ -949,6 +1247,263 @@ private fun PlayerCore(
                     Icon(Icons.Filled.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(72.dp))
                 }
             }
+            // Settings & tracks sheet (1.1.6) — replaces the old
+            // gear DropdownMenu (quality + speed only, pointer-sized
+            // rows, no tracks at all: the owner's "no control
+            // settings, no soft sub, no hard dub").
+            if (settingsOpen) {
+                PlayerSettingsPanel(
+                    isTv = isTv,
+                    qualities = videos.map { it.quality },
+                    currentQuality = currentIndex,
+                    onQuality = { idx ->
+                        if (idx != currentIndex) {
+                            val link = videos[idx]
+                            currentIndex = idx
+                            if (link.audioUrls.isEmpty()) {
+                                audioPick = -1
+                            } else if (audioPick >= link.audioUrls.size) {
+                                audioPick = 0
+                            }
+                            prepare(link, positionMs, isPlaying)
+                        }
+                    },
+                    audioOptions = audioOptions,
+                    onAudio = { selectAudio(it) },
+                    subtitleOptions = subtitleOptions,
+                    subtitleMode = subPref,
+                    onSubtitleMode = { selectSubtitleMode(it) },
+                    onSubtitle = { selectSubtitle(it) },
+                    subSize = subSize,
+                    onSubSize = {
+                        subSize = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_SUB_SIZE, it).apply()
+                    },
+                    subPos = subPos,
+                    onSubPos = {
+                        subPos = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_SUB_POSITION, it).apply()
+                    },
+                    speed = speed,
+                    onSpeed = { s ->
+                        speed = s
+                        exoPlayer.setPlaybackSpeed(s)
+                        prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, s).apply()
+                    },
+                    resizePref = resizePref,
+                    onResize = {
+                        resizePref = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
+                    },
+                    onDismiss = { settingsOpen = false }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The player's settings & tracks sheet (1.1.6): a right-side panel
+ * of big focusable rows — Quality / Audio / Subtitles / subtitle
+ * size & position / Speed / Screen. Every row names something the
+ * stream or the source really carries; a section with nothing to
+ * offer does not render. Selections apply immediately and the
+ * subtitle/appearance choices persist (PlayerPrefs). The panel
+ * stays open while the viewer adjusts — Back or a tap on the scrim
+ * closes it.
+ */
+@Composable
+private fun PlayerSettingsPanel(
+    isTv: Boolean,
+    qualities: List<String>,
+    currentQuality: Int,
+    onQuality: (Int) -> Unit,
+    audioOptions: List<TrackOption>,
+    onAudio: (TrackOption) -> Unit,
+    subtitleOptions: List<TrackOption>,
+    subtitleMode: String,
+    onSubtitleMode: (String) -> Unit,
+    onSubtitle: (TrackOption) -> Unit,
+    subSize: Int,
+    onSubSize: (Int) -> Unit,
+    subPos: Int,
+    onSubPos: (Int) -> Unit,
+    speed: Float,
+    onSpeed: (Float) -> Unit,
+    resizePref: Int,
+    onResize: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable { onDismiss() }
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(if (isTv) 500.dp else 340.dp)
+                .background(com.xanyme.app.ui.theme.SurfaceDark)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { }
+                .padding(horizontal = 24.dp, vertical = 20.dp)
+        ) {
+            Text(
+                "Playback settings",
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.padding(top = 8.dp)
+            ) {
+                if (qualities.isNotEmpty()) {
+                    item { PlayerSettingsHeader("Quality") }
+                    items(qualities.size) { idx ->
+                        PlayerSettingsRow(
+                            label = qualities[idx],
+                            selected = idx == currentQuality,
+                            isTv = isTv,
+                            claimFocus = idx == currentQuality,
+                            onClick = { onQuality(idx) }
+                        )
+                    }
+                }
+                if (audioOptions.isNotEmpty()) {
+                    item { PlayerSettingsHeader("Audio") }
+                    items(audioOptions.size) { i ->
+                        val option = audioOptions[i]
+                        PlayerSettingsRow(
+                            label = option.label,
+                            selected = option.selected,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = { onAudio(option) }
+                        )
+                    }
+                }
+                item { PlayerSettingsHeader("Subtitles") }
+                item {
+                    PlayerSettingsRow(
+                        label = "Off",
+                        selected = subtitleMode == "off",
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = { onSubtitleMode("off") }
+                    )
+                }
+                item {
+                    PlayerSettingsRow(
+                        label = "Auto (first soft sub)",
+                        selected = subtitleMode == "auto",
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = { onSubtitleMode("auto") }
+                    )
+                }
+                items(subtitleOptions.size) { i ->
+                    val option = subtitleOptions[i]
+                    PlayerSettingsRow(
+                        label = option.label,
+                        selected = option.selected,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = { onSubtitle(option) }
+                    )
+                }
+                item { PlayerSettingsHeader("Subtitle size") }
+                items(3) { i ->
+                    PlayerSettingsRow(
+                        label = listOf("Small", "Medium", "Large")[i],
+                        selected = subSize == i,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = { onSubSize(i) }
+                    )
+                }
+                item { PlayerSettingsHeader("Subtitle position") }
+                items(3) { i ->
+                    PlayerSettingsRow(
+                        label = listOf("Low", "Raised", "High")[i],
+                        selected = subPos == i,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = { onSubPos(i) }
+                    )
+                }
+                item { PlayerSettingsHeader("Speed") }
+                items(5) { i ->
+                    val s = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)[i]
+                    PlayerSettingsRow(
+                        label = "${s}x",
+                        selected = speed == s,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = { onSpeed(s) }
+                    )
+                }
+                item { PlayerSettingsHeader("Screen") }
+                items(3) { i ->
+                    PlayerSettingsRow(
+                        label = listOf("Fit", "Zoom — fill the screen", "Stretch")[i],
+                        selected = resizePref == i,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = { onResize(i) }
+                    )
+                }
+                item { Spacer(modifier = Modifier.height(24.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerSettingsHeader(text: String) {
+    Text(
+        text,
+        color = Accent,
+        fontSize = 15.sp,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+        modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
+private fun PlayerSettingsRow(
+    label: String,
+    selected: Boolean,
+    isTv: Boolean,
+    claimFocus: Boolean,
+    onClick: () -> Unit
+) {
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
+            .tvFocus(isTv, shape, focusedScale = 1.02f)
+            .clip(shape)
+            .background(if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 17.sp,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (selected) {
+            Icon(Icons.Filled.Check, contentDescription = "Selected", tint = Accent)
         }
     }
 }

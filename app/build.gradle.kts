@@ -24,8 +24,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.1.5"
+        versionCode = 8
+        versionName = "1.1.6"
         // Universal APK for the owner's two devices: the Jio box runs the
         // 32-bit (armeabi-v7a) code; the phone runs arm64-v8a. A 32-bit-only
         // APK is refused by 64-bit-only Android 16 ROMs. x86/x86_64 stay
@@ -137,13 +137,33 @@ dependencies {
     // (HLS / MP4). LibVLC was removed on the owner's call (2026-11-30):
     // its bundled codecs were ~85% of the APK and the sources' standard
     // web streams do not need them.
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
-    implementation("androidx.media3:media3-ui:1.5.1")
+    // Media3 is at 1.7.1 because the FFmpeg decoder below is compiled
+    // against exactly that version (its POM declares media3 1.7.1) —
+    // the whole stack moves together so the pairing is the one
+    // Jellyfin ships in production.
+    implementation("androidx.media3:media3-exoplayer:1.7.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.7.1")
+    implementation("androidx.media3:media3-ui:1.7.1")
     // Playback streams ride the same OkHttp client as everything
     // else (1.1.4) — including its DNS-over-HTTPS resolver — instead
     // of a separate HTTP stack on the system resolver.
-    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.7.1")
+    // FFmpeg AUDIO decoder (1.1.6 — the "no sound" fix). The owner's
+    // box proof of 1.1.5: video plays, no sound at all. Stock Media3
+    // decodes audio only through the device's platform codecs; the
+    // files the sources serve (direct MP4/MKV from file hosts) very
+    // often carry AC-3 / E-AC-3 / DTS / TrueHD audio, which the Jio
+    // box's platform decoders do not offer — the audio renderer has
+    // nothing to decode with and playback runs silent. This is the
+    // Jellyfin project's prebuilt media3 FFmpeg decoder (a single
+    // audio-only libffmpegJNI.so per ABI, ~1.4 MB — not the full
+    // LibVLC codec world that was removed): it software-decodes the
+    // FFmpeg audio codec set (AC-3, E-AC-3, DTS, TrueHD, FLAC, Opus,
+    // Vorbis, MP3, AAC…) and DefaultRenderersFactory picks it up in
+    // EXTENSION_RENDERER_MODE_ON (wired in PlayerScreen). Video stays
+    // on the box's hardware decoders — the jar's video renderer is
+    // the Experimental class, which the factory never auto-loads.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+2")
     // Extension-host completeness: real extensions link against these
     // at runtime. androidx.preference backs ConfigurableAnimeSource's
     // settings contract; the other two are runtime-only — extension

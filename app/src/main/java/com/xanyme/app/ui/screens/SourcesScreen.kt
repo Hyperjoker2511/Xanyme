@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.AlertDialog
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionLoader
@@ -60,6 +59,7 @@ import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
+import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.DividerDark
@@ -456,25 +456,19 @@ fun SourcesScreen(
                 val loadedSource = LoadedExtensions.byName(src.name)
                 val health = loadedSource?.let { healthStatuses[it.id] } ?: SourceStatus.Unknown
                 val testing = health is SourceStatus.Testing
-                // Row focus is shown border-only (the Details episode
-                // row pattern): a full-width row must not scale, and
-                // the ring must be visible whenever the row itself —
-                // not just a button inside it — holds D-pad focus.
-                var rowFocused by remember { mutableStateOf(false) }
+                // Row focus (1.1.6): the shared tvRowFocus — ring +
+                // fill lift whenever the row OR any control inside
+                // it holds focus. The pre-1.1.6 ring tracked only
+                // the row's own isFocused, so it vanished the moment
+                // focus moved onto Test again / the Switch /
+                // Uninstall, leaving one thin ring on one small
+                // button to say where the viewer was — the owner's
+                // "hard to see what I'm selecting".
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
-                        .onFocusChanged { state ->
-                            rowFocused = state.isFocused
-                        }
-                        .then(
-                            if (isTv && rowFocused) {
-                                Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp))
-                            } else {
-                                Modifier
-                            }
-                        )
+                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                         .clip(RoundedCornerShape(12.dp))
                         .background(SurfaceFill)
                         .then(
@@ -806,6 +800,12 @@ fun SourcesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)
+                                // Row focus (1.1.6): ring + fill
+                                // lift while the row's Install pill
+                                // holds focus — pre-1.1.6 the row
+                                // gave no sign at all, only the pill
+                                // at the far right changed.
+                                .tvRowFocus(isTv, RoundedCornerShape(18.dp))
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(SurfaceFill)
                                 .padding(16.dp),

@@ -3,6 +3,7 @@ package com.xanyme.app.ui.screens
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -62,7 +64,6 @@ import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.BackgroundDark
-import com.xanyme.app.ui.theme.SurfaceFillRaised
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -235,6 +236,21 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                         onPlay = { onPlay(h.id, 1) },
                         onMoreInfo = { onOpenDetails(h.id) },
                         onGenreClick = onBrowseGenre,
+                        // Rotation lives in the effect above (8 s
+                        // cycle through the first five trending
+                        // titles, stopping permanently at the first
+                        // key press — the 1.1.1 rule). The dots
+                        // mirror it while it runs.
+                        rotationCount = if (!userMoved && trending.size > 1) {
+                            minOf(5, trending.size)
+                        } else {
+                            0
+                        },
+                        rotationIndex = if (!userMoved && trending.size > 1) {
+                            trending.indexOf(h).coerceAtLeast(0)
+                        } else {
+                            -1
+                        },
                         onToggleList = {
                             scope.launch {
                                 if (heroInList) {
@@ -440,28 +456,43 @@ fun FullBleedHero(
     onPlay: () -> Unit,
     onMoreInfo: () -> Unit,
     onToggleList: () -> Unit,
-    onGenreClick: (String?) -> Unit = {}
+    onGenreClick: (String?) -> Unit = {},
+    // Rotation indicator (1.1.6): while the featured hero is still
+    // auto-rotating (before the viewer's first key press), the dots
+    // show which of the rotating titles is up. -1 / 0 = not rotating.
+    rotationIndex: Int = -1,
+    rotationCount: Int = 0
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Spacer(modifier = Modifier.height(290.dp))
+        // The hero CONTENT crossfades with the backdrop (1.1.6):
+        // up to 1.1.5 the backdrop faded over 400 ms while the
+        // title/synopsis/buttons snapped instantly, so a rotation
+        // or focus change read as two unrelated events. One fade,
+        // one motion — Home feels alive instead of jumpy.
+        Crossfade(
+            targetState = media,
+            animationSpec = tween(durationMillis = 400),
+            label = "heroContent"
+        ) { m ->
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.62f)
                 .padding(start = 48.dp, end = 16.dp)
         ) {
             Text(
-                text = media.titleText(),
+                text = m.titleText(),
                 color = Color.White,
                 fontSize = 48.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            val info = mediaMetaLine(media)
+            val info = mediaMetaLine(m)
             if (info.isNotEmpty()) {
                 Text(text = info, color = Color.White.copy(alpha = 0.85f), fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp))
             }
-            val synopsis = media.description
+            val synopsis = m.description
                 ?.replace(Regex("<[^>]*>"), "")
                 ?.replace(Regex("\\s+"), " ")?.trim()
             if (!synopsis.isNullOrBlank()) {
@@ -509,7 +540,7 @@ fun FullBleedHero(
             // The hero follows focus, so the chips are the focused
             // show's genres; a chip opens Browse filtered to it
             // ("All" opens Browse unfiltered).
-            val heroGenres = media.genres.orEmpty()
+            val heroGenres = m.genres.orEmpty()
             if (heroGenres.isNotEmpty()) {
                 LazyRow(
                     modifier = Modifier.padding(top = 18.dp),
@@ -523,6 +554,28 @@ fun FullBleedHero(
                     }
                 }
             }
+            // Rotation dots (1.1.6): while the hero auto-rotates,
+            // one dot per rotating title, the current one lit.
+            if (rotationCount > 1) {
+                Row(
+                    modifier = Modifier.padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(rotationCount) { i ->
+                        Box(
+                            modifier = Modifier
+                                .size(if (i == rotationIndex) 10.dp else 8.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(
+                                    if (i == rotationIndex) Color.White
+                                    else Color.White.copy(alpha = 0.35f)
+                                )
+                        )
+                    }
+                }
+            }
+        }
         }
     }
 }
@@ -530,19 +583,32 @@ fun FullBleedHero(
 /** A pill chip in the hero's genre row: big enough for TV, focus ring via tvFocus. */
 @Composable
 private fun GenreChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    // Readability (1.1.6): up to 1.1.5 the unselected chip was a
+    // TRANSLUCENT WHITE fill (SurfaceFillRaised = white at 12%,
+    // shown at 0.85 alpha) over the banner art. Over a bright
+    // banner it washed out to a pale smudge carrying white text —
+    // unreadable at TV distance (owner's 1.1.5 box proof: "the
+    // genres titles can't read"). The chip is now a SOLID dark
+    // pill with a light edge and 16sp semibold white text, so it
+    // reads the same over any artwork, bright or dark.
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) Accent else SurfaceFillRaised.copy(alpha = 0.85f))
+            .background(if (selected) Accent else Color(0xFF14141C))
+            .border(
+                1.dp,
+                if (selected) Accent else Color.White.copy(alpha = 0.35f),
+                RoundedCornerShape(20.dp)
+            )
             .clickable { onClick() }
             .tvFocus(true, RoundedCornerShape(20.dp), focusedScale = 1.08f)
-            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .padding(horizontal = 20.dp, vertical = 11.dp)
     ) {
         Text(
             label,
             color = if (selected) AccentDarkText else Color.White,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold
         )
     }
 }

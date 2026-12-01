@@ -182,6 +182,39 @@ fun Modifier.tvFocus(
 }
 
 /**
+ * The TV row focus treatment (1.1.6): for full-width list rows,
+ * where focus lands on a control INSIDE the row (an Install pill,
+ * a Switch), a border around just that control left the owner
+ * unable to tell which row he was on ("hard to see what I'm
+ * selecting", 1.1.5 box proof). This tracks focus-WITHIN the row:
+ * while anything inside holds D-pad focus, the row itself gets the
+ * accent ring AND an accent-tinted fill lift, visible at TV
+ * distance. Apply it where the row's own border/background are
+ * composed (before the row's clip/background in the chain); it
+ * contributes the ring + tint only while focused. On touch devices
+ * it is a no-op.
+ */
+@Composable
+fun Modifier.tvRowFocus(
+    isTv: Boolean,
+    shape: Shape = RoundedCornerShape(12.dp),
+): Modifier {
+    if (!isTv) return this
+    var focused by remember { mutableStateOf(false) }
+    return this
+        .onFocusChanged { state -> focused = state.hasFocus || state.isFocused }
+        .then(
+            if (focused) {
+                Modifier
+                    .border(3.dp, Accent, shape)
+                    .background(Accent.copy(alpha = 0.14f), shape)
+            } else {
+                Modifier
+            }
+        )
+}
+
+/**
  * The TV ambient backdrop: the focused title's artwork washes the
  * whole screen behind the rows. The image is requested tiny
  * (96x54) and stretched full-screen, which reads as a soft blur on
