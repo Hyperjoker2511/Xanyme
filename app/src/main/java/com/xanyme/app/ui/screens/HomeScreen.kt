@@ -87,29 +87,28 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
     var error by remember { mutableStateOf(false) }
     // Bumped by the error retry so the load effect actually reloads.
     var reloadKey by remember { mutableStateOf(0) }
-    // TV ambient backdrop: follows the focused poster (debounced, so
-    // fast D-pad travel doesn't thrash it). On Full Bleed Home this
-    // media is also the hero's show.
-    var focusedMedia by remember { mutableStateOf<Media?>(null) }
-    var backdropMedia by remember { mutableStateOf<Media?>(null) }
-    LaunchedEffect(focusedMedia) {
-        val target = focusedMedia
-        if (target != null) {
-            kotlinx.coroutines.delay(150)
-            backdropMedia = target
-        }
-    }
-    // Hero auto-advance (1.1.1): the featured title rotates every ~8s
-    // with the backdrop crossfade until the viewer's first D-pad move
-    // anywhere on Home, which stops rotation permanently for this
-    // visit; after that the backdrop follows focus, as before.
-    var heroIndex by remember { mutableStateOf(0) }
+    // The hero's show — ONE state drives both the hero block and the
+    // full-bleed backdrop (1.1.5). Up to 1.1.4 the backdrop followed
+    // focus through a two-step chain (focusedMedia -> 150 ms debounce
+    // -> backdropMedia) feeding a derived hero value that ALSO had a
+    // second source (the rotating heroIndex), and on the owner's box
+    // the backdrop stayed on the first title while navigating. The
+    // chain is now a single hop with no intermediate state and no
+    // debounce: a poster's focus callback writes heroMedia directly,
+    // and the backdrop's Crossfade (400 ms) is the only smoothing.
+    // Auto-advance (1.1.1) writes the same state: the featured title
+    // rotates every ~8 s until the viewer's first D-pad move anywhere
+    // on Home (userMoved, set by the root key handler), which stops
+    // rotation permanently for this visit — after that, focus rules.
+    var heroMedia by remember { mutableStateOf<Media?>(null) }
     var userMoved by remember { mutableStateOf(false) }
     LaunchedEffect(userMoved, trending) {
         if (!userMoved && trending.size > 1) {
+            var idx = 0
             while (true) {
                 kotlinx.coroutines.delay(8000)
-                heroIndex = (heroIndex + 1) % minOf(5, trending.size)
+                idx = (idx + 1) % minOf(5, trending.size)
+                heroMedia = trending[idx]
             }
         }
     }
@@ -134,6 +133,7 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                 topRated = r.await()
             }
             featured = trending.firstOrNull()
+            if (heroMedia == null || !userMoved) heroMedia = featured
             error = trending.isEmpty() && topAiring.isEmpty() && popularSeason.isEmpty() && topRated.isEmpty()
         } catch (e: CancellationException) {
             throw e
@@ -192,14 +192,11 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
         return
     }
 
-    // The hero's show: while auto-advance is live it is the rotating
-    // featured title; once the viewer has moved, it is the focused
-    // poster show, else the featured (first trending) show.
-    val hero = if (userMoved) {
-        backdropMedia ?: featured
-    } else {
-        trending.getOrNull(heroIndex) ?: featured
-    }
+    // The hero's show (hero block + backdrop): the single heroMedia
+    // state — the focused poster's show once the viewer navigates,
+    // the rotating featured title before that, the featured (first
+    // trending) show as the floor.
+    val hero = heroMedia ?: featured
 
     // My List state for the hero's show, re-checked whenever it changes.
     val scope = rememberCoroutineScope()
@@ -281,7 +278,7 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                     sidePad = sidePad,
                     isTv = tv,
                     onPlay = onPlay,
-                    onPosterFocused = { focusedMedia = it },
+                    onPosterFocused = { heroMedia = it },
                     onPosterLongClick = { actionMedia = it }
                 )
             }
@@ -289,19 +286,19 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
         }
         // Rows
         if (trending.isNotEmpty()) {
-            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { focusedMedia = it }, onPosterLongClick = { actionMedia = it }) }
+            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (topAiring.isNotEmpty()) {
-            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { focusedMedia = it }, onPosterLongClick = { actionMedia = it }) }
+            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (popularSeason.isNotEmpty()) {
-            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { focusedMedia = it }, onPosterLongClick = { actionMedia = it }) }
+            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (topRated.isNotEmpty()) {
-            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { focusedMedia = it }, onPosterLongClick = { actionMedia = it }) }
+            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it }) }
             item { Spacer(modifier = Modifier.height(48.dp)) }
         }
         }

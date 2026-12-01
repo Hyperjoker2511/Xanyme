@@ -14,10 +14,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isFocusable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNode
 import androidx.compose.ui.unit.dp
 import coil.Coil
 import coil.ImageLoader
@@ -88,9 +99,16 @@ class HeroBackdropProofTest {
      */
     private class SolidImageInterceptor : Interceptor {
         override suspend fun intercept(chain: Interceptor.Chain): coil.request.ImageResult {
-            val banner = chain.request.data.toString().contains("banner")
+            val data = chain.request.data.toString()
             val bmp = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
-            bmp.eraseColor(if (banner) AndroidColor.rgb(0, 220, 0) else AndroidColor.rgb(0, 0, 220))
+            bmp.eraseColor(
+                when {
+                    // The focus proof's second title: magenta banner.
+                    data.contains("bannerB") -> AndroidColor.rgb(220, 0, 220)
+                    data.contains("banner") -> AndroidColor.rgb(0, 220, 0)
+                    else -> AndroidColor.rgb(0, 0, 220)
+                }
+            )
             return coil.request.SuccessResult(
                 drawable = BitmapDrawable(chain.request.context.resources, bmp),
                 request = chain.request,
@@ -136,6 +154,11 @@ class HeroBackdropProofTest {
     private fun isBlueFamily(c: Int): Boolean {
         val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
         return b >= 40 && b > r + 30 && b > g + 30
+    }
+
+    private fun isMagentaFamily(c: Int): Boolean {
+        val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
+        return r >= 40 && b >= 40 && r > g + 25 && b > g + 25
     }
 
     /**
@@ -374,5 +397,137 @@ class HeroBackdropProofTest {
             fail("bottom edge sample at x=$bad is neither backdrop nor poster: ${hex(bmp.getPixel(bad, h - 6))}")
         }
         assertTrue("bottom edge must be mostly backdrop green ($greens/$samples)", greens * 2 >= samples)
+    }
+
+    /**
+     * The backdrop-follows-focus proof (1.1.5). The owner's box
+     * report on 1.1.4: navigating to another poster left the
+     * background on the first title. This test composes the TV Home
+     * structure with HomeScreen's CURRENT state chain replicated
+     * verbatim — one heroMedia state written directly by the row's
+     * onPosterFocused callback, the root key handler setting
+     * userMoved, the hero derived as heroMedia ?: featured — with
+     * three titles whose banners are different solid colours
+     * (title 1 green, title 2 MAGENTA, title 3 green). Focus is
+     * moved to the SECOND title's poster through the production
+     * focus system (semantics RequestFocus on the poster's
+     * focusable node, which fires PosterCard's real onFocusChanged
+     * -> onFocused -> the chain; if that node cannot be found, real
+     * D-pad key events are dispatched to the activity instead —
+     * the drive used is printed). The backdrop sample points must
+     * read GREEN before and MAGENTA after.
+     */
+    @Test
+    fun focus_movesBackdropToSecondTitle() {
+        val titleA = fakeHero.copy(
+            id = 11,
+            title = MediaTitle(english = "First Title"),
+            bannerImage = "fake://bannerA"
+        )
+        val titleB = fakeHero.copy(
+            id = 12,
+            title = MediaTitle(english = "Second Title"),
+            bannerImage = "fake://bannerB"
+        )
+        val titleC = fakeHero.copy(
+            id = 13,
+            title = MediaTitle(english = "Third Title"),
+            bannerImage = "fake://bannerA"
+        )
+        val trending = listOf(titleA, titleB, titleC)
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                // HomeScreen's chain, verbatim (1.1.5): heroMedia is
+                // the single state behind hero + backdrop; the load
+                // effect's part (heroMedia = featured on open) is
+                // the initial value here.
+                var heroMedia by remember { mutableStateOf<Media?>(titleA) }
+                var userMoved by remember { mutableStateOf(false) }
+                val hero = heroMedia ?: titleA
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) userMoved = true
+                            false
+                        }
+                ) {
+                    FullBleedBackdrop(media = hero)
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        item {
+                            FullBleedHero(
+                                media = hero,
+                                inList = false,
+                                claimInitialFocus = true,
+                                onInitialFocusClaimed = {},
+                                onPlay = {},
+                                onMoreInfo = {},
+                                onToggleList = {}
+                            )
+                        }
+                        item { Spacer(modifier = Modifier.height(32.dp)) }
+                        item {
+                            HomeRow(
+                                "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
+                                onOpenDetails = {},
+                                onPosterFocused = { heroMedia = it }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        settle()
+        val before = capture()
+        printGrid("focusBefore", before)
+        val w = before.width; val h = before.height
+        // Backdrop-only sample points: right side, clear of the
+        // hero text column (left) and the poster row (bottom).
+        val pts = listOf((w - 24) to 140, (w - 24) to (h / 2))
+        val beforeHex = pts.map { (x, y) -> hex(before.getPixel(x, y)) }
+        println("HEROPROOF focus BEFORE samples=$beforeHex (expect green family)")
+        for ((x, y) in pts) {
+            assertTrue(
+                "BEFORE: backdrop at ($x,$y) must be the FIRST title's green, was ${hex(before.getPixel(x, y))}",
+                isGreenFamily(before.getPixel(x, y))
+            )
+        }
+
+        // Move focus to the second title's poster.
+        var drive = "semantics"
+        try {
+            composeRule
+                .onNode(
+                    isFocusable().and(
+                        hasAnyDescendant(hasContentDescription("Second Title"))
+                    )
+                )
+                .performSemanticsAction(SemanticsActions.RequestFocus)
+        } catch (e: AssertionError) {
+            drive = "keys"
+            println("HEROPROOF focus semantics node not found (${e.message}); falling back to key events")
+            val act = composeRule.activity
+            fun key(code: Int) {
+                act.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+                act.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+                settle()
+            }
+            key(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+            key(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        }
+        settle()
+        val after = capture()
+        printGrid("focusAfter", after)
+        val afterHex = pts.map { (x, y) -> hex(after.getPixel(x, y)) }
+        println("HEROPROOF focus drive=$drive AFTER samples=$afterHex (expect magenta family)")
+        for ((x, y) in pts) {
+            val px = after.getPixel(x, y)
+            if (!isMagentaFamily(px)) {
+                fail(
+                    "AFTER (drive=$drive): backdrop at ($x,$y) must be the SECOND title's magenta, " +
+                        "was ${hex(px)} — the backdrop did not follow focus"
+                )
+            }
+        }
     }
 }

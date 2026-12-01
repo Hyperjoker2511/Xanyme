@@ -6,17 +6,12 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// Some newer libraries (Room 2.7.0 / Navigation 2.8.x) pull kotlin-stdlib
-// 2.2.10, whose metadata the Kotlin 2.0.21 compiler cannot read. Force the
-// stdlib to 2.0.21 so the compiler can read it. (Do NOT force stdlib-jdk7 /
-// stdlib-jdk8 — those artifacts stop at 1.9.24 in the mirror; in Kotlin 2.0
-// they were merged into the main stdlib.)
-configurations.all {
-    resolutionStrategy {
-        force("org.jetbrains.kotlin:kotlin-stdlib:2.0.21")
-        force("org.jetbrains.kotlin:kotlin-stdlib-common:2.0.21")
-    }
-}
+// kotlin-stdlib comes from the Kotlin Gradle plugin itself (2.4.0,
+// the extensions-lib v17 host contract version). Up to 1.1.4 the
+// stdlib was forced DOWN to 2.0.21 because the old compiler could
+// not read newer libraries' metadata; with the 2.4.0 compiler that
+// constraint is gone, and forcing 2.0.21 would strip stdlib members
+// the extensions link against (see the root build file).
 
 android {
     namespace = "com.xanyme.app"
@@ -27,8 +22,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.1.4"
+        versionCode = 7
+        versionName = "1.1.5"
         // Universal APK for the owner's two devices: the Jio box runs the
         // 32-bit (armeabi-v7a) code; the phone runs arm64-v8a. A 32-bit-only
         // APK is refused by 64-bit-only Android 16 ROMs. x86/x86_64 stay
@@ -113,11 +108,29 @@ dependencies {
     // an ISP resolver that sinkholes source domains. Same artifact
     // and version family Aniyomi ships.
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
+    // Brotli + Zstd content-encoding interceptors — part of the
+    // extensions-lib v17 host contract (Aniyomi ships both in its
+    // okhttp bundle); extension network stacks link against them.
+    implementation("com.squareup.okhttp3:okhttp-brotli:5.4.0")
+    implementation("com.squareup.okhttp3:okhttp-zstd:5.4.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
-    // Jsoup — HTML parsing used by the extension runtime (keiyoushi utils).
-    // Same library Aniyomi's extensions use.
-    implementation("org.jsoup:jsoup:1.18.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    // Jsoup — HTML parsing used by the extension runtime (keiyoushi
+    // utils). Version aligned to Aniyomi's catalog / the v17 host
+    // contract (1.22.2).
+    implementation("org.jsoup:jsoup:1.22.2")
+    // kotlinx-serialization family at the v17 host contract version
+    // (1.9.0): json + json-okio + protobuf (protobuf below). The
+    // -json-okio module was MISSING up to 1.1.4 — extensions do not
+    // bundle any serialization module (0 of 350 catalogue APKs define
+    // one) and 334 of them call OkioStreamsKt.decodeFromBufferedSource,
+    // which is exactly the NoClassDefFoundError AniDB died with on
+    // the owner's box in 1.1.4.
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.9.0")
+    // Coroutines at the v17 host contract version (1.10.2), pinned
+    // explicitly — up to 1.1.4 it arrived transitively at an older
+    // version than the extensions are compiled against.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // Media3 / ExoPlayer — playback for the extension sources' streams
     // (HLS / MP4). LibVLC was removed on the owner's call (2026-11-30):
     // its bundled codecs were ~85% of the APK and the sources' standard
@@ -137,7 +150,7 @@ dependencies {
     // kotlinx-serialization-protobuf is an implementation dep (not
     // runtimeOnly): host code registers ProtoBuf in the Injekt module
     // at compile time (see di/XanymeAppModule.kt).
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.7.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.9.0")
     // Injekt runtime — the DI registry extensions resolve Json,
     // ProtoBuf, Context and SharedPreferences through at first parse.
     // injekt-core + injekt-api 1.16.1 are on Maven Central and contain
