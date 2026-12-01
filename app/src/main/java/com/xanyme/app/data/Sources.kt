@@ -16,6 +16,11 @@ data class RepoExtension(
     val apk: String = "",
     val lang: String = "",
     val version: String = "",
+    // The index's numeric version code. Verified against a real APK
+    // (AnimeOnsen): the extension APK's own manifest versionCode is
+    // exactly this number, so index code and APK versionCode compare
+    // directly, no scaling.
+    val code: Int = 0,
     val nsfw: Int = 0,
     val sources: List<RepoSource> = emptyList()
 )
@@ -86,7 +91,8 @@ object RepoIndex {
                         repoUrl = repo,
                         implemented = true, // any extension from the repo can be installed + run by the loader
                         pkg = ext.pkg,
-                        apkUrl = apkUrl
+                        apkUrl = apkUrl,
+                        versionCode = ext.code
                     )
                 }
             }

@@ -226,6 +226,9 @@ object ExtensionLoader {
     /** Delete an installed extension APK (and its optimized dex). */
     fun uninstall(context: Context, pkg: String): Boolean {
         val apk = File(extensionsDir(context), "$pkg.apk")
+        // A loaded APK is read-only (see loadApk); make it writable
+        // again so the delete cannot be refused on that account.
+        if (apk.exists()) runCatching { apk.setWritable(true) }
         val deleted = apk.delete()
         // Clear optimized dex for this apk
         optimizedDir(context).listFiles()?.forEach { f ->
@@ -233,6 +236,32 @@ object ExtensionLoader {
         }
         return deleted
     }
+
+    /**
+     * The extension APK's own manifest versionCode, read from the
+     * file itself (0 when unreadable). In these repos it equals the
+     * repo index's `code` for the extension — verified against a real
+     * APK — which is what makes numeric update comparison possible.
+     */
+    fun apkVersionCode(context: Context, apkFile: File): Int {
+        if (!apkFile.exists()) return 0
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val info = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                ?: return@runCatching 0
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode
+            }
+        }.getOrDefault(0)
+    }
+
+    /** The versionCode of the APK currently installed for [pkg]
+     *  (0 when nothing is installed or it can't be read). */
+    fun installedApkVersionCode(context: Context, pkg: String): Int =
+        apkVersionCode(context, File(extensionsDir(context), "$pkg.apk"))
 
     fun isInstalled(context: Context, pkg: String): Boolean =
         File(extensionsDir(context), "$pkg.apk").exists()

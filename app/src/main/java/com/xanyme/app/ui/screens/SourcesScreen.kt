@@ -40,7 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionLoader
 import com.xanyme.app.data.InstalledSource
@@ -51,14 +54,17 @@ import com.xanyme.app.data.RepoIndex
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceInfo
 import com.xanyme.app.data.SourceStatus
+import com.xanyme.app.data.SourceUpdates
 import com.xanyme.app.data.V1_SHORTLIST
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.DividerDark
+import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -119,10 +125,43 @@ fun SourcesScreen(
     var lastChecked by remember { mutableStateOf("Not checked yet") }
     var installing by remember { mutableStateOf<String?>(null) }
     var installErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // Source updates (1.1.4): the package currently being updated,
+    // per-package update failures, and the versionCodes read from
+    // the APK files on disk (for installs whose DB record predates
+    // versionCode recording — detection reads the file itself).
+    var updatingPkg by remember { mutableStateOf<String?>(null) }
+    var updateErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var diskCodes by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    // The installed row whose Uninstall is being confirmed.
+    var uninstallTarget by remember { mutableStateOf<InstalledSource?>(null) }
     val loadErrors by LoadedExtensions.loadErrors.collectAsState()
     val scope = rememberCoroutineScope()
     val sidePad = if (isTv) 48.dp else 16.dp
     val listState = rememberLazyListState()
+
+    // Source update detection (1.1.4): the repo index rows by
+    // package — every source of one extension shares the extension's
+    // version — compared against what is installed. Detection runs
+    // off the index this screen already fetches when it opens; no
+    // background service, no notifications.
+    val repoByPkg = remember(available) {
+        available.filter { it.pkg.isNotBlank() }
+            .groupBy { it.pkg }
+            .mapValues { it.value.first() }
+    }
+    fun installedCodeOf(row: InstalledSource): Int =
+        if (row.versionCode > 0) row.versionCode else diskCodes[row.pkg] ?: 0
+    fun updateRepoFor(row: InstalledSource): SourceInfo? {
+        val repo = repoByPkg[row.pkg] ?: return null
+        return if (
+            SourceUpdates.isUpdateAvailable(row.version, installedCodeOf(row), repo.version, repo.versionCode)
+        ) {
+            repo
+        } else {
+            null
+        }
+    }
+    val updatePkgs = installed.mapNotNull { row -> updateRepoFor(row)?.let { row.pkg } }.toSet()
 
     fun refresh() {
         scope.launch {
@@ -142,7 +181,8 @@ fun SourcesScreen(
                     language = fromRepo.language,
                     version = fromRepo.version,
                     pkg = fromRepo.pkg,
-                    apkUrl = fromRepo.apkUrl
+                    apkUrl = fromRepo.apkUrl,
+                    versionCode = fromRepo.versionCode
                 )
             }
             val rest = fetched.filter { it.name.lowercase() !in shortlistIds }
@@ -152,7 +192,104 @@ fun SourcesScreen(
         }
     }
 
+    // Update one installed extension (1.1.4): download the repo's
+    // newer APK over the installed one, reload it, re-register its
+    // sources, and re-run the Step 1b self-test. The package's DB
+    // rows move to the new version (the row then shows Working at
+    // the new version, or the self-test's failure reason); a source
+    // the new version no longer contains loses its row — with its
+    // picks and health cleared — so nothing points at a ghost.
+    // Other installed sources are untouched.
+    fun doUpdate(pkg: String) {
+        val repo = repoByPkg[pkg] ?: return
+        val rows = installed.filter { it.pkg == pkg }
+        if (rows.isEmpty()) return
+        scope.launch {
+            updatingPkg = pkg
+            updateErrors = updateErrors - pkg
+            try {
+                val apk = withContext(Dispatchers.IO) {
+                    ExtensionLoader.downloadApk(context, pkg, repo.apkUrl)
+                }
+                val newCode = withContext(Dispatchers.IO) {
+                    ExtensionLoader.apkVersionCode(context, apk)
+                }.takeIf { it > 0 } ?: repo.versionCode
+                val loaded = withContext(Dispatchers.IO) {
+                    ExtensionLoader.loadApk(context, apk)
+                }
+                if (loaded.isEmpty()) {
+                    updateErrors = updateErrors + (pkg to
+                        "Couldn't load the updated extension — no working source inside it.")
+                } else {
+                    val oldSources = rows.mapNotNull { LoadedExtensions.byName(it.name) }
+                    LoadedExtensions.unregister(oldSources)
+                    LoadedExtensions.register(loaded)
+                    for (s in loaded) {
+                        withContext(Dispatchers.IO) { SourceHealth.selfTest(s) }
+                    }
+                    for (row in rows) {
+                        val match = loaded.firstOrNull { it.name.equals(row.name, ignoreCase = true) }
+                        if (match != null) {
+                            db.source().upsert(row.copy(version = repo.version, versionCode = newCode))
+                        } else {
+                            db.source().delete(row.id)
+                            db.source().deletePick(row.id)
+                            row.id.toLongOrNull()?.let { SourceHealth.remove(it) }
+                        }
+                    }
+                    LoadedExtensions.clearLoadError(pkg)
+                }
+            } catch (e: Exception) {
+                updateErrors = updateErrors + (pkg to e.userReason())
+            } finally {
+                updatingPkg = null
+            }
+        }
+    }
+
+    // Uninstall one extension (1.1.4): the APK file is deleted from
+    // private storage, its sources leave the loaded registry, and
+    // its DB rows, health entries, stored picks and load errors are
+    // cleared. Afterwards the app behaves exactly as if it was never
+    // installed — the source reappears under its repo in Available.
+    fun doUninstall(target: InstalledSource) {
+        scope.launch {
+            val pkg = target.pkg
+            val rows = if (pkg.isBlank()) {
+                listOf(target)
+            } else {
+                installed.filter { it.pkg == pkg }
+            }
+            val loadedOfPkg = rows.mapNotNull { LoadedExtensions.byName(it.name) }
+            if (pkg.isNotBlank()) {
+                withContext(Dispatchers.IO) { ExtensionLoader.uninstall(context, pkg) }
+                LoadedExtensions.clearLoadError(pkg)
+            }
+            LoadedExtensions.unregister(loadedOfPkg)
+            for (s in loadedOfPkg) {
+                SourceHealth.remove(s.id)
+                db.source().deletePick(s.id.toString())
+            }
+            for (row in rows) {
+                db.source().delete(row.id)
+                db.source().deletePick(row.id)
+                row.id.toLongOrNull()?.let { SourceHealth.remove(it) }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) { refresh() }
+
+    // Installed versionCodes read from the APK files themselves, for
+    // installs whose DB record predates versionCode recording.
+    LaunchedEffect(installed) {
+        val pkgs = installed.map { it.pkg }.filter { it.isNotBlank() }.distinct()
+        if (pkgs.isNotEmpty()) {
+            diskCodes = withContext(Dispatchers.IO) {
+                pkgs.associateWith { ExtensionLoader.installedApkVersionCode(context, it) }
+            }
+        }
+    }
 
     // Routed here from a failed playback attempt (no working source):
     // make sure the guidance at the top is what the viewer lands on.
@@ -280,6 +417,17 @@ fun SourcesScreen(
                 modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
             )
         }
+        if (updatePkgs.isNotEmpty()) {
+            item {
+                Text(
+                    "${updatePkgs.size} source update${if (updatePkgs.size == 1) "" else "s"} available",
+                    color = Accent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+        }
         if (installed.isEmpty()) {
             item {
                 Text(
@@ -375,6 +523,81 @@ fun SourcesScreen(
                                 modifier = Modifier.padding(top = 4.dp)
                             )
                         }
+                        // Source update (1.1.4): the repo carries a
+                        // newer version of this extension. Progress
+                        // and failure live on the row, like install.
+                        if (updatingPkg == src.pkg) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 4.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = Accent,
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    "Updating…",
+                                    color = Accent,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                        } else {
+                            updateRepoFor(src)?.let { repo ->
+                                Text(
+                                    "Update available — v${src.version} → v${repo.version}",
+                                    color = Accent,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                        }
+                        updateErrors[src.pkg]?.let { err ->
+                            Text(
+                                err,
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+                    // Update (1.1.4): while a newer repo version
+                    // exists, it is the row's big primary action —
+                    // the same solid violet pill as Install.
+                    if (updateRepoFor(src) != null) {
+                        Button(
+                            onClick = { doUpdate(src.pkg) },
+                            enabled = updatingPkg == null && installing == null,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Accent,
+                                contentColor = AccentDarkText,
+                                disabledContainerColor = Accent.copy(alpha = 0.45f),
+                                disabledContentColor = AccentDarkText
+                            ),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .height(52.dp)
+                                .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        ) {
+                            if (updatingPkg == src.pkg) {
+                                CircularProgressIndicator(
+                                    color = AccentDarkText,
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    "Updating…",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            } else {
+                                Text("Update", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            }
+                        }
                     }
                     // Test again: re-runs the Step 1b self-test live;
                     // the row's state updates when it finishes.
@@ -399,6 +622,17 @@ fun SourcesScreen(
                         colors = SwitchDefaults.colors(checkedThumbColor = Accent),
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
                     )
+                    // Uninstall (1.1.4): asks first — the
+                    // confirmation's focus starts on Cancel, never
+                    // on the destructive choice.
+                    OutlinedButton(
+                        onClick = { uninstallTarget = src },
+                        enabled = updatingPkg != src.pkg,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .padding(start = 12.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) { Text("Uninstall") }
                 }
             }
         }
@@ -479,6 +713,14 @@ fun SourcesScreen(
                                             results.values.any { it is SourceStatus.Working }
                                         }
                                         if (working) {
+                                            // Record the extension's own
+                                            // versionCode, read from the
+                                            // APK just downloaded, so
+                                            // update detection compares
+                                            // numbers, not names.
+                                            val apkCode = withContext(Dispatchers.IO) {
+                                                ExtensionLoader.apkVersionCode(context, apk)
+                                            }.takeIf { it > 0 } ?: src.versionCode
                                             db.source().upsert(
                                                 InstalledSource(
                                                     id = src.id,
@@ -488,7 +730,8 @@ fun SourcesScreen(
                                                     repoUrl = src.repoUrl,
                                                     enabled = true,
                                                     pkg = src.pkg,
-                                                    apkUrl = src.apkUrl
+                                                    apkUrl = src.apkUrl,
+                                                    versionCode = apkCode
                                                 )
                                             )
                                         } else {
@@ -630,5 +873,64 @@ fun SourcesScreen(
                 ) { Text("Check for source updates", color = Accent) }
             }
         }
+    }
+
+    // Uninstall confirmation (1.1.4): two big choices, and focus
+    // starts on Cancel — removing a source is never one stray press
+    // from the couch.
+    uninstallTarget?.let { target ->
+        val pkgRows = if (target.pkg.isBlank()) {
+            listOf(target)
+        } else {
+            installed.filter { it.pkg == target.pkg }
+        }
+        AlertDialog(
+            onDismissRequest = { uninstallTarget = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "Uninstall ${target.name}?",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = if (isTv) 26.sp else 20.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        if (pkgRows.size > 1) {
+                            "This extension provides ${pkgRows.size} sources. All of them are removed from the app, and the extension file is deleted. You can install it again any time from the list below."
+                        } else {
+                            "The source is removed from the app and its extension file is deleted. You can install it again any time from the list below."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 15.sp
+                    )
+                    Button(
+                        onClick = { uninstallTarget = null },
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text("Cancel", fontSize = 18.sp) }
+                    Button(
+                        onClick = {
+                            uninstallTarget = null
+                            doUninstall(target)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text("Uninstall", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
     }
 }

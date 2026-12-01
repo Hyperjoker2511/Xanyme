@@ -57,6 +57,12 @@ object SourceHealth {
         _statuses.update { it + (sourceId to status) }
     }
 
+    /** Forget one source's status entirely (used on uninstall, so
+     *  nothing keeps reporting the state of a removed source). */
+    fun remove(sourceId: Long) {
+        _statuses.update { it - sourceId }
+    }
+
     /**
      * The Step 1b self-test: one real catalogue call. Popular is the
      * cheapest honest probe; sources that don't implement it fall

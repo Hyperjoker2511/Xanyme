@@ -41,7 +41,8 @@ data class SourceInfo(
     val repoUrl: String,
     val implemented: Boolean = false, // true only for sources provided by an installed extension
     val pkg: String = "",    // extension package, e.g. "eu.kanade.tachiyomi.animeextension.en.example"
-    val apkUrl: String = ""  // direct download URL for the extension APK (from the repo index)
+    val apkUrl: String = "",  // direct download URL for the extension APK (from the repo index)
+    val versionCode: Int = 0 // the repo index's numeric `code` for the extension (== the extension APK's own versionCode)
 )
 
 // Episode offered by a source

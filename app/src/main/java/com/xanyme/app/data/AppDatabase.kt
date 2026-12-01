@@ -60,7 +60,13 @@ data class InstalledSource(
     val repoUrl: String,
     val enabled: Boolean = true,
     val pkg: String = "",
-    val apkUrl: String = ""
+    val apkUrl: String = "",
+    // The extension's numeric version code, recorded at install /
+    // update time from the downloaded APK itself (falling back to
+    // the repo index's `code`). 0 = not recorded (installs made
+    // before 1.1.4); update detection then reads the code from the
+    // APK file on disk instead. See SourceUpdates.
+    val versionCode: Int = 0
 )
 
 @Entity(tableName = "anime_source_pick")
@@ -158,6 +164,12 @@ interface SourceDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun setPick(p: AnimeSourcePick)
+
+    /** Drop every stored pick of one source (used when that source
+     *  is uninstalled: its titles go back to unpicked instead of
+     *  pointing at a source that no longer exists). */
+    @Query("DELETE FROM anime_source_pick WHERE sourceId = :sourceId")
+    suspend fun deletePick(sourceId: String)
 }
 
 @Dao
@@ -176,7 +188,7 @@ interface SourceShowDao {
     entities = [LibraryEntry::class, WatchProgress::class, HistoryEntry::class,
         RecentSearch::class, InstalledSource::class, AnimeSourcePick::class,
         SourceShowRef::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -188,13 +200,25 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun sourceShow(): SourceShowDao
 
     companion object {
+        /** 2 → 3 (1.1.4): installed_sources gains the recorded
+         *  numeric versionCode used for source update detection.
+         *  A real migration — the destructive fallback must never
+         *  eat the library for a one-column addition. */
+        private val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE installed_sources ADD COLUMN versionCode INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         @Volatile private var INSTANCE: AppDatabase? = null
         fun get(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java, "xanyme.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_2_3).fallbackToDestructiveMigration().build().also { INSTANCE = it }
             }
     }
 }
