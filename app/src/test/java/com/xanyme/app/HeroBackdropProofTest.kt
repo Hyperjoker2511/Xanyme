@@ -510,15 +510,19 @@ class HeroBackdropProofTest {
             "[$i] center=(${b.center.x.toInt()},${b.center.y.toInt()}) size=${b.width.toInt()}x${b.height.toInt()}"
         }
         println("HEROPROOF focus clickable nodes: ${described.joinToString(" ")}")
-        // Poster band = the bottom row of cards; sort by x and take
-        // the second card.
+        // The cards are the clickable nodes with EMPTY semantics
+        // bounds (measured in CI run 46666563888: the three hero
+        // buttons report real bounds ~230x112 at the hero's button
+        // row; the three lazy-row cards report 0x0 at (0,0) — a
+        // lazy-placement semantics quirk of this harness). They
+        // appear in composition order = row order, so the second
+        // card node is the second title's poster.
         val posterIdx = nodes.mapIndexed { i, n -> i to n.boundsInRoot }
-            .filter { (_, b) -> b.center.y > 880 && b.height > 200 }
-            .sortedBy { (_, b) -> b.center.x }
+            .filter { (_, b) -> b.width == 0f && b.height == 0f }
             .map { (i, _) -> i }
-        println("HEROPROOF focus poster-band indices=$posterIdx")
+        println("HEROPROOF focus card-node indices=$posterIdx")
         assertTrue(
-            "poster band must contain at least 2 cards, got indices $posterIdx (nodes: ${described.joinToString(" ")})",
+            "expected at least 2 card nodes (empty-bounds clickables), got $posterIdx (nodes: ${described.joinToString(" ")})",
             posterIdx.size >= 2
         )
         clickables[posterIdx[1]].performSemanticsAction(SemanticsActions.RequestFocus)
