@@ -25,10 +25,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.hasAnyDescendant
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.isFocusable
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import coil.Coil
@@ -494,30 +493,53 @@ class HeroBackdropProofTest {
             )
         }
 
-        // Move focus to the second title's poster.
-        var drive = "semantics"
-        try {
-            composeRule
-                .onNode(
-                    isFocusable().and(
-                        hasAnyDescendant(hasContentDescription("Second Title"))
-                    )
-                )
-                .performSemanticsAction(SemanticsActions.RequestFocus)
-        } catch (e: AssertionError) {
-            drive = "keys"
-            println("HEROPROOF focus semantics node not found (${e.message}); falling back to key events")
-            val act = composeRule.activity
-            fun key(code: Int) {
-                act.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
-                act.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
-                settle()
-            }
-            key(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
-            key(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        // Move focus to the second title's poster. Drive 1: real
+        // D-pad key input through the semantics root (the standard
+        // compose-test key pipeline — exercises the production
+        // focus traversal from the hero's Play button: DOWN to the
+        // first poster, RIGHT to the second). Drive 2 (if the
+        // backdrop did not flip): RequestFocus on the poster's
+        // focusable node, located by its bounds in the poster band
+        // (the compound content-description matcher found no node
+        // in CI run 46664311230, so bounds are the locator here).
+        // Both drives go through PosterCard's real onFocusChanged;
+        // the drive that flipped the backdrop is printed.
+        var drive = "keys"
+        composeRule.onRoot().performKeyInput {
+            keyDown(androidx.compose.ui.input.key.Key.DirectionDown)
+            keyUp(androidx.compose.ui.input.key.Key.DirectionDown)
+            keyDown(androidx.compose.ui.input.key.Key.DirectionRight)
+            keyUp(androidx.compose.ui.input.key.Key.DirectionRight)
         }
         settle()
-        val after = capture()
+        var probe = capture()
+        var flipped = pts.all { (x, y) -> isMagentaFamily(probe.getPixel(x, y)) }
+        println("HEROPROOF focus afterKeys samples=${pts.map { (x, y) -> hex(probe.getPixel(x, y)) }} flipped=$flipped")
+        if (!flipped) {
+            drive = "semantics-bounds"
+            val clickables = composeRule.onAllNodes(hasClickAction())
+            val nodes = clickables.fetchSemanticsNodes()
+            val described = nodes.mapIndexed { i, n ->
+                val b = n.boundsInRoot
+                "[$i] center=(${b.center.x.toInt()},${b.center.y.toInt()}) size=${b.width.toInt()}x${b.height.toInt()}"
+            }
+            println("HEROPROOF focus clickable nodes: ${described.joinToString(" ")}")
+            // Poster band = the bottom row of cards; sort by x and
+            // take the second card.
+            val posterIdx = nodes.mapIndexed { i, n -> i to n.boundsInRoot }
+                .filter { (_, b) -> b.center.y > 880 && b.height > 200 }
+                .sortedBy { (_, b) -> b.center.x }
+                .map { (i, _) -> i }
+            println("HEROPROOF focus poster-band indices=$posterIdx")
+            if (posterIdx.size >= 2) {
+                clickables[posterIdx[1]].performSemanticsAction(SemanticsActions.RequestFocus)
+            }
+            settle()
+            probe = capture()
+            flipped = pts.all { (x, y) -> isMagentaFamily(probe.getPixel(x, y)) }
+            println("HEROPROOF focus afterSemantics flipped=$flipped")
+        }
+        val after = probe
         printGrid("focusAfter", after)
         val afterHex = pts.map { (x, y) -> hex(after.getPixel(x, y)) }
         println("HEROPROOF focus drive=$drive AFTER samples=$afterHex (expect magenta family)")
