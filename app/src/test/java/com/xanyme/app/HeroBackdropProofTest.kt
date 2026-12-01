@@ -143,17 +143,41 @@ class HeroBackdropProofTest {
         return composeRule.onRoot().captureToImage().asAndroidBitmap()
     }
 
-    /** Wait until the fake banner has actually been drawn (Coil
-     *  loads off the composition thread, so idle alone is not
-     *  proof the image arrived). The sample point sits inside the
-     *  art in BOTH renders (top-left area, where even the bounded
-     *  control construct paints). */
-    private fun waitForArt() {
-        composeRule.waitUntil(timeoutMillis = 15_000) {
-            runCatching {
-                val bmp = composeRule.onRoot().captureToImage().asAndroidBitmap()
-                isGreenFamily(bmp.getPixel(320, 200))
-            }.getOrDefault(false)
+    /** Let the composition settle: advance the test clock past the
+     *  backdrop's 400 ms crossfade and wait for idle. The fake Coil
+     *  interceptor answers requests inline, so no network-style
+     *  waiting is involved. */
+    private fun settle() {
+        composeRule.mainClock.advanceBy(2_000)
+        composeRule.waitForIdle()
+    }
+
+    /** Print a coarse classified grid of the capture so the CI log
+     *  shows WHAT rendered, not just that an assertion failed:
+     *  G = backdrop green family, B = poster blue family,
+     *  . = the #050507 canvas, W = near-white (text), ? = other. */
+    private fun printGrid(tag: String, bmp: Bitmap) {
+        println("HEROPROOF $tag bitmap=${bmp.width}x${bmp.height}")
+        val cols = 32
+        val rows = 18
+        for (r in 0 until rows) {
+            val y = (r * bmp.height / rows).coerceIn(0, bmp.height - 1)
+            val sb = StringBuilder()
+            for (c in 0 until cols) {
+                val x = (c * bmp.width / cols).coerceIn(0, bmp.width - 1)
+                val px = bmp.getPixel(x, y)
+                sb.append(
+                    when {
+                        isCanvas(px) -> '.'
+                        isGreenFamily(px) -> 'G'
+                        isBlueFamily(px) -> 'B'
+                        AndroidColor.red(px) > 200 && AndroidColor.green(px) > 200 &&
+                            AndroidColor.blue(px) > 200 -> 'W'
+                        else -> '?'
+                    }
+                )
+            }
+            println("HEROPROOF $tag row$r y=$y $sb")
         }
     }
 
@@ -198,8 +222,9 @@ class HeroBackdropProofTest {
                 OldStyleBackdrop("fake://banner")
             }
         }
-        waitForArt()
+        settle()
         val bmp = capture()
+        printGrid("control", bmp)
         val w = bmp.width; val h = bmp.height
         println("HEROPROOF control bitmap=${w}x$h")
         println("HEROPROOF control topLeft=${hex(bmp.getPixel(24, 24))}")
@@ -261,8 +286,9 @@ class HeroBackdropProofTest {
                 }
             }
         }
-        waitForArt()
+        settle()
         val bmp = capture()
+        printGrid("production", bmp)
         val w = bmp.width; val h = bmp.height
         val bottomLeft = bmp.getPixel(8, h - 8)
         val bottomRight = bmp.getPixel(w - 8, h - 8)
