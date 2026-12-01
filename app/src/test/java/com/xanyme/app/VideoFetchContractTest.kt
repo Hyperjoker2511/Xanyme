@@ -73,6 +73,7 @@ class VideoFetchContractTest {
     private class FakeOldStyleSource : AnimeHttpSource() {
         override val name: String = "FakeOldStyle"
         override val lang: String = "en"
+        override val supportsLatest: Boolean = true
         override val baseUrl: String = "https://123animehub.cc"
 
         override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
