@@ -167,12 +167,19 @@ class ResilienceContractTest {
         // check printed kotlinx's raw message on the Sources page.
         // That message is what parsing a Cloudflare challenge page
         // (<html at offset 11) throws; it must translate, and the
-        // looksPlain fallback must never resurrect it.
-        val raw = kotlinx.serialization.json.JsonDecodingException(
-            11,
-            "Expected EOF after parsing, but had h instead at path: $",
-            "<!DOCTYPE html><html lang=\"en-US\">"
-        )
+        // looksPlain fallback must never resurrect it. The fixture
+        // is the REAL exception: kotlinx's own parser throwing on
+        // a challenge-page-shaped body (JsonDecodingException is
+        // internal in 1.9.0, so it can't be constructed directly —
+        // and a parser-thrown one is the honest fixture anyway).
+        val raw = try {
+            kotlinx.serialization.json.Json.parseToJsonElement(
+                "<!DOCTYPE html><html lang=\"en-US\">"
+            )
+            throw AssertionError("the challenge page must not parse")
+        } catch (e: kotlinx.serialization.SerializationException) {
+            e
+        }
         assertEquals(
             "The site answered in a shape this source couldn't read",
             plainReason(raw)
