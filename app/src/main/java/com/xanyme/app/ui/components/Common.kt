@@ -95,7 +95,12 @@ fun PosterActionsDialog(
     libraryLabel: String? = null,
     onToggleLibrary: (() -> Unit)? = null,
     onDetails: (() -> Unit)? = null,
-    detailsLabel: String = "Details"
+    detailsLabel: String = "Details",
+    // Remove from Continue Watching (1.3.0): shown only when the
+    // long-pressed poster came from the Continue Watching row.
+    // Clears the show's saved progress; the library is untouched
+    // and playing the show again re-enters it. No confirm step.
+    onRemoveFromContinueWatching: (() -> Unit)? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -151,6 +156,15 @@ fun PosterActionsDialog(
                             .fillMaxWidth().height(56.dp)
                             .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
                     ) { Text(detailsLabel, fontSize = 18.sp) }
+                }
+                if (onRemoveFromContinueWatching != null) {
+                    Button(
+                        onClick = { onDismiss(); onRemoveFromContinueWatching() },
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text("Remove from Continue Watching", fontSize = 18.sp) }
                 }
             }
         },
@@ -443,6 +457,90 @@ fun PosterCard(
             )
         }
     }
+}
+
+/**
+ * Title-block allowance under a poster card's art, worst case
+ * (TWO title lines at the TV text sizes, which never shrink):
+ * Browse's PosterCard block = 10dp spacer + 2×24dp title + 2dp +
+ * 20dp meta line + 12dp backed bottom padding = 92. The source
+ * card carries no meta line: 10 + 48 + 12 = 70. The compact grid
+ * sizing budgets the block at its worst case so a poster's title
+ * is never the part of the card that falls off the screen.
+ */
+internal const val POSTER_BLOCK_WITH_META_DP = 92
+internal const val POSTER_BLOCK_TITLE_ONLY_DP = 70
+
+/** Width-based starting column count for the compact TV grids. */
+internal fun compactBaseColumns(widthDp: Int): Int = when {
+    widthDp >= 1600 -> 8
+    widthDp >= 1100 -> 7
+    widthDp >= 800 -> 6
+    else -> 4
+}
+
+/**
+ * Compact, height-aware grid sizing (owner: "Compact",
+ * 2026-12-02). The 1.2.1 grids sized cards from WIDTH only —
+ * 4 across × 198dp at the box's 960dp — which made one Browse
+ * row 364–387dp tall (297 art + 67–90 title block) against a
+ * ~340dp grid viewport under the TopBar and header: the first
+ * row's titles sat exactly on the screen's bottom cut line, and
+ * because the card was TALLER than the viewport, no scroll
+ * position at the top rest could show art + title together
+ * (bringIntoView had nothing satisfiable to bring in).
+ *
+ * The rule: start from the width-based column count, then ADD
+ * columns until the FULL card (2:3 art + its title block) fits
+ * the grid's MEASURED viewport height with a peek of the next
+ * row showing. Compactness comes from card size and column
+ * count — the 19sp/16sp type sizes are untouched. If the peek
+ * is unaffordable at any sane density (a tall header above the
+ * grid, e.g. SourceBrowse's ~220dp), the hard requirement
+ * stands alone: the full row fits, titles whole. A card never
+ * goes below [minCardWidthDp] wide to chase either fit.
+ *
+ * Pure arithmetic on stated inputs: the contract tests pin the
+ * box's canonical numbers directly, and both grids measure
+ * their real viewport with BoxWithConstraints, so production
+ * (Scaffold chrome included) and the harness run the same rule
+ * on the same kind of input.
+ *
+ * Returns (columns, cardWidthDp); art height is cardWidth × 1.5.
+ */
+internal fun compactGridSizing(
+    availableWidthDp: Int,
+    gridViewportHeightDp: Int,
+    titleBlockDp: Int,
+    sidePadDp: Int,
+    baseColumns: Int,
+    spacingDp: Int = 24,
+    topPaddingDp: Int = 16,
+    peekDp: Int = 20,
+    minCardWidthDp: Int = 100,
+    maxColumns: Int = 12
+): Pair<Int, Int> {
+    fun cardW(cols: Int) =
+        (availableWidthDp - sidePadDp * 2 - (cols - 1) * spacingDp) / cols
+    fun rowH(cols: Int) = (cardW(cols) * 1.5f).toInt() + titleBlockDp
+    fun rowFits(cols: Int) =
+        topPaddingDp + rowH(cols) <= gridViewportHeightDp
+    fun peekFits(cols: Int) =
+        topPaddingDp + rowH(cols) + spacingDp + peekDp <= gridViewportHeightDp
+    // An unbounded height (a harness composing without a sized
+    // parent) means there is no vertical budget to honour:
+    // fall back to the width-only answer.
+    if (gridViewportHeightDp >= 10_000) return baseColumns to cardW(baseColumns)
+    var cols = baseColumns
+    // Preferred: full row AND the next row peeking.
+    while (cols < maxColumns && !peekFits(cols) && cardW(cols + 1) >= minCardWidthDp) cols++
+    if (!peekFits(cols)) {
+        // Hard floor: the full row fits, titles whole, even when
+        // no peek is affordable above the minimum card width.
+        cols = baseColumns
+        while (cols < maxColumns && !rowFits(cols) && cardW(cols + 1) >= minCardWidthDp) cols++
+    }
+    return cols to cardW(cols)
 }
 
 @Composable

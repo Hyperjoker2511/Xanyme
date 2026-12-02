@@ -76,6 +76,27 @@ fun LibraryScreen(
     // Long-press / Menu-key poster actions target.
     var actionEntry by remember { mutableStateOf<LibraryEntry?>(null) }
 
+    // "New episode" badge (1.3.0, C2): the Watching entries whose
+    // AIRED count (AniList, one batched query) has passed the
+    // viewer's watched count. AniList unreachable or a show's
+    // airing data incomplete → the show is simply absent from
+    // this set: no badge, and no claim either way.
+    var newEpisodeIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    LaunchedEffect(library) {
+        val watchingIds = library
+            .filter { it.status == "WATCHING" && it.mediaId > 0 }
+            .map { it.mediaId }
+        if (watchingIds.isEmpty()) {
+            newEpisodeIds = emptySet()
+            return@LaunchedEffect
+        }
+        val aired = com.xanyme.app.data.AniListApi.latestAiredByIds(watchingIds)
+        newEpisodeIds = library
+            .filter { e -> aired[e.mediaId]?.let { it > e.watchedEpisode } == true }
+            .map { it.mediaId }
+            .toSet()
+    }
+
     val continueWatching = library.filter { it.watchedEpisode > 0 && it.status == "WATCHING" }
     val watchlist = library.filter { it.status == "PLANNING" }
     val watching = library.filter { it.status == "WATCHING" }
@@ -156,6 +177,7 @@ fun LibraryScreen(
                         if (total > 0) e.watchedEpisode.toFloat() / total else null
                     },
                     subtitleOf = { e -> "Ep ${e.watchedEpisode} of ${e.totalEpisodes ?: "?"}" },
+                    badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null },
                     isTv = isTv,
                     isFirstRow = firstRow == "continue",
                     onPosterFocused = { focusedEntry = it },
@@ -172,7 +194,7 @@ fun LibraryScreen(
         }
         if (watching.isNotEmpty()) {
             item {
-                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, isFirstRow = firstRow == "watching", onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, isFirstRow = firstRow == "watching", onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
@@ -226,6 +248,7 @@ private fun LibraryRow(
     onClick: (LibraryEntry) -> Unit,
     progressOf: ((LibraryEntry) -> Float?)? = null,
     subtitleOf: ((LibraryEntry) -> String?)? = null,
+    badgeOf: ((LibraryEntry) -> String?)? = null,
     isTv: Boolean = false,
     isFirstRow: Boolean = false,
     onPosterFocused: (LibraryEntry) -> Unit = {},
@@ -270,6 +293,7 @@ private fun LibraryRow(
                     width = cardW, height = cardH,
                     onClick = { onClick(e) },
                     progress = progressOf?.invoke(e),
+                    badge = badgeOf?.invoke(e),
                     subtitle = subtitleOf?.invoke(e),
                     isTv = isTv,
                     onFocused = { onPosterFocused(e) },

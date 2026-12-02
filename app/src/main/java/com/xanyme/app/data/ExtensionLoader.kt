@@ -214,11 +214,19 @@ object ExtensionLoader {
             val sources = try {
                 loadApk(context, apk)
             } catch (t: Throwable) {
-                LoadedExtensions.recordLoadError(pkg, t.userReason())
+                // Plain words for the screens, FULL chain kept
+                // alongside (1.3.0, C6): the startup caller
+                // persists both to Diagnostics — until now the
+                // chain was dropped here and a startup load
+                // failure could never be reported exactly.
+                LoadedExtensions.recordLoadError(pkg, t.userReason(), t.fullReason())
                 return@mapNotNull null
             }
             if (sources.isEmpty()) {
-                LoadedExtensions.recordLoadError(pkg, "Loaded but produced no sources")
+                LoadedExtensions.recordLoadError(
+                    pkg, "Loaded but produced no sources",
+                    "The extension APK loaded and its entry class ran, but it produced no sources."
+                )
                 return@mapNotNull null
             }
             LoadedExtensions.clearLoadError(pkg)
@@ -312,12 +320,24 @@ object LoadedExtensions {
      *  source that failed to load says why instead of just vanishing. */
     val loadErrors: StateFlow<Map<String, String>> = _loadErrors.asStateFlow()
 
-    fun recordLoadError(pkg: String, reason: String) {
+    // The FULL technical chain behind each plain reason (1.3.0,
+    // C6), kept beside it so the startup path can persist it to
+    // Diagnostics — the screens keep reading the plain map.
+    private val _loadErrorDetails = MutableStateFlow<Map<String, String>>(emptyMap())
+    val loadErrorDetails: StateFlow<Map<String, String>> = _loadErrorDetails.asStateFlow()
+
+    fun recordLoadError(pkg: String, reason: String, detail: String? = null) {
         _loadErrors.update { it + (pkg to reason) }
+        if (detail != null) {
+            _loadErrorDetails.update { it + (pkg to detail) }
+        }
     }
+
+    fun loadErrorDetail(pkg: String): String? = _loadErrorDetails.value[pkg]
 
     fun clearLoadError(pkg: String) {
         _loadErrors.update { it - pkg }
+        _loadErrorDetails.update { it - pkg }
     }
 
     @Synchronized
@@ -354,6 +374,7 @@ object LoadedExtensions {
         byId.clear()
         byName.clear()
         _loadErrors.value = emptyMap()
+        _loadErrorDetails.value = emptyMap()
     }
 }
 
@@ -381,6 +402,16 @@ object ExtensionBridge {
             val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
             page.animes
         }
+
+    /** First page of a source's Popular catalogue. Used by the
+     *  self-test's fairness fallback (an empty probe search is not
+     *  proof a source is broken) — see SourceSelfTest. */
+    suspend fun popular(source: AnimeCatalogueSource): List<SAnime> =
+        withContext(Dispatchers.IO) { source.getPopularAnime(1).animes }
+
+    /** First page of a source's Latest catalogue (same fallback). */
+    suspend fun latest(source: AnimeCatalogueSource): List<SAnime> =
+        withContext(Dispatchers.IO) { source.getLatestUpdates(1).animes }
 
     /** Episodes for a show the caller already holds as an [SAnime]. */
     suspend fun episodes(source: AnimeCatalogueSource, anime: SAnime): List<SEpisode> =

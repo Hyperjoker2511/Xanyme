@@ -30,7 +30,7 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Render TV Home and sample pixels
-        run: gradle testDebugUnitTest --tests "com.xanyme.app.HeroBackdropProofTest" --tests "com.xanyme.app.HeroProductionProbeTest" --tests "com.xanyme.app.VideoFetchContractTest" --tests "com.xanyme.app.PlayerHygieneContractTest" --tests "com.xanyme.app.PlayerFocusDeliveryTest" --tests "com.xanyme.app.DetailsHygieneContractTest" --tests "com.xanyme.app.BrowseProductionProofTest" --tests "com.xanyme.app.SourceDetailsContractTest" --tests "com.xanyme.app.SettingsFocusClipContractTest" --tests "com.xanyme.app.CatalogueIdentityTest" --tests "com.xanyme.app.ResilienceContractTest" --info
+        run: gradle testDebugUnitTest --tests "com.xanyme.app.HeroBackdropProofTest" --tests "com.xanyme.app.HeroProductionProbeTest" --tests "com.xanyme.app.VideoFetchContractTest" --tests "com.xanyme.app.PlayerHygieneContractTest" --tests "com.xanyme.app.PlayerFocusDeliveryTest" --tests "com.xanyme.app.DetailsHygieneContractTest" --tests "com.xanyme.app.BrowseProductionProofTest" --tests "com.xanyme.app.SourceDetailsContractTest" --tests "com.xanyme.app.SettingsFocusClipContractTest" --tests "com.xanyme.app.CatalogueIdentityTest" --tests "com.xanyme.app.ResilienceContractTest" --tests "com.xanyme.app.HeroTitleClipContractTest" --tests "com.xanyme.app.DetailsEpisodesRecyclingTest" --tests "com.xanyme.app.Patch130ContractTest" --info
 
       - name: Upload test reports
         if: always()

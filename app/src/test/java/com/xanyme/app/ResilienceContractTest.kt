@@ -162,6 +162,24 @@ class ResilienceContractTest {
     }
 
     @Test
+    fun plainWords_jsonParseFailureNeverSurfacesRaw() {
+        // The owner's DesiDubAnime photo (2026-12-02): the install
+        // check printed kotlinx's raw message on the Sources page.
+        // That message is what parsing a Cloudflare challenge page
+        // (<html at offset 11) throws; it must translate, and the
+        // looksPlain fallback must never resurrect it.
+        val raw = kotlinx.serialization.json.JsonDecodingException(
+            11,
+            "Expected EOF after parsing, but had h instead at path: $",
+            "<!DOCTYPE html><html lang=\"en-US\">"
+        )
+        assertEquals(
+            "The site answered in a shape this source couldn't read",
+            plainReason(raw)
+        )
+    }
+
+    @Test
     fun plainWords_rawNamesNeverSurface() {
         // An exception whose only text is its own class name must
         // fall back to the generic sentence, never the raw name.

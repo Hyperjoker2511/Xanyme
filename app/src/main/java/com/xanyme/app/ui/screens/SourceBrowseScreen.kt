@@ -456,23 +456,11 @@ fun SourceBrowseScreen(
             .collect { loadPage(page + 1, false) }
     }
 
-    // Same density-safe grid math as Browse (1.2.0): columns and
-    // card size derive from the real screen width.
-    val browseContext = LocalContext.current
-    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-    val tvColumns = when {
-        screenWidthDp >= 1600 -> 6
-        screenWidthDp >= 1100 -> 5
-        screenWidthDp >= 800 -> 4
-        else -> 3
-    }
-    val cardW = if (isTv) {
-        val gaps = (tvColumns - 1) * 24
-        ((screenWidthDp - com.xanyme.app.ui.components.SafeMargins.storedDp(browseContext) * 2 - gaps) / tvColumns).dp
-    } else {
-        112.dp
-    }
-    val cardH = if (isTv) cardW * 1.5f else 168.dp
+    // The grid's sizing is COMPACT and height-aware, computed
+    // inside SourceResultsGrid from its measured viewport — see
+    // compactGridSizing. The width-only math it replaces made
+    // this grid's rows even taller relative to their viewport
+    // than Browse's (this screen's header is ~220dp).
     // Primary action on a fresh visit is the search box; on a return
     // from a show, the remembered poster takes focus instead.
     val searchFocus = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
@@ -632,9 +620,6 @@ fun SourceBrowseScreen(
                 SourceResultsGrid(
                     items = items,
                     gridState = gridState,
-                    columns = if (isTv) GridCells.Fixed(tvColumns) else GridCells.Fixed(3),
-                    cardW = cardW,
-                    cardH = cardH,
                     sidePad = sidePad,
                     isTv = isTv,
                     loadingMore = loadingMore,
@@ -693,9 +678,6 @@ fun SourceBrowseScreen(
 internal fun SourceResultsGrid(
     items: List<SAnime>,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
-    columns: GridCells,
-    cardW: Dp,
-    cardH: Dp,
     sidePad: Dp,
     isTv: Boolean,
     loadingMore: Boolean,
@@ -707,8 +689,35 @@ internal fun SourceResultsGrid(
     onRetryMore: () -> Unit,
     onEndReached: () -> Unit
 ) {
+    // Compact sizing from the MEASURED grid viewport (owner:
+    // "Compact", 2026-12-02), the same rule as Browse: at the
+    // box config this grid's viewport is only ~248dp (72 TopBar
+    // + ~220 of this screen's own header), where the shipped
+    // 4 × 198dp card made a 343–366dp row — its titles began
+    // below the screen's bottom edge. The rule lands on
+    // 7 across × 102dp (art 153, row 223): the full row fits
+    // with ~9dp to spare; no next-row peek is affordable under
+    // this header at a sane card width, and none is promised.
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val density = LocalDensity.current
+        val viewportWDp = with(density) { constraints.maxWidth.toDp() }.value.toInt()
+        val viewportHDp = with(density) { constraints.maxHeight.toDp() }.value.toInt()
+        val (gridColumns, gridCardW, gridCardH) = if (isTv) {
+            val (cols, w) = com.xanyme.app.ui.components.compactGridSizing(
+                availableWidthDp = viewportWDp,
+                gridViewportHeightDp = viewportHDp,
+                titleBlockDp = com.xanyme.app.ui.components.POSTER_BLOCK_TITLE_ONLY_DP,
+                sidePadDp = sidePad.value.toInt(),
+                baseColumns = com.xanyme.app.ui.components.compactBaseColumns(viewportWDp)
+            )
+            Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
+        } else {
+            Triple(GridCells.Fixed(3), 112.dp, 168.dp)
+        }
     LazyVerticalGrid(
-        columns = columns,
+        columns = gridColumns,
         state = gridState,
         // TV safe margins on the sides (1.2.0): the
         // grid previously padded 16dp all round, which
@@ -735,8 +744,8 @@ internal fun SourceResultsGrid(
             }
             SourcePosterCard(
                 anime = anime,
-                width = cardW,
-                height = cardH,
+                width = gridCardW,
+                height = gridCardH,
                 isTv = isTv,
                 onClick = { onOpenShow(anime) },
                 onLongClick = { onLongClick(anime) },
@@ -791,5 +800,6 @@ internal fun SourceResultsGrid(
                 )
             }
         }
+    }
     }
 }

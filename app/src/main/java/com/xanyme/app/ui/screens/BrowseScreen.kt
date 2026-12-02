@@ -107,30 +107,14 @@ fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (In
             .collect { loadPage(page + 1, false) }
     }
 
-    // Portrait grid (1.2.0, hygiene item 3 — settled Q3): the
-    // column count and card size derive from the REAL screen
-    // width, so the cards are true portrait posters at any TV
-    // density. Pre-1.2.0 the grid was Fixed(6) with a fixed
-    // 280x420dp card: on a density-2 TV (960dp across) each cell
-    // is ~124dp wide and the card was crushed into it — the
-    // owner's "can't read can't see" Browse video.
+    // The grid's sizing is COMPACT and height-aware (owner:
+    // "Compact", 2026-12-02) and is computed inside BrowseBody
+    // from the grid's measured viewport — see compactGridSizing.
+    // The 1.2.0/1.2.1 width-only math (4 across × 198dp at the
+    // box) made a row taller than the viewport under the header,
+    // so the first row's titles sat on the screen's cut line.
     val context = androidx.compose.ui.platform.LocalContext.current
-    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
     val sidePad = SafeMargins.margin(context, isTv)
-    val tvColumns = when {
-        screenWidthDp >= 1600 -> 6
-        screenWidthDp >= 1100 -> 5
-        screenWidthDp >= 800 -> 4
-        else -> 3
-    }
-    val columns = if (isTv) GridCells.Fixed(tvColumns) else GridCells.Fixed(3)
-    val cardW = if (isTv) {
-        val gaps = (tvColumns - 1) * 24
-        ((screenWidthDp - SafeMargins.storedDp(context) * 2 - gaps) / tvColumns).dp
-    } else {
-        112.dp
-    }
-    val cardH = if (isTv) cardW * 1.5f else 168.dp
     // Long-press / Menu-key poster actions target. Browse's only
     // callback is Details, so the dialog offers that one big action.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
@@ -150,9 +134,6 @@ fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (In
         error = error,
         hasNext = hasNext,
         gridState = gridState,
-        columns = columns,
-        cardW = cardW,
-        cardH = cardH,
         returningToPoster = returningToPoster,
         actionMedia = actionMedia,
         onGenreChange = { genre = it },
@@ -185,9 +166,6 @@ internal fun BrowseBody(
     error: Boolean,
     hasNext: Boolean,
     gridState: LazyGridState,
-    columns: GridCells,
-    cardW: Dp,
-    cardH: Dp,
     returningToPoster: Boolean,
     actionMedia: Media?,
     onGenreChange: (String?) -> Unit,
@@ -283,8 +261,34 @@ internal fun BrowseBody(
                 }
             }
             else -> {
+                // Compact sizing from the MEASURED grid viewport
+                // (owner: "Compact", 2026-12-02): the constraints
+                // here are what's actually left under the header
+                // inside the Scaffold — the 1.2.1 width-only math
+                // never saw this height, which is why its first
+                // row overflowed the screen. Box config lands on
+                // 6 across × 124dp (art 186) with the next row
+                // peeking; see compactGridSizing for the rule.
+                androidx.compose.foundation.layout.BoxWithConstraints(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val viewportWDp = with(density) { constraints.maxWidth.toDp() }.value.toInt()
+                    val viewportHDp = with(density) { constraints.maxHeight.toDp() }.value.toInt()
+                    val (gridColumns, gridCardW, gridCardH) = if (isTv) {
+                        val (cols, w) = com.xanyme.app.ui.components.compactGridSizing(
+                            availableWidthDp = viewportWDp,
+                            gridViewportHeightDp = viewportHDp,
+                            titleBlockDp = com.xanyme.app.ui.components.POSTER_BLOCK_WITH_META_DP,
+                            sidePadDp = sidePad.value.toInt(),
+                            baseColumns = com.xanyme.app.ui.components.compactBaseColumns(viewportWDp)
+                        )
+                        Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
+                    } else {
+                        Triple(GridCells.Fixed(3), 112.dp, 168.dp)
+                    }
                 LazyVerticalGrid(
-                    columns = columns,
+                    columns = gridColumns,
                     state = gridState,
                     contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
@@ -293,7 +297,7 @@ internal fun BrowseBody(
                 ) {
                     gridItems(items, key = { it.id }) { m ->
                         PosterCard(
-                            media = m, width = cardW, height = cardH,
+                            media = m, width = gridCardW, height = gridCardH,
                             onClick = { onOpenDetails(m.id) },
                             onLongClick = { onActionMedia(m) },
                             isTv = isTv,
@@ -310,6 +314,7 @@ internal fun BrowseBody(
                             }
                         }
                     }
+                }
                 }
             }
         }

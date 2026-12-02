@@ -7,7 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,10 @@ import coil.intercept.Interceptor
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.ui.components.POSTER_BLOCK_TITLE_ONLY_DP
+import com.xanyme.app.ui.components.POSTER_BLOCK_WITH_META_DP
+import com.xanyme.app.ui.components.compactBaseColumns
+import com.xanyme.app.ui.components.compactGridSizing
 import com.xanyme.app.ui.screens.BrowseBody
 import com.xanyme.app.ui.screens.SourceResultsGrid
 import com.xanyme.app.ui.theme.BackgroundDark
@@ -131,9 +136,33 @@ class BrowseProductionProofTest {
         seasonYear = 2026
     )
 
-    // The values BrowseScreen derives at 960dp wide, density 2:
-    // 4 columns, cardW = (960 - 48*2 - 3*24) / 4 = 198dp,
-    // cardH = 198 * 1.5 = 297dp.
+    // The compact sizing rule's canonical numbers, pinned as
+    // pure arithmetic (owner: "Compact", 2026-12-02):
+    // - Browse at the box: grid viewport 340dp (540 screen − 72
+    //   TopBar − ~128 header), block 92 → 6 across × 124dp,
+    //   art 186, row 278, next row peeking by ~22dp.
+    // - SourceBrowse at the box: viewport 248dp (its own header
+    //   is ~220dp), block 70 → 7 across × 102dp, art 153,
+    //   row 223 — the full row fits (~9dp slack); no peek is
+    //   affordable under that header above a 100dp card floor.
+    // - A smaller stored margin (24dp) widens the width-derived
+    //   card, so the rule adds a column there too: 7 × 109.
+    @Test
+    fun compactSizing_canonicalBoxNumbers() {
+        assertEquals(
+            6 to 124,
+            compactGridSizing(960, 340, POSTER_BLOCK_WITH_META_DP, 48, compactBaseColumns(960))
+        )
+        assertEquals(
+            7 to 102,
+            compactGridSizing(960, 248, POSTER_BLOCK_TITLE_ONLY_DP, 48, compactBaseColumns(960))
+        )
+        assertEquals(
+            7 to 109,
+            compactGridSizing(960, 340, POSTER_BLOCK_WITH_META_DP, 24, compactBaseColumns(960))
+        )
+    }
+
     @Test
     fun browseBody_productionGrid_geometryHeaderAndPicker() {
         val firstTitle = "Cheat-Granting Mage Enjoys a Slow Second Life in the Countryside"
@@ -154,9 +183,6 @@ class BrowseProductionProofTest {
                         error = false,
                         hasNext = true,
                         gridState = gridState,
-                        columns = GridCells.Fixed(4),
-                        cardW = 198.dp,
-                        cardH = 297.dp,
                         returningToPoster = false,
                         actionMedia = null,
                         onGenreChange = { genre = it },
@@ -241,9 +267,6 @@ class BrowseProductionProofTest {
                     SourceResultsGrid(
                         items = items,
                         gridState = gridState,
-                        columns = GridCells.Fixed(4),
-                        cardW = 198.dp,
-                        cardH = 297.dp,
                         sidePad = 48.dp,
                         isTv = true,
                         loadingMore = false,
@@ -299,5 +322,127 @@ class BrowseProductionProofTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Source Proof Anime 24", useUnmergedTree = true)
             .assertExists()
+    }
+
+    /**
+     * The 1.2.1 box failure, reproduced as a test (owner photo,
+     * 2026-12-02): Browse composed at the PRODUCTION body height
+     * — 468dp, the 540dp screen minus the Scaffold's 72dp
+     * TopBar, which the earlier proof never subtracted — must
+     * show the first row's title block FULLY inside the grid at
+     * the initial rest, at compact density, with the next row
+     * peeking. The shipped width-only sizing (4 × 198dp, row
+     * 364–387dp vs a ~340dp viewport) put the titles exactly on
+     * this box's bottom cut line.
+     */
+    @Test
+    fun browseBody_atProductionHeight_firstRowTitleFullyInFrame() {
+        val firstTitle = "Cheat-Granting Mage Enjoys a Slow Second Life in the Countryside"
+        val items = (1..24).map { fakeMedia(it, if (it == 1) firstTitle else "Proof Anime Number $it With a Long Title") }
+        val gridState = LazyGridState()
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(Modifier.width(960.dp).height(468.dp).background(BackgroundDark)) {
+                    BrowseBody(
+                        isTv = true,
+                        sidePad = 48.dp,
+                        genre = null,
+                        sort = "TRENDING_DESC",
+                        items = items,
+                        loading = false,
+                        loadingMore = false,
+                        error = false,
+                        hasNext = true,
+                        gridState = gridState,
+                        returningToPoster = false,
+                        actionMedia = null,
+                        onGenreChange = {},
+                        onSortChange = {},
+                        onClearFilters = {},
+                        onRetry = {},
+                        onOpenDetails = {},
+                        onActionMedia = {},
+                        onDismissAction = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val grid = composeRule.onNodeWithTag("browse_grid").getBoundsInRoot()
+        val art = composeRule.onNodeWithContentDescription(firstTitle, useUnmergedTree = true).getBoundsInRoot()
+        val title = composeRule.onNodeWithText(firstTitle, useUnmergedTree = true).getBoundsInRoot()
+        val artW = (art.right - art.left).value
+        println("PROOF browse468 grid=$grid art=$art title=$title artW=$artW")
+        // Compact density: the wall-sized 198dp card is gone.
+        assertTrue("card is not compact: artW=${artW}dp", artW in 95f..145f)
+        // The whole point: at rest, the first row's title block
+        // ends INSIDE the grid — not on its bottom edge.
+        assertTrue(
+            "first-row title is cut by the grid's bottom: title.bottom=${title.bottom} grid.bottom=${grid.bottom}",
+            title.bottom.value <= grid.bottom.value + 0.5f
+        )
+        // Density on screen: at least 6 posters across the first
+        // row, and a second row already peeking into view.
+        val visible = gridState.layoutInfo.visibleItemsInfo
+        val firstRowY = visible.minOfOrNull { it.offset.y } ?: 0
+        val firstRowCount = visible.count { it.offset.y == firstRowY }
+        println("PROOF browse468 firstRowCount=$firstRowCount visible=${visible.map { it.index }}")
+        assertTrue("first row is not compact-dense: $firstRowCount across", firstRowCount >= 6)
+        assertTrue(
+            "no second row peeking at rest",
+            visible.any { it.offset.y > firstRowY }
+        )
+    }
+
+    /**
+     * SourceBrowse's grid at its PRODUCTION viewport height —
+     * 248dp, what remains of 540 after the 72dp TopBar and this
+     * screen's ~220dp header (name/status + 64dp search + tabs).
+     * The shipped 4 × 198dp card made a 343–366dp row here: its
+     * titles began BELOW the screen. The compact rule must land
+     * the full first row — art + title — inside 248dp.
+     */
+    @Test
+    fun sourceGrid_atProductionViewport_firstRowTitleFullyInFrame() {
+        fun fakeAnime(n: Int) = SAnime.create().apply {
+            title = "Source Proof Anime $n"
+            url = "/anime/$n"
+            thumbnail_url = "fake://thumb$n"
+        }
+        val items = (1..14).map { fakeAnime(it) }
+        val gridState = LazyGridState()
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(Modifier.width(960.dp).height(248.dp).background(BackgroundDark)) {
+                    SourceResultsGrid(
+                        items = items,
+                        gridState = gridState,
+                        sidePad = 48.dp,
+                        isTv = true,
+                        loadingMore = false,
+                        moreError = null,
+                        hasNext = true,
+                        sourceName = "AniDB",
+                        onOpenShow = {},
+                        onLongClick = {},
+                        onRetryMore = {},
+                        onEndReached = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val grid = composeRule.onNodeWithTag("source_grid").getBoundsInRoot()
+        val art = composeRule.onNodeWithContentDescription("Source Proof Anime 1", useUnmergedTree = true).getBoundsInRoot()
+        val title = composeRule.onNodeWithText("Source Proof Anime 1", useUnmergedTree = true).getBoundsInRoot()
+        val artW = (art.right - art.left).value
+        println("PROOF source248 grid=$grid art=$art title=$title artW=$artW")
+        assertTrue("source card is not compact: artW=${artW}dp", artW in 85f..120f)
+        assertTrue(
+            "source first-row title is cut: title.bottom=${title.bottom} grid.bottom=${grid.bottom}",
+            title.bottom.value <= grid.bottom.value + 0.5f
+        )
     }
 }

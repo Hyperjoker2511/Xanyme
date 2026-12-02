@@ -83,9 +83,72 @@ fun InstalledSourcesScreen(
     val rows = loaded.map { source ->
         source to installed.firstOrNull { it.name.equals(source.name, ignoreCase = true) }
     }
-    val byLanguage = rows.groupBy { (it.second?.language ?: "en").lowercase() }
-        .entries
-        .sortedWith(compareBy({ if (it.key == "en") 0 else 1 }, { languageName(it.key) }))
+    // One extension = ONE installed entry (1.3.0, owner addition:
+    // "It should be one — why so many"). A multi-source extension
+    // (AnimeWorld India and its nine language sections) used to
+    // splinter into one row + one check verdict per section, so
+    // one site's bad day read as nine failures. Sources now group
+    // under their EXTENSION (the package that was installed);
+    // the sections live inside the entry, each keeping its own
+    // check verdict, summarised on the entry itself. A source
+    // whose extension package is unknown keeps its own entry.
+    val groups = remember(rows) {
+        val byKey = LinkedHashMap<String, MutableList<Pair<eu.kanade.tachiyomi.animesource.AnimeCatalogueSource, com.xanyme.app.data.InstalledSource?>>>()
+        for (r in rows) {
+            val pkg = r.second?.pkg?.takeIf { it.isNotBlank() }
+            val key = if (pkg != null) "pkg:$pkg" else "src:${r.first.id}"
+            byKey.getOrPut(key) { mutableListOf() } += r
+        }
+        byKey.entries.map { (key, sections) ->
+            val names = sections.map { (it.second?.name ?: it.first.name) }.distinct()
+            val displayName = when {
+                names.size == 1 -> names.first()
+                else -> {
+                    // Distinct-named sections: the shared name
+                    // prefix when there is a real one, else the
+                    // first section's name (every section row
+                    // below carries its own name regardless).
+                    val prefix = names.reduce { a, b ->
+                        a.commonPrefixWith(b, ignoreCase = true)
+                    }.trim().trim('-', ':', '·').trim()
+                    if (prefix.length >= 4) prefix else names.first()
+                }
+            }
+            ExtensionGroup(
+                key = key,
+                name = displayName,
+                pkg = sections.first().second?.pkg ?: "",
+                sections = sections.sortedWith(
+                    compareBy(
+                        { languageName(it.second?.language ?: it.first.lang) },
+                        { it.second?.name ?: it.first.name }
+                    )
+                )
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    // One section's health, in plain words: the four-leg verdict
+    // when one exists, else the live registry state. (Extracted
+    // from the 1.1.9 row body — same words, same colours.)
+    fun sectionHealth(source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource): Pair<String, Color> {
+        val health = healthStatuses[source.id] ?: SourceStatus.Unknown
+        val test = testResults[source.id]
+        return when {
+            test != null && test.allOk ->
+                "Working — passed its check" to Color.White
+            test != null ->
+                test.summaryLine() to MaterialTheme.colorScheme.error
+            health is SourceStatus.Working ->
+                "Working" to Color.White
+            health is SourceStatus.Failed ->
+                health.reason to MaterialTheme.colorScheme.error
+            health is SourceStatus.Testing ->
+                "Checking…" to MaterialTheme.colorScheme.onSurfaceVariant
+            else ->
+                "Not checked yet" to MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = sidePad)
@@ -103,7 +166,7 @@ fun InstalledSourcesScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "${loaded.size} installed — tap one to browse what it carries",
+                        "${groups.size} installed — tap one to browse what it carries",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 4.dp)
@@ -150,32 +213,65 @@ fun InstalledSourcesScreen(
                 }
             }
         }
-        for ((lang, langRows) in byLanguage) {
-            item(key = "lang-$lang") {
-                SectionTitle(
-                    "${languageName(lang)}  •  ${langRows.size}",
-                    isTv,
-                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)
-                )
-            }
-            items(langRows, key = { it.first.id }) { (source, row) ->
-                val health = healthStatuses[source.id] ?: SourceStatus.Unknown
-                val test = testResults[source.id]
-                val iconBitmap = remember(source.id, row?.pkg) {
-                    row?.pkg?.takeIf { it.isNotBlank() }?.let { pkg ->
+        for (group in groups) {
+            item(key = "ext-${group.key}") {
+                val single = group.sections.singleOrNull()
+                val iconBitmap = remember(group.pkg) {
+                    group.pkg.takeIf { it.isNotBlank() }?.let { pkg ->
                         runCatching {
                             ExtensionLoader.sourceIcon(context, pkg)?.toBitmap(96, 96)?.asImageBitmap()
                         }.getOrNull()
                     }
                 }
+                // The entry's own lines. A single-section entry
+                // reads exactly as the 1.1.9 row did (language,
+                // version, the section's health). A multi-section
+                // entry names its size and SUMMARISES the sections'
+                // checks — the per-section words live on the
+                // section rows inside, one tap down.
+                val firstRow = group.sections.firstOrNull()?.second
+                val subLine: String
+                val healthText: String
+                val healthColor: Color
+                if (single != null) {
+                    val (source, row) = single
+                    subLine = "${languageName(row?.language ?: source.lang)}  •  v${row?.version ?: "?"}"
+                    val h = sectionHealth(source)
+                    healthText = h.first
+                    healthColor = h.second
+                } else {
+                    subLine = "v${firstRow?.version ?: "?"}  •  ${group.sections.size} sections"
+                    var working = 0
+                    var failed = 0
+                    for ((s, _) in group.sections) {
+                        val t = testResults[s.id]
+                        val h = healthStatuses[s.id]
+                        when {
+                            (t != null && t.allOk) || (t == null && h is SourceStatus.Working) -> working++
+                            (t != null && !t.allOk) || (t == null && h is SourceStatus.Failed) -> failed++
+                        }
+                    }
+                    healthText = extensionCheckSummary(group.sections.size, working, failed)
+                    healthColor = when {
+                        failed > 0 && working == 0 -> MaterialTheme.colorScheme.error
+                        failed > 0 -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> Color.White
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
+                        .padding(top = 20.dp, bottom = 4.dp)
                         .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                         .clip(RoundedCornerShape(12.dp))
                         .background(SurfaceFill)
-                        .clickable { onOpenSourcePage(source.id) }
+                        .then(
+                            if (single != null) {
+                                Modifier.clickable { onOpenSourcePage(single.first.id) }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -196,7 +292,7 @@ fun InstalledSourcesScreen(
                             )
                         } else {
                             Text(
-                                source.name.trim().firstOrNull()?.uppercase() ?: "?",
+                                group.name.trim().firstOrNull()?.uppercase() ?: "?",
                                 color = Color.White,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold
@@ -206,48 +302,17 @@ fun InstalledSourcesScreen(
                     Spacer(modifier = Modifier.size(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            source.name,
+                            group.name,
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "${languageName(row?.language ?: source.lang)}  •  v${row?.version ?: "?"}",
+                            subLine,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(top = 2.dp)
                         )
-                        // Health, in plain words: the four-leg
-                        // verdict when one exists, else the live
-                        // registry state.
-                        val healthText: String
-                        val healthColor: Color
-                        when {
-                            test != null && test.allOk -> {
-                                healthText = "Working — passed its check"
-                                healthColor = Color.White
-                            }
-                            test != null -> {
-                                healthText = test.summaryLine()
-                                healthColor = MaterialTheme.colorScheme.error
-                            }
-                            health is SourceStatus.Working -> {
-                                healthText = "Working"
-                                healthColor = Color.White
-                            }
-                            health is SourceStatus.Failed -> {
-                                healthText = health.reason
-                                healthColor = MaterialTheme.colorScheme.error
-                            }
-                            health is SourceStatus.Testing -> {
-                                healthText = "Checking…"
-                                healthColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            else -> {
-                                healthText = "Not checked yet"
-                                healthColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        }
                         Text(
                             healthText,
                             color = healthColor,
@@ -255,12 +320,57 @@ fun InstalledSourcesScreen(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
-                    Text(
-                        "Browse ›",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    if (single != null) {
+                        Text(
+                            "Browse ›",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+            // The sections inside a multi-source entry: each
+            // keeps its own name/language, its own check words
+            // and its own Browse door — grouped, not merged.
+            if (group.sections.size > 1) {
+                items(group.sections, key = { "sec-${it.first.id}" }) { (source, row) ->
+                    val (healthText, healthColor) = sectionHealth(source)
+                    val sectionName = row?.name ?: source.name
+                    val langName = languageName(row?.language ?: source.lang)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 24.dp, top = 4.dp, bottom = 4.dp)
+                            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceFill)
+                            .clickable { onOpenSourcePage(source.id) }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (sectionName == group.name) langName
+                                else "$sectionName  •  $langName",
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                healthText,
+                                color = healthColor,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        Text(
+                            "Browse ›",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }
@@ -307,5 +417,40 @@ fun InstalledSourcesScreen(
                 }
             }
         }
+    }
+}
+
+/** One installed entry = one extension (1.3.0 owner addition). */
+internal data class ExtensionGroup(
+    val key: String,
+    val name: String,
+    val pkg: String,
+    val sections: List<Pair<eu.kanade.tachiyomi.animesource.AnimeCatalogueSource, com.xanyme.app.data.InstalledSource?>>
+)
+
+/**
+ * The one-line summary of a multi-section extension's checks,
+ * in plain words. Counts come from the sections' verdicts /
+ * health states; an untested section is neither working nor
+ * failed — it is "not checked yet", said honestly.
+ */
+internal fun extensionCheckSummary(total: Int, working: Int, failed: Int): String {
+    if (total <= 1) return ""
+    val unchecked = total - working - failed
+    return when {
+        working == total -> "All $total sections passed their checks"
+        failed == total -> "All $total sections failed their last check — see the sections below"
+        working > 0 && failed > 0 ->
+            "$working of $total sections working  •  $failed couldn't check"
+        working > 0 ->
+            "$working of $total sections working  •  the rest aren't checked yet"
+        failed > 0 ->
+            "$failed of $total sections couldn't check  •  the rest aren't checked yet"
+        else -> "$total sections  •  not checked yet"
+    }.also {
+        // unchecked is part of the wording above, not a separate
+        // line; referenced so the count stays honest in tests.
+        @Suppress("UNUSED_EXPRESSION")
+        unchecked
     }
 }

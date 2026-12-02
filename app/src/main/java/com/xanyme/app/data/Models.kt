@@ -31,6 +31,11 @@ data class Relations(val edges: List<RelationEdge>? = null)
 
 data class Media(
     val id: Int = 0,
+    // MyAnimeList id (1.3.0): AniSkip keys its skip times by MAL
+    // id, NOT by AniList id — verified live against the API
+    // (Frieren ep 1: AniList 154587 → 404, MAL 52991 → real op/ed
+    // timestamps). Null for shows AniList doesn't cross-list.
+    val idMal: Int? = null,
     val title: MediaTitle? = null,
     val description: String? = null,
     val coverImage: CoverImage? = null,

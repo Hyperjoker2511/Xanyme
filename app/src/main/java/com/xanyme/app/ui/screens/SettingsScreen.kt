@@ -24,7 +24,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +63,26 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     }
     var reduceMotion by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    // Preferred track languages (1.3.0, C5): REAL settings — the
+    // player reads these same keys (PlayerPrefs) when an episode
+    // starts. "" is "Any" (no preference). A choice made for one
+    // show inside the player still wins for that show; these are
+    // the defaults for shows never set by hand.
+    @Suppress("DEPRECATION")
+    val playerPrefs = remember {
+        android.preference.PreferenceManager.getDefaultSharedPreferences(context)
+    }
+    val languageOptions = listOf("", "English", "Hindi", "Telugu", "Tamil", "Japanese")
+    var audioLang by remember {
+        mutableStateOf(playerPrefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "") ?: "")
+    }
+    var subLang by remember {
+        mutableStateOf(playerPrefs.getString(PlayerPrefs.KEY_SUB_LANG, "") ?: "")
+    }
+    fun cycleLanguage(current: String): String {
+        val idx = languageOptions.indexOf(current)
+        return languageOptions[(idx + 1) % languageOptions.size]
+    }
     val sidePad = SafeMargins.margin(context, isTv)
     // Screen edges check (1.2.0, R3): the overlay draws a frame at
     // the candidate margin; the viewer brings it in until the
@@ -67,6 +91,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var edgesOpen by remember { mutableStateOf(false) }
     var edgesCandidate by remember { mutableStateOf(SafeMargins.storedDp(context)) }
     BackHandler(enabled = edgesOpen) { edgesOpen = false }
+    // Backup & restore (1.3.0): one versioned file in the app's
+    // external folder; the status line under the doors says what
+    // happened, in plain words.
+    val settingsScope = rememberCoroutineScope()
+    var backupStatus by remember { mutableStateOf<String?>(null) }
 
     // DESIGN-V1 Settings: one grouped list, ~60% of the screen wide
     // on TV, under small violet headings.
@@ -101,9 +130,31 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 hwDecode = when (hwDecode) { "Decode" -> "Full"; "Full" -> "Off"; else -> "Decode" }
             }
         }
+        item {
+            SettingRow(
+                "Audio language",
+                "The dub language new episodes try first, when the source offers it",
+                audioLang.ifBlank { "Any" },
+                isTv = isTv
+            ) {
+                audioLang = cycleLanguage(audioLang)
+                playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, audioLang).apply()
+            }
+        }
         item { SettingGroup("Subtitles") }
         item {
             SettingSwitch("Subtitles by default", "Show subtitles when the source offers them", subtitlesOn, isTv = isTv) { subtitlesOn = it }
+        }
+        item {
+            SettingRow(
+                "Subtitle language",
+                "The subtitle language new episodes try first, when the source offers it",
+                subLang.ifBlank { "Any" },
+                isTv = isTv
+            ) {
+                subLang = cycleLanguage(subLang)
+                playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, subLang).apply()
+            }
         }
         item { SettingGroup("Connection — DNS") }
         item {
@@ -160,9 +211,83 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv
             ) { onOpenDiagnostics() }
         }
+        item { SettingGroup("Your data") }
+        item {
+            SettingRow(
+                "Back up my data",
+                "Library, progress, source picks and settings in one file, at ${com.xanyme.app.data.BackupStore.displayPath(context)}",
+                "Back up",
+                isTv = isTv
+            ) {
+                settingsScope.launch {
+                    backupStatus = try {
+                        withContext(Dispatchers.IO) {
+                            com.xanyme.app.data.BackupStore.export(
+                                context,
+                                com.xanyme.app.data.AppDatabase.get(context)
+                            )
+                        }
+                        "Backed up — the file is at ${com.xanyme.app.data.BackupStore.displayPath(context)}"
+                    } catch (e: Exception) {
+                        "The backup couldn't be written — nothing was changed"
+                    }
+                }
+            }
+        }
+        item {
+            SettingRow(
+                "Restore from backup",
+                "Restoring adds what's in the backup and overwrites the same shows here — it never deletes anything",
+                "Restore",
+                isTv = isTv
+            ) {
+                settingsScope.launch {
+                    backupStatus = try {
+                        when (
+                            val result = withContext(Dispatchers.IO) {
+                                com.xanyme.app.data.BackupStore.import(
+                                    context,
+                                    com.xanyme.app.data.AppDatabase.get(context)
+                                )
+                            }
+                        ) {
+                            is com.xanyme.app.data.BackupStore.ImportResult.Done -> {
+                                val base = "Restored ${result.libraryCount} library shows and ${result.progressCount} saved positions"
+                                if (result.reinstallNames.isEmpty()) {
+                                    base
+                                } else {
+                                    "$base. These sources were in the backup but aren't installed — reinstall them: ${result.reinstallNames.joinToString(", ")}"
+                                }
+                            }
+                            com.xanyme.app.data.BackupStore.ImportResult.NoFile ->
+                                "No backup file found at ${com.xanyme.app.data.BackupStore.displayPath(context)} — back up first, or put the file there"
+                            com.xanyme.app.data.BackupStore.ImportResult.Corrupt ->
+                                "That file isn't a Xanyme backup, or it's damaged — nothing was changed"
+                        }
+                    } catch (e: Exception) {
+                        "The restore couldn't finish — your data here is unchanged"
+                    }
+                }
+            }
+        }
+        if (backupStatus != null) {
+            item {
+                Text(
+                    backupStatus!!,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
         item { SettingGroup("About") }
         item {
-            SettingRow("Version", "Xanyme for Android + Android TV", "1.2.0", isTv = isTv) { }
+            SettingRow(
+                "Version",
+                "Xanyme for Android + Android TV",
+                com.xanyme.app.data.UpdateNotice.currentVersion(context).ifEmpty { "1.3.0" },
+                isTv = isTv
+            ) { }
         }
         item {
             Text("Data from AniList", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp, bottom = 48.dp))

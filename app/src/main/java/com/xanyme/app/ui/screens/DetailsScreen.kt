@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +50,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,6 +189,12 @@ fun DetailsScreen(
     // episode), and the jump-to-episode field's text.
     var epRangeIdx by remember { mutableStateOf(-1) }
     var jumpText by remember { mutableStateOf("") }
+    // Episode search (1.3.0): the query + the plain-words result
+    // line. Search never filters the list — it JUMPS through the
+    // same range-switch + pendingJumpEp path as go-to-episode,
+    // so clearing it leaves the full list exactly as it was.
+    var epSearchText by remember { mutableStateOf("") }
+    var epSearchNote by remember { mutableStateOf<String?>(null) }
     // Minute-granularity clock for the next-episode countdown.
     var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(media?.nextAiringEpisode?.airingAt) {
@@ -377,6 +385,9 @@ fun DetailsScreen(
         }
     val epChunks: List<List<com.xanyme.app.data.AnchoredEpisode>> =
         remember(anchoredEps) { anchoredEps.chunked(50) }
+    // The ranges as (first, last) number pairs for the rail item.
+    val epRanges: List<Pair<Int, Int>> =
+        remember(epChunks) { epChunks.map { it.first().number to it.last().number } }
     // How many of the anchored episodes the selected source
     // actually has — the coverage the strip and headers speak
     // ("9 of 12 episodes"). Extras don't count toward it.
@@ -409,22 +420,32 @@ fun DetailsScreen(
     LaunchedEffect(mediaId, selected?.source?.id) {
         epRangeIdx = -1
         jumpText = ""
+        epSearchText = ""
+        epSearchNote = null
     }
 
     // Jump-to-episode: once the target's range is active, scroll
-    // the two-pane block into view (on this tab the items are:
-    // header, actions, tabs, source strip, episodes header, jump
-    // row, pane — the pane is index 6 whenever the jump row
-    // exists, and the jump row only exists on multi-range shows,
-    // which are the only shows a jump can target). The target row
-    // itself takes focus and clears [pendingJumpEp] once composed.
-    // (Pre-1.2.0 this scrolled to 5 — the jump row, not the pane:
-    // the count forgot the strip item.)
+    // the target ROW into view. Since the lag restructure
+    // (2026-12-02) every episode row is its own LazyColumn item,
+    // so the scroll target is the row's own index: header,
+    // actions, tabs, the source strip (when matches exist), the
+    // episodes header, and — on multi-range shows, the only ones
+    // a jump can target — the jump row and the range rail precede
+    // the first row. The target row itself takes focus and clears
+    // [pendingJumpEp] once composed.
+    // (Pre-restructure this scrolled to the two-pane item, index
+    // 6; pre-1.2.0 to 5 — the jump row, not the pane: the count
+    // forgot the strip item.)
     var pendingJumpEp by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(pendingJumpEp, activeChunkIdx) {
         val n = pendingJumpEp ?: return@LaunchedEffect
-        if (activeChunk.any { it.number == n }) {
-            listState.animateScrollToItem(6)
+        val pos = activeChunk.indexOfFirst { it.number == n }
+        if (pos >= 0) {
+            val firstRowIndex = 3 +
+                (if (displayMatches.isNotEmpty()) 1 else 0) +
+                1 +
+                (if (epChunks.size > 1) 2 else 0)
+            listState.animateScrollToItem(firstRowIndex + pos)
         }
     }
 
@@ -520,7 +541,7 @@ fun DetailsScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+    Box(modifier = Modifier.fillMaxSize().graphicsLayer().background(BackgroundDark)) {
         // Full Bleed backdrop (DESIGN-V1 Details): the show's art as a
         // blurred, faded wash behind the HEADER — the cover requested
         // tiny (96x54) and stretched, which reads as blur on the box.
@@ -530,6 +551,17 @@ fun DetailsScreen(
         // the art stayed at 45% under the tab content and bled
         // through the translucent rows, which is half of why the
         // owner called the page "very bad".
+        // Lag investigation (2026-12-02): the stack draws in its
+        // OWN graphics layer (the modifier above). Everything
+        // below the header item sits on the opaque sheet
+        // (SurfaceDark is a solid colour), so while the list
+        // scrolls, these three full-screen draws — the stretched
+        // image plus both gradient fills, ~6.2 Mpx of raster per
+        // frame at 1080p — are fully covered by the sheet and
+        // contribute nothing visible; without a layer of their
+        // own they still re-rasterized on every scroll-frame
+        // invalidation of the root. In a layer, the compositor
+        // re-uses the cached texture and only the list re-draws.
         AsyncImage(
             model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                 .data(m.bannerImage ?: m.coverUrl())
@@ -1306,8 +1338,11 @@ fun DetailsScreen(
             // are the two-pane block's left rail, below).
             if (epChunks.size > 1) {
                 item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 12.dp)
+                    ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedTextField(
@@ -1349,324 +1384,182 @@ fun DetailsScreen(
                             Text("Go", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                    // Episode search (1.3.0 owner addition, for
+                    // 1000+-episode shows): the field opens the
+                    // platform TV keyboard, like the Sources-page
+                    // search. A numeric query matches the episode
+                    // number; anything else matches the anchored
+                    // titles. The FIRST match is jumped to through
+                    // the exact go-to-episode path (range switch +
+                    // pendingJumpEp → scroll + focus); the count
+                    // is said in plain words under the row. No
+                    // match says so in plain words. Search never
+                    // filters the list, so clearing it leaves the
+                    // full list untouched.
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = epSearchText,
+                            onValueChange = { epSearchText = it.take(60) },
+                            label = { Text("Search episodes") },
+                            singleLine = true,
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = SurfaceVariantDark,
+                                unfocusedContainerColor = SurfaceVariantDark,
+                                focusedBorderColor = Accent,
+                                unfocusedBorderColor = SurfaceVariantDark
+                            ),
+                            modifier = Modifier.width(320.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Button(
+                            onClick = {
+                                val q = epSearchText.trim()
+                                if (q.isEmpty()) {
+                                    epSearchNote = null
+                                } else {
+                                    val matches = com.xanyme.app.data.episodeSearchMatches(q, anchoredEps)
+                                    val first = matches.firstOrNull()
+                                    if (first == null) {
+                                        epSearchNote = "No episode matches \"$q\""
+                                    } else {
+                                        val ci = epChunks.indexOfFirst { ch ->
+                                            ch.any { it.number == first.number }
+                                        }
+                                        if (ci >= 0) {
+                                            epRangeIdx = ci
+                                            pendingJumpEp = first.number
+                                        }
+                                        epSearchNote = when {
+                                            matches.size == 1 ->
+                                                "Episode ${first.number} — tap it to watch"
+                                            else ->
+                                                "${matches.size} episodes match \"$q\" — showing the first, Episode ${first.number}"
+                                        }
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = Color.White),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                        ) {
+                            Text("Search", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (epSearchText.isNotEmpty() || epSearchNote != null) {
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Button(
+                                onClick = {
+                                    epSearchText = ""
+                                    epSearchNote = null
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = Color.White),
+                                shape = RoundedCornerShape(24.dp),
+                                modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                            ) {
+                                Text("Clear", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (epSearchNote != null) {
+                        Text(
+                            epSearchNote!!,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                    }
                 }
             }
-            item {
-                // Episodes two-pane (owner ruling, 1.1.8 — the
-                // Crunchyroll study's lead adoption): a range RAIL
-                // on the left (the ranges of 50 as plain text
-                // entries — selected bright white, the rest grey,
-                // one D-pad column) and the episode rows on the
-                // right. Rows follow the study's spec: a 16:9
-                // thumbnail with a duration chip where data
-                // provides one, a bold "E# - Title" line, a
-                // two-line grey synopsis where the source provides
-                // a real one, the progress bar pinned to the
-                // thumbnail's bottom edge, and the watched /
-                // left-at state in the row. Rows sit directly on
-                // the sheet, separated by hairlines and space
-                // rather than boxes — the sheet is the solid
-                // surface, so art never bleeds through (the
-                // owner's photo-2 complaint), and focus is the
-                // shared tvRowFocus ring + lift.
-                Row(
+            // Range rail (restructured — Details lag investigation,
+            // 2026-12-02): the ranges of 50 are their OWN item now,
+            // a horizontal strip above the rows, because the rows
+            // below are individual LazyColumn items. Pre-fix, the
+            // rail and all 50 rows of the active range lived inside
+            // ONE item as a Row of two Columns (the 1.1.8 two-pane):
+            // the outer column could not recycle inside it, so
+            // entering the tab, switching range, or any
+            // recomposition of that item composed and measured all
+            // 50 rows and queued up to 50 thumbnail decodes in one
+            // burst on a 2 GB box — the lag the owner still felt in
+            // 1.2.1 after the decode sizes and the remembered
+            // derivations were fixed (investigation #3 named this
+            // the structural follow-up if jank persisted; it
+            // persisted). The strip keeps the rail entries' exact
+            // styling and selection colours; only the orientation
+            // changed, which is the price of rows-as-items in a
+            // single LazyColumn.
+            if (epChunks.size > 1) {
+                item {
+                    EpisodeRangeRail(
+                        ranges = epRanges,
+                        activeIndex = activeChunkIdx,
+                        isTv = isTv,
+                        onSelect = { epRangeIdx = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .detailsSheet()
+                            .padding(start = sidePad, end = sidePad, top = 8.dp)
+                    )
+                }
+            }
+            // Episodes — AniList-anchored (1.1.9), in ranges of 50,
+            // ONE LAZY ITEM PER ROW (lag investigation, 2026-12-02):
+            // the list composes and measures only the rows in and
+            // near the viewport — about 5 at the box's 540dp —
+            // instead of all 50 of the range, and a recomposition
+            // touches only the rows whose own inputs changed. Each
+            // row keeps the study spec the pane carried: a 16:9
+            // thumbnail with a duration chip where data provides
+            // one, a bold "E# - Title" line, a two-line grey
+            // synopsis where the source provides a real one, the
+            // progress bar pinned to the thumbnail's bottom edge,
+            // the watched / left-at state in the row, and a
+            // hairline between rows.
+            itemsIndexed(
+                activeChunk,
+                key = { _, aep ->
+                    "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                }
+            ) { rowIdx, aep ->
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .detailsSheet()
-                        .padding(start = sidePad, end = sidePad, top = 8.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    if (epChunks.size > 1) {
-                        Column(modifier = Modifier.width(if (isTv) 168.dp else 124.dp)) {
-                            epChunks.indices.forEach { ci ->
-                                val first = epChunks[ci].first().number
-                                val last = epChunks[ci].last().number
-                                val rangeSelected = ci == activeChunkIdx
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { epRangeIdx = ci }
-                                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 14.dp, vertical = 13.dp)
-                                ) {
-                                    Text(
-                                        "$first – $last",
-                                        color = if (rangeSelected) Color.White else TextSecondary,
-                                        fontSize = 16.sp,
-                                        fontWeight = if (rangeSelected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(20.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        activeChunk.forEachIndexed { rowIdx, aep ->
-                            val epNum = aep.number
-                            val sep = aep.sourceEpisode
-                            val isNext = epNum == watchedEp + 1
-                            val prog = epProgress[epNum]
-                            if (sep == null) {
-                                // On AniList's list but NOT on the
-                                // selected source (1.1.9 anchor): the
-                                // row stays visible and says so — the
-                                // list never silently shrinks to what
-                                // one source carries. Not focusable,
-                                // not clickable: there is nothing to
-                                // play from this source for it.
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 10.dp)
-                                        .alpha(0.62f),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(if (isTv) 150.dp else 112.dp)
-                                            .height(if (isTv) 84.dp else 63.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(SurfaceVariantDark),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (!aep.thumbnail.isNullOrBlank()) {
-                                            AsyncImage(
-                                                // Sized request (investigation #3, lag): a bare URL
-                                                // here decoded the thumbnail full-size (AniList
-                                                // stills run 640px+) into a 150x84dp slot, per row,
-                                                // during D-pad scroll. 2x the slot is plenty.
-                                                model = coil.request.ImageRequest.Builder(
-                                                    androidx.compose.ui.platform.LocalContext.current
-                                                ).data(aep.thumbnail).size(300, 168).crossfade(false).build(),
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Text(
-                                                "EP $epNum",
-                                                color = com.xanyme.app.ui.theme.TextFaint,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(16.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        val aniTitle = aep.anilistTitle?.trim()
-                                        Text(
-                                            if (!aniTitle.isNullOrBlank()) "E$epNum - $aniTitle" else "Episode $epNum",
-                                            color = TextSecondary,
-                                            fontSize = if (isTv) 17.sp else 16.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            "Not on ${selected.source.name}",
-                                            color = TextSecondary,
-                                            fontSize = 13.sp,
-                                            modifier = Modifier.padding(top = 3.dp)
-                                        )
-                                    }
-                                }
+                        .padding(start = sidePad, end = sidePad)
+                        .then(
+                            if (rowIdx == 0 && epChunks.size <= 1) {
+                                // The pane's old 8dp top gap, kept
+                                // for the single-range shape (with a
+                                // rail, the rail item carries it).
+                                Modifier.padding(top = 8.dp)
                             } else {
-                            val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-                            // Go-to-episode landing: once the jump
-                            // target's row is composed (its range
-                            // made active first), focus moves to it.
-                            if (pendingJumpEp == epNum) {
-                                LaunchedEffect(pendingJumpEp) {
-                                    runCatching { rowFocus.requestFocus() }
-                                    pendingJumpEp = null
-                                }
+                                Modifier
                             }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-                                    .focusRequester(rowFocus)
-                                    // Episode actions (1.2.0, R2):
-                                    // the remote Menu key, or a
-                                    // long-press of OK, opens this
-                                    // episode's actions (Play / Mark
-                                    // watched) — a button inside the
-                                    // clickable row would recreate
-                                    // the focus trap.
-                                    .onPreviewKeyEvent { event ->
-                                        val isMenu = event.key == Key.Menu &&
-                                            event.type == KeyEventType.KeyDown
-                                        val isLongCenter =
-                                            event.type == KeyEventType.KeyUp &&
-                                                (event.key == Key.DirectionCenter ||
-                                                    event.key == Key.Enter ||
-                                                    event.key == Key.NumPadEnter) &&
-                                                event.nativeKeyEvent.isLongPress
-                                        if (isMenu || isLongCenter) {
-                                            epActionFor = epNum
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    .clickable { playEpisode(epNum) }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // 16:9 thumbnail: AniList's still
-                                // when it has one, else the source's
-                                // own preview image, else a clean
-                                // "EP n" placeholder block — the slot
-                                // is ALWAYS present (on 1.1.7 it
-                                // existed only when a URL did, so
-                                // whole shows collapsed to bare text
-                                // bars). The anchor already merged
-                                // the two sources of art.
-                                val thumb = aep.thumbnail
-                                Box(
-                                    modifier = Modifier
-                                        .width(if (isTv) 150.dp else 112.dp)
-                                        .height(if (isTv) 84.dp else 63.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(SurfaceVariantDark),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!thumb.isNullOrBlank()) {
-                                        AsyncImage(
-                                            // Sized request (investigation #3, lag): see the
-                                            // unavailable-row twin above — full-size decodes
-                                            // per row were the episodes pane's scroll cost.
-                                            model = coil.request.ImageRequest.Builder(
-                                                androidx.compose.ui.platform.LocalContext.current
-                                            ).data(thumb).size(300, 168).crossfade(false).build(),
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text(
-                                            "EP $epNum",
-                                            color = com.xanyme.app.ui.theme.TextFaint,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    // Watched marker on the art.
-                                    if (epNum <= watchedEp && watchedEp > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(6.dp)
-                                                .clip(RoundedCornerShape(50))
-                                                .background(Color.Black.copy(alpha = 0.72f))
-                                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                                        ) {
-                                            Text("✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    // Duration chip, bottom-right —
-                                    // only where data provides one:
-                                    // the exact runtime of an episode
-                                    // already started (its saved
-                                    // WatchProgress duration), else
-                                    // AniList's per-episode duration
-                                    // for the show.
-                                    val chipMins = prog?.durationMs?.takeIf { it > 0 }?.let { maxOf(1L, it / 60000) }
-                                        ?: m.duration?.takeIf { it > 0 }?.toLong()
-                                    if (chipMins != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(6.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(Color.Black.copy(alpha = 0.78f))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text("${chipMins}m", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    // Progress pinned to the
-                                    // thumbnail's bottom edge.
-                                    if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
-                                        androidx.compose.material3.LinearProgressIndicator(
-                                            progress = { (prog.positionMs.toFloat() / prog.durationMs.toFloat()).coerceIn(0f, 1f) },
-                                            color = Accent,
-                                            trackColor = Color.Black.copy(alpha = 0.5f),
-                                            modifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .fillMaxWidth()
-                                                .height(4.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(16.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    // Bold "E# - Title" (study
-                                    // spec): the real title is
-                                    // AniList's first, then the
-                                    // source's own episode name; a
-                                    // title-less episode reads
-                                    // "Episode n".
-                                    val aniTitle = aep.anilistTitle?.trim()
-                                    val srcName = sep.name.trim()
-                                    val epTitle = aniTitle?.takeIf { it.isNotBlank() }
-                                        ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
-                                    Text(
-                                        if (epTitle != null) "E$epNum - $epTitle" else "Episode $epNum",
-                                        color = Color.White,
-                                        fontSize = if (isTv) 17.sp else 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    // Two-line grey synopsis — only
-                                    // when the SOURCE provides one
-                                    // for this episode (AniList has
-                                    // no per-episode synopsis field;
-                                    // an invented one would be a
-                                    // fabrication).
-                                    val epSummary = sep.summary?.trim()
-                                    if (!epSummary.isNullOrBlank()) {
-                                        Text(
-                                            epSummary,
-                                            color = TextSecondary,
-                                            fontSize = 14.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 3.dp)
-                                        )
-                                    }
-                                    if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
-                                        val leftSec = (prog.positionMs / 1000).toInt()
-                                        Text(
-                                            "Left at ${leftSec / 60}:${"%02d".format(leftSec % 60)}",
-                                            color = TextSecondary,
-                                            fontSize = 13.sp,
-                                            modifier = Modifier.padding(top = 3.dp)
-                                        )
-                                    }
-                                }
-                                if (aep.isExtra) {
-                                    DetailsTag("EXTRA")
-                                }
-                                if (isNext) {
-                                    DetailsTag("NEXT UP")
-                                }
-                            }
-                            }
-                            if (rowIdx < activeChunk.lastIndex) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp)
-                                        .height(1.dp)
-                                        .background(com.xanyme.app.ui.theme.DividerDark)
-                                )
-                            }
-                        }
+                        )
+                ) {
+                    DetailsEpisodeRow(
+                        aep = aep,
+                        isTv = isTv,
+                        watchedEp = watchedEp,
+                        prog = epProgress[aep.number],
+                        showDurationMins = m.duration,
+                        sourceName = selected.source.name,
+                        isJumpTarget = pendingJumpEp == aep.number,
+                        onJumpTargetReady = { pendingJumpEp = null },
+                        onPlay = { playEpisode(it) },
+                        onActions = { epActionFor = it }
+                    )
+                    if (rowIdx < activeChunk.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .height(1.dp)
+                                .background(com.xanyme.app.ui.theme.DividerDark)
+                        )
                     }
                 }
             }
@@ -2083,6 +1976,320 @@ internal fun DetailsTabButton(
             fontSize = if (isTv) 17.sp else 15.sp,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+/**
+ * The Episodes range rail (1.1.8 as the two-pane's left column;
+ * restructured 2026-12-02, Details lag investigation): the
+ * ranges of 50 as entries — selected bright white, the rest
+ * grey — now a horizontal strip item above the episode rows,
+ * because the rows are individual LazyColumn items and a
+ * vertical rail cannot sit beside lazy items in one column.
+ * Entry styling is the old rail's, unchanged.
+ *
+ * One in-passing correction: the old rail chained
+ * `.clickable{}.tvRowFocus(...)` — the focus observer INSIDE
+ * the focus target, the inversion investigation #3 convicted
+ * on the tab bar, so the rail's ring could never render (its
+ * selection colours still showed, which is why nobody flagged
+ * the rail itself). Here tvRowFocus precedes clickable — the
+ * order every working call site uses.
+ */
+@Composable
+internal fun EpisodeRangeRail(
+    ranges: List<Pair<Int, Int>>,
+    activeIndex: Int,
+    isTv: Boolean,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(ranges.size) { ci ->
+            val (first, last) = ranges[ci]
+            val rangeSelected = ci == activeIndex
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                    .clickable { onSelect(ci) }
+                    .padding(horizontal = 14.dp, vertical = 13.dp)
+            ) {
+                Text(
+                    "$first – $last",
+                    color = if (rangeSelected) Color.White else TextSecondary,
+                    fontSize = 16.sp,
+                    fontWeight = if (rangeSelected) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One episode row of the Details Episodes tab (extracted from
+ * the two-pane block in the lag restructure, 2026-12-02 — the
+ * seam the recycling census test composes, the same pattern as
+ * BrowseBody / PlayerRootBox). The row's shape is the 1.1.8
+ * study spec, unchanged: a 16:9 thumbnail slot that is ALWAYS
+ * present, a bold "E# - Title" line, a two-line grey synopsis
+ * where the SOURCE provides a real one, the progress bar
+ * pinned to the thumbnail's bottom edge, the watched marker
+ * and duration chip on the art, and the watched / left-at
+ * state in the row. A row AniList lists but the selected
+ * source lacks stays visible and says so, dimmed, with no
+ * click — the list never silently shrinks to one source.
+ */
+@Composable
+internal fun DetailsEpisodeRow(
+    aep: com.xanyme.app.data.AnchoredEpisode,
+    isTv: Boolean,
+    watchedEp: Int,
+    prog: com.xanyme.app.data.WatchProgress?,
+    showDurationMins: Int?,
+    sourceName: String,
+    isJumpTarget: Boolean,
+    onJumpTargetReady: () -> Unit,
+    onPlay: (Int) -> Unit,
+    onActions: (Int) -> Unit
+) {
+    val epNum = aep.number
+    val sep = aep.sourceEpisode
+    if (sep == null) {
+        // On AniList's list but NOT on the selected source
+        // (1.1.9 anchor): the row stays visible and says so —
+        // the list never silently shrinks to what one source
+        // carries. Not focusable, not clickable: there is
+        // nothing to play from this source for it.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .alpha(0.62f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(if (isTv) 150.dp else 112.dp)
+                    .height(if (isTv) 84.dp else 63.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(SurfaceVariantDark),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!aep.thumbnail.isNullOrBlank()) {
+                    AsyncImage(
+                        // Sized request (investigation #3, lag): a bare URL
+                        // here decoded the thumbnail full-size (AniList
+                        // stills run 640px+) into a 150x84dp slot, per row,
+                        // during D-pad scroll. 2x the slot is plenty.
+                        model = coil.request.ImageRequest.Builder(
+                            androidx.compose.ui.platform.LocalContext.current
+                        ).data(aep.thumbnail).size(300, 168).crossfade(false).build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        "EP $epNum",
+                        color = com.xanyme.app.ui.theme.TextFaint,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                val aniTitle = aep.anilistTitle?.trim()
+                Text(
+                    if (!aniTitle.isNullOrBlank()) "E$epNum - $aniTitle" else "Episode $epNum",
+                    color = TextSecondary,
+                    fontSize = if (isTv) 17.sp else 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "Not on $sourceName",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+        }
+        return
+    }
+    val isNext = epNum == watchedEp + 1
+    val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    // Go-to-episode landing: once the jump target's row is
+    // composed (its range made active and the list scrolled to
+    // it first), focus moves to it and the target clears.
+    if (isJumpTarget) {
+        LaunchedEffect(isJumpTarget) {
+            runCatching { rowFocus.requestFocus() }
+            onJumpTargetReady()
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+            .focusRequester(rowFocus)
+            // Episode actions (1.2.0, R2): the remote Menu key,
+            // or a long-press of OK, opens this episode's
+            // actions (Play / Mark watched) — a button inside
+            // the clickable row would recreate the focus trap.
+            .onPreviewKeyEvent { event ->
+                val isMenu = event.key == Key.Menu &&
+                    event.type == KeyEventType.KeyDown
+                val isLongCenter =
+                    event.type == KeyEventType.KeyUp &&
+                        (event.key == Key.DirectionCenter ||
+                            event.key == Key.Enter ||
+                            event.key == Key.NumPadEnter) &&
+                        event.nativeKeyEvent.isLongPress
+                if (isMenu || isLongCenter) {
+                    onActions(epNum)
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable { onPlay(epNum) }
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 16:9 thumbnail: AniList's still when it has one, else
+        // the source's own preview image, else a clean "EP n"
+        // placeholder block — the slot is ALWAYS present (on
+        // 1.1.7 it existed only when a URL did, so whole shows
+        // collapsed to bare text bars). The anchor already
+        // merged the two sources of art.
+        val thumb = aep.thumbnail
+        Box(
+            modifier = Modifier
+                .width(if (isTv) 150.dp else 112.dp)
+                .height(if (isTv) 84.dp else 63.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(SurfaceVariantDark),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!thumb.isNullOrBlank()) {
+                AsyncImage(
+                    // Sized request (investigation #3, lag): see the
+                    // unavailable-row twin above — full-size decodes
+                    // per row were the episodes pane's scroll cost.
+                    model = coil.request.ImageRequest.Builder(
+                        androidx.compose.ui.platform.LocalContext.current
+                    ).data(thumb).size(300, 168).crossfade(false).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    "EP $epNum",
+                    color = com.xanyme.app.ui.theme.TextFaint,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            // Watched marker on the art.
+            if (epNum <= watchedEp && watchedEp > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text("✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            // Duration chip, bottom-right — only where data
+            // provides one: the exact runtime of an episode
+            // already started (its saved WatchProgress duration),
+            // else AniList's per-episode duration for the show.
+            val chipMins = prog?.durationMs?.takeIf { it > 0 }?.let { maxOf(1L, it / 60000) }
+                ?: showDurationMins?.takeIf { it > 0 }?.toLong()
+            if (chipMins != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text("${chipMins}m", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            // Progress pinned to the thumbnail's bottom edge.
+            if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { (prog.positionMs.toFloat() / prog.durationMs.toFloat()).coerceIn(0f, 1f) },
+                    color = Accent,
+                    trackColor = Color.Black.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(4.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            // Bold "E# - Title" (study spec): the real title is
+            // AniList's first, then the source's own episode
+            // name; a title-less episode reads "Episode n".
+            val aniTitle = aep.anilistTitle?.trim()
+            val srcName = sep.name.trim()
+            val epTitle = aniTitle?.takeIf { it.isNotBlank() }
+                ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
+            Text(
+                if (epTitle != null) "E$epNum - $epTitle" else "Episode $epNum",
+                color = Color.White,
+                fontSize = if (isTv) 17.sp else 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            // Two-line grey synopsis — only when the SOURCE
+            // provides one for this episode (AniList has no
+            // per-episode synopsis field; an invented one would
+            // be a fabrication).
+            val epSummary = sep.summary?.trim()
+            if (!epSummary.isNullOrBlank()) {
+                Text(
+                    epSummary,
+                    color = TextSecondary,
+                    fontSize = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+            if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
+                val leftSec = (prog.positionMs / 1000).toInt()
+                Text(
+                    "Left at ${leftSec / 60}:${"%02d".format(leftSec % 60)}",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+        }
+        if (aep.isExtra) {
+            DetailsTag("EXTRA")
+        }
+        if (isNext) {
+            DetailsTag("NEXT UP")
+        }
     }
 }
 

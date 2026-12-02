@@ -113,6 +113,18 @@ class MainActivity : ComponentActivity() {
             for (ext in installed) {
                 com.xanyme.app.data.LoadedExtensions.register(ext.sources)
             }
+            // Startup load failures keep their FULL detail in
+            // Diagnostics (1.3.0, C6): a source that failed to
+            // load at startup can be reported exactly from
+            // Settings → Diagnostics, not just named in plain
+            // words on the Sources screen.
+            for ((pkg, reason) in com.xanyme.app.data.LoadedExtensions.loadErrors.value) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, pkg, pkg, "Loading the source at startup",
+                    reason,
+                    com.xanyme.app.data.LoadedExtensions.loadErrorDetail(pkg) ?: reason
+                )
+            }
             // Stored four-leg verdicts (1.1.9) load into the live
             // store first, so source rows show their last check
             // while the fresh one runs.

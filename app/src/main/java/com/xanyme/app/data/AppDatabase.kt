@@ -201,6 +201,17 @@ interface ProgressDao {
     @Query("DELETE FROM progress WHERE mediaId = :mediaId AND episode = :episode")
     suspend fun deleteForEpisode(mediaId: Int, episode: Int)
 
+    // Remove from Continue Watching (1.3.0): clears every saved
+    // position of one show, so its card leaves the row. Library
+    // membership is a different table and is NOT touched; playing
+    // the show again writes fresh progress and it re-enters.
+    @Query("DELETE FROM progress WHERE mediaId = :mediaId")
+    suspend fun deleteForMedia(mediaId: Int)
+
+    // Every progress row (backup export, 1.3.0).
+    @Query("SELECT * FROM progress")
+    suspend fun allRows(): List<WatchProgress>
+
     @Query("SELECT * FROM progress ORDER BY updatedAt DESC LIMIT 50")
     suspend fun recent(): List<WatchProgress>
 }
@@ -246,6 +257,10 @@ interface SourceDao {
     @Query("SELECT * FROM anime_source_pick WHERE mediaId = :mediaId")
     suspend fun pick(mediaId: Int): AnimeSourcePick?
 
+    // Every stored pick (backup export, 1.3.0).
+    @Query("SELECT * FROM anime_source_pick")
+    suspend fun allPicks(): List<AnimeSourcePick>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun setPick(p: AnimeSourcePick)
 
@@ -280,6 +295,10 @@ interface SourceShowDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(ref: SourceShowRef)
+
+    // Every stored link/pairing (backup export, 1.3.0).
+    @Query("SELECT * FROM source_show_ref")
+    suspend fun allRefs(): List<SourceShowRef>
 
     /** Remove one title's pairing with one source (unpair, 1.1.9). */
     @Query("DELETE FROM source_show_ref WHERE mediaId = :mediaId AND sourceId = :sourceId")

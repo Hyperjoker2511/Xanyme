@@ -35,7 +35,7 @@ interface AniListService {
 }
 
 private const val MEDIA_FIELDS = """
-    id title { romaji english native } description
+    id idMal title { romaji english native } description
     coverImage { large extraLarge } bannerImage
     averageScore genres episodes duration status format season seasonYear isAdult
     nextAiringEpisode { airingAt episode }
@@ -151,6 +151,39 @@ object AniListApi {
         }.getOrDefault(emptyList<Media>() to false)
     }
 
+    /**
+     * Latest AIRED episode count per show, for the Library's
+     * "NEW" badge (1.3.0, C2). One batched query per chunk of 50
+     * ids — no per-show fetch storm. A show missing from the map
+     * is UNKNOWN (AniList unreachable, or its airing data
+     * incomplete): absence of a badge must never claim "no new
+     * episodes" as fact, so unknown shows are simply absent.
+     */
+    suspend fun latestAiredByIds(ids: List<Int>): Map<Int, Int> {
+        val wanted = ids.filter { it > 0 }.distinct()
+        if (wanted.isEmpty()) return emptyMap()
+        val out = mutableMapOf<Int, Int>()
+        for (chunk in wanted.chunked(50)) {
+            val q = """query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}ids: [Int]) {
+                Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                    media(id_in: ${'$'}ids, type: ANIME) {
+                        id status episodes nextAiringEpisode { episode }
+                    }
+                }
+            }"""
+            val res = runCatching {
+                service.query(
+                    GraphQlRequest(q, mapOf("page" to 1, "perPage" to 50, "ids" to chunk))
+                )
+            }.getOrNull()
+            for (m in res?.data?.Page?.media.orEmpty()) {
+                latestAiredCount(m.status, m.episodes, m.nextAiringEpisode?.episode)
+                    ?.let { out[m.id] = it }
+            }
+        }
+        return out
+    }
+
     suspend fun mediaById(id: Int): Media? {
         val q = """query(${'$'}id: Int) {
             Media(id: ${'$'}id, type: ANIME) { $DETAILS_FIELDS }
@@ -174,3 +207,20 @@ object AniListApi {
         return season to year
     }
 }
+
+/**
+ * How many episodes of a show have AIRED, from AniList's fields
+ * (1.3.0, C2) — the number the Library's NEW badge compares the
+ * viewer's watched count against. For a RELEASING show the next
+ * airing episode minus one is the aired count; AniList's
+ * `episodes` total on a releasing show is the PLANNED count and
+ * would over-claim, so without next-episode data a releasing
+ * show is unknown (null). For a finished show the total IS the
+ * aired count. Unknown stays null — the badge never guesses.
+ */
+internal fun latestAiredCount(status: String?, totalEpisodes: Int?, nextEpisode: Int?): Int? =
+    when {
+        status == "RELEASING" -> nextEpisode?.let { (it - 1).coerceAtLeast(0) }
+        totalEpisodes != null -> totalEpisodes
+        else -> null
+    }

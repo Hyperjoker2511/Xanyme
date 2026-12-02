@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +45,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,9 +70,11 @@ import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.BackgroundDark
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onPlay: (Int, Int) -> Unit, onBrowseGenre: (String?) -> Unit = {}, onOpenDiagnostics: () -> Unit = {}) {
@@ -119,6 +124,21 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
     }
     // Long-press / Menu-key poster actions target.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
+    // Whether the long-pressed poster came from the Continue
+    // Watching row — only those cards offer "Remove from
+    // Continue Watching" in the menu (1.3.0).
+    var actionFromCw by remember { mutableStateOf(false) }
+    // New-version notice (1.3.0): the once-a-day GitHub releases
+    // check; a newer tag shows one dismissible line on Home.
+    // Information only — no install action (the box grants no
+    // installer). A failed check is silent by design.
+    val noticeContext = LocalContext.current
+    var updateAvailable by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        updateAvailable = withContext(Dispatchers.IO) {
+            com.xanyme.app.data.UpdateNotice.check(noticeContext)
+        }
+    }
     var actionInList by remember { mutableStateOf(false) }
     LaunchedEffect(actionMedia) {
         actionInList = actionMedia?.let { db.library().get(it.id) != null } ?: false
@@ -190,6 +210,27 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             healthStatuses[it.id] is com.xanyme.app.data.SourceStatus.Failed
         }
     }
+    // Some-sources-down line (1.3.0, C4): the silent middle state
+    // the all-down banner can't see — SOME sources failed their
+    // stored startup check while others passed (the owner's AniDB
+    // pattern: dead for a day while Home looked fine). The
+    // evidence standard is the banner's own: the stored four-leg
+    // verdicts of the sources actually loaded. All-failed is the
+    // banner's territory and suppresses this line.
+    val testResults by com.xanyme.app.data.SourceTestStore.results
+        .collectAsState()
+    val someSourcesDown = run {
+        if (allSourcesDown) {
+            0
+        } else {
+            val loadedIds = com.xanyme.app.data.LoadedExtensions.all().map { it.id }.toSet()
+            val verdicts = testResults.filterKeys { it in loadedIds }
+            partialFailureCount(
+                failing = verdicts.values.count { !it.allOk },
+                withVerdicts = verdicts.size
+            )
+        }
+    }
 
     if (loading) {
         Column(
@@ -238,6 +279,38 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
     // when focus is being restored to a poster returning from Details.
     var initialFocusClaimed by remember { mutableStateOf(false) }
 
+    // Top fading edge (post-1.2.1 investigation, owner's "Cheat
+    // grant is cutted from above"): the content viewport's top IS
+    // the transparent nav's bottom edge (the Scaffold's top padding
+    // puts it there), so when D-pad navigation scrolls the hero
+    // item up, the two-line title is SLICED at that edge — its
+    // first line ("The Laid-Off") exits the viewport while the
+    // ellipsized second line ("Cheat-Granting Mage …") stays
+    // visible hard under the nav, over bright art, reading as a
+    // title cut from above. At rest nothing is clipped (the block
+    // is auto-height, no clip ancestor, no inherited line height —
+    // all verified against the shipped dex and the pinned library
+    // sources); the slice exists only in the scrolled states,
+    // for scroll offsets of roughly one to two title lines. The
+    // repair is a fading edge, not a scrim change: the backdrop
+    // scrims and the TopBar gradient are untouched, and at rest
+    // the fade's alpha is 0, so the proven at-rest screen is
+    // pixel-identical. The fade reaches full strength over the
+    // first 56dp of scroll (one title line), well before any glyph
+    // can reach the clip edge.
+    val listState = rememberLazyListState()
+    val fadeRangePx = with(LocalDensity.current) { 56.dp.toPx() }
+    val heroFade by remember {
+        derivedStateOf {
+            when {
+                !tv -> 0f
+                listState.firstVisibleItemIndex > 0 -> 1f
+                else -> (listState.firstVisibleItemScrollOffset / fadeRangePx)
+                    .coerceIn(0f, 1f)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -251,7 +324,7 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
         // (MainActivity) so it can fill the whole screen; this
         // screen only publishes the hero (above) and lays its
         // content over the root layer.
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         // Hero
         if (tv) {
             hero?.let { h ->
@@ -356,6 +429,71 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                 }
             }
         }
+        // Some-sources-down slim line (1.3.0, C4): one quiet row,
+        // not a banner — some sources failed their check, the
+        // rest are fine, and the door is the same Diagnostics the
+        // all-down banner uses.
+        if (someSourcesDown > 0) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = sidePad, vertical = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(com.xanyme.app.ui.theme.SurfaceDark)
+                        .tvFocus(tv, RoundedCornerShape(12.dp))
+                        .clickable { onOpenDiagnostics() }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "$someSourcesDown source${if (someSourcesDown == 1) "" else "s"} couldn't check",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "See what they said ›",
+                        color = com.xanyme.app.ui.theme.TextSecondary,
+                        fontSize = 15.sp
+                    )
+                }
+            }
+        }
+        // New-version notice (1.3.0): one slim dismissible line.
+        // Dismissing silences this version only; the next
+        // release still gets its line.
+        if (updateAvailable != null) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = sidePad, vertical = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(com.xanyme.app.ui.theme.SurfaceDark)
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Xanyme $updateAvailable is available — you have ${com.xanyme.app.data.UpdateNotice.currentVersion(noticeContext)}",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            com.xanyme.app.data.UpdateNotice.dismiss(noticeContext, updateAvailable!!)
+                            updateAvailable = null
+                        },
+                        modifier = Modifier.tvFocus(tv, RoundedCornerShape(20.dp))
+                    ) {
+                        Text("Dismiss", color = Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
         item { Spacer(modifier = Modifier.height(32.dp)) }
         // Continue Watching (first row, when there is progress).
         // A tap opens the show's Details page (owner ruling,
@@ -371,28 +509,36 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                     isTv = tv,
                     onOpen = onOpenDetails,
                     onPosterFocused = { heroMedia = it },
-                    onPosterLongClick = { actionMedia = it }
+                    onPosterLongClick = { actionMedia = it; actionFromCw = true }
                 )
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         // Rows
         if (trending.isNotEmpty()) {
-            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it }) }
+            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (topAiring.isNotEmpty()) {
-            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it }) }
+            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (popularSeason.isNotEmpty()) {
-            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it }) }
+            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (topRated.isNotEmpty()) {
-            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it }) }
+            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(48.dp)) }
         }
+        }
+        // The top fading edge (see heroFade above): drawn over
+        // the LazyColumn at the viewport's top, present only
+        // while scrolled. A plain Box with a background — not
+        // focusable, not clickable — so D-pad travel and touches
+        // pass straight through it.
+        if (tv) {
+            HeroScrollFade(alphaProvider = { heroFade })
         }
         // Long-press poster actions (Play / My List / Details).
         actionMedia?.let { am ->
@@ -422,7 +568,17 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                         }
                     }
                 },
-                onDetails = { onOpenDetails(am.id) }
+                onDetails = { onOpenDetails(am.id) },
+                onRemoveFromContinueWatching = if (actionFromCw) {
+                    {
+                        scope.launch {
+                            db.progress().deleteForMedia(am.id)
+                            reloadKey++
+                        }
+                    }
+                } else {
+                    null
+                }
             )
         }
     }
@@ -687,6 +843,40 @@ fun FullBleedHero(
     }
 }
 
+/**
+ * Home's top fading edge (post-1.2.1 investigation): a 96dp
+ * gradient from the page colour to transparent, drawn over the
+ * top of the scrolling content. [alphaProvider] is read here so
+ * only this small composable recomposes while scrolling. At
+ * alpha 0 (at rest) it composes nothing — the at-rest screen is
+ * pixel-identical to the build the owner proofed. While scrolled
+ * it dissolves content into the page colour before the content
+ * reaches the viewport's top edge (the transparent nav's bottom),
+ * so the hero title — and every row after it — exits as a fade
+ * instead of being sliced mid-glyph at the nav line. This is a
+ * CONTENT-layer fade only: the root backdrop, its scrims and the
+ * TopBar gradient are untouched, and the hero gate's survival
+ * numbers do not move.
+ */
+@Composable
+fun HeroScrollFade(alphaProvider: () -> Float) {
+    val alpha = alphaProvider()
+    if (alpha <= 0f) return
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(96.dp)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        BackgroundDark.copy(alpha = 0.98f * alpha),
+                        BackgroundDark.copy(alpha = 0f)
+                    )
+                )
+            )
+    )
+}
+
 private fun mediaMetaLine(media: Media): String = listOfNotNull(
     media.scoreText()?.let { "★ $it" },
     media.seasonYear?.toString(),
@@ -810,7 +1000,13 @@ fun ContinueWatchingRow(
                     height = cardH,
                     onClick = { onOpen(m.id) },
                     progress = if (p.durationMs > 0) (p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f) else null,
-                    subtitle = "Episode ${p.episode}",
+                    // "Episode N • 12 min left" (1.3.0, C1): the
+                    // bar already said "somewhere in the middle";
+                    // the words say whether it's a finish-tonight
+                    // episode. No time line when the duration is
+                    // unknown — the card never guesses.
+                    subtitle = "Episode ${p.episode}" +
+                        (timeLeftText(p.positionMs, p.durationMs)?.let { "  •  $it" } ?: ""),
                     isTv = isTv,
                     onFocused = { onPosterFocused(m) },
                     onLongClick = { onPosterLongClick(m) },
@@ -820,6 +1016,34 @@ fun ContinueWatchingRow(
         }
     }
 }
+
+/**
+ * "12 min left" / "1h 5m left" for a Continue Watching card
+ * (1.3.0, C1) — the words beside the progress bar. Null when
+ * there is nothing honest to say: unknown duration, or nothing
+ * left. Remaining time rounds UP to the minute, so a card never
+ * claims "0 min left" over a half-watched episode.
+ */
+internal fun timeLeftText(positionMs: Long, durationMs: Long): String? {
+    if (durationMs <= 0 || positionMs < 0) return null
+    val remainingMs = durationMs - positionMs
+    if (remainingMs <= 0) return null
+    val totalMin = (remainingMs + 59_999L) / 60_000L
+    return if (totalMin < 60) {
+        "$totalMin min left"
+    } else {
+        "${totalMin / 60}h ${totalMin % 60}m left"
+    }
+}
+
+/**
+ * The C4 line's count: how many sources failed their check when
+ * SOME — but not all — of the checked sources failed. Zero (no
+ * line) when nothing failed, when nothing was checked, and when
+ * everything failed (that state is the all-down banner's).
+ */
+internal fun partialFailureCount(failing: Int, withVerdicts: Int): Int =
+    if (withVerdicts > 0 && failing in 1 until withVerdicts) failing else 0
 
 @Composable
 fun HomeRow(title: String, items: List<Media>, cardW: androidx.compose.ui.unit.Dp, cardH: androidx.compose.ui.unit.Dp, sidePad: androidx.compose.ui.unit.Dp, isTv: Boolean, onOpenDetails: (Int) -> Unit, onPosterFocused: (Media) -> Unit = {}, onPosterLongClick: (Media) -> Unit = {}) {

@@ -1,0 +1,347 @@
+package com.xanyme.app
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import coil.Coil
+import coil.ImageLoader
+import coil.decode.DataSource
+import coil.intercept.Interceptor
+import com.xanyme.app.data.CoverImage
+import com.xanyme.app.data.Media
+import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.data.WatchProgress
+import com.xanyme.app.ui.components.HomeBackdropState
+import com.xanyme.app.ui.screens.ContinueWatchingRow
+import com.xanyme.app.ui.screens.FullBleedBackdrop
+import com.xanyme.app.ui.screens.FullBleedHero
+import com.xanyme.app.ui.screens.HeroScrollFade
+import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.theme.BackgroundDark
+import com.xanyme.app.ui.theme.XanymeTheme
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * GATE for the hero-title "cutted from above" conviction
+ * (post-1.2.1 investigation). The mechanism, established from the
+ * shipped dex (FullBleedHero is byte-identical in 1.2.0 and
+ * 1.2.1), the theme (no lineHeight anywhere in the chain), and
+ * the pinned animation 1.7.6 Crossfade source (a plain Box, no
+ * clip): at rest the two-line hero title is COMPLETE — what the
+ * owner photographed is the partial-scroll state, where the
+ * LazyColumn's viewport top (the transparent nav's bottom edge,
+ * y = 72dp) slices the title's first line ("The Laid-Off") while
+ * the ellipsized second line ("Cheat-Granting Mage …") stays
+ * visible hard under the nav. The repair is HomeScreen's
+ * HeroScrollFade: a content-layer fading edge whose alpha tracks
+ * the scroll (0 at rest, full over the first 56dp of scroll).
+ *
+ * This test renders the production composition (MainActivity's
+ * nesting + HomeScreen's structure, verbatim in shape, following
+ * HeroProductionProbeTest's precedent) with the owner's real
+ * two-line title and asserts, in pixels at the box's config
+ * (960x540dp, xhdpi → 1920x1080px):
+ *  - REST: white ink in BOTH title line bands (line 1 box
+ *    y 584–696px, ink ≈605–673; line 2 box 696–808, ink
+ *    ≈717–785), no title ink above the title's designed top, and
+ *    the fade ABSENT (art visible at the viewport top).
+ *  - SCROLLED 300dp (600px — mid slice window: line 1 fully
+ *    above the viewport, line 2's top 48px inside the slice
+ *    zone): the fade covers the slice line — the pixel just
+ *    below the viewport top is page-dark and NO white ink
+ *    survives in the slice band. Pre-fix this test FAILS on the
+ *    scrolled assertions (sliced glyph ink sits at the viewport
+ *    top over bright art); that failure is the before-number.
+ *
+ * CI WIRING: hero-proof.yml enumerates its test classes
+ * explicitly — this class must be added to its --tests list or
+ * it never runs (the 1.2.1 lesson).
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [30], qualifiers = "w960dp-h540dp-xhdpi")
+class HeroTitleClipContractTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    // --- Real encoded images: the probe's proven delivery, verbatim. ---
+    private fun jpeg(width: Int, height: Int, bands: List<Int>): ByteArray {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = android.graphics.Paint()
+        val bandH = height / bands.size
+        bands.forEachIndexed { i, c ->
+            paint.color = c
+            val top = i * bandH
+            val bottom = if (i == bands.lastIndex) height else (i + 1) * bandH
+            canvas.drawRect(0f, top.toFloat(), width.toFloat(), bottom.toFloat(), paint)
+        }
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        return out.toByteArray()
+    }
+
+    private val bannerJpeg by lazy {
+        jpeg(1920, 450, listOf(AndroidColor.rgb(205, 40, 40), AndroidColor.rgb(40, 205, 40), AndroidColor.rgb(40, 40, 205)))
+    }
+    private val coverJpeg by lazy {
+        jpeg(460, 690, listOf(AndroidColor.rgb(215, 175, 35), AndroidColor.rgb(215, 175, 35), AndroidColor.rgb(215, 175, 35)))
+    }
+
+    private inner class RealBytesInterceptor : Interceptor {
+        override suspend fun intercept(chain: Interceptor.Chain): coil.request.ImageResult {
+            val data = chain.request.data.toString()
+            val bytes = when {
+                data.contains("banner") -> bannerJpeg
+                data.contains("cover") -> coverJpeg
+                else -> return chain.proceed(chain.request)
+            }
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            return coil.request.SuccessResult(
+                drawable = android.graphics.drawable.BitmapDrawable(chain.request.context.resources, bmp),
+                request = chain.request,
+                dataSource = DataSource.MEMORY
+            )
+        }
+    }
+
+    @Before
+    fun realCoil() {
+        Coil.setImageLoader(
+            ImageLoader.Builder(RuntimeEnvironment.getApplication())
+                .components { add(RealBytesInterceptor()) }
+                .build()
+        )
+    }
+
+    private fun media(id: Int, title: String) = Media(
+        id = id,
+        title = MediaTitle(english = title),
+        description = "Rein, an enchanter, is suddenly expelled from his guild one day. " +
+            "But instead of despairing, he declares he can do anything.",
+        coverImage = CoverImage(large = "real://cover$id", extraLarge = "real://cover$id"),
+        bannerImage = "real://banner",
+        averageScore = 74,
+        genres = listOf("Adventure", "Comedy", "Fantasy"),
+        episodes = 12,
+        status = "RELEASING",
+        format = "TV",
+        seasonYear = 2026
+    )
+
+    // The owner's actual hero title (AniList English, trending #1
+    // on his box): wraps to exactly two lines in the hero column.
+    private val hero = media(1, "The Laid-Off Cheat-Granting Mage Enjoys a Relaxed Second Life")
+    private val rowItems = listOf(media(2, "Second Show"), media(3, "Third Show"), media(4, "Fourth Show"))
+    private val cwItems = rowItems.map {
+        it to WatchProgress(key = "${it.id}:3", mediaId = it.id, episode = 3, positionMs = 300_000, durationMs = 1_440_000)
+    }
+
+    private val listStateRef = AtomicReference<LazyListState?>(null)
+    private val scopeRef = AtomicReference<CoroutineScope?>(null)
+
+    /** MainActivity's nesting + HomeScreen's structure, verbatim in shape (probe precedent). */
+    @androidx.compose.runtime.Composable
+    private fun ProductionHome() {
+        LaunchedEffect(hero) { HomeBackdropState.media = hero }
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        listStateRef.set(listState)
+        scopeRef.set(scope)
+        // HomeScreen's fade wiring, verbatim.
+        val fadeRangePx = with(LocalDensity.current) { 56.dp.toPx() }
+        val heroFade by remember {
+            derivedStateOf {
+                if (listState.firstVisibleItemIndex > 0) 1f
+                else (listState.firstVisibleItemScrollOffset / fadeRangePx).coerceIn(0f, 1f)
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+            FullBleedBackdrop(media = HomeBackdropState.media)
+            Scaffold(
+                containerColor = Color.Transparent,
+                topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
+            ) { padding ->
+                Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                            item {
+                                FullBleedHero(
+                                    media = hero,
+                                    inList = true,
+                                    claimInitialFocus = false,
+                                    onInitialFocusClaimed = {},
+                                    onPlay = {},
+                                    onMoreInfo = {},
+                                    onToggleList = {}
+                                )
+                            }
+                            item { Spacer(modifier = Modifier.height(32.dp)) }
+                            item {
+                                ContinueWatchingRow(
+                                    items = cwItems,
+                                    cardW = 180.dp, cardH = 270.dp, sidePad = 48.dp,
+                                    isTv = true,
+                                    onOpen = {}
+                                )
+                            }
+                            item { Spacer(modifier = Modifier.height(32.dp)) }
+                            item {
+                                HomeRow("Trending Now", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
+                            }
+                            item { Spacer(modifier = Modifier.height(48.dp)) }
+                        }
+                        HeroScrollFade(alphaProvider = { heroFade })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun settle() {
+        composeRule.waitForIdle()
+        repeat(3) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            composeRule.waitForIdle()
+        }
+    }
+
+    private fun drawFrame(): Bitmap {
+        settle()
+        val root = composeRule.activity.window.decorView
+        if (root.width == 0 || root.height == 0) {
+            val w = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+            val h = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+            root.measure(w, h)
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        }
+        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bmp))
+        return bmp
+    }
+
+    private fun capture(): Bitmap {
+        var bmp = drawFrame()
+        var attempt = 0
+        while (classify(bmp.getPixel(8, 8)) == '.' && attempt < 12) {
+            attempt++
+            Thread.sleep(200)
+            bmp = drawFrame()
+        }
+        println("TITLECLIP capture settled after $attempt extra attempts")
+        return bmp
+    }
+
+    private fun classify(c: Int): Char {
+        val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
+        return when {
+            r <= 12 && g <= 12 && b <= 14 -> '.'
+            r > 200 && g > 200 && b > 200 -> 'W'
+            r > g + 25 && r > b + 25 -> 'R'
+            g > r + 20 && g > b + 20 -> 'G'
+            b > r + 20 && b > g + 20 -> 'B'
+            else -> '?'
+        }
+    }
+
+    /** Rows in [y0, y1] carrying at least 4 white pixels across the title column (x 120–1000px). */
+    private fun inkRows(bmp: Bitmap, y0: Int, y1: Int): Int {
+        var rows = 0
+        for (y in y0..y1 step 4) {
+            var whites = 0
+            for (x in 120..1000 step 8) {
+                if (classify(bmp.getPixel(x, y)) == 'W') whites++
+            }
+            if (whites >= 4) rows++
+        }
+        return rows
+    }
+
+    @Test
+    fun rest_twoLineTitle_complete_andFadeAbsent() {
+        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHome() } }
+        val bmp = capture()
+        val line1 = inkRows(bmp, 596, 680)
+        val line2 = inkRows(bmp, 708, 792)
+        println("TITLECLIP rest inkRows line1=$line1 line2=$line2")
+        assertTrue("rest: title line 1 ('The Laid-Off') must render complete — ink rows in [596,680] = $line1", line1 >= 2)
+        assertTrue("rest: title line 2 ('Cheat-Granting Mage …') must render — ink rows in [708,792] = $line2", line2 >= 2)
+        // Nothing of the title above its designed top (584px):
+        // the band between the nav (ends 144px) and the title
+        // must carry no white ink in the title column.
+        val stray = inkRows(bmp, 160, 580)
+        assertTrue("rest: no title ink above its designed position — stray ink rows in [160,580] = $stray", stray == 0)
+        // The fade is absent at rest: art reaches the viewport top.
+        val topPx = classify(bmp.getPixel(200, 160))
+        println("TITLECLIP rest viewport-top pixel class=$topPx")
+        assertTrue("rest: fade must be absent (alpha 0) — pixel (200,160) class = $topPx, want R (art)", topPx == 'R')
+    }
+
+    @Test
+    fun scrolled_titleDissolves_neverSliced() {
+        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHome() } }
+        capture()
+        // Scroll 300dp (600px): the owner's photographed state —
+        // line 1 fully above the viewport, line 2's top inside
+        // the slice zone at the viewport top (144px).
+        composeRule.runOnIdle {
+            scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(0, 600) }
+        }
+        val offset = composeRule.runOnIdle { listStateRef.get()?.firstVisibleItemScrollOffset ?: -1 }
+        println("TITLECLIP scrolled offset=$offset")
+        assertEquals("scroll must land at 600px for the measurement to mean anything", 600, offset)
+        val bmp = capture()
+        // The fade at full strength covers the slice line: the
+        // pixel just below the viewport top is page-dark, and no
+        // white glyph ink survives in the slice band.
+        val topPx = classify(bmp.getPixel(200, 152))
+        println("TITLECLIP scrolled viewport-top pixel class=$topPx")
+        assertTrue(
+            "scrolled: fade must cover the slice line — pixel (200,152) class = $topPx, want '.' (page dark); " +
+                "pre-fix this is art or sliced title ink",
+            topPx == '.'
+        )
+        val sliced = inkRows(bmp, 148, 200)
+        assertTrue(
+            "scrolled: no sliced glyph ink in the slice band [148,200] — ink rows = $sliced; " +
+                "pre-fix the title's second line is cut exactly here",
+            sliced == 0
+        )
+    }
+}

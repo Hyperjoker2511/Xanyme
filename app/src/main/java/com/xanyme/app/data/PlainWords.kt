@@ -36,6 +36,19 @@ fun plainReason(t: Throwable): String {
                 return "The secure connection to the site failed"
             name.contains("ConnectException") ->
                 return "Couldn't connect to the site"
+            // A JSON parse failure (kotlinx): the site answered in a
+            // shape the source's parser couldn't read — most often
+            // an HTML page (a Cloudflare "Just a moment" challenge:
+            // parsing one throws exactly "Unexpected JSON token at
+            // offset 11: Expected EOF after parsing, but had h
+            // instead", the h of <html — DesiDubAnime's install
+            // check, 2026-12-02) where JSON was expected. Until this
+            // branch existed, that raw message passed the looksPlain
+            // fallback below (it has spaces and no package path) and
+            // printed verbatim on the Sources page.
+            name.contains("JsonDecodingException") || name.contains("SerializationException") ||
+                msg.contains("Unexpected JSON token") || msg.contains("Expected EOF after parsing") ->
+                return "The site answered in a shape this source couldn't read"
             name == "IllegalArgumentException" && msg.contains("scheme", ignoreCase = true) ->
                 return "The source sent a link the player can't use"
             name == "IllegalStateException" && msg.contains("scheme", ignoreCase = true) ->
@@ -72,6 +85,10 @@ private fun looksPlain(msg: String): Boolean {
     if (!msg.contains(' ')) return false
     if (msg.endsWith("Exception") || msg.endsWith("Error")) return false
     if (msg.contains(".kt") || msg.contains("eu.kanade") || msg.contains("com.")) return false
+    // Parser artefacts are never plain words, however sentence-like
+    // they look: a kotlinx message carries its input echo and its
+    // tree path, and either marks the whole message as machinery.
+    if (msg.contains("JSON input:") || msg.contains("at path: \$")) return false
     return true
 }
 

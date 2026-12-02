@@ -20,6 +20,29 @@ data class AnchoredEpisode(
 )
 
 /**
+ * Episode search (1.3.0, owner addition for 1000+-episode
+ * shows): a numeric query matches the episode NUMBER exactly;
+ * any other query matches a case-insensitive substring of the
+ * episode's title — AniList's anchored title first, else the
+ * source's own episode name. Matches come back in list order;
+ * the caller jumps to the first (through the same range-switch
+ * + pendingJumpEp path as go-to-episode) and says in plain
+ * words how many matched.
+ */
+fun episodeSearchMatches(query: String, episodes: List<AnchoredEpisode>): List<AnchoredEpisode> {
+    val q = query.trim()
+    if (q.isEmpty()) return emptyList()
+    q.toIntOrNull()?.let { n ->
+        return episodes.filter { it.number == n }
+    }
+    val needle = q.lowercase()
+    return episodes.filter { ep ->
+        val title = ep.anilistTitle ?: ep.sourceEpisode?.name
+        title != null && title.lowercase().contains(needle)
+    }
+}
+
+/**
  * Merge [sourceEps] onto AniList's list. When AniList reports no
  * episode count for the title ([anilistCount] null or <= 0), the
  * selected source's own list is used exactly as it stands — the

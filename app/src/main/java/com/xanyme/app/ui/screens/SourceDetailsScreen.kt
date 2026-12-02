@@ -362,7 +362,16 @@ fun SourceDetailsScreen(
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 AsyncImage(
-                    model = fullAnime.background_url ?: fullAnime.thumbnail_url,
+                    // Sized request (Details lag sweep, 2026-12-02):
+                    // the bare URL decoded the source's full-size
+                    // banner (often 1920px+, sometimes far larger)
+                    // at page open. The slot is the screen width x
+                    // 360dp on TV — 1920x720 at the box's density —
+                    // so the decode is capped at the slot's size.
+                    model = coil.request.ImageRequest.Builder(
+                        androidx.compose.ui.platform.LocalContext.current
+                    ).data(fullAnime.background_url ?: fullAnime.thumbnail_url)
+                        .size(1920, 720).crossfade(false).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

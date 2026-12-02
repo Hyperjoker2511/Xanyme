@@ -295,6 +295,12 @@ internal fun buildVideoMediaItem(
         MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
             .setMimeType(subtitleMime(url))
             .setLanguage(lang)
+            // The language in WORDS rides as the track's label
+            // (1.3.0, C5): the source's own key ("hi", "Hindi")
+            // is what it named — the player's track list shows
+            // the name, never a bare code. Nothing is invented:
+            // an unrecognised key displays as itself.
+            .setLabel(displayLanguageName(lang))
             .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
             .build()
     }
@@ -332,6 +338,13 @@ internal object PlayerPrefs {
     const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
     const val KEY_SPEED = "player_speed" // float
     const val KEY_SUB_PREF = "player_sub_pref" // "auto" | "off" | "track:<key>"
+    // Preferred track languages (1.3.0, C5): the canonical
+    // language NAME ("Hindi"), or "" for no preference. Applied
+    // when an episode starts, strictly UNDER the per-show memory
+    // (the show keys below) — a choice made for a show always
+    // wins; the preference only speaks for shows never set by hand.
+    const val KEY_SUB_LANG = "player_sub_lang"
+    const val KEY_AUDIO_LANG = "player_audio_lang"
 
     /** Caption text height as a fraction of the video view height
      *  (SubtitleView's own default is 0.0533 — our Medium). */
@@ -428,6 +441,58 @@ internal fun displayLanguageName(lang: String): String {
         java.util.Locale.forLanguageTag(trimmed).getDisplayLanguage(java.util.Locale.ENGLISH)
     }.getOrNull()
     return if (!name.isNullOrBlank() && !name.equals(trimmed, ignoreCase = true)) name else trimmed
+}
+
+/**
+ * The canonical English name of a language a SOURCE named —
+ * by code ("hi", "hin", "en-US"), by name ("Hindi") or inside a
+ * longer label ("Hindi Dub") — or null when the value names
+ * nothing recognisable (1.3.0, C5). The owner's languages are
+ * first-class in the alias table: Hindi, Telugu and Tamil sit
+ * beside English. This only ever READS what the source itself
+ * declared; a value that names no language yields null, and no
+ * language is ever invented for a track that didn't declare one.
+ */
+internal fun canonicalLanguageName(raw: String?): String? {
+    val t = raw?.trim()?.lowercase().orEmpty()
+    if (t.isEmpty() || t == "und") return null
+    val primary = t.substringBefore('-').substringBefore('_').substringBefore(' ')
+    when (primary) {
+        "hi", "hin", "hindi" -> return "Hindi"
+        "te", "tel", "telugu" -> return "Telugu"
+        "ta", "tam", "tamil" -> return "Tamil"
+        "en", "eng", "english" -> return "English"
+        "ja", "jpn", "japanese" -> return "Japanese"
+    }
+    // A full name the source wrote out ("spanish", "portuguese"):
+    // keep it as the name it is.
+    if (t.length > 3 && t.all { it.isLetter() || it == ' ' }) {
+        return raw.trim().replaceFirstChar { it.uppercase() }
+    }
+    // A BCP-47 primary subtag Locale knows ("fr", "deu" is not
+    // BCP-47 — forLanguageTag handles the 2-letter forms).
+    val viaLocale = runCatching {
+        java.util.Locale.forLanguageTag(primary).getDisplayLanguage(java.util.Locale.ENGLISH)
+    }.getOrNull()
+    if (!viaLocale.isNullOrBlank() && !viaLocale.equals(primary, ignoreCase = true)) {
+        return viaLocale.replaceFirstChar { it.uppercase() }
+    }
+    return null
+}
+
+/**
+ * True when [candidateRaw] — a track language, a track label, or
+ * a separate-audio key — names the [preferred] language. Matches
+ * on the canonical name, and on the raw words as a backstop (a
+ * label like "Hindi Dub" names Hindi even before
+ * canonicalisation). Best-effort by design: a non-match falls
+ * back to today's behaviour, never to a guess.
+ */
+internal fun languageMatches(preferred: String, candidateRaw: String?): Boolean {
+    if (preferred.isBlank() || candidateRaw.isNullOrBlank()) return false
+    val cand = canonicalLanguageName(candidateRaw)
+    if (cand != null && cand.equals(preferred, ignoreCase = true)) return true
+    return candidateRaw.contains(preferred, ignoreCase = true)
 }
 
 private fun trackKey(format: Format): String =
@@ -849,6 +914,26 @@ private fun PlayerCore(
     }
     var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
     var appliedAudioKey by remember { mutableStateOf<String?>(null) }
+    // Preferred track languages (1.3.0, C5): the Settings-level
+    // defaults, consulted at episode start ONLY when this show
+    // has no memory of its own (per-show memory is strictly
+    // above them). Read once per player open.
+    val prefSubLang = remember { prefs.getString(PlayerPrefs.KEY_SUB_LANG, "") ?: "" }
+    val prefAudioLang = remember { prefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "") ?: "" }
+    val subPrefFromShow = remember {
+        showSubKey?.let { prefs.getString(it, null) } != null
+    }
+    // Skip times (1.3.0, Part B): the episode's raw AniSkip
+    // results; length-matching against the real duration happens
+    // where the intervals are read (the duration is only known
+    // once the stream reports it).
+    var skipRaw by remember { mutableStateOf<List<com.xanyme.app.data.RawSkip>>(emptyList()) }
+    // Whether the skip pill held focus when its interval ended —
+    // its exit then hands focus to the seek bar explicitly
+    // instead of letting it die with the pill (the focus-death
+    // family the 1.2.1 anchor repair closed for the controls).
+    var skipPillFocused by remember { mutableStateOf(false) }
+    val seekFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     // Stream failover (1.1.7): when a merged separate-audio playback
     // dies, it gets ONE automatic retry as the plain video before
     // anything is shown as an error; when a video link itself dies,
@@ -921,11 +1006,34 @@ private fun PlayerCore(
             }
         }
     }
-    // Back discipline (1.2.0, hygiene item 1): an open overlay
-    // eats Back; the player itself only leaves when nothing is
-    // open. (Pre-1.2.0 there was no handler anywhere in the app,
-    // so Back over the settings panel closed the whole player.)
-    BackHandler(enabled = settingsOpen || nextCardVisible) {
+    // Back discipline (1.2.0, hygiene item 1; handler made
+    // unconditional in the 1.2.1 repair round): EVERY Back press
+    // in the player routes through PlayerBackDiscipline — an open
+    // overlay eats the press, and only with nothing open does
+    // Back leave the player. (Pre-1.2.0 there was no handler
+    // anywhere in the app, so Back over the settings panel closed
+    // the whole player.)
+    //
+    // 1.2.1 repair-round conviction (owner: exiting took two
+    // Back presses): until now this handler was enabled only
+    // while an overlay was open, so the nothing-open press fell
+    // through to NavController's dispatcher callback — an
+    // enablement driven by back-stack state, outside the
+    // discipline and outside its contract tests. Every other
+    // suspect in the chain was traced and cleared against the
+    // shipped bytecode: the restored root anchor and every
+    // clickable consume only native keycodes 23/66/160
+    // (AbstractClickableNode.isPress/isClick), never Back (4);
+    // FocusOwnerImpl.dispatchKeyEvent has no Back branch and
+    // never clears focus; AndroidComposeView forwards an
+    // unconsumed event to the activity; media3 PlayerView with
+    // useController=false passes Back through (Back is not one
+    // of its dpad keys 19–23/268–271). What remained was the
+    // split path itself: the discipline now owns every press in
+    // one place, so each state has exactly one catcher and the
+    // modelled outcome — panel → close, card → dismiss, nothing
+    // open → exit — is the only outcome a press can produce.
+    BackHandler {
         when (PlayerBackDiscipline.onBack(settingsOpen, nextCardVisible)) {
             PlayerBackAction.CLOSE_PANEL -> settingsOpen = false
             PlayerBackAction.DISMISS_NEXT_CARD -> nextCardVisible = false
@@ -1082,9 +1190,36 @@ private fun PlayerCore(
             subPref == "off" -> builder
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            subPref == "auto" -> builder
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            subPref == "auto" -> {
+                builder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                // Preferred subtitle language (1.3.0, C5): under
+                // Auto and with NO per-show memory of its own,
+                // the Settings preference picks the first text
+                // track that names it. No match → the cleared
+                // Auto above stands (today's behaviour is the
+                // floor); a per-show choice ("track:" / "off",
+                // or a stored show value) never reaches this
+                // branch's preference step.
+                if (!subPrefFromShow && prefSubLang.isNotBlank()) {
+                    var found: TrackSelectionOverride? = null
+                    for (group in t.groups) {
+                        if (group.type != C.TRACK_TYPE_TEXT) continue
+                        for (i in 0 until group.length) {
+                            val fmt = group.getTrackFormat(i)
+                            if (languageMatches(prefSubLang, fmt.language) ||
+                                languageMatches(prefSubLang, fmt.label)
+                            ) {
+                                found = TrackSelectionOverride(group.mediaTrackGroup, listOf(i))
+                                break
+                            }
+                        }
+                        if (found != null) break
+                    }
+                    found?.let { builder.setOverrideForType(it) }
+                }
+            }
             subPref.startsWith("track:") -> {
                 val key = subPref.removePrefix("track:")
                 var found: TrackSelectionOverride? = null
@@ -1179,6 +1314,50 @@ private fun PlayerCore(
         }
     }
 
+    // Skip times (1.3.0, Part B): once per episode, off the
+    // critical path. Only the AniList road can key the lookup —
+    // the show's MAL id arrives with its AniList entry (no new
+    // plumbing: mediaId is already here). A null MAL id, a
+    // synthetic (source-only) id, a 404, a timeout — every
+    // absence is silent: no button, no error, playback untouched.
+    // One line per episode lands in Diagnostics so coverage is
+    // reportable in plain words.
+    LaunchedEffect(mediaId, episodeNumber) {
+        skipRaw = emptyList()
+        val mid = mediaId ?: return@LaunchedEffect
+        if (mid <= 0) return@LaunchedEffect
+        val malId = try {
+            AniListApi.mediaById(mid)?.idMal
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            null
+        } ?: return@LaunchedEffect
+        when (val out = com.xanyme.app.data.SkipTimes.fetch(malId, episodeNumber, 0.0)) {
+            is com.xanyme.app.data.SkipTimes.Fetch.Found -> {
+                skipRaw = out.raw
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "AniSkip", malId.toString(), "Skip times",
+                    "Skip times: found ${out.raw.size} for episode $episodeNumber",
+                    "AniSkip returned ${out.raw.size} interval(s) for MAL $malId episode $episodeNumber; " +
+                        "each is length-matched against the real stream duration before any button shows."
+                )
+            }
+            com.xanyme.app.data.SkipTimes.Fetch.None ->
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "AniSkip", malId.toString(), "Skip times",
+                    "Skip times: none for episode $episodeNumber",
+                    "AniSkip has no community skip times for MAL $malId episode $episodeNumber."
+                )
+            com.xanyme.app.data.SkipTimes.Fetch.Unreachable ->
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "AniSkip", malId.toString(), "Skip times",
+                    "Skip times: couldn't reach the service",
+                    "The AniSkip lookup for MAL $malId episode $episodeNumber failed or timed out; playback is unaffected."
+                )
+        }
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -1257,7 +1436,58 @@ private fun PlayerCore(
                             }
                         }
                     }
-                    if (!memoryApplied) {
+                    // Preferred audio language (1.3.0, C5): only
+                    // when this show has NO audio memory at all —
+                    // a stored choice for the show (even "orig")
+                    // outranks the Settings preference outright.
+                    // The source's separate dub files are matched
+                    // by the language the source itself named;
+                    // embedded tracks by their declared language
+                    // or label. No match → the heuristic below,
+                    // unchanged. A merged dub that turns out
+                    // unplayable still falls back to the video's
+                    // own audio on its own (the 1.1.6 machinery),
+                    // so preferring a dub at start is safe.
+                    var prefApplied = false
+                    if (!memoryApplied && audioMemory == null &&
+                        prefAudioLang.isNotBlank() && link != null
+                    ) {
+                        val extIdx = link.audioUrls.keys
+                            .indexOfFirst { languageMatches(prefAudioLang, it) }
+                        if (extIdx >= 0) {
+                            if (audioPick != extIdx) {
+                                audioPick = extIdx
+                                mergeFallbackUsed = false
+                                prepare(link, exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.playWhenReady)
+                            }
+                            prefApplied = true
+                        } else {
+                            for (g in audioGroups) {
+                                var hit = -1
+                                for (t in 0 until g.length) {
+                                    val fmt = g.getTrackFormat(t)
+                                    if (languageMatches(prefAudioLang, fmt.language) ||
+                                        languageMatches(prefAudioLang, fmt.label)
+                                    ) {
+                                        hit = t
+                                        break
+                                    }
+                                }
+                                if (hit >= 0) {
+                                    exoPlayer.trackSelectionParameters =
+                                        exoPlayer.trackSelectionParameters.buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                            .setOverrideForType(
+                                                TrackSelectionOverride(g.mediaTrackGroup, listOf(hit))
+                                            )
+                                            .build()
+                                    prefApplied = true
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    if (!memoryApplied && !prefApplied) {
                         val anySelected = audioGroups.any { g ->
                             (0 until g.length).any { g.isTrackSelected(it) }
                         }
@@ -1653,6 +1883,29 @@ private fun PlayerCore(
         selectSubtitleMode("track:" + trackKey(format))
     }
 
+    // Skip intervals, length-matched against the stream's real
+    // duration (1.3.0, Part B): until the duration is known the
+    // raw results match NOTHING — an unverifiable timestamp is
+    // never acted on. The active interval is the one the play
+    // head sits inside right now.
+    val skipMatched = remember(skipRaw, durationMs) {
+        if (durationMs > 0) {
+            com.xanyme.app.data.SkipTimes.match(skipRaw, durationMs / 1000.0)
+        } else {
+            emptyList()
+        }
+    }
+    val activeSkip = com.xanyme.app.data.SkipTimes.activeAt(skipMatched, positionMs / 1000.0)
+    // When the pill's interval ends while the pill holds focus,
+    // focus goes home to the seek bar — it never dies with the
+    // pill (see skipPillFocused).
+    LaunchedEffect(activeSkip) {
+        if (activeSkip == null && skipPillFocused) {
+            skipPillFocused = false
+            runCatching { seekFocusRequester.requestFocus() }
+        }
+    }
+
     // Lights-down (Crunchyroll study A7, 1.1.9): the player comes
     // up FROM black — a 250 ms fade that runs concurrently with
     // buffering and never delays the first frame; it only covers
@@ -1950,46 +2203,108 @@ private fun PlayerCore(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(fmt(positionMs), color = Color.White, fontSize = 15.sp)
-                Slider(
-                    value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
-                    onValueChange = { frac ->
-                        val target = (frac * durationMs).toLong()
-                        exoPlayer.seekTo(target)
-                        positionMs = target
-                    },
-                    colors = SliderDefaults.colors(
-                        thumbColor = Accent,
-                        activeTrackColor = Accent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.30f)
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 16.dp)
-                        // The seek bar is the controls' focus home
-                        // now that the bottom play button is gone:
-                        // when the chrome appears over a playing
-                        // episode, focus lands here.
-                        .tvInitialFocusIf(isTv)
-                )
+                Box(modifier = Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                    Slider(
+                        value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+                        onValueChange = { frac ->
+                            val target = (frac * durationMs).toLong()
+                            exoPlayer.seekTo(target)
+                            positionMs = target
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Accent,
+                            activeTrackColor = Accent,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.30f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            // The seek bar is the controls' focus home
+                            // now that the bottom play button is gone:
+                            // when the chrome appears over a playing
+                            // episode, focus lands here.
+                            .focusRequester(seekFocusRequester)
+                            .tvInitialFocusIf(isTv)
+                    )
+                    // Seek-bar markers (1.3.0, C3): the episode's
+                    // length-matched skip intervals drawn as thin
+                    // segments over the bar — the intro/recap/ending
+                    // structure at a glance, in the bar's own
+                    // language (white, quiet). Draw-time only; the
+                    // canvas takes no input. The 12dp insets mirror
+                    // the slider thumb's travel inset.
+                    if (skipMatched.isNotEmpty() && durationMs > 0) {
+                        androidx.compose.foundation.Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .align(Alignment.Center)
+                        ) {
+                            val durSec = durationMs / 1000.0
+                            val inset = 12.dp.toPx()
+                            val trackW = size.width - inset * 2
+                            for (iv in skipMatched) {
+                                val x = inset + (iv.startSec / durSec).toFloat() * trackW
+                                val x2 = inset + (iv.endSec / durSec).toFloat() * trackW
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.55f),
+                                    topLeft = androidx.compose.ui.geometry.Offset(x, 0f),
+                                    size = androidx.compose.ui.geometry.Size(
+                                        (x2 - x).coerceAtLeast(2f), size.height
+                                    ),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
+                                )
+                            }
+                        }
+                    }
+                }
                 Text(fmt(durationMs), color = Color.White, fontSize = 15.sp)
             }
             // Centre play/pause — the one centre control (study
             // A8): a big disc that plays when paused and pauses
             // when playing, shown whenever the chrome is up.
+            // Next Episode joins it HERE (1.3.0, A3): the owner
+            // found the settings-panel entry "hard to find" — the
+            // resting chrome now carries Next beside Play, wired
+            // to the same onNext; on the last episode it is
+            // ABSENT, not dead. The settings-panel entry and the
+            // top-bar icon stay as they are. Focus order: Play,
+            // then Next, then the seek bar (the bar keeps its
+            // home status via its own initial-focus claim when
+            // the chrome appears).
             if (!buffering && streamError == null) {
-                IconButton(
-                    onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(96.dp)
-                        .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = Color.White,
-                        modifier = Modifier.size(72.dp)
-                    )
+                    IconButton(
+                        onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                        modifier = Modifier
+                            .size(96.dp)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                    ) {
+                        Icon(
+                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(72.dp)
+                        )
+                    }
+                    if (onNext != null) {
+                        IconButton(
+                            onClick = { onNext() },
+                            modifier = Modifier
+                                .size(72.dp)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                        ) {
+                            Icon(
+                                Icons.Filled.SkipNext,
+                                contentDescription = "Next episode",
+                                tint = Color.White,
+                                modifier = Modifier.size(44.dp)
+                            )
+                        }
+                    }
                 }
             }
             // Failover note (1.1.7): a quiet pill low on the picture
@@ -2006,6 +2321,41 @@ private fun PlayerCore(
                         .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
                     Text(note, color = Color.White, fontSize = 15.sp)
+                }
+            }
+            // Skip pill (1.3.0, Part B): while the play head is
+            // inside a length-matched skip interval, a focusable
+            // pill joins the controls layer. It composes only
+            // inside the interval, so waking the controls during
+            // one lands focus on it first (its initial-focus
+            // claim fires as it composes); OK seeks to the
+            // interval's end. When the interval passes the pill
+            // leaves, and focus returns to the seek bar (the
+            // effect on activeSkip). The next-episode card and
+            // the settings panel outrank it — it never composes
+            // over them.
+            if (activeSkip != null && !nextCardVisible && !settingsOpen) {
+                val iv = activeSkip
+                Button(
+                    onClick = { exoPlayer.seekTo((iv.endSec * 1000).toLong()) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Accent,
+                        contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                    ),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = sidePad, bottom = 96.dp)
+                        .height(52.dp)
+                        .onFocusChanged { skipPillFocused = it.isFocused || it.hasFocus }
+                        .tvInitialFocusIf(isTv)
+                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                ) {
+                    Text(
+                        iv.label,
+                        fontSize = 16.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
                 }
             }
             // Next-episode card (1.2.0, R1): appears when an
