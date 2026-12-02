@@ -30,7 +30,7 @@ import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.theme.Accent
 
 @Composable
-fun SettingsScreen(isTv: Boolean) {
+fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var autoplay by remember { mutableStateOf(true) }
     var subtitlesOn by remember { mutableStateOf(true) }
     var quality by remember { mutableStateOf("Auto") }
@@ -117,9 +117,18 @@ fun SettingsScreen(isTv: Boolean) {
         item {
             SettingRow("AniList login", "Optional — browse and watch work without it", "Not logged in", isTv = isTv) { }
         }
+        item { SettingGroup("Help") }
+        item {
+            SettingRow(
+                "Diagnostics",
+                "Saved details of source and playback problems — the app keeps the evidence itself",
+                "View",
+                isTv = isTv
+            ) { onOpenDiagnostics() }
+        }
         item { SettingGroup("About") }
         item {
-            SettingRow("Version", "Xanyme for Android + Android TV", "1.1.0", isTv = isTv) { }
+            SettingRow("Version", "Xanyme for Android + Android TV", "1.1.9", isTv = isTv) { }
         }
         item {
             Text("Data from AniList", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp, bottom = 48.dp))
@@ -129,9 +138,11 @@ fun SettingsScreen(isTv: Boolean) {
 
 @Composable
 private fun SettingGroup(title: String) {
+    // White, not violet (accent discipline, 1.1.9): a group heading
+    // is not one of the accent's four jobs.
     Text(
         title.uppercase(),
-        color = Accent,
+        color = MaterialTheme.colorScheme.onBackground,
         fontSize = 15.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.sp,
@@ -160,7 +171,7 @@ private fun SettingRow(
             Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
             Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
         }
-        Text(value, color = Accent, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(value, color = MaterialTheme.colorScheme.onBackground, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 

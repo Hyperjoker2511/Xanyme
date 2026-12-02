@@ -58,6 +58,7 @@ import com.xanyme.app.data.PlaybackRequest
 import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceStatus
+import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.PosterActionsDialog
@@ -84,7 +85,10 @@ sealed interface SourceMatch {
     data class Has(
         override val source: AnimeCatalogueSource,
         val anime: SAnime,
-        val episodes: List<SEpisode>
+        val episodes: List<SEpisode>,
+        // True when a stored pairing produced this match (1.1.9):
+        // the card says so, and offers re-pair / unpair.
+        val paired: Boolean = false
     ) : SourceMatch
 
     data class NoMatch(override val source: AnimeCatalogueSource) : SourceMatch
@@ -125,6 +129,11 @@ fun DetailsScreen(
     // Bumped to send focus to the Watch-from picker (Play pressed with
     // a choice still to make).
     var focusPickerTick by remember { mutableStateOf(0) }
+    // Manual pairing (1.1.9): the source whose "Find it on X" flow
+    // is open, and a tick that re-runs matching after a pairing
+    // changes (pair / re-pair / unpair).
+    var pairingSource by remember { mutableStateOf<AnimeCatalogueSource?>(null) }
+    var pairTick by remember { mutableStateOf(0) }
     // Details tabs: Overview (synopsis + genres) / Episodes
     // (episodes ONLY) / Sources (the Watch-from picker) / Related
     // (AniList relations; the tab exists only when relations data
@@ -151,6 +160,39 @@ fun DetailsScreen(
     val scope = rememberCoroutineScope()
     val sidePad = if (isTv) 48.dp else 16.dp
 
+    // The per-source matching pass, shared by the page load and by
+    // pairing changes (a pair / re-pair / unpair re-runs ONLY this,
+    // not the whole page load).
+    suspend fun runMatching(mm: Media) {
+        val sources = LoadedExtensions.all()
+        matches = sources.map { source ->
+            when (val st = SourceHealth.statusOf(source.id)) {
+                is SourceStatus.Failed -> SourceMatch.HealthFailed(source, st.reason)
+                else -> SourceMatch.Checking(source)
+            }
+        }
+        for (source in sources) {
+            val health = SourceHealth.statusOf(source.id)
+            if (health is SourceStatus.Failed || health is SourceStatus.Testing) continue
+            val result: SourceMatch =
+                when (val out = com.xanyme.app.data.TitleMatcher.match(source, mm, db)) {
+                    is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
+                        SourceMatch.Has(source, out.anime, out.episodes, paired = out.paired)
+                    is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
+                        SourceMatch.NoMatch(source)
+                    is com.xanyme.app.data.TitleMatcher.Outcome.Errored ->
+                        SourceMatch.Errored(source, out.error.plainUserReason())
+                }
+            matches = matches.map { if (it.source.id == source.id) result else it }
+        }
+    }
+
+    LaunchedEffect(pairTick) {
+        if (pairTick > 0) {
+            media?.let { runMatching(it) }
+        }
+    }
+
     LaunchedEffect(mediaId, retryTick) {
         loading = true; error = false
         val m = AniListApi.mediaById(mediaId)
@@ -169,44 +211,9 @@ fun DetailsScreen(
             emptyMap()
         }
 
-        // Match every installed source against this title (plan Step 1).
-        val sources = LoadedExtensions.all()
-        matches = sources.map { source ->
-            when (val st = SourceHealth.statusOf(source.id)) {
-                is SourceStatus.Failed -> SourceMatch.HealthFailed(source, st.reason)
-                else -> SourceMatch.Checking(source)
-            }
-        }
-        for (source in sources) {
-            val health = SourceHealth.statusOf(source.id)
-            if (health is SourceStatus.Failed || health is SourceStatus.Testing) continue
-            val result: SourceMatch = try {
-                val shows = ExtensionBridge.search(source, m.titleText())
-                    .ifEmpty {
-                        val romaji = m.title?.romaji
-                        if (!romaji.isNullOrBlank() && romaji != m.titleText()) {
-                            ExtensionBridge.search(source, romaji)
-                        } else {
-                            emptyList()
-                        }
-                    }
-                val best = shows.firstOrNull {
-                    it.title.equals(m.titleText(), ignoreCase = true) ||
-                        it.title.equals(m.title?.romaji ?: "", ignoreCase = true)
-                } ?: shows.firstOrNull()
-                if (best == null) {
-                    SourceMatch.NoMatch(source)
-                } else {
-                    val eps = ExtensionBridge.episodes(source, best)
-                        .sortedBy { it.episode_number }
-                    if (eps.isEmpty()) SourceMatch.NoMatch(source)
-                    else SourceMatch.Has(source, best, eps)
-                }
-            } catch (t: Throwable) {
-                SourceMatch.Errored(source, t.userReason())
-            }
-            matches = matches.map { if (it.source.id == source.id) result else it }
-        }
+        // Match every installed source against this title (plan
+        // Step 1; 1.1.9 matching rules live in runMatching).
+        runMatching(m)
         // Load the saved Watch-from choice for this title — and ONLY
         // that. The previous shape silently fell back to the first
         // source that had the anime when no pick existed; the owner's
@@ -283,16 +290,33 @@ fun DetailsScreen(
         out
     }
 
-    // Episode ranges (1.1.7): the selected source's episodes in
-    // blocks of 50, so a 1,000-episode show stays navigable. The
-    // effective block defaults to the one holding the next
-    // unwatched episode; watched/progress state lives outside the
-    // blocks (epProgress / watchedEp), so it survives switching.
-    val epChunks: List<List<eu.kanade.tachiyomi.animesource.model.SEpisode>> =
-        selected?.episodes?.chunked(50) ?: emptyList()
+    // Episode ranges: blocks of 50, so a 1,000-episode show stays
+    // navigable. The effective block defaults to the one holding
+    // the next unwatched episode; watched/progress state lives
+    // outside the blocks (epProgress / watchedEp), so it survives
+    // switching.
+    //
+    // AniList-anchored (owner ruling, 1.1.9): the blocks chunk the
+    // ANCHORED list — AniList's count and numbering, the selected
+    // source's episodes matched on by number, gaps visible as
+    // unavailable, the source's extras appended at the end. When
+    // AniList reports no episode count, the anchor falls back to
+    // the source's own list exactly as it stands.
+    val anchoredEps: List<com.xanyme.app.data.AnchoredEpisode> =
+        remember(selected?.source?.id, selected?.episodes, m.episodes, streamEps) {
+            com.xanyme.app.data.anchorEpisodes(
+                m.episodes, streamEps, selected?.episodes ?: emptyList()
+            )
+        }
+    val epChunks: List<List<com.xanyme.app.data.AnchoredEpisode>> =
+        anchoredEps.chunked(50)
+    // How many of the anchored episodes the selected source
+    // actually has — the coverage the strip and headers speak
+    // ("9 of 12 episodes"). Extras don't count toward it.
+    val matchedCount = anchoredEps.count { it.sourceEpisode != null && !it.isExtra }
     val autoChunkIdx = if (epChunks.isEmpty()) 0 else {
         val nextNum = watchedEp + 1
-        epChunks.indexOfFirst { chunk -> chunk.any { it.episode_number.toInt() == nextNum } }
+        epChunks.indexOfFirst { chunk -> chunk.any { it.number == nextNum } }
             .takeIf { it >= 0 } ?: 0
     }
     val activeChunkIdx = if (epRangeIdx in epChunks.indices) epRangeIdx else autoChunkIdx
@@ -328,7 +352,7 @@ fun DetailsScreen(
     var pendingJumpEp by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(pendingJumpEp, activeChunkIdx) {
         val n = pendingJumpEp ?: return@LaunchedEffect
-        if (activeChunk.any { it.episode_number.toInt() == n }) {
+        if (activeChunk.any { it.number == n }) {
             listState.animateScrollToItem(5)
         }
     }
@@ -744,7 +768,7 @@ fun DetailsScreen(
                             if (autoResolved != null) {
                                 "Plays from ${autoResolved.source.name} — the first source that has this anime"
                             } else {
-                                "No source has this anime yet"
+                                "No match found yet"
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 15.sp,
@@ -803,11 +827,26 @@ fun DetailsScreen(
                         val stateColor: Color
                         when (match) {
                             is SourceMatch.Has -> {
-                                stateText = "${match.episodes.size} episodes"
+                                // Coverage, not a bare count
+                                // (1.1.9): how much of AniList's
+                                // list this source carries.
+                                stateText = com.xanyme.app.data.coverageText(
+                                    match.episodes.count { ep ->
+                                        ep.episode_number % 1f == 0f &&
+                                            (m.episodes == null ||
+                                                ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
+                                    },
+                                    m.episodes
+                                )
                                 stateColor = MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             is SourceMatch.NoMatch -> {
-                                stateText = "Doesn't have this anime"
+                                // Honest state (owner ruling,
+                                // 1.1.9): a search that finds
+                                // nothing does NOT prove the source
+                                // lacks the show — and the pairing
+                                // action below is the answer to it.
+                                stateText = "Couldn't find it on ${match.source.name}"
                                 stateColor = MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             is SourceMatch.Errored -> {
@@ -836,6 +875,76 @@ fun DetailsScreen(
                             }
                         }
                         Text(stateText, color = stateColor, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+                        // The source's own title for this show,
+                        // shown when it differs from AniList's
+                        // (owner ruling, 1.1.9): "some have
+                        // different name in different sources" —
+                        // the difference is on screen, not hidden.
+                        if (match is SourceMatch.Has && match.anime.title.isNotBlank() &&
+                            !match.anime.title.equals(m.titleText(), ignoreCase = true)
+                        ) {
+                            Text(
+                                "Listed as “${match.anime.title}”",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        // Pairing controls (1.1.9): a paired source
+                        // says so and can be re-paired or unpaired
+                        // from this same card; an unmatched source
+                        // offers "Find it on X" — offered on
+                        // failure only, never forced.
+                        if (match is SourceMatch.Has && match.paired) {
+                            Text(
+                                "Paired by you",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                            Row(
+                                modifier = Modifier.padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { pairingSource = match.source },
+                                    shape = RoundedCornerShape(24.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = SurfaceVariantDark,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                                ) { Text("Change pairing", fontSize = 14.sp) }
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            db.sourceShow().deletePair(mediaId, match.source.id)
+                                            pairTick++
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(24.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = SurfaceVariantDark,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                                ) { Text("Remove pairing", fontSize = 14.sp) }
+                            }
+                        }
+                        if (match is SourceMatch.NoMatch || match is SourceMatch.Errored) {
+                            Button(
+                                onClick = { pairingSource = match.source },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SurfaceVariantDark,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(24.dp),
+                                modifier = Modifier
+                                    .padding(top = 8.dp)
+                                    .height(44.dp)
+                                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            ) { Text("Find it on ${match.source.name}", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                        }
                     }
                     if (isSelected) {
                         DetailsTag("Selected")
@@ -848,16 +957,128 @@ fun DetailsScreen(
         }
         }
         if (tab == 1) {
-        // Episodes — from the selected (effective) source only, in
-        // ranges of 50 (1.1.7), each row carrying the real episode
-        // title + thumbnail AniList has for it when it has them.
+        // The source strip (owner ruling, 1.1.9): the count-and-
+        // choose job lives HERE, above the panes — one focusable
+        // card per source with its coverage of THIS show, Auto
+        // first. His words: "I don't know the anime have how many
+        // sources have separate ep some have more some have less —
+        // it's not user friendly for tv." D-pad up from the episode
+        // rows reaches it; switching reloads the panes below.
+        if (displayMatches.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().detailsSheet()
+                        .padding(start = sidePad, end = sidePad, top = 24.dp)
+                ) {
+                    DetailsSectionTitle("Watch from", isTv)
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            val autoResolved = hasList.firstOrNull()
+                            SourceStripCard(
+                                name = "Auto",
+                                line1 = if (autoResolved != null) {
+                                    "Plays from ${autoResolved.source.name}"
+                                } else {
+                                    "No match found yet"
+                                },
+                                line2 = null,
+                                selected = pickChoice == "auto",
+                                isTv = isTv,
+                                onClick = {
+                                    pickChoice = "auto"
+                                    scope.launch {
+                                        db.source().setPick(AnimeSourcePick(mediaId, "auto"))
+                                    }
+                                }
+                            )
+                        }
+                        items(displayMatches, key = { it.source.id }) { match ->
+                            val cardSelected = pickChoice == match.source.id.toString() ||
+                                (pickChoice == "auto" && selected?.source?.id == match.source.id)
+                            when (match) {
+                                is SourceMatch.Has -> SourceStripCard(
+                                    name = match.source.name,
+                                    line1 = com.xanyme.app.data.coverageText(
+                                        match.episodes.count { ep ->
+                                            ep.episode_number % 1f == 0f &&
+                                                (m.episodes == null ||
+                                                    ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
+                                        },
+                                        m.episodes
+                                    ),
+                                    line2 = when {
+                                        match.paired -> "Paired by you"
+                                        match.anime.title.isNotBlank() &&
+                                            !match.anime.title.equals(m.titleText(), ignoreCase = true) ->
+                                            "Listed as “${match.anime.title}”"
+                                        else -> null
+                                    },
+                                    selected = cardSelected,
+                                    isTv = isTv,
+                                    onClick = {
+                                        pickChoice = match.source.id.toString()
+                                        scope.launch {
+                                            db.source().setPick(
+                                                AnimeSourcePick(mediaId, match.source.id.toString())
+                                            )
+                                        }
+                                    }
+                                )
+                                is SourceMatch.NoMatch -> SourceStripCard(
+                                    name = match.source.name,
+                                    line1 = "Couldn't find it on ${match.source.name}",
+                                    line2 = null,
+                                    selected = false,
+                                    isTv = isTv,
+                                    onClick = null,
+                                    actionLabel = "Find it on ${match.source.name}",
+                                    onAction = { pairingSource = match.source }
+                                )
+                                is SourceMatch.Errored -> SourceStripCard(
+                                    name = match.source.name,
+                                    line1 = "Couldn't check",
+                                    line2 = null,
+                                    selected = false,
+                                    isTv = isTv,
+                                    onClick = null,
+                                    actionLabel = "Find it on ${match.source.name}",
+                                    onAction = { pairingSource = match.source }
+                                )
+                                is SourceMatch.HealthFailed -> SourceStripCard(
+                                    name = match.source.name,
+                                    line1 = "Didn't pass its check",
+                                    line2 = showableReason(match.reason),
+                                    selected = false,
+                                    isTv = isTv,
+                                    onClick = null
+                                )
+                                is SourceMatch.Checking -> SourceStripCard(
+                                    name = match.source.name,
+                                    line1 = "Checking…",
+                                    line2 = null,
+                                    selected = false,
+                                    isTv = isTv,
+                                    onClick = null
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Episodes — AniList-anchored (1.1.9), in ranges of 50,
+        // each row carrying the real episode title + thumbnail
+        // AniList has for it when it has them.
         if (selected != null) {
             item {
                 DetailsSectionTitle(
                     if (pickChoice == "auto") {
-                        "Episodes  •  ${selected.episodes.size} episodes  •  via Auto (${selected.source.name})"
+                        "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  via Auto (${selected.source.name})"
                     } else {
-                        "Episodes  •  ${selected.episodes.size} episodes  •  ${selected.source.name}"
+                        "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  ${selected.source.name}"
                     },
                     isTv,
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
@@ -893,7 +1114,7 @@ fun DetailsScreen(
                             onClick = {
                                 val n = jumpText.toIntOrNull() ?: return@Button
                                 val ci = epChunks.indexOfFirst { ch ->
-                                    ch.any { it.episode_number.toInt() == n }
+                                    ch.any { it.number == n }
                                 }
                                 if (ci >= 0) {
                                     epRangeIdx = ci
@@ -941,8 +1162,8 @@ fun DetailsScreen(
                     if (epChunks.size > 1) {
                         Column(modifier = Modifier.width(if (isTv) 168.dp else 124.dp)) {
                             epChunks.indices.forEach { ci ->
-                                val first = epChunks[ci].first().episode_number.toInt()
-                                val last = epChunks[ci].last().episode_number.toInt()
+                                val first = epChunks[ci].first().number
+                                val last = epChunks[ci].last().number
                                 val rangeSelected = ci == activeChunkIdx
                                 Box(
                                     modifier = Modifier
@@ -965,10 +1186,70 @@ fun DetailsScreen(
                         Spacer(modifier = Modifier.width(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        activeChunk.forEachIndexed { rowIdx, ep ->
-                            val epNum = ep.episode_number.toInt()
+                        activeChunk.forEachIndexed { rowIdx, aep ->
+                            val epNum = aep.number
+                            val sep = aep.sourceEpisode
                             val isNext = epNum == watchedEp + 1
                             val prog = epProgress[epNum]
+                            if (sep == null) {
+                                // On AniList's list but NOT on the
+                                // selected source (1.1.9 anchor): the
+                                // row stays visible and says so — the
+                                // list never silently shrinks to what
+                                // one source carries. Not focusable,
+                                // not clickable: there is nothing to
+                                // play from this source for it.
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                        .androidx.compose.ui.draw.alpha(0.62f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(if (isTv) 150.dp else 112.dp)
+                                            .height(if (isTv) 84.dp else 63.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(SurfaceVariantDark),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!aep.thumbnail.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = aep.thumbnail,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text(
+                                                "EP $epNum",
+                                                color = com.xanyme.app.ui.theme.TextFaint,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(16.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        val aniTitle = aep.anilistTitle?.trim()
+                                        Text(
+                                            if (!aniTitle.isNullOrBlank()) "E$epNum - $aniTitle" else "Episode $epNum",
+                                            color = TextSecondary,
+                                            fontSize = if (isTv) 17.sp else 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "Not on ${selected.source.name}",
+                                            color = TextSecondary,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(top = 3.dp)
+                                        )
+                                    }
+                                }
+                            } else {
                             val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
                             // Go-to-episode landing: once the jump
                             // target's row is composed (its range
@@ -996,8 +1277,9 @@ fun DetailsScreen(
                                 // is ALWAYS present (on 1.1.7 it
                                 // existed only when a URL did, so
                                 // whole shows collapsed to bare text
-                                // bars).
-                                val thumb = streamEps[epNum]?.thumbnail ?: ep.preview_url
+                                // bars). The anchor already merged
+                                // the two sources of art.
+                                val thumb = aep.thumbnail
                                 Box(
                                     modifier = Modifier
                                         .width(if (isTv) 150.dp else 112.dp)
@@ -1077,8 +1359,8 @@ fun DetailsScreen(
                                     // source's own episode name; a
                                     // title-less episode reads
                                     // "Episode n".
-                                    val aniTitle = streamEps[epNum]?.title?.trim()
-                                    val srcName = ep.name.trim()
+                                    val aniTitle = aep.anilistTitle?.trim()
+                                    val srcName = sep.name.trim()
                                     val epTitle = aniTitle?.takeIf { it.isNotBlank() }
                                         ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
                                     Text(
@@ -1095,7 +1377,7 @@ fun DetailsScreen(
                                     // no per-episode synopsis field;
                                     // an invented one would be a
                                     // fabrication).
-                                    val epSummary = ep.summary?.trim()
+                                    val epSummary = sep.summary?.trim()
                                     if (!epSummary.isNullOrBlank()) {
                                         Text(
                                             epSummary,
@@ -1116,9 +1398,13 @@ fun DetailsScreen(
                                         )
                                     }
                                 }
+                                if (aep.isExtra) {
+                                    DetailsTag("EXTRA")
+                                }
                                 if (isNext) {
                                     DetailsTag("NEXT UP")
                                 }
+                            }
                             }
                             if (rowIdx < activeChunk.lastIndex) {
                                 Box(
@@ -1136,7 +1422,7 @@ fun DetailsScreen(
         } else {
             item {
                 Text(
-                    "Episodes appear here once a source is picked for this anime — the Sources tab lists them.",
+                    "Episodes appear here once a source is picked for this anime — pick one in the strip above.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 15.sp,
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
@@ -1212,6 +1498,22 @@ fun DetailsScreen(
                         inLibrary = true
                     }
                 }
+            }
+        )
+    }
+    // Manual pairing (1.1.9): "Find it on X" — the source's own
+    // search, prefilled with AniList's names; the viewer's pick is
+    // stored as the pairing and matching re-runs.
+    pairingSource?.let { src ->
+        PairingSearchDialog(
+            isTv = isTv,
+            source = src,
+            media = m,
+            db = db,
+            onDismiss = { pairingSource = null },
+            onPaired = {
+                pairingSource = null
+                pairTick++
             }
         )
     }
@@ -1402,5 +1704,94 @@ private fun DetailsTabButton(
             fontSize = if (isTv) 17.sp else 15.sp,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+/**
+ * One card of the Episodes source strip (1.1.9): the source's
+ * name, its coverage of this show in one line ("9 of 12
+ * episodes" for a match, "Couldn't find it on X" for an honest
+ * non-match), and a second small line when there's more to say
+ * (the source's own title for the show, or "Paired by you"). The
+ * selected card carries the accent border — the active-tab job.
+ * An unmatched card carries its "Find it on X" action instead of
+ * a pick action.
+ */
+@Composable
+private fun SourceStripCard(
+    name: String,
+    line1: String,
+    line2: String?,
+    selected: Boolean,
+    isTv: Boolean,
+    onClick: (() -> Unit)?,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = Modifier
+            .width(if (isTv) 250.dp else 210.dp)
+            .clip(shape)
+            .background(SurfaceVariantDark)
+            .then(if (selected) Modifier.border(2.dp, Accent, shape) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.tvRowFocus(isTv, shape).clickable { onClick() }
+                } else {
+                    Modifier
+                }
+            )
+            .padding(14.dp)
+    ) {
+        Text(
+            name,
+            color = Color.White,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            line1,
+            color = TextSecondary,
+            fontSize = 13.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 3.dp)
+        )
+        if (line2 != null) {
+            Text(
+                line2,
+                color = TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        if (actionLabel != null && onAction != null) {
+            Button(
+                onClick = onAction,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SurfaceDark,
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .height(40.dp)
+                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+            ) { Text(actionLabel, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+        }
+        if (selected) {
+            Text(
+                "Selected",
+                color = Accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
     }
 }

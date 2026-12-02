@@ -69,7 +69,7 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceShowStore
 import com.xanyme.app.data.SourceStatus
-import com.xanyme.app.data.userReason
+import com.xanyme.app.data.plainUserReason
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -80,6 +80,7 @@ import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.components.tvRestoreFocusKey
 import com.xanyme.app.ui.theme.Accent
@@ -188,6 +189,7 @@ private fun SourceHitCard(
 @Composable
 fun SearchScreen(
     isTv: Boolean,
+    db: com.xanyme.app.data.AppDatabase,
     onOpenDetails: (Int) -> Unit,
     onOpenSourceShow: (String) -> Unit
 ) {
@@ -199,6 +201,10 @@ fun SearchScreen(
     var sourceErrors by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
+    // Result kind (Crunchyroll study A9, 1.1.9): Series (posters,
+    // as before) or Episodes (episode-title matches with their
+    // S# E# context). Swapping kinds is instant — no animation.
+    var kind by remember { mutableStateOf(0) }
     // Recent searches, persisted in DataStore (newest first).
     val recent by context.searchStore.data
         .map { prefs -> prefs[RECENT_KEY]?.split("\n")?.filter { it.isNotBlank() } ?: emptyList() }
@@ -259,7 +265,14 @@ fun SearchScreen(
             if (SourceHealth.statusOf(source.id) is SourceStatus.Failed) continue
             runCatching { ExtensionBridge.search(source, q) }
                 .onSuccess { found -> if (found.isNotEmpty()) hits += source to found }
-                .onFailure { t -> failures += source.name to t.userReason() }
+                .onFailure { t ->
+                    // Plain words on screen (1.1.9); the full
+                    // error is saved to Diagnostics.
+                    failures += source.name to t.plainUserReason()
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name, source.id, "Searching from Search", t
+                    )
+                }
         }
         sourceResults = hits
         sourceErrors = failures
@@ -293,12 +306,55 @@ fun SearchScreen(
             },
             singleLine = true,
             shape = RoundedCornerShape(32.dp),
+            // The field's focus is a thick violet outline
+            // (Crunchyroll study A9): the focused border is the
+            // accent's focus job, at the field's full 2dp weight.
+            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Accent,
+                unfocusedBorderColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f),
+                focusedTextColor = MaterialTheme.colorScheme.onBackground,
+                unfocusedTextColor = MaterialTheme.colorScheme.onBackground,
+                cursorColor = Accent
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = sidePad, vertical = 12.dp)
                 .height(64.dp)
                 .then(searchFocus)
         )
+
+        // Kind tabs (A9): Series / Episodes, filled-block style
+        // like the Details tab bar; the swap below is instant.
+        if (query.isNotBlank()) {
+            androidx.compose.foundation.layout.Row(
+                modifier = Modifier
+                    .padding(horizontal = sidePad)
+                    .padding(bottom = 4.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                for ((index, label) in listOf("Series", "Episodes").withIndex()) {
+                    val selected = kind == index
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(if (selected) Accent else androidx.compose.ui.graphics.Color.Transparent)
+                            .clickable { kind = index }
+                            .padding(horizontal = 22.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            color = if (selected) com.xanyme.app.ui.theme.AccentDarkText else androidx.compose.ui.graphics.Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
 
         if (query.isBlank()) {
             // Recent searches (persisted) — one focus stop per entry,
@@ -313,7 +369,7 @@ fun SearchScreen(
                         FilterChip(selected = false, onClick = { query = r }, label = { Text(r, fontSize = 15.sp) })
                     }
                     item {
-                        TextButton(onClick = { clearRecents() }) { Text("Clear", color = Accent) }
+                        TextButton(onClick = { clearRecents() }) { Text("Clear", color = MaterialTheme.colorScheme.onBackground) }
                     }
                 }
             }
@@ -375,7 +431,121 @@ fun SearchScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                TextButton(onClick = { query = "" }) { Text("Browse instead", color = Accent) }
+                TextButton(onClick = { query = "" }) { Text("Browse instead", color = MaterialTheme.colorScheme.onBackground) }
+            }
+            return@Column
+        }
+        if (kind == 1) {
+            // Episode results (A9): AniList's own episode titles
+            // (streamingEpisodes) of the series hits, matched
+            // against the query, each carrying its S# E# context
+            // line. Real data only — a series without AniList
+            // episode titles simply contributes nothing. AniList
+            // carries no season data; its episode list is the
+            // show's first season by contract, so S1 is honest.
+            val needle = query.trim().lowercase()
+            val episodeHits = remember(results, needle) {
+                val out = mutableListOf<Triple<Media, Int, com.xanyme.app.data.StreamingEpisode>>()
+                if (needle.isNotBlank()) {
+                    for (m in results) {
+                        val eps = m.streamingEpisodes ?: continue
+                        eps.forEachIndexed { idx, ep ->
+                            val title = ep.title ?: return@forEachIndexed
+                            if (title.lowercase().contains(needle)) {
+                                val num = Regex("(?i)episode\\s+(\\d+)").find(title)
+                                    ?.groupValues?.get(1)?.toIntOrNull() ?: (idx + 1)
+                                out += Triple(m, num, ep)
+                            }
+                        }
+                    }
+                }
+                out.take(12)
+            }
+            if (episodeHits.isEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        "No episode titles match '$query'",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        "Episode search uses the episode titles AniList lists — try the Series tab for this one",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            } else {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = sidePad, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(episodeHits, key = { "${it.first.id}-${it.second}" }) { (m, num, ep) ->
+                        androidx.compose.foundation.layout.Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(com.xanyme.app.ui.theme.SurfaceFill)
+                                .clickable {
+                                    recordSearch(query)
+                                    onOpenDetails(m.id)
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(168.dp)
+                                    .height(94.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(com.xanyme.app.ui.theme.SurfaceVariantDark),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val thumb = ep.thumbnail ?: m.bannerImage ?: m.coverImage?.extraLarge
+                                if (thumb != null) {
+                                    AsyncImage(
+                                        model = thumb,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text("EP $num", color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "S1 E$num",
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    ep.title ?: "Episode $num",
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                                Text(
+                                    m.titleText(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
             return@Column
         }
@@ -411,7 +581,7 @@ fun SearchScreen(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 "From ${source.name}",
-                                color = Accent,
+                                color = MaterialTheme.colorScheme.onBackground,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)

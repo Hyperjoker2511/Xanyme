@@ -274,6 +274,25 @@ object ExtensionLoader {
 
     fun isInstalled(context: Context, pkg: String): Boolean =
         File(extensionsDir(context), "$pkg.apk").exists()
+
+    /**
+     * The extension APK's own icon (1.1.9) — what Aniyomi shows
+     * beside a source on its Sources page. Read from the archive's
+     * manifest the same way the entry class is; null when the APK
+     * or its icon can't be read (callers fall back to a letter
+     * tile, never a broken image).
+     */
+    fun sourceIcon(context: Context, pkg: String): android.graphics.drawable.Drawable? = runCatching {
+        val apk = File(extensionsDir(context), "$pkg.apk")
+        if (!apk.exists()) return null
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val info = pm.getPackageArchiveInfo(apk.absolutePath, 0) ?: return null
+        val appInfo = info.applicationInfo ?: return null
+        appInfo.sourceDir = apk.absolutePath
+        appInfo.publicSourceDir = apk.absolutePath
+        appInfo.loadIcon(pm)
+    }.getOrNull()
 }
 
 /**

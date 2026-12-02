@@ -82,6 +82,7 @@ import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.VideoLink
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.data.fullReason
+import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.isTv
 import com.xanyme.app.ui.components.tvFocus
@@ -98,12 +99,23 @@ import kotlinx.coroutines.withContext
 
 /** A loader failure that names the stage it died at (plan Step 5:
  *  player errors name the stage and the real reason, never a bare
- *  "can't play"). */
-class StageException(val stage: String, val reason: String) : Exception("$stage: $reason")
+ *  "can't play"). [reason] is the plain-words line the viewer sees
+ *  (1.1.9: never a raw exception name); [detail] carries the full
+ *  technical text, which goes to Diagnostics, not the TV. */
+class StageException(
+    val stage: String,
+    val reason: String,
+    val detail: String = reason
+) : Exception("$stage: $reason")
 
 sealed interface ResolveOutcome {
-    data class Success(val videos: List<VideoLink>, val sourceName: String) : ResolveOutcome
-    data class Failure(val stage: String, val reason: String) : ResolveOutcome
+    data class Success(
+        val videos: List<VideoLink>,
+        val sourceName: String,
+        val sourceId: Long = 0L
+    ) : ResolveOutcome
+
+    data class Failure(val stage: String, val reason: String, val detail: String = reason) : ResolveOutcome
 }
 
 private const val DEFAULT_UA =
@@ -148,29 +160,40 @@ private fun List<Video>.toLinks(baseUrl: String?): List<VideoLink> =
 
 /**
  * Staged resolver for the AniList road. Tries the preferred source
- * first, then the rest; per source it walks search -> episodes ->
- * videos and keeps each failure as one short line, so when nothing
- * works the error view can name the furthest stage reached and why.
+ * first, then the rest; per source the title match goes through
+ * [com.xanyme.app.data.TitleMatcher] (stored pairing first, then
+ * AniList's full name set), then episodes -> videos, keeping each
+ * failure as one plain line, so when nothing works the error view
+ * can name the furthest stage reached and why. Every source
+ * failure is also recorded in Diagnostics with its full text.
+ *
+ * [exclude] skips sources entirely — the playback failover passes
+ * the sources it has already tried, so "try the next source" never
+ * re-tries a dead one.
  */
 object VideoResolver {
 
     suspend fun resolveDetailed(
         mediaId: Int,
         episode: Int,
-        preferredSourceId: String?
+        preferredSourceId: String?,
+        db: AppDatabase? = null,
+        exclude: Set<Long> = emptySet()
     ): ResolveOutcome = withContext(Dispatchers.IO) {
         val media = AniListApi.mediaById(mediaId)
             ?: return@withContext ResolveOutcome.Failure(
                 "Finding the show",
                 "Couldn't load this anime's details. Check the connection and try again."
             )
-        val title = media.titleText()
-        val romaji = media.title?.romaji ?: title
-        val all = LoadedExtensions.all()
+        val all = LoadedExtensions.all().filter { it.id !in exclude }
         if (all.isEmpty()) {
             return@withContext ResolveOutcome.Failure(
                 "Finding the show",
-                "No source is installed yet. Install one from the Sources tab, then try again."
+                if (exclude.isEmpty()) {
+                    "No source is installed yet. Install one from the Sources tab, then try again."
+                } else {
+                    "No other source is installed to try."
+                }
             )
         }
         val ordered = if (preferredSourceId != null) {
@@ -184,21 +207,20 @@ object VideoResolver {
         val stageRank = mapOf("Finding the show" to 0, "Loading episodes" to 1, "Loading videos" to 2)
         var furthestStage = "Finding the show"
         val failures = mutableListOf<String>()
+        val failureDetails = mutableListOf<String>()
         for (source in ordered) {
             var stage = "Finding the show"
             try {
-                val shows = ExtensionBridge.search(source, title)
-                    .ifEmpty {
-                        if (romaji != title) ExtensionBridge.search(source, romaji) else emptyList()
-                    }
-                val show = shows.firstOrNull {
-                    it.title.equals(title, ignoreCase = true) || it.title.equals(romaji, ignoreCase = true)
-                } ?: shows.firstOrNull()
-                    ?: throw StageException(stage, "No match for this title")
+                val match = when (val out = com.xanyme.app.data.TitleMatcher.match(source, media, db)) {
+                    is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out
+                    is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
+                        throw StageException(stage, "Couldn't find it on ${source.name}")
+                    is com.xanyme.app.data.TitleMatcher.Outcome.Errored ->
+                        throw out.error
+                }
                 stage = "Loading episodes"
-                val eps = ExtensionBridge.episodes(source, show)
-                val ep = eps.firstOrNull { it.episode_number.toInt() == episode }
-                    ?: eps.getOrNull(episode - 1)
+                val ep = match.episodes.firstOrNull { it.episode_number.toInt() == episode }
+                    ?: match.episodes.getOrNull(episode - 1)
                     ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
                 val videos = ExtensionBridge.videos(source, ep)
@@ -207,19 +229,32 @@ object VideoResolver {
                 // Malformed individual links are skipped, not fatal.
                 val links = videos.toLinks((source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl)
                 if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
-                return@withContext ResolveOutcome.Success(links, source.name)
+                return@withContext ResolveOutcome.Success(links, source.name, source.id)
             } catch (e: StageException) {
                 if ((stageRank[e.stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = e.stage
                 failures += "${source.name} — ${e.stage}: ${e.reason}"
+                failureDetails += "${source.name} — ${e.stage}: ${e.detail}"
+                if (db != null) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name, source.id.toString(), e.stage, e.reason, e.detail
+                    )
+                }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 if ((stageRank[stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = stage
-                failures += "${source.name} — $stage: ${t.userReason()}"
+                failures += "${source.name} — $stage: ${t.plainUserReason()}"
+                failureDetails += "${source.name} — $stage: ${t.fullReason()}"
+                if (db != null) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name, source.id.toString(), stage, t
+                    )
+                }
             }
         }
         ResolveOutcome.Failure(
             stage = furthestStage,
-            reason = failures.joinToString("  •  ").take(300)
+            reason = failures.joinToString("  •  ").take(300),
+            detail = failureDetails.joinToString("\n")
         )
     }
 }
@@ -228,6 +263,50 @@ private fun subtitleMime(url: String): String = when {
     url.contains(".srt", ignoreCase = true) -> MimeTypes.APPLICATION_SUBRIP
     url.contains(".ass", ignoreCase = true) || url.contains(".ssa", ignoreCase = true) -> MimeTypes.TEXT_SSA
     else -> MimeTypes.TEXT_VTT
+}
+
+/**
+ * The MediaItem for one video link (1.1.9) — the convicted fix.
+ * The item carries an explicit MIME type whenever the URL declares
+ * the format (path or query: the real 123Anime master playlist
+ * lives at an extension-less path with `?t.m3u8` in the query and
+ * a lying image/jpeg content type, which is exactly what routed
+ * 1.1.8's playback to the progressive extractors and killed it
+ * with UnrecognizedInputFormatException). Subtitle configurations
+ * ride along exactly as before.
+ *
+ * Internal (not private) so the contract test can build items
+ * through the very code prepare() runs and assert the typing +
+ * the media-source routing it produces.
+ */
+internal fun buildVideoMediaItem(
+    link: VideoLink,
+    override: com.xanyme.app.data.StreamTyping.MimeOverride =
+        com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+): MediaItem {
+    val subtitles = link.subtitleUrls.entries.mapIndexed { idx, (lang, url) ->
+        MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+            .setMimeType(subtitleMime(url))
+            .setLanguage(lang)
+            .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
+            .build()
+    }
+    val builder = MediaItem.Builder()
+        .setUri(link.url)
+        .setSubtitleConfigurations(subtitles)
+    com.xanyme.app.data.StreamTyping.mimeFor(link.url, override)?.let { builder.setMimeType(it) }
+    return builder.build()
+}
+
+/** The MediaItem for a separate audio file, typed the same way. */
+internal fun buildAudioMediaItem(
+    url: String,
+    override: com.xanyme.app.data.StreamTyping.MimeOverride =
+        com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+): MediaItem {
+    val builder = MediaItem.Builder().setUri(url)
+    com.xanyme.app.data.StreamTyping.mimeFor(url, override)?.let { builder.setMimeType(it) }
+    return builder.build()
 }
 
 /**
@@ -364,11 +443,22 @@ fun PlayerScreen(
     db: AppDatabase,
     onBack: () -> Unit,
     onPlayEpisode: (Int) -> Unit,
-    onOpenSources: () -> Unit = {}
+    onOpenSources: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {}
 ) {
     var title by remember { mutableStateOf("") }
     var coverUrl by remember { mutableStateOf<String?>(null) }
     var totalEpisodes by remember { mutableStateOf<Int?>(null) }
+    // Cross-source failover session (1.1.9): the sources this play
+    // attempt has already tried, and the one currently playing.
+    // The loader marks its winner; the failover loader excludes the
+    // tried set, so "next source" always moves forward.
+    var triedSourceIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var currentSourceName by remember { mutableStateOf<String?>(null) }
+    // The saved pick, loaded once: it decides whether playback
+    // failover may switch sources on its own (Auto / no pick) or
+    // must offer the switch (a manual pick never switches silently).
+    var savedPick by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(mediaId) {
         val m = AniListApi.mediaById(mediaId)
         if (m != null) {
@@ -376,10 +466,13 @@ fun PlayerScreen(
             coverUrl = m.coverUrl()
             totalEpisodes = m.episodes
         }
+        savedPick = runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
     }
+    val isAutoPick = sourceId == null && (savedPick == null || savedPick == "auto")
     PlayerCore(
         episodeLabel = "Episode $episode",
         title = title,
+        sourceName = currentSourceName,
         loader = {
             // An explicit route argument wins; otherwise honour the
             // source the user picked on the Details page (saved pick),
@@ -390,11 +483,29 @@ fun PlayerScreen(
             val preferred = sourceId
                 ?: runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
                     ?.takeUnless { it == "auto" }
-            when (val out = VideoResolver.resolveDetailed(mediaId, episode, preferred)) {
-                is ResolveOutcome.Success -> out.videos
-                is ResolveOutcome.Failure -> throw StageException(out.stage, out.reason)
+            when (val out = VideoResolver.resolveDetailed(mediaId, episode, preferred, db)) {
+                is ResolveOutcome.Success -> {
+                    triedSourceIds = triedSourceIds + out.sourceId
+                    currentSourceName = out.sourceName
+                    out.videos
+                }
+                is ResolveOutcome.Failure -> throw StageException(out.stage, out.reason, out.detail)
             }
         },
+        nextSourceLoader = {
+            // The next source that has this title, excluding every
+            // source this attempt already tried.
+            when (val out = VideoResolver.resolveDetailed(mediaId, episode, null, db, exclude = triedSourceIds)) {
+                is ResolveOutcome.Success -> {
+                    triedSourceIds = triedSourceIds + out.sourceId
+                    currentSourceName = out.sourceName
+                    out.videos to out.sourceName
+                }
+                is ResolveOutcome.Failure -> null
+            }
+        },
+        autoFailover = isAutoPick,
+        onOpenDiagnostics = onOpenDiagnostics,
         mediaId = mediaId,
         episodeNumber = episode,
         coverUrl = coverUrl,
@@ -424,7 +535,8 @@ fun SessionPlayerScreen(
     db: AppDatabase,
     onBack: () -> Unit,
     onPlayEpisode: (String, Int) -> Unit,
-    onOpenSources: () -> Unit = {}
+    onOpenSources: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {}
 ) {
     val req = remember(token) { PlaybackStore.get(token) }
     if (req == null) {
@@ -433,7 +545,8 @@ fun SessionPlayerScreen(
             reason = "This play session expired. Go back and pick the episode again.",
             onRetry = null,
             onBack = onBack,
-            onOpenSources = onOpenSources
+            onOpenSources = onOpenSources,
+            onOpenDiagnostics = onOpenDiagnostics
         )
         return
     }
@@ -444,7 +557,8 @@ fun SessionPlayerScreen(
             reason = "Episode $episodeNumber isn't in ${req.source.name}'s list for this anime.",
             onRetry = null,
             onBack = onBack,
-            onOpenSources = onOpenSources
+            onOpenSources = onOpenSources,
+            onOpenDiagnostics = onOpenDiagnostics
         )
         return
     }
@@ -454,16 +568,19 @@ fun SessionPlayerScreen(
     PlayerCore(
         episodeLabel = "Episode $episodeNumber",
         title = req.title,
+        sourceName = req.source.name,
         loader = {
             val stage = "Loading videos from ${req.source.name}"
             val videos = try {
                 ExtensionBridge.videos(req.source, ep)
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                // Full cause chain, untruncated (1.1.7): the short
-                // form cut the 123Anime scheme exception off at
-                // 140 characters on the owner's TV.
-                throw StageException(stage, t.fullReason())
+                // Plain words on screen (1.1.9); the full cause
+                // chain rides in the detail, which PlayerCore saves
+                // to Diagnostics. (1.1.7 showed the chain itself —
+                // the owner's ruling since is that raw error text
+                // belongs in Diagnostics, not on the TV.)
+                throw StageException(stage, t.plainUserReason(), t.fullReason())
             }
             if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
             val links = videos.toLinks((req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl)
@@ -478,7 +595,8 @@ fun SessionPlayerScreen(
         onBack = onBack,
         onNext = nextEp?.let { n -> { onPlayEpisode(token, n) } },
         onPrev = prevEp?.let { p -> { onPlayEpisode(token, p) } },
-        onOpenSources = onOpenSources
+        onOpenSources = onOpenSources,
+        onOpenDiagnostics = onOpenDiagnostics
     )
 }
 
@@ -488,7 +606,8 @@ private fun PlayerErrorView(
     reason: String,
     onRetry: (() -> Unit)?,
     onBack: () -> Unit,
-    onOpenSources: (() -> Unit)? = null
+    onOpenSources: (() -> Unit)? = null,
+    onOpenDiagnostics: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isTvLocal = remember { context.isTv() }
@@ -498,8 +617,17 @@ private fun PlayerErrorView(
     val sourceRelated = reason.contains("source", ignoreCase = true) ||
         stage.contains("source", ignoreCase = true)
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        // TV safe margins (1.1.9): the column is a centred 78% of
+        // the screen on TV — the 1.1.8 photo showed error lines
+        // running off the TV's right edge, because a full-width
+        // column with 32dp padding still lands text inside the
+        // panel's overscan crop. Inside 78% + 48dp, every word is
+        // on the visible glass.
         Column(
-            modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(32.dp),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .then(if (isTvLocal) Modifier.fillMaxWidth(0.78f) else Modifier.fillMaxWidth())
+                .padding(horizontal = if (isTvLocal) 48.dp else 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -508,10 +636,11 @@ private fun PlayerErrorView(
                 fontSize = 18.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
             )
-            Text(stage, color = com.xanyme.app.ui.theme.Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
-            // Selectable + scrollable (1.1.7): the reason can be a
-            // full exception cause chain, and it must be readable
-            // word-for-word on the TV.
+            Text(stage, color = Color(0xFFCCCCCC), fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
+            // The reason is plain words (1.1.9) — the full technical
+            // text lives in Diagnostics, one tap below. Selectable
+            // + scrollable stays: a multi-source failure line can
+            // still be long.
             androidx.compose.foundation.text.selection.SelectionContainer {
                 Text(
                     reason,
@@ -525,7 +654,7 @@ private fun PlayerErrorView(
                 )
             }
             Row(modifier = Modifier.padding(top = 24.dp)) {
-                TextButton(onClick = onBack) { Text("Back", color = com.xanyme.app.ui.theme.Accent) }
+                TextButton(onClick = onBack) { Text("Back", color = Color.White) }
                 if (onRetry != null) {
                     Spacer(modifier = Modifier.padding(8.dp))
                     Button(onClick = onRetry) { Text("Retry") }
@@ -542,6 +671,13 @@ private fun PlayerErrorView(
                             .tvInitialFocusIf(isTvLocal)
                             .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     ) { Text("Go to Sources", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
+                }
+                if (onOpenDiagnostics != null) {
+                    Spacer(modifier = Modifier.padding(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenDiagnostics,
+                        modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                    ) { Text("See Diagnostics", color = Color.White) }
                 }
             }
         }
@@ -568,7 +704,17 @@ private fun PlayerCore(
     onBack: () -> Unit,
     onNext: (() -> Unit)?,
     onPrev: (() -> Unit)?,
-    onOpenSources: () -> Unit = {}
+    onOpenSources: () -> Unit = {},
+    // The source currently feeding playback (notes + diagnostics).
+    sourceName: String? = null,
+    // Cross-source failover (1.1.9): resolves the SAME episode from
+    // the next untried source, or null when none is left. With
+    // [autoFailover] the switch happens on its own with an on-screen
+    // note (the Auto pick); without it, the error view OFFERS the
+    // switch — a manual pick never switches silently.
+    nextSourceLoader: (suspend () -> Pair<List<VideoLink>, String>?)? = null,
+    autoFailover: Boolean = false,
+    onOpenDiagnostics: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -611,6 +757,22 @@ private fun PlayerCore(
     // transient note over the picture says what it did.
     var mergeFallbackUsed by remember { mutableStateOf(false) }
     var playerNote by remember { mutableStateOf<String?>(null) }
+    // Stream-typing recovery (1.1.9): per-link retry bookkeeping.
+    // A link whose bytes defeat the extractors gets ONE retry typed
+    // as HLS; a link that DECLARED a format (its URL names .m3u8 /
+    // .mpd) and still fails gets ONE retry untyped — then the walk
+    // moves on. Indices reset whenever the link set changes.
+    var hlsRetriedIndex by remember { mutableStateOf(-1) }
+    var untypedRetriedIndex by remember { mutableStateOf(-1) }
+    // Cross-source failover state (1.1.9): the source name to
+    // credit in notes/diagnostics (seeded from the caller, then
+    // tracked locally as failovers land), and whether the error
+    // view should offer a manual switch. Repeat failovers need no
+    // gate flag: the caller's loader excludes every source already
+    // tried, so each attempt moves forward and the well runs dry
+    // exactly when no source is left.
+    var activeSourceName by remember { mutableStateOf(sourceName) }
+    var showSourceOffer by remember { mutableStateOf(false) }
     var pendingSeekMs by remember { mutableLongStateOf(0L) }
     var historyLogged by remember { mutableStateOf(false) }
     var watchedMarked by remember { mutableStateOf(false) }
@@ -662,7 +824,13 @@ private fun PlayerCore(
         }
     }
 
-    fun prepare(link: VideoLink, startAtMs: Long, play: Boolean) {
+    fun prepare(
+        link: VideoLink,
+        startAtMs: Long,
+        play: Boolean,
+        mimeOverride: com.xanyme.app.data.StreamTyping.MimeOverride =
+            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+    ) {
         // Streams ride the shared OkHttp client (1.1.4) — the same
         // client the sources resolve with, including its
         // DNS-over-HTTPS resolver — instead of a separate HTTP stack
@@ -675,21 +843,12 @@ private fun PlayerCore(
         ).setDefaultRequestProperties(link.headers)
         val sourceFactory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(DefaultDataSource.Factory(context, httpFactory))
-        // Only the FIRST soft sub is flagged default: flagging them
-        // all (the pre-1.1.6 behaviour) left which one plays to the
-        // track selector's tie-breaking. "Auto" now means the
-        // source's first soft sub; the sheet offers the rest.
-        val subtitles = link.subtitleUrls.entries.mapIndexed { idx, (lang, url) ->
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
-                .setMimeType(subtitleMime(url))
-                .setLanguage(lang)
-                .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
-                .build()
-        }
-        val item = MediaItem.Builder()
-            .setUri(link.url)
-            .setSubtitleConfigurations(subtitles)
-            .build()
+        // The item is built by buildVideoMediaItem: explicit MIME
+        // typing from the URL (1.1.9) + the subtitle configurations
+        // (only the FIRST soft sub flagged default — flagging them
+        // all, the pre-1.1.6 behaviour, left which one plays to the
+        // track selector's tie-breaking).
+        val item = buildVideoMediaItem(link, mimeOverride)
         val mainSource = sourceFactory.createMediaSource(item)
         // Separate-file audio (the source's dub): merged with the
         // video as a parallel source — the way the extension model
@@ -701,7 +860,7 @@ private fun PlayerCore(
             null
         }
         val playSource = if (audioEntry != null) {
-            val audioItem = MediaItem.Builder().setUri(audioEntry.value).build()
+            val audioItem = buildAudioMediaItem(audioEntry.value, mimeOverride)
             MergingMediaSource(mainSource, sourceFactory.createMediaSource(audioItem))
         } else {
             mainSource
@@ -715,6 +874,50 @@ private fun PlayerCore(
         if (startAtMs > 0) exoPlayer.seekTo(startAtMs)
         exoPlayer.playWhenReady = play
         streamError = null
+    }
+
+    /**
+     * Cross-source failover (1.1.9): ask the caller's loader for
+     * the same episode from the next untried source and swap the
+     * link set over, keeping the viewer's place. The note names
+     * both sources ("X couldn't play — trying Y"). When no source
+     * is left, the error view says so in plain words.
+     */
+    fun tryNextSource() {
+        val loaderFn = nextSourceLoader ?: return
+        loading = true
+        scope.launch {
+            val next = try {
+                loaderFn()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                null
+            }
+            if (next != null && next.first.isNotEmpty()) {
+                val from = activeSourceName
+                activeSourceName = next.second
+                playerNote = if (from != null && from != next.second) {
+                    "$from couldn't play — trying ${next.second}"
+                } else {
+                    "Trying ${next.second}"
+                }
+                videos = next.first
+                currentIndex = 0
+                hlsRetriedIndex = -1
+                untypedRetriedIndex = -1
+                mergeFallbackUsed = false
+                audioPick = -1
+                streamError = null
+                showSourceOffer = false
+                loading = false
+                prepare(next.first[0], positionMs, true)
+            } else {
+                loading = false
+                streamError = "No other source could play this episode either."
+                showSourceOffer = false
+            }
+        }
     }
 
     /**
@@ -820,6 +1023,15 @@ private fun PlayerCore(
         if (dur > 0 && pos.toDouble() / dur.toDouble() >= 0.9) markWatched()
     }
 
+    // The caller's source name arrives asynchronously (the AniList
+    // road learns it when the loader resolves); adopt it until a
+    // failover replaces it locally.
+    LaunchedEffect(sourceName) {
+        if (sourceName != null && activeSourceName == null) {
+            activeSourceName = sourceName
+        }
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -888,12 +1100,17 @@ private fun PlayerCore(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                // The full cause chain is logged AND shown (1.1.7):
-                // 1.1.6's friendly one-liner hid the real exception
-                // text, and the owner could only report "https and
-                // http something" from his TV.
+                // The full cause chain is logged and saved to
+                // Diagnostics (1.1.9); the TV gets plain words.
+                // (1.1.7 showed the chain itself so the owner could
+                // report it — the Diagnostics screen is that
+                // reporting path now, without raw text on screen.)
                 val chain = "${error.errorCodeName}\n${error.fullReason()}"
                 android.util.Log.e("XanymePlayer", "Playback error: $chain")
+                val failedLink = videos.getOrNull(currentIndex)
+                val containerUnsupported =
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        chain.contains("UnrecognizedInputFormat")
                 when {
                     // A merged separate-audio item that dies retries
                     // ONCE as the plain video — a bad dub file (dead
@@ -903,12 +1120,51 @@ private fun PlayerCore(
                         mergeFallbackUsed = true
                         audioPick = -1
                         playerNote = "That audio track wouldn't play — switched to the video's own audio."
-                        val link = videos.getOrNull(currentIndex)
-                        if (link != null) {
-                            prepare(link, exoPlayer.currentPosition.coerceAtLeast(0L), true)
+                        if (failedLink != null) {
+                            prepare(failedLink, exoPlayer.currentPosition.coerceAtLeast(0L), true)
                         } else {
-                            streamError = chain
+                            scope.launch {
+                                com.xanyme.app.data.Diagnostics.record(
+                                    db, activeSourceName ?: "Unknown source", "",
+                                    "Playing the stream",
+                                    com.xanyme.app.data.plainStreamHeadline(chain), chain
+                                )
+                            }
+                            streamError = com.xanyme.app.data.plainStreamHeadline(chain)
                         }
+                    }
+                    // The bytes defeated the extractors and this
+                    // link was NOT already typed as HLS: retry the
+                    // SAME link typed as HLS before walking away
+                    // from it (1.1.9 — the recovery the convicted
+                    // diagnosis prescribes for playlist-shaped
+                    // streams whose URLs don't declare it).
+                    containerUnsupported && failedLink != null &&
+                        hlsRetriedIndex != currentIndex &&
+                        com.xanyme.app.data.StreamTyping.mimeFor(
+                            failedLink.url,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+                        ) != MimeTypes.APPLICATION_M3U8 -> {
+                        hlsRetriedIndex = currentIndex
+                        playerNote = "That link's format wasn't recognised — retrying it as a stream."
+                        prepare(
+                            failedLink, positionMs, true,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
+                        )
+                    }
+                    // The reverse: the link DECLARED a format (its
+                    // URL names .m3u8/.mpd) and the typed source
+                    // still couldn't read it — retry once untyped,
+                    // in case the declaration was the lie.
+                    containerUnsupported && failedLink != null &&
+                        untypedRetriedIndex != currentIndex &&
+                        com.xanyme.app.data.StreamTyping.explicitMime(failedLink.url) != null -> {
+                        untypedRetriedIndex = currentIndex
+                        playerNote = "That link's format wasn't recognised — retrying it another way."
+                        prepare(
+                            failedLink, positionMs, true,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
+                        )
                     }
                     // This link is dead; the source returned more —
                     // walk to the next one before giving up.
@@ -919,7 +1175,26 @@ private fun PlayerCore(
                         playerNote = "That link wouldn't play — trying link ${currentIndex + 1} of ${videos.size}."
                         prepare(videos[currentIndex], positionMs, true)
                     }
-                    else -> streamError = chain
+                    // Every link from this source is dead. The
+                    // failure is saved to Diagnostics with its full
+                    // text; then Auto switches sources on its own,
+                    // and a manual pick gets the switch OFFERED on
+                    // the error view — never taken silently.
+                    else -> {
+                        scope.launch {
+                            com.xanyme.app.data.Diagnostics.record(
+                                db, activeSourceName ?: "Unknown source", "",
+                                "Playing the stream",
+                                com.xanyme.app.data.plainStreamHeadline(chain), chain
+                            )
+                        }
+                        if (nextSourceLoader != null && autoFailover) {
+                            tryNextSource()
+                        } else {
+                            streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                            showSourceOffer = nextSourceLoader != null
+                        }
+                    }
                 }
             }
         }
@@ -978,6 +1253,9 @@ private fun PlayerCore(
             videos = vids
             currentIndex = 0
             mergeFallbackUsed = false
+            hlsRetriedIndex = -1
+            untypedRetriedIndex = -1
+            showSourceOffer = false
             // Playback starts on the video's OWN audio — the path
             // that played on the box in 1.1.5. 1.1.6 defaulted to
             // merging the first separate audio file (usually the
@@ -990,9 +1268,17 @@ private fun PlayerCore(
             prepare(vids[0], 0L, true)
         } catch (e: StageException) {
             loadError = e
+            // The failure is saved with its full detail (1.1.9) —
+            // the view shows the plain reason only.
+            com.xanyme.app.data.Diagnostics.record(
+                db, activeSourceName ?: "Unknown source", "", e.stage, e.reason, e.detail
+            )
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            loadError = StageException("Loading videos", t.fullReason())
+            loadError = StageException("Loading videos", t.plainUserReason(), t.fullReason())
+            com.xanyme.app.data.Diagnostics.record(
+                db, activeSourceName ?: "Unknown source", "", "Loading videos", t
+            )
         }
         loading = false
     }
@@ -1088,6 +1374,25 @@ private fun PlayerCore(
         addAll(embeddedAudioOptions)
     }
 
+    // The settings sheet's two summary rows (study A12, 1.1.9):
+    // "Audio — {what's playing}" and "Subtitles — {what's chosen}",
+    // each naming its current value before it is opened.
+    val currentAudioLabel = when {
+        audioPick >= 0 -> externalAudioOptions.getOrNull(audioPick)?.label
+            ?: "Separate audio file"
+        else -> embeddedAudioOptions.firstOrNull { it.selected }?.label
+            ?: if (currentLink?.audioUrls?.isNotEmpty() == true) {
+                "Original audio (in the video)"
+            } else {
+                "Default"
+            }
+    }
+    val currentSubLabel = when {
+        subPref == "off" -> "Off"
+        subPref == "auto" -> "Auto (first soft sub)"
+        else -> subtitleOptions.firstOrNull { it.selected }?.label ?: "Chosen track"
+    }
+
     fun selectAudio(option: TrackOption) {
         when {
             option.externalAudioIndex >= 0 -> {
@@ -1131,13 +1436,26 @@ private fun PlayerCore(
         selectSubtitleMode("track:" + trackKey(format))
     }
 
+    // Lights-down (Crunchyroll study A7, 1.1.9): the player comes
+    // up FROM black — a 250 ms fade that runs concurrently with
+    // buffering and never delays the first frame; it only covers
+    // the surface while the stream spins up.
+    var lightsUp by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { lightsUp = true }
+    val lightsAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (lightsUp) 0f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 250),
+        label = "lightsDown"
+    )
+
     if (loadError != null) {
         PlayerErrorView(
             stage = loadError!!.stage,
             reason = loadError!!.reason,
             onRetry = { retryTick++ },
             onBack = onBack,
-            onOpenSources = onOpenSources
+            onOpenSources = onOpenSources,
+            onOpenDiagnostics = onOpenDiagnostics
         )
         return
     }
@@ -1163,8 +1481,18 @@ private fun PlayerCore(
                 )
             }
         } else if (streamError != null) {
+            // Plain words inside TV safe margins (1.1.9): the
+            // headline says what happened in one sentence; the full
+            // error text is saved in Diagnostics (Settings), which
+            // the button below opens. The column is a centred 78%
+            // of the screen on TV so no line ever reaches the
+            // panel's overscan crop (the 1.1.8 photo's run-off
+            // right edge).
             Column(
-                modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(32.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .then(if (isTv) Modifier.fillMaxWidth(0.78f) else Modifier.fillMaxWidth())
+                    .padding(horizontal = if (isTv) 48.dp else 24.dp, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -1173,36 +1501,54 @@ private fun PlayerCore(
                     fontSize = 18.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
                 )
-                Text("Playing the stream", color = com.xanyme.app.ui.theme.Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
-                // The FULL exception cause chain (1.1.7), selectable
-                // and scrollable: whatever the player died of is
-                // readable word-for-word on the TV and copyable, so
-                // a failure is exactly reportable — 1.1.6 showed a
-                // friendly summary here and the real cause (an
-                // http/https exception) never reached the screen.
-                androidx.compose.foundation.text.selection.SelectionContainer {
-                    Text(
-                        streamError!!,
-                        color = Color(0xFFCCCCCC),
-                        fontSize = 14.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .heightIn(max = 300.dp)
-                            .verticalScroll(rememberScrollState())
-                    )
-                }
+                Text(
+                    "Playing the stream",
+                    color = Color(0xFFCCCCCC),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+                Text(
+                    streamError!!,
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+                Text(
+                    "The full details of this failure are saved in Settings → Diagnostics.",
+                    color = Color(0xFFCCCCCC),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
                 Row(modifier = Modifier.padding(top = 24.dp)) {
-                    TextButton(onClick = onBack) { Text("Back", color = com.xanyme.app.ui.theme.Accent) }
+                    TextButton(onClick = onBack) { Text("Back", color = Color.White) }
                     Spacer(modifier = Modifier.padding(8.dp))
                     Button(onClick = {
                         val link = videos.getOrNull(currentIndex)
                         if (link != null) {
+                            hlsRetriedIndex = -1
+                            untypedRetriedIndex = -1
+                            streamError = null
                             prepare(link, positionMs, true)
                         } else {
                             retryTick++
                         }
                     }) { Text("Retry") }
+                    if (showSourceOffer) {
+                        Spacer(modifier = Modifier.padding(8.dp))
+                        Button(
+                            onClick = { tryNextSource() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Accent,
+                                contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                            ),
+                            modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
+                    }
+                    Spacer(modifier = Modifier.padding(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenDiagnostics,
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                    ) { Text("See Diagnostics", color = Color.White) }
                 }
             }
         } else {
@@ -1324,6 +1670,18 @@ private fun PlayerCore(
                     }
                     Text(episodeLabel, color = Color.White, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
                 }
+                // Next episode sits top-right beside the gear
+                // (Crunchyroll study A8, 1.1.9): the resting
+                // chrome is title top-left, next + gear top-right,
+                // centre play, one seek bar — nothing else.
+                if (onNext != null) {
+                    IconButton(
+                        onClick = { onNext() },
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                    ) {
+                        Icon(Icons.Filled.SkipNext, contentDescription = "Next episode", tint = Color.White)
+                    }
+                }
                 IconButton(
                     onClick = { settingsOpen = true },
                     modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
@@ -1331,8 +1689,13 @@ private fun PlayerCore(
                     Icon(Icons.Filled.Settings, contentDescription = "Playback settings", tint = Color.White)
                 }
             }
-            // Bottom bar — seek first, on a bottom gradient scrim.
-            Column(
+            // Bottom bar — ONE full-width seek bar with the times
+            // at both ends, on a bottom gradient scrim (Crunchyroll
+            // study A8/A12, 1.1.9). The old second row (prev, ±10s,
+            // play, next, speed) is gone from the resting chrome:
+            // play lives at the centre, next is top-right, and
+            // speed + previous episode live in the settings sheet.
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -1341,8 +1704,10 @@ private fun PlayerCore(
                             colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
                         )
                     )
-                    .padding(horizontal = sidePad, vertical = 12.dp)
+                    .padding(horizontal = sidePad, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(fmt(positionMs), color = Color.White, fontSize = 15.sp)
                 Slider(
                     value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
                     onValueChange = { frac ->
@@ -1355,76 +1720,34 @@ private fun PlayerCore(
                         activeTrackColor = Accent,
                         inactiveTrackColor = Color.White.copy(alpha = 0.30f)
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 16.dp)
+                        // The seek bar is the controls' focus home
+                        // now that the bottom play button is gone:
+                        // when the chrome appears over a playing
+                        // episode, focus lands here.
+                        .tvInitialFocusIf(isTv)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(fmt(positionMs), color = Color.White, fontSize = 15.sp)
-                    Text("  /  ${fmt(durationMs)}", color = Color(0xFFCCCCCC), fontSize = 15.sp)
-                    Spacer(modifier = Modifier.weight(1f))
-                    IconButton(
-                        onClick = { onPrev?.invoke() },
-                        enabled = onPrev != null,
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(
-                            Icons.Filled.SkipPrevious,
-                            contentDescription = "Previous episode",
-                            tint = if (onPrev != null) Color.White else Color(0xFF666666)
-                        )
-                    }
-                    TextButton(onClick = { exoPlayer.seekTo((positionMs - 10_000).coerceAtLeast(0)) }) {
-                        Text("−10s", color = Color.White)
-                    }
-                    IconButton(
-                        onClick = {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                        },
-                        // The player's primary action takes first
-                        // focus when the controls are shown.
-                        modifier = Modifier
-                            .tvInitialFocusIf(isTv)
-                            .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(
-                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
-                    TextButton(onClick = { exoPlayer.seekTo((positionMs + 10_000).coerceAtMost(durationMs.coerceAtLeast(0))) }) {
-                        Text("+10s", color = Color.White)
-                    }
-                    IconButton(
-                        onClick = { onNext?.invoke() },
-                        enabled = onNext != null,
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(
-                            Icons.Filled.SkipNext,
-                            contentDescription = "Next episode",
-                            tint = if (onNext != null) Color.White else Color(0xFF666666)
-                        )
-                    }
-                    TextButton(onClick = {
-                        speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
-                        exoPlayer.setPlaybackSpeed(speed)
-                        prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, speed).apply()
-                    }) {
-                        Text("${speed}x", color = Color.White)
-                    }
-                }
+                Text(fmt(durationMs), color = Color.White, fontSize = 15.sp)
             }
-            // Centre play/pause
-            if (!isPlaying && !buffering && streamError == null) {
+            // Centre play/pause — the one centre control (study
+            // A8): a big disc that plays when paused and pauses
+            // when playing, shown whenever the chrome is up.
+            if (!buffering && streamError == null) {
                 IconButton(
-                    onClick = { exoPlayer.play() },
+                    onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(96.dp)
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(72.dp))
+                    Icon(
+                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(72.dp)
+                    )
                 }
             }
             // Failover note (1.1.7): a quiet pill low on the picture
@@ -1450,6 +1773,12 @@ private fun PlayerCore(
             if (settingsOpen) {
                 PlayerSettingsPanel(
                     isTv = isTv,
+                    currentAudioLabel = currentAudioLabel,
+                    currentSubLabel = currentSubLabel,
+                    hasPrev = onPrev != null,
+                    hasNext = onNext != null,
+                    onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
+                    onNextEpisode = { settingsOpen = false; onNext?.invoke() },
                     qualities = videos.map { it.quality },
                     currentQuality = currentIndex,
                     onQuality = { idx ->
@@ -1495,22 +1824,40 @@ private fun PlayerCore(
                 )
             }
         }
+        // The lights-down layer itself (A7): pure black at full
+        // strength the moment the player opens, easing away over
+        // 250 ms while the stream buffers underneath. It carries
+        // no click handling, so it never eats a key or a tap.
+        if (lightsAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = lightsAlpha))
+            )
+        }
     }
 }
 
 /**
- * The player's settings & tracks sheet (1.1.6): a right-side panel
- * of big focusable rows — Quality / Audio / Subtitles / subtitle
- * size & position / Speed / Screen. Every row names something the
- * stream or the source really carries; a section with nothing to
- * offer does not render. Selections apply immediately and the
- * subtitle/appearance choices persist (PlayerPrefs). The panel
- * stays open while the viewer adjusts — Back or a tap on the scrim
- * closes it.
+ * The player's settings & tracks sheet: a right-side panel whose
+ * FIRST TWO ROWS are the named Audio and Subtitles choices with
+ * their current values (Crunchyroll study A12, 1.1.9) — each opens
+ * its option list in place. Quality / Speed / Screen follow, and
+ * episode navigation (Previous / Next) closes the sheet — the
+ * resting chrome no longer carries them (study A8). Every row
+ * names something the stream or the source really carries.
+ * Selections apply immediately and the subtitle/appearance choices
+ * persist (PlayerPrefs). Back or a tap on the scrim closes it.
  */
 @Composable
 private fun PlayerSettingsPanel(
     isTv: Boolean,
+    currentAudioLabel: String,
+    currentSubLabel: String,
+    hasPrev: Boolean,
+    hasNext: Boolean,
+    onPrevEpisode: () -> Unit,
+    onNextEpisode: () -> Unit,
     qualities: List<String>,
     currentQuality: Int,
     onQuality: (Int) -> Unit,
@@ -1554,23 +1901,25 @@ private fun PlayerSettingsPanel(
                 fontSize = 22.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
+            // Which of the two lead choices is open (A12): the
+            // panel opens on the two summary rows; a tap unfolds
+            // that choice's options in place.
+            var expanded by remember { mutableStateOf<String?>(null) }
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier.padding(top = 8.dp)
             ) {
-                if (qualities.isNotEmpty()) {
-                    item { PlayerSettingsHeader("Quality") }
-                    items(qualities.size) { idx ->
-                        PlayerSettingsRow(
-                            label = qualities[idx],
-                            selected = idx == currentQuality,
-                            isTv = isTv,
-                            claimFocus = idx == currentQuality,
-                            onClick = { onQuality(idx) }
-                        )
-                    }
+                // Audio — the first row, naming its current value.
+                item {
+                    PlayerSettingsSummaryRow(
+                        label = "Audio",
+                        value = currentAudioLabel,
+                        expanded = expanded == "audio",
+                        isTv = isTv,
+                        claimFocus = true,
+                        onClick = { expanded = if (expanded == "audio") null else "audio" }
+                    )
                 }
-                if (audioOptions.isNotEmpty()) {
-                    item { PlayerSettingsHeader("Audio") }
+                if (expanded == "audio") {
                     // The playing track's real format (1.1.8): codec,
                     // channels, sample rate, bitrate — read from the
                     // stream's own Format data, so if sound ever
@@ -1588,6 +1937,16 @@ private fun PlayerSettingsPanel(
                             )
                         }
                     }
+                    if (audioOptions.isEmpty()) {
+                        item {
+                            Text(
+                                "This stream carries one audio track.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                     items(audioOptions.size) { i ->
                         val option = audioOptions[i]
                         PlayerSettingsRow(
@@ -1599,54 +1958,78 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                item { PlayerSettingsHeader("Subtitles") }
+                // Subtitles — the second row, naming its choice.
                 item {
-                    PlayerSettingsRow(
-                        label = "Off",
-                        selected = subtitleMode == "off",
+                    PlayerSettingsSummaryRow(
+                        label = "Subtitles",
+                        value = currentSubLabel,
+                        expanded = expanded == "subs",
                         isTv = isTv,
                         claimFocus = false,
-                        onClick = { onSubtitleMode("off") }
+                        onClick = { expanded = if (expanded == "subs") null else "subs" }
                     )
                 }
-                item {
-                    PlayerSettingsRow(
-                        label = "Auto (first soft sub)",
-                        selected = subtitleMode == "auto",
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = { onSubtitleMode("auto") }
-                    )
+                if (expanded == "subs") {
+                    item {
+                        PlayerSettingsRow(
+                            label = "Off",
+                            selected = subtitleMode == "off",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = { onSubtitleMode("off") }
+                        )
+                    }
+                    item {
+                        PlayerSettingsRow(
+                            label = "Auto (first soft sub)",
+                            selected = subtitleMode == "auto",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = { onSubtitleMode("auto") }
+                        )
+                    }
+                    items(subtitleOptions.size) { i ->
+                        val option = subtitleOptions[i]
+                        PlayerSettingsRow(
+                            label = option.label,
+                            selected = option.selected,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = { onSubtitle(option) }
+                        )
+                    }
+                    item { PlayerSettingsHeader("Subtitle size") }
+                    items(3) { i ->
+                        PlayerSettingsRow(
+                            label = listOf("Small", "Medium", "Large")[i],
+                            selected = subSize == i,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = { onSubSize(i) }
+                        )
+                    }
+                    item { PlayerSettingsHeader("Subtitle position") }
+                    items(3) { i ->
+                        PlayerSettingsRow(
+                            label = listOf("Low", "Raised", "High")[i],
+                            selected = subPos == i,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = { onSubPos(i) }
+                        )
+                    }
                 }
-                items(subtitleOptions.size) { i ->
-                    val option = subtitleOptions[i]
-                    PlayerSettingsRow(
-                        label = option.label,
-                        selected = option.selected,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = { onSubtitle(option) }
-                    )
-                }
-                item { PlayerSettingsHeader("Subtitle size") }
-                items(3) { i ->
-                    PlayerSettingsRow(
-                        label = listOf("Small", "Medium", "Large")[i],
-                        selected = subSize == i,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = { onSubSize(i) }
-                    )
-                }
-                item { PlayerSettingsHeader("Subtitle position") }
-                items(3) { i ->
-                    PlayerSettingsRow(
-                        label = listOf("Low", "Raised", "High")[i],
-                        selected = subPos == i,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = { onSubPos(i) }
-                    )
+                if (qualities.isNotEmpty()) {
+                    item { PlayerSettingsHeader("Quality") }
+                    items(qualities.size) { idx ->
+                        PlayerSettingsRow(
+                            label = qualities[idx],
+                            selected = idx == currentQuality,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = { onQuality(idx) }
+                        )
+                    }
                 }
                 item { PlayerSettingsHeader("Speed") }
                 items(5) { i ->
@@ -1669,17 +2052,90 @@ private fun PlayerSettingsPanel(
                         onClick = { onResize(i) }
                     )
                 }
+                if (hasPrev || hasNext) {
+                    item { PlayerSettingsHeader("Episodes") }
+                    if (hasPrev) {
+                        item {
+                            PlayerSettingsRow(
+                                label = "Previous episode",
+                                selected = false,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = onPrevEpisode
+                            )
+                        }
+                    }
+                    if (hasNext) {
+                        item {
+                            PlayerSettingsRow(
+                                label = "Next episode",
+                                selected = false,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = onNextEpisode
+                            )
+                        }
+                    }
+                }
                 item { Spacer(modifier = Modifier.height(24.dp)) }
             }
         }
     }
 }
 
+/**
+ * One of the settings sheet's two lead rows (study A12): the
+ * choice's name, its CURRENT value, and an open/closed marker.
+ * Tapping unfolds the choice's options in place.
+ */
+@Composable
+private fun PlayerSettingsSummaryRow(
+    label: String,
+    value: String,
+    expanded: Boolean,
+    isTv: Boolean,
+    claimFocus: Boolean,
+    onClick: () -> Unit
+) {
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
+            .tvFocus(isTv, shape, focusedScale = 1.02f)
+            .clip(shape)
+            .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            value,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(if (expanded) "▴" else "▾", color = Color.White, fontSize = 16.sp)
+    }
+}
+
 @Composable
 private fun PlayerSettingsHeader(text: String) {
+    // White, not violet (accent discipline, 1.1.9): a section
+    // header is not one of the accent's four jobs.
     Text(
         text,
-        color = Accent,
+        color = Color.White,
         fontSize = 15.sp,
         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
         modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)

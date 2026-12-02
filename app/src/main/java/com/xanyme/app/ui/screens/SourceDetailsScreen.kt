@@ -82,7 +82,8 @@ fun SourceDetailsScreen(
     db: AppDatabase,
     onPlaySession: (String, Int) -> Unit,
     onBack: () -> Unit,
-    onOpenSources: () -> Unit = {}
+    onOpenSources: () -> Unit = {},
+    onOpenDetails: (Int) -> Unit = {}
 ) {
     val entry = remember(token) { SourceShowStore.get(token) }
     val sidePad = if (isTv) 64.dp else 16.dp
@@ -246,7 +247,7 @@ fun SourceDetailsScreen(
                                 AnimeSourcePick(best.id, source.id.toString())
                             )
                             db.sourceShow().upsert(
-                                SourceShowRef(best.id, source.id, anime.url)
+                                SourceShowRef(best.id, source.id, anime.url, anime.title)
                             )
                             id = best.id
                             watchedEp = existing?.watchedEpisode ?: 0
@@ -262,7 +263,7 @@ fun SourceDetailsScreen(
                                 )
                             )
                             db.sourceShow().upsert(
-                                SourceShowRef(synthetic, source.id, anime.url)
+                                SourceShowRef(synthetic, source.id, anime.url, anime.title)
                             )
                             id = synthetic
                         }
@@ -396,7 +397,23 @@ fun SourceDetailsScreen(
                 ) {
                     Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp)
                 }
-                TextButton(onClick = onBack) { Text("Back", color = Accent) }
+                // When this title resolved to a real AniList
+                // entry, its full Details page is one tap away
+                // (1.1.9) — this source-carried page stays the
+                // home for source-only titles.
+                val fullId = resolvedId
+                if (fullId != null && fullId > 0) {
+                    OutlinedButton(
+                        onClick = { onOpenDetails(fullId) },
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier
+                            .height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                    ) {
+                        Text("Full details", fontSize = 16.sp)
+                    }
+                }
+                TextButton(onClick = onBack) { Text("Back", color = Color.White) }
             }
         }
         // Episodes

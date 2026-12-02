@@ -224,7 +224,7 @@ fun SourcesScreen(
                     LoadedExtensions.unregister(oldSources)
                     LoadedExtensions.register(loaded)
                     for (s in loaded) {
-                        withContext(Dispatchers.IO) { SourceHealth.selfTest(s) }
+                        withContext(Dispatchers.IO) { SourceHealth.selfTest(s, db) }
                     }
                     for (row in rows) {
                         val match = loaded.firstOrNull { it.name.equals(row.name, ignoreCase = true) }
@@ -401,7 +401,7 @@ fun SourcesScreen(
                     if (highlightGuidance && installed.isNotEmpty()) {
                         Text(
                             "You were sent here because no source is working right now.",
-                            color = Accent,
+                            color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 15.sp,
                             modifier = Modifier.padding(top = 8.dp)
                         )
@@ -435,7 +435,7 @@ fun SourcesScreen(
             item {
                 Text(
                     "${updatePkgs.size} source update${if (updatePkgs.size == 1) "" else "s"} available",
-                    color = Accent,
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(bottom = 8.dp)
@@ -489,11 +489,14 @@ fun SourcesScreen(
                             fontSize = 14.sp
                         )
                         // The row's proven state, in words, always
-                        // visible — never only in a toast.
+                        // visible — never only in a toast. With a
+                        // four-leg verdict stored (1.1.9), Working
+                        // speaks the verdict's own line.
                         when (health) {
                             is SourceStatus.Working -> Text(
-                                "Working",
-                                color = Accent,
+                                com.xanyme.app.data.SourceTestStore.of(loadedSource?.id ?: -1)
+                                    ?.summaryLine() ?: "Working",
+                                color = MaterialTheme.colorScheme.onBackground,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(top = 4.dp)
@@ -509,7 +512,7 @@ fun SourcesScreen(
                                 )
                                 Text(
                                     "Testing…",
-                                    color = Accent,
+                                    color = MaterialTheme.colorScheme.onBackground,
                                     fontSize = 14.sp,
                                     modifier = Modifier.padding(start = 8.dp)
                                 )
@@ -546,7 +549,7 @@ fun SourcesScreen(
                                 )
                                 Text(
                                     "Updating…",
-                                    color = Accent,
+                                    color = MaterialTheme.colorScheme.onBackground,
                                     fontSize = 14.sp,
                                     modifier = Modifier.padding(start = 8.dp)
                                 )
@@ -555,7 +558,7 @@ fun SourcesScreen(
                             updateRepoFor(src)?.let { repo ->
                                 Text(
                                     "Update available — v${src.version} → v${repo.version}",
-                                    color = Accent,
+                                    color = MaterialTheme.colorScheme.onBackground,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(top = 4.dp)
@@ -607,13 +610,14 @@ fun SourcesScreen(
                             }
                         }
                     }
-                    // Test again: re-runs the Step 1b self-test live;
-                    // the row's state updates when it finishes.
+                    // Test again: re-runs the four-leg check live
+                    // (1.1.9); the row's state updates when it
+                    // finishes, and the verdict is stored.
                     OutlinedButton(
                         onClick = {
                             val source = loadedSource ?: return@OutlinedButton
                             scope.launch {
-                                withContext(Dispatchers.IO) { SourceHealth.selfTest(source) }
+                                withContext(Dispatchers.IO) { SourceHealth.selfTest(source, db) }
                             }
                         },
                         enabled = loadedSource != null && !testing,
@@ -747,7 +751,7 @@ fun SourcesScreen(
                                         // working — the new source has to pass
                                         // its self-test before the row counts.
                                         val results = loaded.associateWith { s ->
-                                            withContext(Dispatchers.IO) { SourceHealth.selfTest(s) }
+                                            withContext(Dispatchers.IO) { SourceHealth.selfTest(s, db) }
                                         }
                                         val matched = loaded.firstOrNull { it.name.equals(src.name, ignoreCase = true) }
                                         val working = if (matched != null) {
@@ -819,10 +823,10 @@ fun SourcesScreen(
                                             modifier = Modifier
                                                 .padding(start = 10.dp)
                                                 .clip(RoundedCornerShape(50))
-                                                .background(Accent)
+                                                .background(MaterialTheme.colorScheme.onBackground)
                                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                                         ) {
-                                            Text("Start here", fontSize = 12.sp, color = AccentDarkText, fontWeight = FontWeight.Bold)
+                                            Text("Start here", fontSize = 12.sp, color = Color.Black, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -847,7 +851,7 @@ fun SourcesScreen(
                                         )
                                         Text(
                                             "Installing…",
-                                            color = Accent,
+                                            color = MaterialTheme.colorScheme.onBackground,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             modifier = Modifier.padding(start = 8.dp)
@@ -918,7 +922,7 @@ fun SourcesScreen(
                 TextButton(
                     onClick = { refresh() },
                     modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
-                ) { Text("Check for source updates", color = Accent) }
+                ) { Text("Check for source updates", color = MaterialTheme.colorScheme.onBackground) }
             }
         }
     }

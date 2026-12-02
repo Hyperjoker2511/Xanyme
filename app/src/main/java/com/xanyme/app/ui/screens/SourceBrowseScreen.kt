@@ -326,7 +326,7 @@ fun SourceBrowseScreen(
                         com.xanyme.app.data.AnimeSourcePick(best.id, source.id.toString())
                     )
                     db.sourceShow().upsert(
-                        com.xanyme.app.data.SourceShowRef(best.id, source.id, anime.url)
+                        com.xanyme.app.data.SourceShowRef(best.id, source.id, anime.url, anime.title)
                     )
                 } else {
                     val synthetic = -1 - ((source.id.toString() + "|" + anime.url).hashCode() and 0x3FFFFFFF)
@@ -340,7 +340,7 @@ fun SourceBrowseScreen(
                         )
                     )
                     db.sourceShow().upsert(
-                        com.xanyme.app.data.SourceShowRef(synthetic, source.id, anime.url)
+                        com.xanyme.app.data.SourceShowRef(synthetic, source.id, anime.url, anime.title)
                     )
                 }
                 actionNote = "Added ${anime.title} to your Library."

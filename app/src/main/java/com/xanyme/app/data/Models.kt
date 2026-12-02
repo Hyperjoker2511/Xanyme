@@ -52,7 +52,13 @@ data class Media(
     val nextAiringEpisode: NextAiringEpisode? = null,
     val relations: Relations? = null,
     // Details only (1.1.7): AniList's per-episode titles/thumbnails.
-    val streamingEpisodes: List<StreamingEpisode>? = null
+    val streamingEpisodes: List<StreamingEpisode>? = null,
+    // Details only (1.1.9): AniList's alternative titles for this
+    // show. Sources often list a show under a different name than
+    // the one AniList displays (a synonym, the native title, the
+    // romaji where the display name is English); title matching
+    // tries the whole set before concluding anything.
+    val synonyms: List<String>? = null
 ) {
     fun scoreText(): String? = averageScore?.let { "%.1f".format(it / 10.0) }
     fun titleText(): String = title?.display() ?: "Unknown"

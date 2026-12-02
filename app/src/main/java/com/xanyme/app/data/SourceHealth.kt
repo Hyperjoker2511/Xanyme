@@ -1,7 +1,6 @@
 package com.xanyme.app.data
 
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
-import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -88,26 +87,16 @@ object SourceHealth {
     }
 
     /**
-     * The Step 1b self-test: one real catalogue call. Popular is the
-     * cheapest honest probe; sources that don't implement it fall
-     * back to a search. Completing without throwing = working.
+     * The self-test (1.1.9): the four-leg check — search →
+     * episodes → video links → playable-link check — run by
+     * [SourceSelfTest], which sets this registry's status from the
+     * verdict (Working only when all four legs answer) and stores
+     * the per-leg words. [db] enables pairing-aware legs,
+     * persistence and Diagnostics recording; without it the check
+     * still runs and the verdict lives in [SourceTestStore].
      */
-    suspend fun selfTest(source: AnimeCatalogueSource): SourceStatus {
-        set(source.id, SourceStatus.Testing)
-        val status = try {
-            try {
-                source.getPopularAnime(1)
-            } catch (e: UnsupportedOperationException) {
-                source.getSearchAnime(1, "a", AnimeFilterList())
-            } catch (e: NotImplementedError) {
-                source.getSearchAnime(1, "a", AnimeFilterList())
-            }
-            SourceStatus.Working("Answered a real catalogue call")
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            SourceStatus.Failed(t.userReason())
-        }
-        set(source.id, status)
-        return status
+    suspend fun selfTest(source: AnimeCatalogueSource, db: AppDatabase? = null): SourceStatus {
+        SourceSelfTest.run(source, db)
+        return statusOf(source.id)
     }
 }

@@ -94,12 +94,15 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
     fun openEntry(e: LibraryEntry) {
         scope.launch {
-            val ref = db.sourceShow().ref(e.mediaId)
+            val ref = db.sourceShow().refForTitle(e.mediaId)
             val source = ref?.let { LoadedExtensions.byId(it.sourceId) }
             if (ref != null && source != null) {
                 val token = SourceShowStore.put(
                     source,
-                    SAnime.create().apply { url = ref.animeUrl }
+                    SAnime.create().apply {
+                        url = ref.animeUrl
+                        if (ref.animeTitle.isNotBlank()) title = ref.animeTitle
+                    }
                 )
                 onOpenSourceShow(token)
             } else {
@@ -141,7 +144,11 @@ fun LibraryScreen(
                     title = "Continue Watching",
                     entries = continueWatching,
                     cardW = cardW, cardH = cardH, sidePad = sidePad,
-                    onClick = { e -> onPlay(e.mediaId, (e.watchedEpisode + 1).coerceAtLeast(1)) },
+                    // Continue Watching opens the show's page,
+                    // never direct play (owner ruling, 1.1.9) —
+                    // playback continues from the page's own
+                    // resume-aware button.
+                    onClick = { e -> openEntry(e) },
                     progressOf = { e ->
                         val total = e.totalEpisodes ?: 0
                         if (total > 0) e.watchedEpisode.toFloat() / total else null

@@ -59,15 +59,20 @@ import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.SurfaceFill
 
 /**
- * Section title in the DESIGN-V1 token style: 26sp semibold violet on
- * TV (20sp on phone), used by every row/shelf heading app-wide so a
- * screen is learned once.
+ * Section title: 26sp semibold on TV (20sp on phone), used by
+ * every row/shelf heading app-wide so a screen is learned once.
+ * PLAIN WHITE since 1.1.9 (Crunchyroll accent discipline, adopted
+ * whole): violet is reserved for exactly four jobs — focus, the
+ * primary action, progress, the active tab — and a section title
+ * is none of them. (DESIGN-V1's violet titles are superseded,
+ * the same ruling that whitened the Details titles in 1.1.8, now
+ * applied app-wide.)
  */
 @Composable
 fun SectionTitle(text: String, isTv: Boolean, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        color = Accent,
+        color = androidx.compose.ui.graphics.Color.White,
         fontSize = if (isTv) 26.sp else 20.sp,
         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
         modifier = modifier

@@ -52,6 +52,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.xanyme.app.data.AppDatabase
+import kotlinx.coroutines.flow.firstOrNull
 import com.xanyme.app.ui.screens.BrowseScreen
 import com.xanyme.app.ui.screens.DetailsScreen
 import com.xanyme.app.ui.screens.HomeScreen
@@ -76,7 +77,10 @@ val BOTTOM_NAV = listOf(
     NavItem("browse", "Browse", Icons.Filled.PlayArrow),
     NavItem("search", "Search", Icons.Filled.Search),
     NavItem("library", "Library", Icons.Filled.LibraryBooks),
-    NavItem("sources", "Sources", Icons.Filled.Source)
+    // "Sources" in the nav is the USE-side Installed Sources page
+    // (1.1.9, Aniyomi's arrangement); the management screen keeps
+    // its own "sources" route, reached from that page.
+    NavItem("installed", "Sources", Icons.Filled.Source)
 )
 val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountCircle)
 
@@ -108,8 +112,15 @@ class MainActivity : ComponentActivity() {
             for (ext in installed) {
                 com.xanyme.app.data.LoadedExtensions.register(ext.sources)
             }
+            // Stored four-leg verdicts (1.1.9) load into the live
+            // store first, so source rows show their last check
+            // while the fresh one runs.
+            runCatching {
+                val rows = db.sourceTests().all().firstOrNull()
+                if (rows != null) com.xanyme.app.data.SourceTestStore.loadAll(rows)
+            }
             for (source in com.xanyme.app.data.LoadedExtensions.all()) {
-                runCatching { com.xanyme.app.data.SourceHealth.selfTest(source) }
+                runCatching { com.xanyme.app.data.SourceHealth.selfTest(source, db) }
             }
         }
         val db = AppDatabase.get(this)
@@ -237,6 +248,7 @@ fun XanymeApp(db: AppDatabase) {
                 composable("search") {
                     SearchScreen(
                         isTv = isTv,
+                        db = db,
                         onOpenDetails = { id ->
                             com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
                             navController.navigate("details/$id")
@@ -262,6 +274,14 @@ fun XanymeApp(db: AppDatabase) {
                         onOpenSourceShow = { token -> navController.navigate("sdetails/$token") }
                     )
                 }
+                composable("installed") {
+                    com.xanyme.app.ui.screens.InstalledSourcesScreen(
+                        isTv = isTv,
+                        db = db,
+                        onOpenSourcePage = { sourceId -> navController.navigate("source/$sourceId") },
+                        onManageSources = { navController.navigate("sources") }
+                    )
+                }
                 composable(
                     "sources?highlight={highlight}",
                     arguments = listOf(navArgument("highlight") {
@@ -277,7 +297,17 @@ fun XanymeApp(db: AppDatabase) {
                     )
                 }
                 composable("settings") {
-                    SettingsScreen(isTv = isTv)
+                    SettingsScreen(
+                        isTv = isTv,
+                        onOpenDiagnostics = { navController.navigate("diagnostics") }
+                    )
+                }
+                composable("diagnostics") {
+                    com.xanyme.app.ui.screens.DiagnosticsScreen(
+                        isTv = isTv,
+                        db = db,
+                        onBack = { navController.popBackStack() }
+                    )
                 }
                 composable(
                     "source/{sourceId}",
@@ -305,7 +335,11 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onPlaySession = { t, ep -> navController.navigate("playerx/$t/$ep") },
                         onBack = { navController.popBackStack() },
-                        onOpenSources = { openSourcesGuided() }
+                        onOpenSources = { openSourcesGuided() },
+                        onOpenDetails = { id ->
+                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
+                            navController.navigate("details/$id")
+                        }
                     )
                 }
                 composable(
@@ -346,6 +380,7 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onBack = { navController.popBackStack() },
                         onOpenSources = { openSourcesGuided() },
+                        onOpenDiagnostics = { navController.navigate("diagnostics") },
                         onPlayEpisode = { nextEp ->
                             val route = if (sourceId != null) {
                                 "player/$id/$nextEp?sourceId=$sourceId"
@@ -373,6 +408,7 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onBack = { navController.popBackStack() },
                         onOpenSources = { openSourcesGuided() },
+                        onOpenDiagnostics = { navController.navigate("diagnostics") },
                         onPlayEpisode = { t, nextEp ->
                             navController.navigate("playerx/$t/$nextEp") {
                                 popUpTo("playerx/$token/$ep") { inclusive = true }

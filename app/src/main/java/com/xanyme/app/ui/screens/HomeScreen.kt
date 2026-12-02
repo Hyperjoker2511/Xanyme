@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -286,7 +287,10 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             }
         }
         item { Spacer(modifier = Modifier.height(32.dp)) }
-        // Continue Watching (first row, when there is progress)
+        // Continue Watching (first row, when there is progress).
+        // A tap opens the show's Details page (owner ruling,
+        // 1.1.9) — never direct play; playback continues from the
+        // Details resume-aware button.
         if (continueItems.isNotEmpty()) {
             item {
                 ContinueWatchingRow(
@@ -295,7 +299,7 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                     cardH = cardH,
                     sidePad = sidePad,
                     isTv = tv,
-                    onPlay = onPlay,
+                    onOpen = onOpenDetails,
                     onPosterFocused = { heroMedia = it },
                     onPosterLongClick = { actionMedia = it }
                 )
@@ -462,7 +466,11 @@ fun FullBleedHero(
     rotationCount: Int = 0
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Spacer(modifier = Modifier.height(290.dp))
+        // 220dp (was 290): the first row's title must PEEK at the
+        // bottom of the screen on the TV (Crunchyroll study A10,
+        // 1.1.9) — the hero invites the scroll instead of filling
+        // the whole first screen by itself.
+        Spacer(modifier = Modifier.height(220.dp))
         // The hero CONTENT crossfades with the backdrop (1.1.6):
         // up to 1.1.5 the backdrop faded over 400 ms while the
         // title/synopsis/buttons snapped instantly, so a rotation
@@ -503,6 +511,12 @@ fun FullBleedHero(
                     modifier = Modifier.padding(top = 10.dp)
                 )
             }
+            // The two-pill action cluster (AniLight reference,
+            // adopted 1.1.9): ONE primary pill (Play), and ONE
+            // combined secondary pill holding My List and More
+            // Info as two focus stops inside a single dark pill —
+            // instead of three separate buttons competing with
+            // the art.
             Row(modifier = Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 val playModifier = if (claimInitialFocus) {
                     LaunchedEffect(Unit) { onInitialFocusClaimed() }
@@ -518,19 +532,40 @@ fun FullBleedHero(
                 ) {
                     Text("▶  Play", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
-                OutlinedButton(
-                    onClick = onMoreInfo,
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.height(56.dp).tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                Row(
+                    modifier = Modifier
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp)),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("More Info", fontSize = 16.sp, color = Color.White)
-                }
-                OutlinedButton(
-                    onClick = onToggleList,
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.height(56.dp).tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.05f)
-                ) {
-                    Text(if (inList) "✓  My List" else "+  My List", fontSize = 16.sp, color = Color.White)
+                    Box(
+                        modifier = Modifier
+                            .height(56.dp)
+                            .tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .clickable { onToggleList() }
+                            .padding(horizontal = 22.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(if (inList) "✓  My List" else "+  My List", fontSize = 16.sp, color = Color.White)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(28.dp)
+                            .background(Color.White.copy(alpha = 0.25f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .height(56.dp)
+                            .tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .clickable { onMoreInfo() }
+                            .padding(horizontal = 22.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("More Info", fontSize = 16.sp, color = Color.White)
+                    }
                 }
             }
             // Genre chips REMOVED from the hero (owner ruling,
@@ -665,7 +700,7 @@ fun ContinueWatchingRow(
     cardH: androidx.compose.ui.unit.Dp,
     sidePad: androidx.compose.ui.unit.Dp,
     isTv: Boolean,
-    onPlay: (Int, Int) -> Unit,
+    onOpen: (Int) -> Unit,
     onPosterFocused: (Media) -> Unit = {},
     onPosterLongClick: (Media) -> Unit = {}
 ) {
@@ -686,7 +721,7 @@ fun ContinueWatchingRow(
                     media = m,
                     width = cardW,
                     height = cardH,
-                    onClick = { onPlay(m.id, p.episode) },
+                    onClick = { onOpen(m.id) },
                     progress = if (p.durationMs > 0) (p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f) else null,
                     subtitle = "Episode ${p.episode}",
                     isTv = isTv,

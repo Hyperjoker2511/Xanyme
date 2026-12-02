@@ -1,0 +1,189 @@
+package com.xanyme.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.theme.SurfaceFill
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * The Diagnostics screen (1.1.9): every source failure the app has
+ * saved — the install check, a title load, a playback attempt —
+ * with the source, the stage, the time, a plain-words summary and,
+ * one tap in, the FULL error text. Reachable from Settings and
+ * linked from the player's error views. This is the owner's
+ * "can't always refer to you" answer: when something fails, the
+ * evidence is already here, readable and copyable.
+ */
+@Composable
+fun DiagnosticsScreen(
+    isTv: Boolean,
+    db: AppDatabase,
+    onBack: () -> Unit
+) {
+    val entries by db.diagnostics().recent().collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+    var expandedId by remember { mutableStateOf<Long?>(null) }
+    val sidePad = if (isTv) 48.dp else 16.dp
+    val timeFormat = remember { SimpleDateFormat("d MMM, HH:mm", Locale.ENGLISH) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (isTv) Modifier.fillMaxWidth(0.82f) else Modifier.fillMaxWidth())
+            .padding(horizontal = sidePad)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Diagnostics",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = if (isTv) 32.sp else 28.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Saved details of source and playback problems — newest first",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                if (entries.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { scope.launch { db.diagnostics().clear() } },
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) { Text("Clear all") }
+                }
+                Spacer(modifier = Modifier.padding(6.dp))
+                Button(
+                    onClick = onBack,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = com.xanyme.app.ui.theme.SurfaceVariantDark,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
+                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                ) { Text("Back") }
+            }
+        }
+        if (entries.isEmpty()) {
+            item {
+                Text(
+                    "Nothing saved yet. When a source check, a title load or a playback attempt fails, its full details land here automatically.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 24.dp)
+                )
+            }
+        }
+        items(entries, key = { it.id }) { entry ->
+            val expanded = expandedId == entry.id
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceFill)
+                    .clickable { expandedId = if (expanded) null else entry.id }
+                    .padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        entry.sourceName,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        timeFormat.format(Date(entry.at)),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
+                }
+                Text(
+                    entry.stage,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+                Text(
+                    entry.summary,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                Text(
+                    if (expanded) "Hide full details ▴" else "Full details ▾",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+                if (expanded) {
+                    SelectionContainer {
+                        Text(
+                            entry.detail,
+                            color = Color(0xFFCCCCCC),
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState())
+                        )
+                    }
+                }
+            }
+        }
+        item { Spacer(modifier = Modifier.height(48.dp)) }
+    }
+}

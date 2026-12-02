@@ -79,13 +79,92 @@ data class AnimeSourcePick(
  * Links a library entry to the exact show inside a source (plan
  * Step 1c): opening the library entry can go straight back to the
  * source's own show object instead of re-matching by title.
+ *
+ * 1.1.9: this row is ALSO the manual pairing record. When the
+ * viewer pairs a title with a source entry by hand ("Find it on
+ * X"), the pairing is stored here — the AniList id, the source,
+ * the source's own entry URL and the title the source lists it
+ * under — and title matching consults it before searching, so a
+ * paired source is matched by construction, not by name luck.
  */
-@Entity(tableName = "source_show_ref")
+@Entity(tableName = "source_show_ref", primaryKeys = ["mediaId", "sourceId"])
 data class SourceShowRef(
-    @PrimaryKey val mediaId: Int,
+    val mediaId: Int,
     val sourceId: Long,
-    val animeUrl: String
+    val animeUrl: String,
+    // The title the SOURCE lists this show under (1.1.9). Shown on
+    // the source's card when it differs from AniList's name, so a
+    // differently-named listing is visible instead of hidden.
+    val animeTitle: String = ""
 )
+
+/**
+ * One saved failure (1.1.9): every source failure the app meets —
+ * the install check, a title load, a playback attempt — lands here
+ * with the source, the stage, the time, a plain-words summary and
+ * the FULL error text. The Diagnostics screen (Settings) reads
+ * this table: the app keeps the evidence itself, so a problem can
+ * be reported exactly without the viewer having to catch it live
+ * on the TV.
+ */
+@Entity(tableName = "diagnostic_entries")
+data class DiagnosticEntry(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sourceName: String,
+    val sourceId: String,
+    val stage: String,
+    val summary: String,
+    val detail: String,
+    val at: Long = System.currentTimeMillis()
+)
+
+/**
+ * The four-leg source check's verdict (1.1.9), one row per source:
+ * search → episodes → video links → playable-link check, each leg
+ * with its own plain-words note. Stored so the verdict survives
+ * restarts and every screen (Sources, Installed Sources, Details)
+ * reads the same words.
+ */
+@Entity(tableName = "source_test_results")
+data class SourceTestResult(
+    @PrimaryKey val sourceId: Long,
+    val sourceName: String,
+    val testedAt: Long,
+    val searchOk: Boolean,
+    val episodesOk: Boolean,
+    val videosOk: Boolean,
+    val playableOk: Boolean,
+    val searchNote: String,
+    val episodesNote: String,
+    val videosNote: String,
+    val playableNote: String
+) {
+    val allOk: Boolean get() = searchOk && episodesOk && videosOk && playableOk
+
+    /** The first leg that failed, in words — or null when all passed. */
+    fun firstFailedLeg(): String? = when {
+        !searchOk -> "Search"
+        !episodesOk -> "Episodes"
+        !videosOk -> "Video links"
+        !playableOk -> "Playable link"
+        else -> null
+    }
+
+    fun noteFor(leg: String): String = when (leg) {
+        "Search" -> searchNote
+        "Episodes" -> episodesNote
+        "Video links" -> videosNote
+        else -> playableNote
+    }
+
+    /** One line for a source row: the whole verdict in plain words. */
+    fun summaryLine(): String = if (allOk) {
+        "Passed its check — search, episodes, videos and the play link all answered"
+    } else {
+        val leg = firstFailedLeg()!!
+        "Failed its check at $leg: ${noteFor(leg)}"
+    }
+}
 
 // ---- DAOs ----
 @Dao
@@ -174,21 +253,73 @@ interface SourceDao {
 
 @Dao
 interface SourceShowDao {
-    @Query("SELECT * FROM source_show_ref WHERE mediaId = :mediaId")
-    suspend fun ref(mediaId: Int): SourceShowRef?
+    /** The stored link/pairing of one title on one source (1.1.9:
+     *  the key is the pair — a title can be paired with several
+     *  sources, one entry each). */
+    @Query("SELECT * FROM source_show_ref WHERE mediaId = :mediaId AND sourceId = :sourceId")
+    suspend fun ref(mediaId: Int, sourceId: Long): SourceShowRef?
 
     @Query("SELECT * FROM source_show_ref WHERE sourceId = :sourceId AND animeUrl = :animeUrl")
     suspend fun refByShow(sourceId: Long, animeUrl: String): SourceShowRef?
 
+    /** Any pairing/link stored for one source (the self-test's
+     *  later legs prefer a paired show over a search probe). */
+    @Query("SELECT * FROM source_show_ref WHERE sourceId = :sourceId LIMIT 1")
+    suspend fun anyForSource(sourceId: Long): SourceShowRef?
+
+    /** The stored link for a title on whichever source holds one
+     *  (the Library's open-entry lookup: a source-carried entry
+     *  opens on the source road). */
+    @Query("SELECT * FROM source_show_ref WHERE mediaId = :mediaId LIMIT 1")
+    suspend fun refForTitle(mediaId: Int): SourceShowRef?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(ref: SourceShowRef)
+
+    /** Remove one title's pairing with one source (unpair, 1.1.9). */
+    @Query("DELETE FROM source_show_ref WHERE mediaId = :mediaId AND sourceId = :sourceId")
+    suspend fun deletePair(mediaId: Int, sourceId: Long)
+}
+
+@Dao
+interface DiagnosticsDao {
+    @Query("SELECT * FROM diagnostic_entries ORDER BY at DESC LIMIT 200")
+    fun recent(): Flow<List<DiagnosticEntry>>
+
+    @Insert
+    suspend fun insert(e: DiagnosticEntry)
+
+    /** Keep only the newest 200 entries — evidence, not a log pile. */
+    @Query(
+        "DELETE FROM diagnostic_entries WHERE id NOT IN " +
+            "(SELECT id FROM diagnostic_entries ORDER BY at DESC LIMIT 200)"
+    )
+    suspend fun trim()
+
+    @Query("DELETE FROM diagnostic_entries")
+    suspend fun clear()
+}
+
+@Dao
+interface SourceTestDao {
+    @Query("SELECT * FROM source_test_results")
+    fun all(): Flow<List<SourceTestResult>>
+
+    @Query("SELECT * FROM source_test_results WHERE sourceId = :sourceId")
+    suspend fun get(sourceId: Long): SourceTestResult?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(r: SourceTestResult)
+
+    @Query("DELETE FROM source_test_results WHERE sourceId = :sourceId")
+    suspend fun delete(sourceId: Long)
 }
 
 @Database(
     entities = [LibraryEntry::class, WatchProgress::class, HistoryEntry::class,
         RecentSearch::class, InstalledSource::class, AnimeSourcePick::class,
-        SourceShowRef::class],
-    version = 3,
+        SourceShowRef::class, DiagnosticEntry::class, SourceTestResult::class],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -198,6 +329,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun search(): SearchDao
     abstract fun source(): SourceDao
     abstract fun sourceShow(): SourceShowDao
+    abstract fun diagnostics(): DiagnosticsDao
+    abstract fun sourceTests(): SourceTestDao
 
     companion object {
         /** 2 → 3 (1.1.4): installed_sources gains the recorded
@@ -212,13 +345,54 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 3 → 4 (1.1.9): the diagnostics table, the four-leg
+         *  source-check verdicts, and the pairing title on
+         *  source_show_ref. All additive — nothing existing moves. */
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS diagnostic_entries (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "sourceName TEXT NOT NULL, sourceId TEXT NOT NULL, " +
+                        "stage TEXT NOT NULL, summary TEXT NOT NULL, " +
+                        "detail TEXT NOT NULL, at INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS source_test_results (" +
+                        "sourceId INTEGER NOT NULL PRIMARY KEY, " +
+                        "sourceName TEXT NOT NULL, testedAt INTEGER NOT NULL, " +
+                        "searchOk INTEGER NOT NULL, episodesOk INTEGER NOT NULL, " +
+                        "videosOk INTEGER NOT NULL, playableOk INTEGER NOT NULL, " +
+                        "searchNote TEXT NOT NULL, episodesNote TEXT NOT NULL, " +
+                        "videosNote TEXT NOT NULL, playableNote TEXT NOT NULL)"
+                )
+                // source_show_ref is REBUILT: its key becomes the
+                // (mediaId, sourceId) pair so one title can pair
+                // with several sources, and it gains the pairing
+                // title column. Existing rows copy across.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS source_show_ref_new (" +
+                        "mediaId INTEGER NOT NULL, sourceId INTEGER NOT NULL, " +
+                        "animeUrl TEXT NOT NULL, animeTitle TEXT NOT NULL DEFAULT '', " +
+                        "PRIMARY KEY(mediaId, sourceId))"
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO source_show_ref_new (mediaId, sourceId, animeUrl) " +
+                        "SELECT mediaId, sourceId, animeUrl FROM source_show_ref"
+                )
+                db.execSQL("DROP TABLE source_show_ref")
+                db.execSQL("ALTER TABLE source_show_ref_new RENAME TO source_show_ref")
+            }
+        }
+
         @Volatile private var INSTANCE: AppDatabase? = null
         fun get(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java, "xanyme.db"
-                ).addMigrations(MIGRATION_2_3).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .fallbackToDestructiveMigration().build().also { INSTANCE = it }
             }
     }
 }

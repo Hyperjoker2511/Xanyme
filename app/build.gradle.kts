@@ -24,8 +24,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.1.8"
+        versionCode = 11
+        versionName = "1.1.9"
         // Universal APK for the owner's two devices: the Jio box runs the
         // 32-bit (armeabi-v7a) code; the phone runs arm64-v8a. A 32-bit-only
         // APK is refused by 64-bit-only Android 16 ROMs. x86/x86_64 stay
@@ -143,6 +143,11 @@ dependencies {
     // Jellyfin ships in production.
     implementation("androidx.media3:media3-exoplayer:1.7.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.7.1")
+    // DASH (1.1.9, missing-pieces sweep): the HLS module shipped
+    // but the DASH module never did — a source serving a .mpd
+    // manifest had no media source to play it with at all. Same
+    // 1.7.1 pin as the rest of the stack.
+    implementation("androidx.media3:media3-exoplayer-dash:1.7.1")
     implementation("androidx.media3:media3-ui:1.7.1")
     // Playback streams ride the same OkHttp client as everything
     // else (1.1.4) — including its DNS-over-HTTPS resolver — instead
