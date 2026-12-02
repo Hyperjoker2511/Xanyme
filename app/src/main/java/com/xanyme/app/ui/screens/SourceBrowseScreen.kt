@@ -201,7 +201,7 @@ fun SourcePosterCard(
             if (isTv && onLongClick != null && focused) {
                 com.xanyme.app.ui.components.PosterActionsButton(
                     onClick = { onLongClick() },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 )
             }
         }

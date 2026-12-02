@@ -658,7 +658,7 @@ fun DetailsScreen(
                         if (isTv && posterFocused) {
                             com.xanyme.app.ui.components.PosterActionsButton(
                                 onClick = { posterActionsOpen = true },
-                                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                             )
                         }
                     }

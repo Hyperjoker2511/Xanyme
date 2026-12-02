@@ -481,7 +481,7 @@ fun PosterCard(
             if (isTv && onLongClick != null && focused) {
                 PosterActionsButton(
                     onClick = { onLongClick() },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 )
             }
             if (progress != null) {
