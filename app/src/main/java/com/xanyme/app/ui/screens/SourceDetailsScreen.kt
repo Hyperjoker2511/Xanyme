@@ -70,7 +70,6 @@ import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceVariantDark
-import com.xanyme.app.ui.theme.TextFaint
 import com.xanyme.app.ui.theme.TextSecondary
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
@@ -137,6 +136,13 @@ fun SourceDetailsScreen(
     var resolvedId by remember { mutableStateOf<Int?>(null) }
     var inLibrary by remember { mutableStateOf(false) }
     var watchedEp by remember { mutableStateOf(0) }
+    // Episode range chunk state (1.8.0): which 50-episode block
+    // the episodes list shows (-1 = the block holding the next
+    // unwatched episode), mirroring the AniList Details page.
+    // Pre-1.8.0 this screen listed every episode in one items()
+    // run with no ranges at all, so a 1,000-episode show was one
+    // endless scroll with no way to jump a block.
+    var epRangeIdx by remember { mutableStateOf(-1) }
     var adding by remember { mutableStateOf(false) }
     // Filler labels (1.7.0): this screen works from a SOURCE's
     // show, which has no AniList entry of its own. Labels are
@@ -391,6 +397,41 @@ fun SourceDetailsScreen(
     val playTarget = episodes.firstOrNull { it.episode_number.toInt() == watchedEp + 1 }
         ?: episodes.firstOrNull { it.episode_number.toInt() > watchedEp }
         ?: episodes.firstOrNull()
+    // Episode ranges (1.8.0): blocks of 50 in list order, the
+    // AniList Details page's chunking mirrored. The active block
+    // defaults to the one holding the NEXT UNWATCHED episode —
+    // playTarget IS that episode (watchedEp + 1, else the first
+    // beyond it, else the first episode), so the auto block
+    // holds playTarget by construction. That is also the focus
+    // latch's hard guard: the latch below claims initial focus
+    // for the Play BUTTON in the actions item, which is composed
+    // on every chunk, and the episode it plays sits in the
+    // default chunk — the claim and its target can never be
+    // separated by the chunking. (The Details pattern: its
+    // autoChunkIdx likewise defaults to the next unwatched
+    // episode's block before any focus claim reads the list.)
+    val epChunks: List<List<SEpisode>> =
+        remember(episodes) { episodes.chunked(50) }
+    val epRanges: List<Pair<Int, Int>> =
+        remember(epChunks) {
+            epChunks.map {
+                it.first().episode_number.toInt() to it.last().episode_number.toInt()
+            }
+        }
+    val autoChunkIdx = if (epChunks.isEmpty() || playTarget == null) {
+        0
+    } else {
+        epChunks.indexOfFirst { chunk -> chunk.any { it === playTarget } }
+            .takeIf { it >= 0 } ?: 0
+    }
+    val activeChunkIdx = if (epRangeIdx in epChunks.indices) epRangeIdx else autoChunkIdx
+    val activeChunk = epChunks.getOrNull(activeChunkIdx) ?: emptyList()
+    // A fresh episode list (a new show, a retry) starts back on
+    // its automatic range, exactly as Details resets on a new
+    // title. Clicking a rail never touches `episodes`, so this
+    // cannot fight a selection.
+    LaunchedEffect(episodes) { epRangeIdx = -1 }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     // Initial focus, LATCHED (focus-escape investigation,
     // 2026-12-02): Play claims focus exactly once, when the
     // episodes first give it a target. The latch and the effect
@@ -414,7 +455,7 @@ fun SourceDetailsScreen(
         }
     }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         // Header (restructured — screen-waste + focus-escape
         // investigation, 2026-12-02): poster + title + clamped
         // synopsis in ONE item, the main Details page's header
@@ -536,10 +577,28 @@ fun SourceDetailsScreen(
                         modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                     )
                 }
-                items(episodes) { ep ->
+                // Range rail, top (1.8.0): the same
+                // EpisodeRangeRail the AniList Details page
+                // uses (internal, same package), shown only
+                // when the show actually spans ranges.
+                if (epChunks.size > 1) {
+                    item {
+                        EpisodeRangeRail(
+                            ranges = epRanges,
+                            activeIndex = activeChunkIdx,
+                            isTv = isTv,
+                            onSelect = { epRangeIdx = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = sidePad, end = sidePad, top = 8.dp)
+                        )
+                    }
+                }
+                items(activeChunk) { ep ->
                     SourceEpisodeRow(
                         ep = ep,
                         isTv = isTv,
+                        coverUrl = fullAnime.thumbnail_url,
                         sidePad = sidePad,
                         watchedEp = watchedEp,
                         isNext = ep.episode_number.toInt() == watchedEp + 1,
@@ -555,6 +614,36 @@ fun SourceDetailsScreen(
                             markEpisode(n, watched = !(n <= watchedEp))
                         }
                     )
+                }
+                // Range rail, bottom (1.8.0): the mirror of the
+                // top rail, after the last row of the active
+                // range — the owner's "Bottom should also next
+                // page selection". Same rail, same epRangeIdx
+                // state. A top-rail selection lands at the top
+                // of the new range because the viewer is already
+                // at the top; the bottom mirror reproduces that
+                // landing by scrolling back to the top rail's
+                // item (index 3: header, actions, episodes
+                // header, rail) once the range switches. Focus
+                // order: Down past the last row reaches this
+                // rail; Up from it returns to the rows.
+                if (epChunks.size > 1) {
+                    item {
+                        EpisodeRangeRail(
+                            ranges = epRanges,
+                            activeIndex = activeChunkIdx,
+                            isTv = isTv,
+                            onSelect = { ci ->
+                                epRangeIdx = ci
+                                scope.launch {
+                                    listState.animateScrollToItem(3)
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = sidePad, end = sidePad, top = 8.dp)
+                        )
+                    }
                 }
             }
         }
@@ -760,6 +849,7 @@ internal fun SourceDetailsHeader(
 internal fun SourceEpisodeRow(
     ep: SEpisode,
     isTv: Boolean,
+    coverUrl: String? = null,
     sidePad: Dp,
     watchedEp: Int,
     isNext: Boolean,
@@ -825,12 +915,11 @@ internal fun SourceEpisodeRow(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Text(
-                    "EP $epNum",
-                    color = TextFaint,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                // No preview of its own: the shared designed
+                // placeholder (1.8.0) — the show's cover art
+                // darkened in the slot, or the styled EP block —
+                // never the old bare faint "EP n" on an empty box.
+                EpisodeThumbnailPlaceholder(epNum, coverUrl, isTv)
             }
         }
         Spacer(modifier = Modifier.width(16.dp))

@@ -2,12 +2,19 @@ package com.xanyme.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import com.xanyme.app.ui.screens.SourceDetailsHeader
 import com.xanyme.app.ui.screens.SourceEpisodeRow
@@ -200,6 +207,98 @@ class SourceDetailsFocusContractTest {
         composeRule.onNodeWithText("E5 - The Death Note").performClick()
         composeRule.waitForIdle()
         org.junit.Assert.assertEquals(1, plays)
+    }
+
+    // ---- Range chunking + bottom rail (1.8.0) ----
+    //
+    // SourceDetails gained the Details page's chunking: blocks
+    // of 50, EpisodeRangeRail at the top of the episodes block
+    // AND mirrored at the bottom, one shared range state. This
+    // harness reproduces the production item order (episodes
+    // header, top rail, the active chunk's rows, bottom rail)
+    // over 100 source episodes, scrolls to the bottom rail, and
+    // selects the next range FROM THE BOTTOM: the state must
+    // switch and the new chunk's rows must be served. The full
+    // screen's focus latch is untouched by the chunking — Play
+    // lives in the actions item, composed on every chunk, and
+    // the auto chunk holds playTarget by construction (see the
+    // screen's own comment); D-pad travel itself remains
+    // box-proof, as everywhere in this file.
+
+    @Test
+    fun rangedList_bottomRailExistsAfterLastRow_andSelectsNextRange() {
+        val episodes = (1..100).map { episode(it.toFloat(), "Story $it") }
+        val chunks = episodes.chunked(50)
+        val ranges = chunks.map {
+            it.first().episode_number.toInt() to it.last().episode_number.toInt()
+        }
+        val activeState = androidx.compose.runtime.mutableStateOf(0)
+        composeRule.setContent {
+            XanymeTheme {
+                // Body-level read, as in production: a range
+                // switch recomposes the screen around epRangeIdx.
+                val active = activeState.value
+                LazyColumn(
+                    modifier = Modifier.testTag("src_ep_list")
+                ) {
+                    item {
+                        EpisodeRangeRailForTest(
+                            ranges = ranges,
+                            activeState = activeState
+                        )
+                    }
+                    items(chunks[active]) { ep ->
+                        SourceEpisodeRow(
+                            ep = ep,
+                            isTv = true,
+                            sidePad = 64.dp,
+                            watchedEp = 0,
+                            isNext = false,
+                            onPlay = {},
+                            onActions = {},
+                            onToggleWatched = {}
+                        )
+                    }
+                    item {
+                        EpisodeRangeRailForTest(
+                            ranges = ranges,
+                            activeState = activeState
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        // Item indices: 0 top rail, 1..50 rows, 51 bottom rail.
+        composeRule.onNodeWithTag("src_ep_list").performScrollToIndex(51)
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(
+            2,
+            composeRule.onAllNodesWithText("51 – 100").fetchSemanticsNodes().size
+        )
+        composeRule.onAllNodesWithText("51 – 100")[1].performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(
+            "bottom-rail selection did not switch the range",
+            1, activeState.value
+        )
+        composeRule.onNodeWithTag("src_ep_list").performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("E51 - Story 51", useUnmergedTree = true)
+            .assertIsDisplayed()
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun EpisodeRangeRailForTest(
+        ranges: List<Pair<Int, Int>>,
+        activeState: androidx.compose.runtime.MutableState<Int>
+    ) {
+        com.xanyme.app.ui.screens.EpisodeRangeRail(
+            ranges = ranges,
+            activeIndex = activeState.value,
+            isTv = true,
+            onSelect = { activeState.value = it }
+        )
     }
 
     @Test

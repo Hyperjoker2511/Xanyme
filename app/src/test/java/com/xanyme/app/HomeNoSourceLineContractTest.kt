@@ -57,10 +57,11 @@ import org.robolectric.annotation.GraphicsMode
  *    of the line's wording — while the all-down banner's
  *    wording is still there. (Source-scan precedent:
  *    AccentSettingsContractTest.)
- *  - COMPOSED: Home's LazyColumn item order as now shipped
- *    (hero → Continue Watching → rows), composed from the
- *    production composables, contains neither the line's count
- *    text nor its Diagnostics link text.
+ *  - COMPOSED: Home's flow as now shipped (the hero stage
+ *    over a rows column of Continue Watching → rows — the
+ *    stage shape since 1.8.0), composed from the production
+ *    composables, contains neither the line's count text nor
+ *    its Diagnostics link text.
  *
  * CI WIRING: hero-proof.yml enumerates its test classes
  * explicitly — this class must REPLACE SomeDownLinePositionTest
@@ -155,22 +156,14 @@ class HomeNoSourceLineContractTest {
         }
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
-                // HomeScreen's LazyColumn item order as shipped
-                // in 1.7.0: hero, Continue Watching, content rows
-                // — and no source line anywhere in the flow.
+                // HomeScreen's flow as shipped in 1.8.0: the rows
+                // column (seat spacer, Continue Watching, content
+                // rows) with the hero composed as a fixed stage
+                // sibling over it — and no source line anywhere
+                // in the flow.
                 Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        item {
-                            FullBleedHero(
-                                media = hero,
-                                inList = true,
-                                claimInitialFocus = false,
-                                onInitialFocusClaimed = {},
-                                onPlay = {},
-                                onMoreInfo = {},
-                                onToggleList = {}
-                            )
-                        }
+                        item { Spacer(modifier = Modifier.height(406.dp)) }
                         item { Spacer(modifier = Modifier.height(32.dp)) }
                         item {
                             ContinueWatchingRow(
@@ -186,6 +179,15 @@ class HomeNoSourceLineContractTest {
                         }
                         item { Spacer(modifier = Modifier.height(48.dp)) }
                     }
+                    FullBleedHero(
+                        media = hero,
+                        inList = true,
+                        claimInitialFocus = false,
+                        onInitialFocusClaimed = {},
+                        onPlay = {},
+                        onMoreInfo = {},
+                        onToggleList = {}
+                    )
                 }
             }
         }

@@ -197,6 +197,71 @@ class DetailsEpisodesRecyclingTest {
         println("PROOF details census last row composed after scroll")
     }
 
+    // ---- Test E: the bottom range rail (1.8.0) ----
+    //
+    // The Episodes tab mirrors EpisodeRangeRail AFTER the last
+    // row of the active range (owner: "Bottom should also next
+    // page selection"). This harness reproduces the production
+    // item order — top rail, one lazy item per row, bottom rail
+    // — over 100 episodes, scrolls to the bottom rail, and
+    // selects the next range FROM THE BOTTOM rail: the shared
+    // range state must switch (the production bottom rail writes
+    // the same epRangeIdx the top rail writes) and the new
+    // range's rows must be the ones the list serves.
+
+    @Test
+    fun bottomRail_existsAfterLastRow_andSelectsNextRange() {
+        val all = fakeChunk(100)
+        val chunks = all.chunked(50)
+        val ranges = chunks.map { it.first().number to it.last().number }
+        val activeState = androidx.compose.runtime.mutableStateOf(0)
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                val listState = rememberLazyListState()
+                // Body-level read: a range switch recomposes the
+                // whole harness, exactly as the production screen
+                // recomposes around its epRangeIdx state.
+                val active = activeState.value
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().testTag("ep_list")
+                ) {
+                    item {
+                        EpisodeRangeRail(
+                            ranges = ranges, activeIndex = active,
+                            isTv = true, onSelect = { activeState.value = it }
+                        )
+                    }
+                    items(chunks[active], key = { it.number }) { aep -> Row50(aep) }
+                    item {
+                        EpisodeRangeRail(
+                            ranges = ranges, activeIndex = active,
+                            isTv = true, onSelect = { activeState.value = it }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        // Item indices: 0 top rail, 1..50 rows, 51 bottom rail.
+        composeRule.onNodeWithTag("ep_list").performScrollToIndex(51)
+        composeRule.waitForIdle()
+        // Both rails carry the range entries; the bottom one is
+        // the second "51 – 100" node.
+        org.junit.Assert.assertEquals(
+            2,
+            composeRule.onAllNodesWithText("51 – 100").fetchSemanticsNodes().size
+        )
+        composeRule.onAllNodesWithText("51 – 100")[1].performClick()
+        composeRule.waitForIdle()
+        assertEquals("bottom-rail selection did not switch the range", 1, activeState.value)
+        composeRule.onNodeWithTag("ep_list").performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("E51 - Title 51", useUnmergedTree = true)
+            .assertIsDisplayed()
+        println("PROOF details bottom rail selected range 2 and its rows served")
+    }
+
     // ---- Test D: the range rail as its own item ----
 
     @Test

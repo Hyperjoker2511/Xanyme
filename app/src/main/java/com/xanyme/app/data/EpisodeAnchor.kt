@@ -43,6 +43,67 @@ fun episodeSearchMatches(query: String, episodes: List<AnchoredEpisode>): List<A
 }
 
 /**
+ * Build the episode-number → [StreamingEpisode] map from
+ * AniList's raw `streamingEpisodes` list (1.8.0 — extracted from
+ * DetailsScreen so the mapping itself is gate-testable, and
+ * hardened against the shapes that silently emptied it on the
+ * owner's box: One Piece showed plain "Episode N" titles and
+ * empty thumbnail boxes on episodes AniList does carry).
+ *
+ * AniList's list is what the streaming sites published, and one
+ * episode can appear MORE THAN ONCE in it (the same episode
+ * offered by several sites), in airing order, occasionally with
+ * a gap. The pre-1.8.0 builder kept the FIRST entry per number
+ * outright: when that first entry carried no thumbnail (or no
+ * usable title) and a later duplicate carried both, the row
+ * lost both — first-wins poisoned the number. This builder
+ * MERGES duplicates instead: a later entry fills any field the
+ * kept entry lacks, and never overwrites a field already set.
+ *
+ * Number derivation, in order:
+ *  1. the number written in the title ("Episode 57 - The
+ *     Immortal Legion" → 57; ":" and dash variants, and a bare
+ *     "Episode 57" with no title after it, all parse);
+ *  2. the entry's position in the list (idx + 1) — only for an
+ *     entry that carries a real title or thumbnail; an entry
+ *     carrying NEITHER is skipped outright, because it has
+ *     nothing to give the row it would claim, and claiming a
+ *     positional number for it could only block a real entry.
+ *
+ * The title stored is the CLEAN title (the "Episode N - "
+ * prefix stripped), or null when the entry had no title beyond
+ * the prefix — the rows then fall back to the source's own
+ * episode name, exactly as before.
+ */
+fun buildStreamEpisodeMap(
+    streamingEpisodes: List<StreamingEpisode>?
+): Map<Int, StreamingEpisode> {
+    val out = mutableMapOf<Int, StreamingEpisode>()
+    val numRe = Regex("""^Episode\s+(\d+)\s*(?:[-:–—]\s*)?(.*)$""", RegexOption.IGNORE_CASE)
+    streamingEpisodes.orEmpty().forEachIndexed { idx, se ->
+        val raw = se.title?.trim().orEmpty()
+        val hasThumbnail = !se.thumbnail.isNullOrBlank()
+        if (raw.isBlank() && !hasThumbnail) return@forEachIndexed
+        val match = numRe.matchEntire(raw)
+        val num = match?.groupValues?.get(1)?.toIntOrNull() ?: (idx + 1)
+        val clean = match?.groupValues?.get(2)?.trim()?.takeIf { it.isNotBlank() }
+            ?: raw.takeIf { it.isNotBlank() && !it.equals("Episode $num", ignoreCase = true) }
+        val kept = out[num]
+        out[num] = if (kept == null) {
+            StreamingEpisode(title = clean, thumbnail = se.thumbnail)
+        } else {
+            // Duplicate entry for a number already mapped (the
+            // multi-site shape): fill only what is missing.
+            StreamingEpisode(
+                title = kept.title ?: clean,
+                thumbnail = kept.thumbnail?.takeIf { it.isNotBlank() } ?: se.thumbnail
+            )
+        }
+    }
+    return out
+}
+
+/**
  * Merge [sourceEps] onto AniList's list. When AniList reports no
  * episode count for the title ([anilistCount] null or <= 0), the
  * selected source's own list is used exactly as it stands — the

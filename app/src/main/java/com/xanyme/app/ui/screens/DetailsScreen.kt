@@ -363,20 +363,17 @@ fun DetailsScreen(
     // Entries whose title carries no number fall back to their list
     // position. Coverage is AniList's — partial, and absence is
     // graceful (the rows fall back to the source's own title).
+    // The mapping itself lives in data/buildStreamEpisodeMap
+    // (1.8.0): it MERGES duplicate entries per number instead of
+    // keeping the first outright — AniList's list can carry the
+    // same episode from several streaming sites, and a first
+    // entry with no thumbnail used to poison the number for the
+    // duplicate that had one (the owner's One Piece rows: plain
+    // titles, empty thumbnail boxes, on episodes AniList does
+    // carry). The map builder is pure, so the gates drive it
+    // with One Piece-shaped fixtures directly.
     val streamEps: Map<Int, com.xanyme.app.data.StreamingEpisode> = remember(m.streamingEpisodes) {
-        val out = mutableMapOf<Int, com.xanyme.app.data.StreamingEpisode>()
-        val numRe = Regex("""^Episode\s+(\d+)\s*(?:[-:–—]\s*)?(.*)$""", RegexOption.IGNORE_CASE)
-        m.streamingEpisodes.orEmpty().forEachIndexed { idx, se ->
-            val raw = se.title?.trim().orEmpty()
-            val match = numRe.matchEntire(raw)
-            val num = match?.groupValues?.get(1)?.toIntOrNull() ?: (idx + 1)
-            val clean = match?.groupValues?.get(2)?.trim()?.takeIf { it.isNotBlank() }
-                ?: raw.takeIf { it.isNotBlank() && !it.equals("Episode $num", ignoreCase = true) }
-            if (!out.containsKey(num)) {
-                out[num] = com.xanyme.app.data.StreamingEpisode(title = clean, thumbnail = se.thumbnail)
-            }
-        }
-        out
+        com.xanyme.app.data.buildStreamEpisodeMap(m.streamingEpisodes)
     }
 
     // Episode ranges: blocks of 50, so a 1,000-episode show stays
@@ -1595,6 +1592,7 @@ fun DetailsScreen(
                     DetailsEpisodeRow(
                         aep = aep,
                         isTv = isTv,
+                        coverUrl = m.coverUrl(),
                         watchedEp = watchedEp,
                         prog = epProgress[aep.number],
                         showDurationMins = m.duration,
@@ -1620,6 +1618,50 @@ fun DetailsScreen(
                                 .background(com.xanyme.app.ui.theme.DividerDark)
                         )
                     }
+                }
+            }
+            // Bottom range rail (1.8.0, owner at episode 50 of a
+            // ranged list: "Bottom should also next page
+            // selection — I need to go back top and select 2
+            // page"): the SAME EpisodeRangeRail as the top of the
+            // range, mirrored after the last row, writing the
+            // SAME epRangeIdx state. The top rail's selection
+            // lands the viewer at the top of the new range
+            // because he is already at the top when he uses it
+            // (the top path scrolls nowhere); the bottom mirror
+            // reproduces that landing explicitly — selecting a
+            // range here switches the range and scrolls the list
+            // back to the top rail item, so the new range opens
+            // on its first rows exactly as a top selection does.
+            // Focus order: the rail is the item immediately after
+            // the last row, so Down past the last row reaches it
+            // and Up from it returns to the rows; after a
+            // selection the scroll carries the view to the top
+            // rail, whose entries are the same stops.
+            if (epChunks.size > 1) {
+                item {
+                    EpisodeRangeRail(
+                        ranges = epRanges,
+                        activeIndex = activeChunkIdx,
+                        isTv = isTv,
+                        onSelect = { ci ->
+                            epRangeIdx = ci
+                            scope.launch {
+                                // The top rail's own item index:
+                                // the jump path's first-row index
+                                // minus the first row itself.
+                                val railIndex = 3 +
+                                    (if (displayMatches.isNotEmpty()) 1 else 0) +
+                                    1 +
+                                    1
+                                listState.animateScrollToItem(railIndex)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .detailsSheet()
+                            .padding(start = sidePad, end = sidePad, top = 8.dp)
+                    )
                 }
             }
         } else {
@@ -2124,10 +2166,65 @@ internal fun EpisodeRangeRail(
  * source lacks stays visible and says so, dimmed, with no
  * click — the list never silently shrinks to one source.
  */
+/**
+ * The designed placeholder for an episode with no thumbnail of
+ * its own (1.8.0): the slot is ALWAYS present at 16:9, so what
+ * fills it must read as a design, not as a missing image. When
+ * the show's cover art exists it fills the slot — requested at
+ * the same sized 300x168 as a real thumbnail, so Coil decodes
+ * it once and every placeholder row reuses the cached bitmap
+ * (no per-row heavy decode; the lag history in the row comments
+ * is real) — darkened under a scrim, with the episode number
+ * set over it as a deliberate label. With no cover either, the
+ * slot keeps its surface-variant block and the number is set
+ * larger and brighter than the old faint "EP n" ghost text.
+ * Shared by both Details row shapes and by SourceDetails'
+ * SourceEpisodeRow (same package), so every episode surface
+ * placeholders identically.
+ */
+@Composable
+internal fun EpisodeThumbnailPlaceholder(
+    epNum: Int,
+    coverUrl: String?,
+    isTv: Boolean
+) {
+    if (!coverUrl.isNullOrBlank()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            AsyncImage(
+                model = coil.request.ImageRequest.Builder(
+                    androidx.compose.ui.platform.LocalContext.current
+                ).data(coverUrl).size(300, 168).crossfade(false).build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.52f))
+            )
+            Text(
+                "EP $epNum",
+                color = Color.White,
+                fontSize = if (isTv) 17.sp else 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    } else {
+        Text(
+            "EP $epNum",
+            color = TextSecondary,
+            fontSize = if (isTv) 17.sp else 15.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
 @Composable
 internal fun DetailsEpisodeRow(
     aep: com.xanyme.app.data.AnchoredEpisode,
     isTv: Boolean,
+    coverUrl: String? = null,
     watchedEp: Int,
     prog: com.xanyme.app.data.WatchProgress?,
     showDurationMins: Int?,
@@ -2176,12 +2273,7 @@ internal fun DetailsEpisodeRow(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Text(
-                        "EP $epNum",
-                        color = com.xanyme.app.ui.theme.TextFaint,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    EpisodeThumbnailPlaceholder(epNum, coverUrl, isTv)
                 }
             }
             Spacer(modifier = Modifier.width(16.dp))
@@ -2306,12 +2398,7 @@ internal fun DetailsEpisodeRow(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Text(
-                    "EP $epNum",
-                    color = com.xanyme.app.ui.theme.TextFaint,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                EpisodeThumbnailPlaceholder(epNum, coverUrl, isTv)
             }
             // Watched marker on the art.
             if (epNum <= watchedEp && watchedEp > 0) {

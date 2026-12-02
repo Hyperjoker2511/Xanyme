@@ -72,6 +72,18 @@ import org.robolectric.annotation.GraphicsMode
  * top ~ RED band, middle ~ GREEN, bottom ~ BLUE (darkened by the
  * capped scrims, but present). Any bound, opaque layer or disposal
  * shows as canvas (#050507) or a truncated band map.
+ *
+ * 1.8.0 RE-SCOPE (hero stage — HERO-TITLE-RESEARCH §5.1/§5.3):
+ * this probe's subject is the ROOT BACKDROP layer, whose
+ * production structure (root layer fed by HomeBackdropState,
+ * scrims, Crop mapping) is unchanged. Its ProductionHome replica
+ * still seats the hero as the column's first item; production
+ * no longer does — the hero is a fixed stage over the column
+ * (HeroStageContractTest gates that shape, on the real
+ * HomeScreen). Nothing here asserts anything about the hero
+ * title, and the backdrop properties asserted below (coverage,
+ * band map, scrolled stability, cover fallback) remain true
+ * production properties.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

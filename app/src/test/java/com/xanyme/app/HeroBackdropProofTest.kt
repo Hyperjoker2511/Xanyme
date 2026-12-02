@@ -102,6 +102,16 @@ import org.robolectric.annotation.GraphicsMode
  * banner (the backdrop) and solid blue for covers (posters), so a
  * sampled pixel's colour family says exactly which layer drew it.
  * All samples are printed with the HEROPROOF prefix for the CI log.
+ *
+ * 1.8.0 NOTE (hero stage — HERO-TITLE-RESEARCH §5.1/§5.3): every
+ * assertion in this class states a backdrop, veil, focus-chain or
+ * subtitle property that is still true — the backdrop, its scrims,
+ * the veil curve and the single heroMedia chain are untouched by
+ * the stage change, so the class is KEPT whole. Where a replica
+ * below seats FullBleedHero as a LazyColumn item, that is the
+ * backdrop's test rig, not Home's layout any more: production
+ * composes the hero as a fixed stage over the rows column, gated
+ * by HeroStageContractTest on the real HomeScreen.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
