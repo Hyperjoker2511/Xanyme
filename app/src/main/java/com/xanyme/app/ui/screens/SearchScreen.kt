@@ -174,6 +174,16 @@ private fun SourceHitCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().height(height)
             )
+            // Visible actions door (1.5.0) — the same cure as
+            // PosterCard's: this card's long-press is dead on
+            // the TV remote, so while the card holds focus a
+            // real button opens the same actions.
+            if (isTv && onLongClick != null && focused) {
+                com.xanyme.app.ui.components.PosterActionsButton(
+                    onClick = { onLongClick() },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                )
+            }
         }
         Spacer(modifier = Modifier.height(10.dp))
         Text(

@@ -340,7 +340,12 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
         // (MainActivity) so it can fill the whole screen; this
         // screen only publishes the hero (above) and lays its
         // content over the root layer.
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().heroTopFade(listState, tv)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize()
+                .heroStickyTitle(listState, tv, hero?.titleText().orEmpty())
+                .heroTopFade(listState, tv)
+        ) {
         // Hero
         if (tv) {
             hero?.let { h ->
@@ -950,6 +955,81 @@ internal fun Modifier.heroTopFade(state: LazyListState, enabled: Boolean): Modif
             }
         }
     }
+
+/**
+ * The sticky hero title (1.5.0 — the owner's item from the
+ * 1.4.0 proof: the fade "works" but the scrolled top is "ugly,
+ * no title, black top"). While the hero is scrolled and the
+ * fade band is active, the band carries the current hero
+ * show's title as a slim sticky title, so the top of the
+ * screen names what you're browsing instead of sitting empty
+ * black.
+ *
+ * Mechanism — deliberately the fade's own: the title is
+ * PAINTED IN THE DRAW PASS from the same layout values that
+ * place the items (visibleItemsInfo), never read into a
+ * sibling composable's state. The 1.3.0 fade died exactly in
+ * that sibling link under the box's focus-driven scroll; this
+ * cannot lose it for the same reason the fade cannot. The
+ * title string itself is a composition input (it changes when
+ * the hero rotates or focus moves to another poster — the
+ * same state the backdrop follows), while the ALPHA is a pure
+ * draw-time function of item 0's offset:
+ *  - in-ramp: the hero title's top edge sits 220dp into the
+ *    hero item; the sticky fades in over scroll 200→260dp, so
+ *    it is fully present just as the real title exits the top;
+ *  - exit: as the hero item's bottom edge crosses the 96dp
+ *    band, the sticky fades back out with it — by the time
+ *    the rows take over the screen, the band is theirs.
+ * At rest the alpha is 0 and nothing is painted — the
+ * at-rest screen is pixel-identical to the proofed build.
+ *
+ * CHAIN ORDER MATTERS: this modifier goes OUTSIDE (before)
+ * heroTopFade in the chain, so its drawContent() runs the
+ * fade first and the title paints OVER the gradient — inside
+ * the chain it would be dissolved by the very fade it rides.
+ */
+@Composable
+internal fun Modifier.heroStickyTitle(
+    state: LazyListState,
+    enabled: Boolean,
+    title: String
+): Modifier {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val style = androidx.compose.ui.text.TextStyle(
+        color = Color.White,
+        fontSize = 22.sp,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+    )
+    return drawWithContent {
+        drawContent()
+        if (enabled && title.isNotBlank()) {
+            val item0 = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
+            if (item0 != null) {
+                val scrolledPx = (-item0.offset).toFloat()
+                val inRamp = ((scrolledPx - 200.dp.toPx()) / 60.dp.toPx()).coerceIn(0f, 1f)
+                val exit = ((item0.size + item0.offset) / 96.dp.toPx()).coerceIn(0f, 1f)
+                val alpha = inRamp * exit
+                if (alpha > 0f) {
+                    val layout = measurer.measure(
+                        text = title,
+                        style = style,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        constraints = androidx.compose.ui.unit.Constraints(
+                            maxWidth = (size.width * 0.62f).toInt()
+                        )
+                    )
+                    drawText(
+                        textLayoutResult = layout,
+                        topLeft = androidx.compose.ui.geometry.Offset(48.dp.toPx(), 14.dp.toPx()),
+                        alpha = alpha
+                    )
+                }
+            }
+        }
+    }
+}
 
 private fun mediaMetaLine(media: Media): String = listOfNotNull(
     media.scoreText()?.let { "★ $it" },

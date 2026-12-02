@@ -34,6 +34,7 @@ import com.xanyme.app.ui.screens.ContinueWatchingRow
 import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.FullBleedHero
 import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.screens.heroStickyTitle
 import com.xanyme.app.ui.screens.heroTopFade
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
@@ -211,7 +212,12 @@ class HeroTitleClipContractTest {
             ) { padding ->
                 Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().heroTopFade(listState, true)) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize()
+                                .heroStickyTitle(listState, true, hero.titleText())
+                                .heroTopFade(listState, true)
+                        ) {
                             item {
                                 FullBleedHero(
                                     media = hero,
@@ -356,11 +362,44 @@ class HeroTitleClipContractTest {
                 "want every channel <= 64 (dissolved to dark); pre-fix this is art or sliced title ink",
             tr <= 64 && tg <= 64 && tb <= 64
         )
-        val sliced = inkRows(bmp, 148, 200)
+        val sliced = inkRows(bmp, 148, 168)
         assertTrue(
-            "scrolled: no sliced glyph ink in the slice band [148,200] — ink rows = $sliced; " +
-                "pre-fix the title's second line is cut exactly here",
+            "scrolled: no sliced glyph ink at the viewport's top rows [148,168] — ink rows = $sliced; " +
+                "pre-fix the title's second line is cut at the top edge",
             sliced == 0
+        )
+        // 1.5.0 — the sticky title: the fade band now CARRIES
+        // the hero's title (the owner's "no title, black top"
+        // verdict on 1.4.0). Its ink must be present in its
+        // band (drawn at the column top + 14dp → screen
+        // y ≈172–216px), over the fade.
+        val sticky = inkRows(bmp, 176, 216)
+        println("TITLECLIP scrolled sticky inkRows=$sticky")
+        assertTrue(
+            "scrolled: the sticky title must render in the fade band [176,216] — ink rows = $sticky; " +
+                "without the 1.5.0 modifier the band is empty black here",
+            sticky >= 2
+        )
+        // Stickiness is the property: scroll further (700px)
+        // and the band's ink must NOT move with the content —
+        // sliced glyph ink would travel 100px down-screen with
+        // the scroll; the sticky title stays in its band.
+        composeRule.runOnIdle {
+            scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(0, 700) }
+        }
+        val offset2 = composeRule.runOnIdle { listStateRef.get()?.firstVisibleItemScrollOffset ?: -1 }
+        assertEquals("second scroll must land at 700px", 700, offset2)
+        val bmp2 = capture()
+        val sticky2 = inkRows(bmp2, 176, 216)
+        val sliced2 = inkRows(bmp2, 148, 168)
+        println("TITLECLIP scrolled-700 sticky inkRows=$sticky2 topRows=$sliced2")
+        assertTrue(
+            "scrolled 700px: the sticky title stays in its band [176,216] — ink rows = $sticky2",
+            sticky2 >= 2
+        )
+        assertTrue(
+            "scrolled 700px: still no sliced ink at the top rows [148,168] — ink rows = $sliced2",
+            sliced2 == 0
         )
     }
 }

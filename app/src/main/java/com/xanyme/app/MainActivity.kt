@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(this@MainActivity)
             for (ext in installed) {
-                com.xanyme.app.data.LoadedExtensions.register(ext.sources)
+                com.xanyme.app.data.LoadedExtensions.register(ext.sources, ext.pkg)
             }
             // Startup load failures keep their FULL detail in
             // Diagnostics (1.3.0, C6): a source that failed to

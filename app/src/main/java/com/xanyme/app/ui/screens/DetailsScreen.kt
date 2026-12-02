@@ -595,6 +595,27 @@ fun DetailsScreen(
                 )
             )
         )
+    // Initial focus, LATCHED (1.5.0 rider — the SourceDetails
+    // focus-escape fix's discipline applied here): Play's claim
+    // used to ride INSIDE the actions item via tvInitialFocus(),
+    // whose LaunchedEffect(Unit) re-fires whenever that item is
+    // disposed and recomposed during scroll — focus teleports
+    // back to Play mid-travel, the same disease SourceDetails
+    // was convicted of (milder here only because Play is where
+    // Up-travel ends anyway). The latch lives in the screen body:
+    // the claim fires exactly once, when the media first loads.
+    // (The episode-action dialog's tvInitialFocus at its Play
+    // button is NOT this disease — a dialog is a fresh
+    // composition per open, so claim-on-open is its correct
+    // behaviour; it stays.)
+    var initialFocusClaimed by remember { mutableStateOf(false) }
+    val playFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(media?.id) {
+        if (isTv && !initialFocusClaimed && media != null) {
+            initialFocusClaimed = true
+            runCatching { playFocusRequester.requestFocus() }
+        }
+    }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         // Poster + titles — the poster sits over the backdrop wash,
         // large, corner 20, with a real shadow (DESIGN-V1 Details).
@@ -602,28 +623,45 @@ fun DetailsScreen(
             Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 16.dp)) {
             Row {
                 Column {
-                    AsyncImage(
-                        // Sized request (investigation #3, lag):
-                        // the bare URL decoded AniList's full-size
-                        // cover (up to ~1000px wide) into a 156dp
-                        // slot on a 2 GB box. 2x the slot is
-                        // indistinguishable and far cheaper.
-                        model = coil.request.ImageRequest.Builder(
-                            androidx.compose.ui.platform.LocalContext.current
-                        ).data(m.coverUrl()).size(320, 480).crossfade(false).build(),
-                        contentDescription = m.titleText(),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .width(if (isTv) 156.dp else 140.dp)
-                            .height(if (isTv) 234.dp else 210.dp)
-                            .shadow(24.dp, RoundedCornerShape(20.dp))
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(SurfaceVariantDark)
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = { posterActionsOpen = true }
+                    // The header poster's actions (Play / library
+                    // / status) sat behind a long-press ONLY —
+                    // dead on the TV remote like every other
+                    // long-press door this patch cures (1.5.0).
+                    // While the poster holds focus, the shared
+                    // visible actions button sits at its top-end
+                    // corner and opens the same dialog.
+                    var posterFocused by remember { mutableStateOf(false) }
+                    Box {
+                        AsyncImage(
+                            // Sized request (investigation #3, lag):
+                            // the bare URL decoded AniList's full-size
+                            // cover (up to ~1000px wide) into a 156dp
+                            // slot on a 2 GB box. 2x the slot is
+                            // indistinguishable and far cheaper.
+                            model = coil.request.ImageRequest.Builder(
+                                androidx.compose.ui.platform.LocalContext.current
+                            ).data(m.coverUrl()).size(320, 480).crossfade(false).build(),
+                            contentDescription = m.titleText(),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(if (isTv) 156.dp else 140.dp)
+                                .height(if (isTv) 234.dp else 210.dp)
+                                .shadow(24.dp, RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(SurfaceVariantDark)
+                                .onFocusChanged { posterFocused = it.isFocused || it.hasFocus }
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = { posterActionsOpen = true }
+                                )
+                        )
+                        if (isTv && posterFocused) {
+                            com.xanyme.app.ui.components.PosterActionsButton(
+                                onClick = { posterActionsOpen = true },
+                                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
                             )
-                    )
+                        }
+                    }
                     // "Your progress — X of Y" slim bar under the poster.
                     val totalEps = m.episodes ?: 0
                     if (watchedEp > 0 && totalEps > 0) {
@@ -741,7 +779,7 @@ fun DetailsScreen(
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
                         .height(56.dp)
-                        .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
+                        .then(if (isTv) Modifier.focusRequester(playFocusRequester) else Modifier)
                         .onFocusChanged { playFocused = it.isFocused || it.hasFocus }
                         .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                         // The focused primary's ring must NOT be

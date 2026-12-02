@@ -21,6 +21,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -97,6 +99,23 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     val settingsScope = rememberCoroutineScope()
     var backupStatus by remember { mutableStateOf<String?>(null) }
 
+    // Initial focus, LATCHED (1.5.0 Part B sweep — the same
+    // rider DetailsScreen got): the first row's claim used to
+    // ride inside its LazyColumn item via tvInitialFocus(), so
+    // scrolling to the bottom of this long page and travelling
+    // back up re-fired the claim when the item recomposed —
+    // focus snapped to the top row mid-travel. The latch lives
+    // in the screen body: the claim fires exactly once per
+    // screen entry.
+    var initialFocusClaimed by remember { mutableStateOf(false) }
+    val firstRowFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (isTv && !initialFocusClaimed) {
+            initialFocusClaimed = true
+            runCatching { firstRowFocusRequester.requestFocus() }
+        }
+    }
+
     // DESIGN-V1 Settings: one grouped list, ~60% of the screen wide
     // on TV, under small violet headings.
     Box(modifier = Modifier.fillMaxSize()) {
@@ -115,7 +134,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             SettingRow(
                 "Default quality", "Quality used when an episode starts", quality,
                 isTv = isTv,
-                modifier = if (isTv) Modifier.tvInitialFocus() else Modifier
+                modifier = if (isTv) Modifier.focusRequester(firstRowFocusRequester) else Modifier
             ) {
                 quality = when (quality) {
                     "Auto" -> "720p"; "720p" -> "1080p"; "1080p" -> "480p"; else -> "Auto"

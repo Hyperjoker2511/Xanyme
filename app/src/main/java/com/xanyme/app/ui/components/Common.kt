@@ -16,8 +16,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -293,6 +298,39 @@ fun TvBackdrop(url: String?) {
     }
 }
 
+/**
+ * The visible poster-actions door (1.5.0) — one definition,
+ * used by PosterCard and by the screens that keep their own
+ * poster card (Search's SourceHitCard, SourceBrowse's
+ * SourcePosterCard): a small focusable "More actions" button
+ * for a poster's top-end corner, composed while its card
+ * holds focus. It exists because the long-press behind
+ * poster actions is undeliverable on the Jio remote (see
+ * PosterCard's note); the button opens the same dialog the
+ * long-press opened.
+ */
+@Composable
+fun PosterActionsButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.62f))
+            .tvFocus(true, CircleShape, focusedScale = 1.12f)
+    ) {
+        Icon(
+            Icons.Filled.MoreVert,
+            contentDescription = "More actions",
+            tint = androidx.compose.ui.graphics.Color.White,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PosterCard(
@@ -418,6 +456,33 @@ fun PosterCard(
                 ) {
                     Text(badge, fontSize = 11.sp, color = com.xanyme.app.ui.theme.AccentDarkText, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 }
+            }
+            // Visible actions door (1.5.0): the poster actions
+            // behind onLongClick were reachable on the TV remote
+            // ONLY by a long-press the Jio remote cannot deliver
+            // (the key-preview detector waits for a KeyUp
+            // long-press flag the remote never sends; the
+            // combinedClickable long-click is a pointer gesture —
+            // the same double death the 1.4.0 Sources tab door
+            // died of, convicted in the uninstall investigation).
+            // While the card holds focus, a real focusable "More
+            // actions" button sits at the art's top-end corner —
+            // the tab rows' cure (a visible button in the focus
+            // chain) translated to a poster. It opens the SAME
+            // actions dialog the long-press opened, so every
+            // action behind it — Play, library, Details, and on
+            // Continue Watching cards the Remove — keeps its
+            // shipped shape; on CW cards the dialog's Remove
+            // still executes with no further confirm, as shipped
+            // in 1.3.0. Menu key and long-press stay as courtesy
+            // triggers where a remote supports them; nothing
+            // depends on them. Phone needs no door: touch
+            // long-press is a pointer gesture and works there.
+            if (isTv && onLongClick != null && focused) {
+                PosterActionsButton(
+                    onClick = { onLongClick() },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                )
             }
             if (progress != null) {
                 LinearProgressIndicator(

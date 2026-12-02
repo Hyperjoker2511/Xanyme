@@ -314,6 +314,19 @@ object LoadedExtensions {
     private val byId = mutableMapOf<Long, AnimeCatalogueSource>()
     private val byName = mutableMapOf<String, AnimeCatalogueSource>()
 
+    // Which extension package each loaded source came from
+    // (next-patch fix, 1.4.0 box proof). The registry used to hold
+    // bare sources: a screen that needed a source's PACKAGE (the
+    // Sources tab's grouping, its Uninstall target) had to borrow
+    // it from a database row matched by name — and an extension
+    // whose install-time check failed HAS no database row (the
+    // install handler wrote the row only for a passing check), so
+    // its package was unknowable on the tab and it could not be
+    // uninstalled from anywhere. The loader and the installer know
+    // the package at register time; it is recorded here, beside
+    // the source it belongs to.
+    private val pkgById = mutableMapOf<Long, String>()
+
     private val _loadErrors = MutableStateFlow<Map<String, String>>(emptyMap())
 
     /** Per-package load failures (package name → plain reason), so a
@@ -341,8 +354,9 @@ object LoadedExtensions {
     }
 
     @Synchronized
-    fun register(list: List<AnimeCatalogueSource>) {
+    fun register(list: List<AnimeCatalogueSource>, pkg: String? = null) {
         for (s in list) {
+            if (pkg != null && pkg.isNotBlank()) pkgById[s.id] = pkg
             if (byId.containsKey(s.id)) continue
             sources += s
             byId[s.id] = s
@@ -356,8 +370,19 @@ object LoadedExtensions {
             sources.remove(s)
             byId.remove(s.id)
             byName.remove(s.name.lowercase())
+            pkgById.remove(s.id)
         }
     }
+
+    /** The extension package a loaded source came from, when the
+     *  register call knew it (startup and install both do). */
+    @Synchronized
+    fun pkgOf(sourceId: Long): String? = pkgById[sourceId]
+
+    /** Every loaded source of one extension package. */
+    @Synchronized
+    fun sourcesOfPkg(pkg: String): List<AnimeCatalogueSource> =
+        sources.filter { pkgById[it.id] == pkg }
 
     @Synchronized
     fun all(): List<AnimeCatalogueSource> = sources.toList()
@@ -373,6 +398,7 @@ object LoadedExtensions {
         sources.clear()
         byId.clear()
         byName.clear()
+        pkgById.clear()
         _loadErrors.value = emptyMap()
         _loadErrorDetails.value = emptyMap()
     }

@@ -197,6 +197,53 @@ fun SourcesScreen(
             }
             val rest = fetched.filter { it.name.lowercase() !in shortlistIds }
             available = shortlist + rest
+            // Heal stranded extensions (next-patch fix, 1.4.0 box
+            // proof): an extension installed while the record was
+            // only written for a passing check (DesiDubAnime,
+            // AnimeWorld India) lives in the registry and on disk
+            // with NO database row — and this screen's installed
+            // list renders rows, so it was invisible and
+            // undeletable here. Rebuild the missing record from
+            // the catalogue entry for its package (the registry's
+            // own facts when the catalogue has none), so every
+            // installed extension is listed — and removable —
+            // here too. Extensions that HAVE a row are never
+            // touched, and a heal failure must not break the
+            // catalogue: it just waits for the next refresh (the
+            // Sources tab's door works from the registry either
+            // way).
+            if (installing == null) {
+                runCatching {
+                    val recordedPkgs = installed.map { it.pkg }.toSet()
+                    val loadedPkgs = LoadedExtensions.all()
+                        .mapNotNull { LoadedExtensions.pkgOf(it.id) }
+                        .distinct()
+                    for (pkg in loadedPkgs) {
+                        if (pkg in recordedPkgs) continue
+                        val loadedOfPkg = LoadedExtensions.sourcesOfPkg(pkg)
+                        val sharedName = loadedOfPkg.firstOrNull()?.name ?: continue
+                        val cat = available.firstOrNull {
+                            it.pkg == pkg &&
+                                sourceIdentityKey(it.pkg, it.name) ==
+                                sourceIdentityKey(pkg, sharedName)
+                        } ?: available.firstOrNull { it.pkg == pkg }
+                        db.source().upsert(
+                            InstalledSource(
+                                id = cat?.id ?: "pkg:$pkg",
+                                name = sharedName,
+                                language = cat?.language
+                                    ?: loadedOfPkg.firstOrNull()?.lang ?: "",
+                                version = cat?.version ?: "",
+                                repoUrl = cat?.repoUrl ?: "",
+                                enabled = true,
+                                pkg = pkg,
+                                apkUrl = cat?.apkUrl ?: "",
+                                versionCode = cat?.versionCode ?: 0
+                            )
+                        )
+                    }
+                }
+            }
             lastChecked = "Last checked: just now"
             loading = false
         }
@@ -237,7 +284,7 @@ fun SourcesScreen(
                 } else {
                     val oldSources = rows.mapNotNull { LoadedExtensions.byName(it.name) }
                     LoadedExtensions.unregister(oldSources)
-                    LoadedExtensions.register(loaded)
+                    LoadedExtensions.register(loaded, pkg)
                     for (s in loaded) {
                         withContext(Dispatchers.IO) { SourceHealth.selfTest(s, db) }
                     }
@@ -801,7 +848,7 @@ fun SourcesScreen(
                                     if (loaded.isEmpty()) {
                                         installErrors = installErrors + (src.id to "Couldn't load this extension — no working source inside it.")
                                     } else {
-                                        LoadedExtensions.register(loaded)
+                                        LoadedExtensions.register(loaded, src.pkg)
                                         // Step 1b: "Installed" must mean PROVEN
                                         // working — the new source has to pass
                                         // its self-test before the row counts.
@@ -814,39 +861,60 @@ fun SourcesScreen(
                                         } else {
                                             results.values.any { it is SourceStatus.Working }
                                         }
-                                        if (working) {
-                                            // Record the extension's own
-                                            // versionCode, read from the
-                                            // APK just downloaded, so
-                                            // update detection compares
-                                            // numbers, not names.
-                                            val apkCode = withContext(Dispatchers.IO) {
-                                                ExtensionLoader.apkVersionCode(context, apk)
-                                            }.takeIf { it > 0 } ?: src.versionCode
-                                            // Identity heal (#7): an older
-                                            // record for this SAME source
-                                            // under a drifted index id is
-                                            // replaced, not joined by a
-                                            // twin — one source, one row.
-                                            val myKey = sourceIdentityKey(src.pkg, src.name)
-                                            installed.filter {
-                                                it.id != src.id &&
-                                                    sourceIdentityKey(it.pkg, it.name) == myKey
-                                            }.forEach { db.source().delete(it.id) }
-                                            db.source().upsert(
-                                                InstalledSource(
-                                                    id = src.id,
-                                                    name = src.name,
-                                                    language = src.language,
-                                                    version = src.version,
-                                                    repoUrl = src.repoUrl,
-                                                    enabled = true,
-                                                    pkg = src.pkg,
-                                                    apkUrl = src.apkUrl,
-                                                    versionCode = apkCode
-                                                )
+                                        // The record is written WHETHER
+                                        // OR NOT the check passed
+                                        // (next-patch fix, 1.4.0 box
+                                        // proof). It used to sit inside
+                                        // `if (working)`: an extension
+                                        // whose site failed the check
+                                        // (DesiDubAnime behind a
+                                        // Cloudflare challenge,
+                                        // AnimeWorld India's mirrors
+                                        // timing out) got NO row —
+                                        // while its file and sources
+                                        // lived on in the registry.
+                                        // The management list renders
+                                        // database rows, so both were
+                                        // invisible and undeletable
+                                        // there, and the Sources tab
+                                        // could not name their package
+                                        // either. "Installed" means
+                                        // the file is in the app; the
+                                        // check is a verdict the row
+                                        // SHOWS, never a gate on the
+                                        // record existing.
+                                        // Record the extension's own
+                                        // versionCode, read from the
+                                        // APK just downloaded, so
+                                        // update detection compares
+                                        // numbers, not names.
+                                        val apkCode = withContext(Dispatchers.IO) {
+                                            ExtensionLoader.apkVersionCode(context, apk)
+                                        }.takeIf { it > 0 } ?: src.versionCode
+                                        // Identity heal (#7): an older
+                                        // record for this SAME source
+                                        // under a drifted index id is
+                                        // replaced, not joined by a
+                                        // twin — one source, one row.
+                                        val myKey = sourceIdentityKey(src.pkg, src.name)
+                                        installed.filter {
+                                            it.id != src.id &&
+                                                sourceIdentityKey(it.pkg, it.name) == myKey
+                                        }.forEach { db.source().delete(it.id) }
+                                        db.source().upsert(
+                                            InstalledSource(
+                                                id = src.id,
+                                                name = src.name,
+                                                language = src.language,
+                                                version = src.version,
+                                                repoUrl = src.repoUrl,
+                                                enabled = true,
+                                                pkg = src.pkg,
+                                                apkUrl = src.apkUrl,
+                                                versionCode = apkCode
                                             )
-                                        } else {
+                                        )
+                                        if (!working) {
                                             val reason = when (val st = matched?.let { results[it] }) {
                                                 is SourceStatus.Failed -> st.reason
                                                 else -> results.values.filterIsInstance<SourceStatus.Failed>()
@@ -1090,10 +1158,18 @@ internal suspend fun uninstallExtensionEverywhere(
     }
     // Every loaded source of the package — for a multi-source
     // extension that is every section, not just the first the
-    // by-name lookup happens to return.
-    val loadedOfPkg = rows.flatMap { row ->
-        LoadedExtensions.all().filter { it.name.equals(row.name, ignoreCase = true) }
-    }.distinctBy { it.id }
+    // by-name lookup happens to return. The registry's own
+    // package record is one of the expansions (next-patch fix):
+    // an extension stranded without database rows (its
+    // install-time check failed, back when the row was only
+    // written for a pass) has no rows to expand THROUGH, and a
+    // row-only expansion would delete its file while leaving
+    // every section registered and every verdict in place.
+    val loadedOfPkg = (
+        rows.flatMap { row ->
+            LoadedExtensions.all().filter { it.name.equals(row.name, ignoreCase = true) }
+        } + if (pkg.isNotBlank()) LoadedExtensions.sourcesOfPkg(pkg) else emptyList()
+        ).distinctBy { it.id }
     if (pkg.isNotBlank()) {
         withContext(Dispatchers.IO) { ExtensionLoader.uninstall(context, pkg) }
         LoadedExtensions.clearLoadError(pkg)

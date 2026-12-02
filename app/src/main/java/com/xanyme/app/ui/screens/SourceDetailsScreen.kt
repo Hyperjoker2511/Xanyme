@@ -1,7 +1,6 @@
 package com.xanyme.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,17 +32,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -60,8 +61,11 @@ import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.AccentDarkText
+import com.xanyme.app.ui.theme.SurfaceVariantDark
+import com.xanyme.app.ui.theme.TextFaint
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import kotlinx.coroutines.CancellationException
@@ -350,90 +354,53 @@ fun SourceDetailsScreen(
     val playTarget = episodes.firstOrNull { it.episode_number.toInt() == watchedEp + 1 }
         ?: episodes.firstOrNull { it.episode_number.toInt() > watchedEp }
         ?: episodes.firstOrNull()
-    val playInitialFocus = if (isTv) Modifier.tvInitialFocus() else Modifier
+    // Initial focus, LATCHED (focus-escape investigation,
+    // 2026-12-02): Play claims focus exactly once, when the
+    // episodes first give it a target. The latch and the effect
+    // live HERE — in the screen body, outside the LazyColumn —
+    // so an item leaving and re-entering composition while the
+    // viewer scrolls can never re-fire the claim. Pre-fix, Play
+    // carried tvInitialFocus() INSIDE the actions item: its
+    // LaunchedEffect(Unit) re-ran every time that item was
+    // disposed and recomposed (scroll down past it, travel back
+    // up), teleporting focus straight back to Play mid-travel —
+    // the owner's "tap up goes direct…", after which one more
+    // Up exits the page from its first focusable. HomeScreen's
+    // hero carries the same latch idea (initialFocusClaimed);
+    // this is that discipline applied to this page.
+    var initialFocusClaimed by remember { mutableStateOf(false) }
+    val playFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(playTarget) {
+        if (isTv && !initialFocusClaimed && playTarget != null) {
+            initialFocusClaimed = true
+            runCatching { playFocusRequester.requestFocus() }
+        }
+    }
 
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        // Banner
+        // Header (restructured — screen-waste + focus-escape
+        // investigation, 2026-12-02): poster + title + clamped
+        // synopsis in ONE item, the main Details page's header
+        // shape. Pre-fix the page opened with a 360dp banner
+        // item (76% of the TV viewport, a 1920x720 decode) and a
+        // separate title/synopsis item whose 6-line synopsis ran
+        // ~280dp — together ~640dp of focus-free content above
+        // the first focusable (Play), so the page could never be
+        // scrolled back to its top by remote and at rest showed
+        // ZERO episodes and no actions. Now the header costs
+        // ~185dp, Play sits ~200dp into the page (on screen at
+        // rest), and the episodes begin within the first screen.
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isTv) 360.dp else 200.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                AsyncImage(
-                    // Sized request (Details lag sweep, 2026-12-02):
-                    // the bare URL decoded the source's full-size
-                    // banner (often 1920px+, sometimes far larger)
-                    // at page open. The slot is the screen width x
-                    // 360dp on TV — 1920x720 at the box's density —
-                    // so the decode is capped at the slot's size.
-                    model = coil.request.ImageRequest.Builder(
-                        androidx.compose.ui.platform.LocalContext.current
-                    ).data(fullAnime.background_url ?: fullAnime.thumbnail_url)
-                        .size(1920, 720).crossfade(false).build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, MaterialTheme.colorScheme.background),
-                            startY = 0f, endY = Float.POSITIVE_INFINITY
-                        )
-                    )
-                )
-            }
-        }
-        // Title / genre / description
-        item {
-            Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 16.dp)) {
-                Text(
-                    fullAnime.title,
-                    color = Color.White,
-                    fontSize = if (isTv) 36.sp else 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "From ${source.name}",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = if (isTv) 15.sp else 13.sp,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-                fullAnime.genre?.takeIf { it.isNotBlank() }?.let { genre ->
-                    Text(
-                        genre,
-                        color = Color(0xFFCCCCCC),
-                        fontSize = if (isTv) 15.sp else 13.sp,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-                fullAnime.description?.let { raw ->
-                    val clean = raw.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
-                    if (clean.isNotBlank()) {
-                        Text(
-                            text = clean,
-                            color = Color(0xFFCCCCCC),
-                            fontSize = 16.sp,
-                            lineHeight = 24.sp,
-                            maxLines = 6,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
-                    }
-                }
-                detailsNote?.let { note ->
-                    Text(
-                        note,
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-            }
+            SourceDetailsHeader(
+                title = fullAnime.title,
+                sourceName = source.name,
+                genre = fullAnime.genre,
+                description = fullAnime.description,
+                detailsNote = detailsNote,
+                posterUrl = fullAnime.thumbnail_url,
+                isTv = isTv,
+                sidePad = sidePad
+            )
         }
         // Actions: Play + Add to Library
         item {
@@ -453,7 +420,7 @@ fun SourceDetailsScreen(
                         modifier = Modifier
                             .height(56.dp)
                             .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
-                            .then(playInitialFocus)
+                            .focusRequester(playFocusRequester)
                     ) {
                         Text(
                             if (watchedEp > 0) {
@@ -533,74 +500,15 @@ fun SourceDetailsScreen(
                     )
                 }
                 items(episodes) { ep ->
-                    val epNum = ep.episode_number.toInt()
-                    val isNext = epNum == watchedEp + 1
-                    var epFocused by remember { mutableStateOf(false) }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = sidePad, vertical = 4.dp)
-                            .onFocusChanged { state -> epFocused = state.isFocused || state.hasFocus }
-                            .then(
-                                if (isTv && epFocused) {
-                                    Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp))
-                                } else {
-                                    Modifier
-                                }
-                            )
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (isTv && epFocused) {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                }
-                            )
-                            .onPreviewKeyEvent { event ->
-                                val isMenu = event.key == Key.Menu &&
-                                    event.type == KeyEventType.KeyDown
-                                val isLongCenter =
-                                    event.type == KeyEventType.KeyUp &&
-                                        (event.key == Key.DirectionCenter ||
-                                            event.key == Key.Enter ||
-                                            event.key == Key.NumPadEnter) &&
-                                        event.nativeKeyEvent.isLongPress
-                                if (isMenu || isLongCenter) {
-                                    epActionFor = ep
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            .clickable { play(ep) }
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "Episode ${episodeLabel(ep.episode_number)}",
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        if (ep.name.isNotBlank() && !ep.name.equals("Episode ${episodeLabel(ep.episode_number)}", ignoreCase = true)) {
-                            Text(
-                                ep.name,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 12.dp).weight(1f)
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                        if (isNext) {
-                            Text("Next", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        if (epNum in 1..watchedEp) {
-                            Text("✓", color = Accent, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
-                        }
-                    }
+                    SourceEpisodeRow(
+                        ep = ep,
+                        isTv = isTv,
+                        sidePad = sidePad,
+                        watchedEp = watchedEp,
+                        isNext = ep.episode_number.toInt() == watchedEp + 1,
+                        onPlay = { play(ep) },
+                        onActions = { epActionFor = ep }
+                    )
                 }
             }
         }
@@ -672,5 +580,224 @@ fun SourceDetailsScreen(
             confirmButton = {},
             dismissButton = {}
         )
+    }
+}
+
+/**
+ * The SourceDetails header (restructured 2026-12-02): the show's
+ * own poster beside its title, source line, genre and a synopsis
+ * clamped to three lines — the main Details page's header shape,
+ * fed with the data this page actually has (the source's own
+ * SAnime). Replaces the 360dp banner item + separate synopsis
+ * wall: the header now costs ~185dp instead of ~640dp, so the
+ * actions and the first episodes share the first screen and the
+ * page's first focusable sits near its top.
+ */
+@Composable
+internal fun SourceDetailsHeader(
+    title: String,
+    sourceName: String,
+    genre: String?,
+    description: String?,
+    detailsNote: String?,
+    posterUrl: String?,
+    isTv: Boolean,
+    sidePad: Dp
+) {
+    Row(
+        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 16.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .width(if (isTv) 104.dp else 84.dp)
+                .height(if (isTv) 156.dp else 126.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceVariantDark),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!posterUrl.isNullOrBlank()) {
+                AsyncImage(
+                    // Sized to the slot (2x), the same decode
+                    // discipline as the episode rows.
+                    model = coil.request.ImageRequest.Builder(
+                        androidx.compose.ui.platform.LocalContext.current
+                    ).data(posterUrl).size(208, 312).crossfade(false).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = if (isTv) 28.sp else 24.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "From $sourceName",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = if (isTv) 14.sp else 13.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            genre?.takeIf { it.isNotBlank() }?.let { g ->
+                Text(
+                    g,
+                    color = Color(0xFFCCCCCC),
+                    fontSize = if (isTv) 14.sp else 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+            description?.let { raw ->
+                val clean = raw.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
+                if (clean.isNotBlank()) {
+                    Text(
+                        text = clean,
+                        color = Color(0xFFCCCCCC),
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                }
+            }
+            detailsNote?.let { note ->
+                Text(
+                    note,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One episode row on the source road — the main Details page's
+ * row shape (DetailsEpisodeRow) fed with an [SEpisode]: a 16:9
+ * thumbnail slot that is ALWAYS present (the source's
+ * preview_url when it provides one, else a clean "EP n" block),
+ * the "E# - Title" line, the episode's own summary where the
+ * source provides a real one, and the watched / Next markers
+ * this page already tracked. Focus treatment is the shared
+ * [tvRowFocus] (observer wrapping the clickable — the proven
+ * order), replacing the hand-rolled focus chain this page used
+ * to carry; Menu / long-OK opens the episode actions, exactly
+ * as before.
+ */
+@Composable
+internal fun SourceEpisodeRow(
+    ep: SEpisode,
+    isTv: Boolean,
+    sidePad: Dp,
+    watchedEp: Int,
+    isNext: Boolean,
+    onPlay: () -> Unit,
+    onActions: () -> Unit
+) {
+    val epNum = ep.episode_number.toInt()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = sidePad, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+            .onPreviewKeyEvent { event ->
+                val isMenu = event.key == Key.Menu &&
+                    event.type == KeyEventType.KeyDown
+                val isLongCenter =
+                    event.type == KeyEventType.KeyUp &&
+                        (event.key == Key.DirectionCenter ||
+                            event.key == Key.Enter ||
+                            event.key == Key.NumPadEnter) &&
+                        event.nativeKeyEvent.isLongPress
+                if (isMenu || isLongCenter) {
+                    onActions()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable { onPlay() }
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(if (isTv) 150.dp else 112.dp)
+                .height(if (isTv) 84.dp else 63.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(SurfaceVariantDark),
+            contentAlignment = Alignment.Center
+        ) {
+            val preview = ep.preview_url
+            if (!preview.isNullOrBlank()) {
+                AsyncImage(
+                    // Sized request, as on the Details rows: 2x
+                    // the slot is plenty, and a bare URL here
+                    // would decode full-size stills per row
+                    // during D-pad scroll.
+                    model = coil.request.ImageRequest.Builder(
+                        androidx.compose.ui.platform.LocalContext.current
+                    ).data(preview).size(300, 168).crossfade(false).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    "EP $epNum",
+                    color = TextFaint,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            val epName = ep.name.trim()
+            Text(
+                if (epName.isNotBlank() &&
+                    !epName.equals("Episode ${episodeLabel(ep.episode_number)}", ignoreCase = true)
+                ) {
+                    "E$epNum - $epName"
+                } else {
+                    "Episode ${episodeLabel(ep.episode_number)}"
+                },
+                color = Color.White,
+                fontSize = if (isTv) 17.sp else 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            ep.summary?.let { raw ->
+                val clean = raw.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
+                if (clean.isNotBlank()) {
+                    Text(
+                        clean,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+            }
+        }
+        if (isNext) {
+            Text("Next", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        if (epNum in 1..watchedEp) {
+            Text("✓", color = Accent, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
+        }
     }
 }

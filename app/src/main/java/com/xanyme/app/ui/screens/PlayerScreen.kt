@@ -25,14 +25,30 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -397,6 +413,42 @@ internal object PlayerBackDiscipline {
     }
 }
 
+// Material 3 motion tokens (1.5.0 player): the published M3
+// easing curves — Emphasized for the play/pause morph,
+// Emphasized Decelerate for elements entering, Emphasized
+// Accelerate for elements leaving. Durations ride with the
+// call sites (300 ms in / 200 ms out for chrome, 150 ms for
+// icon morphs — M3 Medium-2 / Short-3).
+internal val M3Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+internal val M3EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+internal val M3EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+
+/**
+ * Next-episode derivation, AniList road (pure, contract-tested
+ * — 1.5.0): a next episode exists when the current one is
+ * below the show's total; an unknown total never hides it.
+ * Extracted because the wiring had NO test pin before 1.5.0 —
+ * the audit found Next present in the dex but unsurfaced, and
+ * nothing would have caught a derivation break either.
+ */
+internal fun hasNextEpisode(episode: Int, totalEpisodes: Int?): Boolean =
+    episode < (totalEpisodes ?: Int.MAX_VALUE)
+
+/**
+ * Next-episode derivation, source road (pure, contract-tested
+ * — 1.5.0): the episode after [current] in the source's own
+ * list, matched by episode number; null when the current
+ * episode isn't in the list or is its last entry.
+ */
+internal fun nextEpisodeInList(
+    episodes: List<eu.kanade.tachiyomi.animesource.model.SEpisode>,
+    current: Int
+): eu.kanade.tachiyomi.animesource.model.SEpisode? {
+    val idx = episodes.indexOfFirst { it.episode_number.toInt() == current }
+    if (idx < 0) return null
+    return episodes.getOrNull(idx + 1)
+}
+
 /**
  * Focus bookkeeping for the settings panel (1.2.0, hygiene
  * item 1). A selection that re-prepares the stream (audio, a
@@ -645,7 +697,7 @@ fun PlayerScreen(
         totalEpisodes = totalEpisodes,
         db = db,
         onBack = onBack,
-        onNext = if (episode < (totalEpisodes ?: Int.MAX_VALUE)) {
+        onNext = if (hasNextEpisode(episode, totalEpisodes)) {
             { onPlayEpisode(episode + 1) }
         } else {
             null
@@ -696,8 +748,20 @@ fun SessionPlayerScreen(
         return
     }
     val ep = req.episodes[epIndex]
-    val nextEp = req.episodes.getOrNull(epIndex + 1)?.episode_number?.toInt()
+    val nextEp = nextEpisodeInList(req.episodes, episodeNumber)?.episode_number?.toInt()
     val prevEp = req.episodes.getOrNull(epIndex - 1)?.episode_number?.toInt()
+    // AniSkip identity (1.5.0): the request's own mediaId wins;
+    // when it carries none (a direct Play from SourceBrowse), the
+    // manual pairing for this source+show is the next identity —
+    // the pairing layer is consulted before any title matching
+    // (PlayerCore falls back to the exact-title resolution only
+    // when both are absent).
+    var pairingMediaId by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(req.source.id, req.anime.url) {
+        pairingMediaId = runCatching {
+            db.sourceShow().refByShow(req.source.id, req.anime.url)?.mediaId
+        }.getOrNull()?.takeIf { it > 0 }
+    }
     PlayerCore(
         episodeLabel = "Episode $episodeNumber",
         title = req.title,
@@ -720,7 +784,7 @@ fun SessionPlayerScreen(
             if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
             links
         },
-        mediaId = req.mediaId,
+        mediaId = req.mediaId ?: pairingMediaId,
         episodeNumber = episodeNumber,
         coverUrl = req.coverUrl,
         totalEpisodes = req.episodes.maxOfOrNull { it.episode_number.toInt() },
@@ -889,6 +953,10 @@ private fun PlayerCore(
     var controlsVisible by remember { mutableStateOf(true) }
     var speed by remember { mutableStateOf(prefs.getFloat(PlayerPrefs.KEY_SPEED, 1f)) }
     var settingsOpen by remember { mutableStateOf(false) }
+    // Which panel section a quick door asked to open expanded
+    // (1.5.0): "audio" / "subs" from the bottom bar's quick
+    // doors; null from the gear (the panel's resting shape).
+    var settingsSection by remember { mutableStateOf<String?>(null) }
     // Player settings + tracks (1.1.6): the stream's real track
     // list, refreshed on every onTracksChanged; the separate-file
     // audio pick (-1 = the video's own audio, >= 0 = an index into
@@ -934,6 +1002,10 @@ private fun PlayerCore(
     // instead of letting it die with the pill (the focus-death
     // family the 1.2.1 anchor repair closed for the controls).
     var skipPillFocused by remember { mutableStateOf(false) }
+    // The last interval the pill showed: its exit animation
+    // keeps rendering it after the play head leaves the
+    // interval (the live value is already null by then).
+    var lastSkip by remember { mutableStateOf<com.xanyme.app.data.SkipInterval?>(null) }
     val seekFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     // Stream failover (1.1.7): when a merged separate-audio playback
     // dies, it gets ONE automatic retry as the plain video before
@@ -1315,26 +1387,80 @@ private fun PlayerCore(
         }
     }
 
-    // Skip times (1.3.0, Part B): once per episode, off the
-    // critical path. Only the AniList road can key the lookup —
-    // the show's MAL id arrives with its AniList entry (no new
-    // plumbing: mediaId is already here). A null MAL id, a
-    // synthetic (source-only) id, a 404, a timeout — every
-    // absence is silent: no button, no error, playback untouched.
-    // One line per episode lands in Diagnostics so coverage is
-    // reportable in plain words.
-    LaunchedEffect(mediaId, episodeNumber) {
+    // Skip times (1.3.0, Part B; REWORKED 1.5.0 — the player
+    // audit convicted the shipped wiring on three breaks):
+    //
+    //  1. THE FETCH SENT NO DURATION. It fired at episode open
+    //     with durationSec = 0.0, so `episodeLength` was never
+    //     appended — and AniSkip answers that exact request
+    //     shape with HTTP 400 (reproduced live at audit time),
+    //     so no interval ever arrived, on either road. The fetch
+    //     now waits until the stream's real duration is known
+    //     and always sends it (the request builder is pure and
+    //     contract-tested; the API also picks the release
+    //     variant server-side from the length sent).
+    //  2. THE SOURCE ROAD HAD NO IDENTITY. mediaId is null for
+    //     an unpaired source-road play, so the fetch never even
+    //     fired. Identity now resolves in order: the AniList id
+    //     the caller carried (SessionPlayerScreen already
+    //     prefers the manual pairing's id), else the exact-title
+    //     resolution Add-to-Library uses — an AniList search
+    //     whose english/romaji/native title EQUALS this show's
+    //     title. The loose first-result fallback Add-to-Library
+    //     tolerates is NOT used here: a wrong MAL id would fetch
+    //     another show's timestamps, and the length gate is a
+    //     second line of defence, not a licence to guess. No
+    //     confident identity → no fetch → no pill, ever.
+    //  3. The pill composed only inside the awake chrome — see
+    //     its own layer at the controls, below.
+    //
+    // Every absence stays silent: no button, no error, playback
+    // untouched. One line per episode lands in Diagnostics so
+    // coverage is reportable in plain words.
+    var skipMalId by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(mediaId, title) {
+        skipMalId = null
+        val mid = mediaId
+        if (mid != null && mid > 0) {
+            skipMalId = try {
+                AniListApi.mediaById(mid)?.idMal
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                null
+            }
+        }
+        if (skipMalId == null) {
+            val t = title.trim()
+            if (t.isNotEmpty()) {
+                val results = try {
+                    AniListApi.search(t, 1, 10).first
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t2: Throwable) {
+                    emptyList()
+                }
+                skipMalId = results.firstOrNull {
+                    it.title?.english.equals(t, ignoreCase = true) ||
+                        it.title?.romaji.equals(t, ignoreCase = true) ||
+                        it.title?.native.equals(t, ignoreCase = true)
+                }?.idMal
+            }
+        }
+    }
+    var skipFetchedKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(skipMalId, episodeNumber, durationMs) {
+        val malId = skipMalId ?: return@LaunchedEffect
+        // The duration gate (break 1): no fetch until the real
+        // duration exists. durationMs lands once per stream, so
+        // this fires the fetch exactly when it first becomes
+        // known; the key guard keeps later ticks from refiring.
+        if (durationMs <= 0L) return@LaunchedEffect
+        val key = "$malId:$episodeNumber"
+        if (skipFetchedKey == key) return@LaunchedEffect
+        skipFetchedKey = key
         skipRaw = emptyList()
-        val mid = mediaId ?: return@LaunchedEffect
-        if (mid <= 0) return@LaunchedEffect
-        val malId = try {
-            AniListApi.mediaById(mid)?.idMal
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            null
-        } ?: return@LaunchedEffect
-        when (val out = com.xanyme.app.data.SkipTimes.fetch(malId, episodeNumber, 0.0)) {
+        when (val out = com.xanyme.app.data.SkipTimes.fetch(malId, episodeNumber, durationMs / 1000.0)) {
             is com.xanyme.app.data.SkipTimes.Fetch.Found -> {
                 skipRaw = out.raw
                 com.xanyme.app.data.Diagnostics.record(
@@ -1901,6 +2027,7 @@ private fun PlayerCore(
     // focus goes home to the seek bar — it never dies with the
     // pill (see skipPillFocused).
     LaunchedEffect(activeSkip) {
+        if (activeSkip != null) lastSkip = activeSkip
         if (activeSkip == null && skipPillFocused) {
             skipPillFocused = false
             runCatching { seekFocusRequester.requestFocus() }
@@ -1917,6 +2044,57 @@ private fun PlayerCore(
         targetValue = if (lightsUp) 0f else 1f,
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 250),
         label = "lightsDown"
+    )
+
+    // Material 3 chrome motion (1.5.0): the controls used to
+    // SNAP — composed and disposed by a bare `if`, no
+    // transition at all (the owner's "no smoothness, no
+    // animations"). The chrome now rides one animated progress
+    // on the M3 tokens (300 ms Emphasized Decelerate in,
+    // 200 ms Emphasized Accelerate out): the top bar fades and
+    // settles down 16dp, the bottom bar fades and rises 16dp,
+    // the centre cluster fades and scales from 96%. The
+    // composition lingers for the exit (chromeMounted) — the
+    // same linger the lights-down layer uses — and the focus
+    // machinery is untouched: the anchor parks the moment
+    // controlsVisible flips, exactly as before; a fading bar
+    // never holds focus hostage.
+    val chromeWanted = controlsVisible && !loading && streamError == null && resumePrompt == null
+    var chromeMounted by remember { mutableStateOf(false) }
+    LaunchedEffect(chromeWanted) {
+        if (chromeWanted) {
+            chromeMounted = true
+        } else {
+            delay(240)
+            chromeMounted = false
+        }
+    }
+    val chromeProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (chromeWanted) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(
+            durationMillis = if (chromeWanted) 300 else 200,
+            easing = if (chromeWanted) M3EmphasizedDecelerate else M3EmphasizedAccelerate
+        ),
+        label = "playerChrome"
+    )
+    // The settings panel gets the same treatment: mounted for
+    // its exit, sliding in from the end edge as it fades.
+    var panelMounted by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsOpen) {
+        if (settingsOpen) {
+            panelMounted = true
+        } else {
+            delay(240)
+            panelMounted = false
+        }
+    }
+    val panelProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (settingsOpen) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(
+            durationMillis = if (settingsOpen) 300 else 200,
+            easing = if (settingsOpen) M3EmphasizedDecelerate else M3EmphasizedAccelerate
+        ),
+        label = "playerPanel"
     )
 
     if (loadError != null) {
@@ -1937,7 +2115,7 @@ private fun PlayerCore(
         // hold it: the controls are hidden (the 5 s auto-hide has
         // disposed the focused seek bar) and no overlay is up.
         anchorParked = !controlsVisible && !settingsOpen && !nextCardVisible &&
-            resumePrompt == null,
+            resumePrompt == null && activeSkip == null,
         onToggleControls = { controlsVisible = !controlsVisible },
         onAnyKeyDown = {
             // Any keypress stops the next-episode countdown (R1).
@@ -1946,6 +2124,36 @@ private fun PlayerCore(
             }
         }
     ) {
+        // Artwork backdrop (1.5.0 — the owner's "background
+        // fix"): PlayerCore has always received the episode's
+        // coverUrl and never drawn it, so the player's
+        // background was one flat void-black box — while the
+        // stream loads, while it buffers, and in the FIT
+        // letterbox bars, the screen was dead black. The
+        // Material 3 player frame (ContentFrame) carries the
+        // artwork as part of the frame; this layer is that: the
+        // show's art, sized like the Home backdrop (1280x720),
+        // centre-cropped, under a heavy scrim-role veil so it
+        // reads as a tonal background and never competes with
+        // the video. The video surface draws over it; where the
+        // video doesn't reach, the art does.
+        if (!coverUrl.isNullOrBlank()) {
+            coil.compose.AsyncImage(
+                model = coil.request.ImageRequest.Builder(LocalContext.current)
+                    .data(coverUrl)
+                    .size(1280, 720)
+                    .crossfade(false)
+                    .build(),
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.80f))
+            )
+        }
         if (loading) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
@@ -2052,6 +2260,12 @@ private fun PlayerCore(
                         player = exoPlayer
                         useController = false
                         resizeMode = PlayerPrefs.resizeMode(resizePref)
+                        // The shutter (what the surface shows
+                        // before the first frame and between
+                        // items) is the theme's black explicitly,
+                        // never a library-default grey flash
+                        // (1.5.0 background fix).
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
                     }
                 },
                 update = { view ->
@@ -2136,17 +2350,26 @@ private fun PlayerCore(
             }
         }
 
-        // Controls overlay — gradient scrims only, never solid bars
-        // (DESIGN-V1 Player).
-        if (controlsVisible && !loading && streamError == null && resumePrompt == null) {
+        // Controls overlay — gradient scrims only, never solid
+        // bars. Material 3 frame (1.5.0): topControls /
+        // centerControls / bottomControls slots on scrim-role
+        // gradients, riding the chrome motion above.
+        if (chromeMounted) {
             // Top bar — on a top gradient scrim.
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = chromeProgress
+                        translationY = -16.dp.toPx() * (1f - chromeProgress)
+                    }
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                            colors = listOf(
+                                MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
+                                Color.Transparent
+                            )
                         )
                     )
                     .padding(horizontal = sidePad, vertical = 12.dp),
@@ -2164,20 +2387,12 @@ private fun PlayerCore(
                     }
                     Text(episodeLabel, color = Color.White, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
                 }
-                // Next episode sits top-right beside the gear
-                // (Crunchyroll study A8, 1.1.9): the resting
-                // chrome is title top-left, next + gear top-right,
-                // centre play, one seek bar — nothing else.
-                if (onNext != null) {
-                    IconButton(
-                        onClick = { onNext() },
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(Icons.Filled.SkipNext, contentDescription = "Next episode", tint = Color.White)
-                    }
-                }
+                // Next episode's ONE home is the centre cluster
+                // (1.5.0): the unlabelled top-bar icon the audit
+                // found (present in the dex, invisible to the
+                // owner) is gone from here.
                 IconButton(
-                    onClick = { settingsOpen = true },
+                    onClick = { settingsSection = null; settingsOpen = true },
                     modifier = Modifier
                         .focusRequester(gearFocusRequester)
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
@@ -2187,17 +2402,25 @@ private fun PlayerCore(
             }
             // Bottom bar — ONE full-width seek bar with the times
             // at both ends, on a bottom gradient scrim (Crunchyroll
-            // study A8/A12, 1.1.9). The old second row (prev, ±10s,
-            // play, next, speed) is gone from the resting chrome:
-            // play lives at the centre, next is top-right, and
-            // speed + previous episode live in the settings sheet.
+            // study A8/A12, 1.1.9; 1.5.0 adds the Audio/Subtitles
+            // quick doors at its end). The seek bar is the M3
+            // ProgressSlider role: the seek-to-any-part control.
+            // Play, ±10s and Next live in the centre cluster;
+            // speed + previous episode stay in the settings panel.
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = chromeProgress
+                        translationY = 16.dp.toPx() * (1f - chromeProgress)
+                    }
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                            colors = listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.scrim.copy(alpha = 0.78f)
+                            )
                         )
                     )
                     .padding(horizontal = sidePad, vertical = 12.dp),
@@ -2259,52 +2482,159 @@ private fun PlayerCore(
                     }
                 }
                 Text(fmt(durationMs), color = Color.White, fontSize = 15.sp)
-            }
-            // Centre play/pause — the one centre control (study
-            // A8): a big disc that plays when paused and pauses
-            // when playing, shown whenever the chrome is up.
-            // Next Episode joins it HERE (1.3.0, A3): the owner
-            // found the settings-panel entry "hard to find" — the
-            // resting chrome now carries Next beside Play, wired
-            // to the same onNext; on the last episode it is
-            // ABSENT, not dead. The settings-panel entry and the
-            // top-bar icon stay as they are. Focus order: Play,
-            // then Next, then the seek bar (the bar keeps its
-            // home status via its own initial-focus claim when
-            // the chrome appears).
-            if (!buffering && streamError == null) {
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                // Audio / Subtitles quick doors (1.5.0): the two
+                // choices a viewer reaches for mid-episode open
+                // the SAME settings panel, pre-expanded to that
+                // section — the panel, its focus restore and its
+                // track logic are reused verbatim; these are
+                // doors, not a second implementation.
+                IconButton(
+                    onClick = { settingsSection = "audio"; settingsOpen = true },
+                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
-                    IconButton(
-                        onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                    Icon(Icons.Filled.Audiotrack, contentDescription = "Audio tracks", tint = Color.White)
+                }
+                IconButton(
+                    onClick = { settingsSection = "subs"; settingsOpen = true },
+                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                ) {
+                    Icon(Icons.Filled.Subtitles, contentDescription = "Subtitles", tint = Color.White)
+                }
+            }
+            // Centre cluster (1.5.0, Material 3 player): the
+            // M3 centreControls shape — SeekBack · PlayPause ·
+            // SeekForward, with Next as a LABELLED button beside
+            // them. The audit's convictions this answers: Next
+            // was an unlabelled icon the owner never found, and
+            // the whole cluster vanished while buffering (the
+            // !buffering gate) — the cluster now composes
+            // whenever the chrome is up; while buffering, the
+            // Play slot itself morphs to the loading indicator
+            // (the M3 PlayPauseButton behaviour) and −10s/+10s/
+            // Next stay. Next is ABSENT on the last episode, not
+            // dead. The play/pause icon MORPHS (fade + scale,
+            // M3 Emphasized, 150 ms) instead of snapping. Focus
+            // order: −10s, Play, +10s, Next, then the seek bar
+            // (the bar keeps its focus-home status via its own
+            // initial-focus claim when the chrome appears).
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .graphicsLayer {
+                        alpha = chromeProgress
+                        val s = 0.96f + 0.04f * chromeProgress
+                        scaleX = s
+                        scaleY = s
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        val target = (positionMs - 10_000L)
+                            .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                        exoPlayer.seekTo(target)
+                        positionMs = target
+                    },
+                    modifier = Modifier
+                        .size(72.dp)
+                        .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                ) {
+                    Icon(
+                        Icons.Filled.Replay10,
+                        contentDescription = "Back 10 seconds",
+                        tint = Color.White,
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier.size(96.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedContent(
+                        targetState = buffering,
+                        transitionSpec = {
+                            (fadeIn(tween(150, easing = M3Emphasized)) +
+                                scaleIn(initialScale = 0.85f, animationSpec = tween(150, easing = M3Emphasized))) togetherWith
+                                (fadeOut(tween(100, easing = M3Emphasized)) +
+                                    scaleOut(targetScale = 1.1f, animationSpec = tween(100, easing = M3Emphasized)))
+                        },
+                        label = "playSlot"
+                    ) { isBuffering ->
+                        if (isBuffering) {
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(52.dp)
+                            )
+                        } else {
+                            IconButton(
+                                onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                            ) {
+                                AnimatedContent(
+                                    targetState = isPlaying,
+                                    transitionSpec = {
+                                        (fadeIn(tween(150, easing = M3Emphasized)) +
+                                            scaleIn(initialScale = 0.8f, animationSpec = tween(150, easing = M3Emphasized))) togetherWith
+                                            (fadeOut(tween(100, easing = M3Emphasized)) +
+                                                scaleOut(targetScale = 1.15f, animationSpec = tween(100, easing = M3Emphasized)))
+                                    },
+                                    label = "playPauseIcon"
+                                ) { playing ->
+                                    Icon(
+                                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (playing) "Pause" else "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(72.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        val target = (positionMs + 10_000L)
+                            .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                        exoPlayer.seekTo(target)
+                        positionMs = target
+                    },
+                    modifier = Modifier
+                        .size(72.dp)
+                        .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                ) {
+                    Icon(
+                        Icons.Filled.Forward10,
+                        contentDescription = "Forward 10 seconds",
+                        tint = Color.White,
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
+                if (onNext != null) {
+                    Button(
+                        onClick = { onNext() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                         modifier = Modifier
-                            .size(96.dp)
-                            .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                            .height(56.dp)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     ) {
                         Icon(
-                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White,
-                            modifier = Modifier.size(72.dp)
+                            Icons.Filled.SkipNext,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp)
                         )
-                    }
-                    if (onNext != null) {
-                        IconButton(
-                            onClick = { onNext() },
-                            modifier = Modifier
-                                .size(72.dp)
-                                .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                        ) {
-                            Icon(
-                                Icons.Filled.SkipNext,
-                                contentDescription = "Next episode",
-                                tint = Color.White,
-                                modifier = Modifier.size(44.dp)
-                            )
-                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "Next",
+                            fontSize = 17.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -2316,6 +2646,7 @@ private fun PlayerCore(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .graphicsLayer { alpha = chromeProgress }
                         .padding(bottom = 120.dp)
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
                         .background(Color.Black.copy(alpha = 0.78f))
@@ -2324,122 +2655,22 @@ private fun PlayerCore(
                     Text(note, color = Color.White, fontSize = 15.sp)
                 }
             }
-            // Skip pill (1.3.0, Part B): while the play head is
-            // inside a length-matched skip interval, a focusable
-            // pill joins the controls layer. It composes only
-            // inside the interval, so waking the controls during
-            // one lands focus on it first (its initial-focus
-            // claim fires as it composes); OK seeks to the
-            // interval's end. When the interval passes the pill
-            // leaves, and focus returns to the seek bar (the
-            // effect on activeSkip). The next-episode card and
-            // the settings panel outrank it — it never composes
-            // over them.
-            if (activeSkip != null && !nextCardVisible && !settingsOpen) {
-                val iv = activeSkip
-                Button(
-                    onClick = { exoPlayer.seekTo((iv.endSec * 1000).toLong()) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Accent,
-                        contentColor = com.xanyme.app.ui.theme.AccentDarkText
-                    ),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = sidePad, bottom = 96.dp)
-                        .height(52.dp)
-                        .onFocusChanged { skipPillFocused = it.isFocused || it.hasFocus }
-                        .tvInitialFocusIf(isTv)
-                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-                ) {
-                    Text(
-                        iv.label,
-                        fontSize = 16.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                    )
-                }
-            }
-            // Next-episode card (1.2.0, R1): appears when an
-            // episode ends with a next one available. While it
-            // counts down, Cancel holds first focus; the countdown
-            // ending PLAYS the next episode on its own (owner's
-            // settled answer); any keypress stops the countdown
-            // and leaves the card as a plain offer; Back dismisses
-            // it (PlayerBackDiscipline).
-            if (nextCardVisible && onNext != null) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = sidePad, bottom = 96.dp)
-                        .width(if (isTv) 420.dp else 320.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                        .background(com.xanyme.app.ui.theme.SurfaceDark)
-                        .padding(20.dp)
-                ) {
-                    Text(
-                        "Up next",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 14.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                    )
-                    Text(
-                        "Episode ${episodeNumber + 1}",
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                    Text(
-                        if (nextCardStopped) {
-                            "Press Play now when you're ready."
-                        } else {
-                            "Playing in $nextCountdown s — any key stops the countdown."
-                        },
-                        color = Color(0xFFCCCCCC),
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                    Row(modifier = Modifier.padding(top = 16.dp)) {
-                        OutlinedButton(
-                            onClick = { nextCardVisible = false },
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .tvInitialFocusIf(isTv)
-                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-                        ) {
-                            Text("Cancel", color = Color.White, fontSize = 16.sp)
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Button(
-                            onClick = {
-                                nextCardVisible = false
-                                onNext()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = com.xanyme.app.ui.theme.AccentDarkText
-                            ),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-                        ) {
-                            Text(
-                                "Play now",
-                                fontSize = 16.sp,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
+            // (The skip pill and the next-episode card live in
+            // their own layers AFTER this chrome block — 1.5.0.
+            // See their comments there.)
             // Settings & tracks sheet (1.1.6) — replaces the old
             // gear DropdownMenu (quality + speed only, pointer-sized
             // rows, no tracks at all: the owner's "no control
             // settings, no soft sub, no hard dub").
-            if (settingsOpen) {
+            if (panelMounted) {
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = panelProgress
+                        translationX = 24.dp.toPx() * (1f - panelProgress)
+                    }
+                ) {
                 PlayerSettingsPanel(
+                    initialExpanded = settingsSection,
                     isTv = isTv,
                     currentAudioLabel = currentAudioLabel,
                     currentSubLabel = currentSubLabel,
@@ -2490,6 +2721,146 @@ private fun PlayerCore(
                     },
                     onDismiss = { settingsOpen = false }
                 )
+                }
+            }
+        }
+        // Skip pill (1.3.0, Part B; OWN LAYER since 1.5.0):
+        // while the play head is inside a length-matched skip
+        // interval, this focusable pill offers the jump to the
+        // interval's end. It used to compose only inside the
+        // awake chrome (audit break 3): with the controls hidden
+        // — the normal state mid-episode — entering an intro
+        // showed nothing at all. Its layer is independent of
+        // chrome visibility now; the panel, the next-episode
+        // card, the resume prompt, loading and errors still
+        // outrank it. It animates in and out on the M3 tokens
+        // (fade + rise). Focus: it claims initial focus as it
+        // composes (the anchor yields while an interval is
+        // active — see anchorParked); when the interval passes,
+        // the hand-off effect on activeSkip sends focus home to
+        // the seek bar, and the anchor parks it when the chrome
+        // is hidden, so focus never dies with the pill.
+        AnimatedVisibility(
+            visible = activeSkip != null && !nextCardVisible && !settingsOpen &&
+                !loading && streamError == null && resumePrompt == null,
+            enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
+                slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
+            exit = fadeOut(tween(200, easing = M3EmphasizedAccelerate)) +
+                slideOutVertically(tween(200, easing = M3EmphasizedAccelerate)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = sidePad, bottom = 96.dp)
+        ) {
+            val iv = activeSkip ?: lastSkip
+            if (iv != null) {
+                Button(
+                    onClick = { exoPlayer.seekTo((iv.endSec * 1000).toLong()) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .onFocusChanged { skipPillFocused = it.isFocused || it.hasFocus }
+                        .tvInitialFocusIf(isTv)
+                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                ) {
+                    Text(
+                        iv.label,
+                        fontSize = 16.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                }
+            }
+        }
+        // Next-episode card (1.2.0, R1; OWN LAYER since 1.5.0):
+        // appears when an episode ends with a next one
+        // available. While it counts down, Cancel holds first
+        // focus; the countdown ending PLAYS the next episode on
+        // its own (owner's settled answer); any keypress stops
+        // the countdown and leaves the card as a plain offer;
+        // Back dismisses it (PlayerBackDiscipline). It also
+        // used to compose only inside the chrome block — but at
+        // episode end the chrome has been hidden for the whole
+        // episode, so the card never actually rendered while
+        // its countdown ran; its own layer (with the M3
+        // fade + rise) is the fix, found in the 1.5.0 full-app
+        // check. Surface colour now comes from the M3 role
+        // (this theme's surface IS SurfaceDark).
+        AnimatedVisibility(
+            visible = nextCardVisible && onNext != null,
+            enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
+                slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
+            exit = fadeOut(tween(200, easing = M3EmphasizedAccelerate)) +
+                slideOutVertically(tween(200, easing = M3EmphasizedAccelerate)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = sidePad, bottom = 96.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(if (isTv) 420.dp else 320.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(20.dp)
+            ) {
+                Text(
+                    "Up next",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
+                Text(
+                    "Episode ${episodeNumber + 1}",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Text(
+                    if (nextCardStopped) {
+                        "Press Play now when you're ready."
+                    } else {
+                        "Playing in $nextCountdown s — any key stops the countdown."
+                    },
+                    color = Color(0xFFCCCCCC),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                Row(modifier = Modifier.padding(top = 16.dp)) {
+                    OutlinedButton(
+                        onClick = { nextCardVisible = false },
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .tvInitialFocusIf(isTv)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Cancel", color = Color.White, fontSize = 16.sp)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Button(
+                        onClick = {
+                            nextCardVisible = false
+                            onNext?.invoke()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                    ) {
+                        Text(
+                            "Play now",
+                            fontSize = 16.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
         // The lights-down layer itself (A7): pure black at full
@@ -2543,6 +2914,13 @@ private fun PlayerSettingsPanel(
     onSpeed: (Float) -> Unit,
     resizePref: Int,
     onResize: (Int) -> Unit,
+    // Which section opens expanded (1.5.0): the bottom bar's
+    // Audio / Subtitles quick doors pass "audio" / "subs"; the
+    // gear passes null (the panel's resting shape, both summary
+    // rows closed, Audio holding the focus claim as always).
+    // The expanded section's summary row takes the focus claim
+    // instead — the door you came through is where you land.
+    initialExpanded: String? = null,
     onDismiss: () -> Unit
 ) {
     // Focus restoration (1.2.0, hygiene item 1): every row click
@@ -2597,7 +2975,7 @@ private fun PlayerSettingsPanel(
             // Which of the two lead choices is open (A12): the
             // panel opens on the two summary rows; a tap unfolds
             // that choice's options in place.
-            var expanded by remember { mutableStateOf<String?>(null) }
+            var expanded by remember { mutableStateOf(initialExpanded) }
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier.padding(top = 8.dp)
             ) {
@@ -2608,7 +2986,7 @@ private fun PlayerSettingsPanel(
                         value = currentAudioLabel,
                         expanded = expanded == "audio",
                         isTv = isTv,
-                        claimFocus = true,
+                        claimFocus = initialExpanded != "subs",
                         onClick = {
                             focusRestore.onRowSelected(PanelFocusRestore.HOME_KEY)
                             expanded = if (expanded == "audio") null else "audio"
@@ -2670,7 +3048,7 @@ private fun PlayerSettingsPanel(
                         value = currentSubLabel,
                         expanded = expanded == "subs",
                         isTv = isTv,
-                        claimFocus = false,
+                        claimFocus = initialExpanded == "subs",
                         onClick = {
                             focusRestore.onRowSelected("sum:subs")
                             expanded = if (expanded == "subs") null else "subs"

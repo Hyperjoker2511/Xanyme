@@ -88,6 +88,28 @@ internal fun parseAniSkipJson(body: String): List<RawSkip> = runCatching {
     }
 }.getOrDefault(emptyList())
 
+/**
+ * The AniSkip request URL (pure, contract-tested — 1.5.0).
+ *
+ * `episodeLength` is ALWAYS part of the request: the API picks
+ * the release variant server-side from the length it is sent,
+ * and a request WITHOUT it (the pre-1.5.0 player sent the fetch
+ * before the duration existed, so the parameter was never
+ * appended) is rejected — verified live at audit time: the
+ * app's exact old URL shape answers HTTP 400 ("episodeLength:
+ * NaN") while the same episode with a real length answers 200
+ * with its intervals. The caller must therefore pass the
+ * stream's REAL duration; this builder never silently drops
+ * the parameter.
+ */
+internal fun buildSkipTimesUrl(malId: Int, episode: Int, durationSec: Double): String =
+    buildString {
+        append("https://api.aniskip.com/v2/skip-times/")
+        append(malId).append('/').append(episode)
+        append("?types[]=op&types[]=ed&types[]=mixed-op&types[]=mixed-ed&types[]=recap")
+        append("&episodeLength=").append(durationSec.toInt())
+    }
+
 object SkipTimes {
 
     /** The outcome of one episode's fetch, in the plain shapes
@@ -140,12 +162,7 @@ object SkipTimes {
             synchronized(cache) { cache[key] }?.let {
                 return@withContext if (it.isEmpty()) Fetch.None else Fetch.Found(it)
             }
-            val url = buildString {
-                append("https://api.aniskip.com/v2/skip-times/")
-                append(malId).append('/').append(episode)
-                append("?types[]=op&types[]=ed&types[]=mixed-op&types[]=mixed-ed&types[]=recap")
-                if (durationSec > 0) append("&episodeLength=").append(durationSec.toInt())
-            }
+            val url = buildSkipTimesUrl(malId, episode, durationSec)
             val client = NetworkHelper.get().client.newBuilder()
                 .callTimeout(5, TimeUnit.SECONDS)
                 .build()
