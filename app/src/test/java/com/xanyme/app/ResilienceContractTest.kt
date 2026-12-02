@@ -71,7 +71,7 @@ class ResilienceContractTest {
     fun explicitMime_plainShapes() {
         assertEquals(MimeTypes.APPLICATION_M3U8, StreamTyping.explicitMime("https://x.example/pl.m3u8"))
         assertEquals(MimeTypes.APPLICATION_M3U8, StreamTyping.explicitMime("https://x.example/pl.m3u8?tok=1"))
-        assertEquals(MimeTypes.APPLICATION_DASH_XML, StreamTyping.explicitMime("https://x.example/manifest.mpd"))
+        assertEquals(MimeTypes.APPLICATION_MPD, StreamTyping.explicitMime("https://x.example/manifest.mpd"))
         assertNull(StreamTyping.explicitMime("https://x.example/movie.mp4"))
         assertNull(StreamTyping.explicitMime("https://x.example/stream"))
     }
@@ -79,7 +79,7 @@ class ResilienceContractTest {
     @Test
     fun mediaItem_convictedUrl_isTypedHls_andRoutesToHlsSource() {
         val item = buildVideoMediaItem(VideoLink(url = convictedUrl, quality = "Auto"))
-        assertEquals(MimeTypes.APPLICATION_M3U8, item.mimeType)
+        assertEquals(MimeTypes.APPLICATION_M3U8, item.localConfiguration?.mimeType)
         val source = DefaultMediaSourceFactory(context).createMediaSource(item)
         assertTrue(
             "convicted URL must route to the HLS source, got ${source.javaClass.name}",
@@ -90,7 +90,7 @@ class ResilienceContractTest {
     @Test
     fun mediaItem_plainMp4_staysProgressive() {
         val item = buildVideoMediaItem(VideoLink(url = "https://x.example/movie.mp4", quality = "720p"))
-        assertNull(item.mimeType)
+        assertNull(item.localConfiguration?.mimeType)
         val source = DefaultMediaSourceFactory(context).createMediaSource(item)
         assertTrue(source is ProgressiveMediaSource)
     }
@@ -102,7 +102,7 @@ class ResilienceContractTest {
             VideoLink(url = "https://x.example/movie.mp4", quality = "720p"),
             StreamTyping.MimeOverride.FORCE_HLS
         )
-        assertEquals(MimeTypes.APPLICATION_M3U8, forced.mimeType)
+        assertEquals(MimeTypes.APPLICATION_M3U8, forced.localConfiguration?.mimeType)
         assertTrue(
             DefaultMediaSourceFactory(context).createMediaSource(forced) is HlsMediaSource
         )
@@ -111,7 +111,7 @@ class ResilienceContractTest {
             VideoLink(url = convictedUrl, quality = "Auto"),
             StreamTyping.MimeOverride.FORCE_UNTYPED
         )
-        assertNull(untyped.mimeType)
+        assertNull(untyped.localConfiguration?.mimeType)
         assertTrue(
             DefaultMediaSourceFactory(context).createMediaSource(untyped) is ProgressiveMediaSource
         )
@@ -120,7 +120,7 @@ class ResilienceContractTest {
     @Test
     fun audioItem_convictedUrl_isTypedHls() {
         val item = buildAudioMediaItem(convictedUrl)
-        assertEquals(MimeTypes.APPLICATION_M3U8, item.mimeType)
+        assertEquals(MimeTypes.APPLICATION_M3U8, item.localConfiguration?.mimeType)
     }
 
     // ---- 2. Plain words ----------------------------------------
