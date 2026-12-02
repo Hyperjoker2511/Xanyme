@@ -718,7 +718,7 @@ internal fun SourceResultsGrid(
         verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
         modifier = Modifier.fillMaxSize().testTag("source_grid")
     ) {
-        gridItemsIndexed(items, key = { it.url }) { index, anime ->
+        gridItemsIndexed(items, key = { _, anime -> anime.url }) { index, anime ->
             // Pagination, composed-side trigger (investigation
             // #4): when the LAST cell composes — which is what
             // D-pad scrolling to the end of the list produces —
