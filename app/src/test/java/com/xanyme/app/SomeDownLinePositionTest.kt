@@ -222,14 +222,14 @@ class SomeDownLinePositionTest {
         // GEOMETRY: scroll the spacer before the line (index 3) to
         // the top — CW and the line co-compose; the line's top
         // must sit below the CW row's bottom with the standard
-        // 32dp gap (64px at xhdpi, ±8px tolerance).
+        // 32dp row gap (±4dp tolerance).
         scrollTo(3)
         val cwBounds = composeRule.onNodeWithTag("cw").getBoundsInRoot()
         val lineBounds = composeRule.onNodeWithTag("line").getBoundsInRoot()
-        val gapPx = lineBounds.top - cwBounds.bottom
-        println("SOMEDOWN withCw cw.bottom=${cwBounds.bottom} line.top=${lineBounds.top} gap=$gapPx")
-        assertTrue("line must sit BELOW the CW row — gap ${gapPx}px", gapPx > 0f)
-        assertTrue("gap must be the standard 32dp row gap (64px ±8) — was ${gapPx}px", gapPx in 56f..72f)
+        val gap = lineBounds.top - cwBounds.bottom
+        println("SOMEDOWN withCw cw.bottom=${cwBounds.bottom} line.top=${lineBounds.top} gap=$gap")
+        assertTrue("line must sit BELOW the CW row — gap $gap", gap > 0.dp)
+        assertTrue("gap must be the standard 32dp row gap (±4dp) — was $gap", gap in 28.dp..36.dp)
     }
 
     @Test
@@ -251,9 +251,9 @@ class SomeDownLinePositionTest {
         scrollTo(1)
         val heroBounds = composeRule.onNodeWithTag("hero").getBoundsInRoot()
         val lineBounds = composeRule.onNodeWithTag("line").getBoundsInRoot()
-        val gapPx = lineBounds.top - heroBounds.bottom
-        println("SOMEDOWN withoutCw hero.bottom=${heroBounds.bottom} line.top=${lineBounds.top} gap=$gapPx")
-        assertTrue("line must sit BELOW the hero — gap ${gapPx}px", gapPx > 0f)
-        assertTrue("gap must be the standard 32dp row gap (64px ±8) — was ${gapPx}px", gapPx in 56f..72f)
+        val gap = lineBounds.top - heroBounds.bottom
+        println("SOMEDOWN withoutCw hero.bottom=${heroBounds.bottom} line.top=${lineBounds.top} gap=$gap")
+        assertTrue("line must sit BELOW the hero — gap $gap", gap > 0.dp)
+        assertTrue("gap must be the standard 32dp row gap (±4dp) — was $gap", gap in 28.dp..36.dp)
     }
 }
