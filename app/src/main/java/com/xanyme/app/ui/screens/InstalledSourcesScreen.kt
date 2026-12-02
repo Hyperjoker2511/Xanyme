@@ -614,6 +614,7 @@ fun InstalledSourcesScreen(
  * TV remote actually asks for a menu — so the key handler rides
  * in front of it, exactly as on the poster cards.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 internal fun Modifier.rowPressActions(
     onClick: () -> Unit,
     onLongPress: () -> Unit
