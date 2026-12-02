@@ -454,15 +454,18 @@ class HeroStageContractTest {
         // and focus dismisses the stage; the programmatic sweep
         // is the harness's way of sampling every offset the
         // column can settle at, per §5.3.2's computed-landing
-        // rule.) The sweep drives a fixed 100 steps of 8dp
-        // (800dp — beyond this fixture's ≈682dp range; steps at
-        // the end state are no-ops that keep asserting there),
-        // and travel is proven afterwards by SEMANTICS witnesses
-        // (first row's heading disposed, last row's heading
-        // composed). The first version probed a fixed pixel
-        // column for motion and aliased on the fixtures' solid
-        // art — it reported "no travel" at step 10 while the
-        // column was mid-range; CI convicted it.
+        // rule.) Travel is measured by the first row heading's
+        // semantics bounds: its boundsInRoot.top must fall as
+        // the column scrolls, and the sweep stops after three
+        // readings that no longer fall (the range end) or 120
+        // steps. Two earlier travel checks were convicted by
+        // CI: a fixed pixel-column probe (aliased on the
+        // fixtures' solid art — "no travel" at step 10) and a
+        // heading-disposal witness (the first row is ~374dp
+        // tall and the range is ~682dp, so the row never fully
+        // leaves the layout window and its heading is composed
+        // at every offset — bounds, not existence, are the
+        // measurement).
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = false) } }
         awaitLoaded()
         val first = capture()
@@ -480,8 +483,23 @@ class HeroStageContractTest {
         }
         assertTrue("sweep: a scrollable column must exist (nodes=${scrollNodes.size})", columnIdx >= 0)
         val column = composeRule.onAllNodes(hasScrollAction())[columnIdx]
+        // Travel measurement: the first row heading's layout
+        // bounds (see the KDoc above). null = the heading left
+        // the layout window entirely — the far end of travel.
+        fun headingTopPx(): Float? {
+            val nodes = composeRule.onAllNodesWithText("Continue Watching").fetchSemanticsNodes()
+            if (nodes.isEmpty()) return null
+            val b = nodes.first().boundsInRoot
+            return if (b.width == 0f && b.height == 0f) null else b.top
+        }
+        val top0 = headingTopPx()
+        assertTrue("sweep rest: the 'Continue Watching' heading must be composed", top0 != null)
+        val topStart = top0!!
         var step = 0
-        while (step < 100) {
+        var stale = 0
+        var lastTop = topStart
+        var disposed = false
+        while (step < 120 && stale < 3 && !disposed) {
             step++
             column.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 16f) }
             val bmp = capture()
@@ -492,21 +510,26 @@ class HeroStageContractTest {
                     "(a scroll-coupled title — melt, fade or overlay — fails here: 1.6.0 sliced it, 1.7.0 zeroed it at 200dp)",
                 t >= 4
             )
+            val top = headingTopPx()
+            if (top == null) {
+                disposed = true
+            } else if (top == lastTop) {
+                stale++
+            } else {
+                stale = 0
+                lastTop = top
+            }
         }
-        // Travel witnesses (semantics — see the KDoc above): at
-        // the range end the first row's heading has scrolled off
-        // and been disposed, and the last row's heading is
-        // composed. If the column had not travelled, both fail.
-        composeRule.waitForIdle()
+        val travelledPx = if (disposed) Float.MAX_VALUE else topStart - lastTop
         assertTrue(
-            "sweep: the column must actually travel — 'Continue Watching' is still composed after 100 steps",
-            composeRule.onAllNodesWithText("Continue Watching").fetchSemanticsNodes().isEmpty()
+            "sweep: the column must actually travel — the first row heading moved ${travelledPx}px over $step steps",
+            disposed || travelledPx >= 300f
         )
         assertTrue(
-            "sweep: the column must actually travel — 'Trending Now' was never composed",
+            "sweep: the last row's heading must be composed at the travel end — 'Trending Now' was never composed",
             composeRule.onAllNodesWithText("Trending Now").fetchSemanticsNodes().isNotEmpty()
         )
-        println("STAGE sweep finished: 100 steps, travel witnessed by semantics")
+        println("STAGE sweep finished: steps=$step headingTravelPx=$travelledPx disposed=$disposed")
     }
 
     @Test
