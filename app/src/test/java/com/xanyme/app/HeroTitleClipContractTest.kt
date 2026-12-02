@@ -328,14 +328,23 @@ class HeroTitleClipContractTest {
         assertEquals("scroll must land at 600px for the measurement to mean anything", 600, offset)
         val bmp = capture()
         // The fade at full strength covers the slice line: the
-        // pixel just below the viewport top is page-dark, and no
-        // white glyph ink survives in the slice band.
-        val topPx = classify(bmp.getPixel(200, 152))
-        println("TITLECLIP scrolled viewport-top pixel class=$topPx")
+        // pixel just below the viewport top is DARK — every
+        // channel low — and no white glyph ink survives in the
+        // slice band. (Darkness, not an exact colour: the fade
+        // is a 0.98-alpha gradient, so 8px into it a few percent
+        // of the bright art still mixes in — the pixel reads
+        // ~15/255, dissolved to page-dark in every way that
+        // matters. Pre-fix this pixel is bright art (205) or
+        // sliced white ink (255); both fail this bound.)
+        val topPx = bmp.getPixel(200, 152)
+        val tr = AndroidColor.red(topPx)
+        val tg = AndroidColor.green(topPx)
+        val tb = AndroidColor.blue(topPx)
+        println("TITLECLIP scrolled viewport-top pixel rgb=($tr,$tg,$tb)")
         assertTrue(
-            "scrolled: fade must cover the slice line — pixel (200,152) class = $topPx, want '.' (page dark); " +
-                "pre-fix this is art or sliced title ink",
-            topPx == '.'
+            "scrolled: fade must cover the slice line — pixel (200,152) rgb=($tr,$tg,$tb), " +
+                "want every channel <= 64 (dissolved to dark); pre-fix this is art or sliced title ink",
+            tr <= 64 && tg <= 64 && tb <= 64
         )
         val sliced = inkRows(bmp, 148, 200)
         assertTrue(
