@@ -270,13 +270,23 @@ class SourceDetailsFocusContractTest {
         }
         composeRule.waitForIdle()
         // Item indices: 0 top rail, 1..50 rows, 51 bottom rail.
+        // Sequential mirror assertion (see the Details twin): a
+        // lazy column never composes both rails at once — one
+        // "51 – 100" entry at the top (the top rail's), one at
+        // the bottom (the bottom rail's), and the bottom one
+        // selects. (Asserting 2 simultaneous nodes was convicted
+        // by CI: expected 2 but was 1.)
+        org.junit.Assert.assertEquals(
+            1,
+            composeRule.onAllNodesWithText("51 – 100").fetchSemanticsNodes().size
+        )
         composeRule.onNodeWithTag("src_ep_list").performScrollToIndex(51)
         composeRule.waitForIdle()
         org.junit.Assert.assertEquals(
-            2,
+            1,
             composeRule.onAllNodesWithText("51 – 100").fetchSemanticsNodes().size
         )
-        composeRule.onAllNodesWithText("51 – 100")[1].performClick()
+        composeRule.onAllNodesWithText("51 – 100")[0].performClick()
         composeRule.waitForIdle()
         org.junit.Assert.assertEquals(
             "bottom-rail selection did not switch the range",

@@ -244,15 +244,27 @@ class DetailsEpisodesRecyclingTest {
         }
         composeRule.waitForIdle()
         // Item indices: 0 top rail, 1..50 rows, 51 bottom rail.
-        composeRule.onNodeWithTag("ep_list").performScrollToIndex(51)
-        composeRule.waitForIdle()
-        // Both rails carry the range entries; the bottom one is
-        // the second "51 – 100" node.
+        // A lazy column composes only the items near the viewport:
+        // at the top, exactly ONE "51 – 100" entry exists (the top
+        // rail's); the bottom rail is not composed yet. (The first
+        // version of this test asserted 2 here after scrolling to
+        // the bottom — the two rails sit 50 rows apart and are
+        // never composed at the same time; CI convicted it,
+        // expected 2 but was 1. The mirror property is therefore
+        // asserted sequentially: one composed entry at the top,
+        // one composed entry at the bottom, and the bottom one
+        // selects.)
         org.junit.Assert.assertEquals(
-            2,
+            1,
             composeRule.onAllNodesWithText("51 – 100").fetchSemanticsNodes().size
         )
-        composeRule.onAllNodesWithText("51 – 100")[1].performClick()
+        composeRule.onNodeWithTag("ep_list").performScrollToIndex(51)
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(
+            1,
+            composeRule.onAllNodesWithText("51 – 100").fetchSemanticsNodes().size
+        )
+        composeRule.onAllNodesWithText("51 – 100")[0].performClick()
         composeRule.waitForIdle()
         assertEquals("bottom-rail selection did not switch the range", 1, activeState.value)
         composeRule.onNodeWithTag("ep_list").performScrollToIndex(0)

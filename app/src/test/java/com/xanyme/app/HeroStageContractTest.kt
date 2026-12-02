@@ -454,9 +454,15 @@ class HeroStageContractTest {
         // and focus dismisses the stage; the programmatic sweep
         // is the harness's way of sampling every offset the
         // column can settle at, per §5.3.2's computed-landing
-        // rule.) The sweep ends when the column stops moving
-        // (three identical probe frames) or after 120 steps
-        // (1920px — beyond this fixture's ≈1364px range).
+        // rule.) The sweep drives a fixed 100 steps of 8dp
+        // (800dp — beyond this fixture's ≈682dp range; steps at
+        // the end state are no-ops that keep asserting there),
+        // and travel is proven afterwards by SEMANTICS witnesses
+        // (first row's heading disposed, last row's heading
+        // composed). The first version probed a fixed pixel
+        // column for motion and aliased on the fixtures' solid
+        // art — it reported "no travel" at step 10 while the
+        // column was mid-range; CI convicted it.
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = false) } }
         awaitLoaded()
         val first = capture()
@@ -474,10 +480,8 @@ class HeroStageContractTest {
         }
         assertTrue("sweep: a scrollable column must exist (nodes=${scrollNodes.size})", columnIdx >= 0)
         val column = composeRule.onAllNodes(hasScrollAction())[columnIdx]
-        var still = 0
-        var prevProbe = Int.MIN_VALUE
         var step = 0
-        while (step < 120 && still < 3) {
+        while (step < 100) {
             step++
             column.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 16f) }
             val bmp = capture()
@@ -488,14 +492,21 @@ class HeroStageContractTest {
                     "(a scroll-coupled title — melt, fade or overlay — fails here: 1.6.0 sliced it, 1.7.0 zeroed it at 200dp)",
                 t >= 4
             )
-            // Probe for column motion in a rows zone (right side,
-            // clear of the stage's text column).
-            var probe = 0
-            for (y in 300..900 step 60) probe = probe * 31 + bmp.getPixel(1700, y)
-            if (probe == prevProbe) still++ else { still = 0; prevProbe = probe }
         }
-        println("STAGE sweep finished at step $step (still=$still)")
-        assertTrue("sweep: the column must actually travel (steps=$step)", step >= 40)
+        // Travel witnesses (semantics — see the KDoc above): at
+        // the range end the first row's heading has scrolled off
+        // and been disposed, and the last row's heading is
+        // composed. If the column had not travelled, both fail.
+        composeRule.waitForIdle()
+        assertTrue(
+            "sweep: the column must actually travel — 'Continue Watching' is still composed after 100 steps",
+            composeRule.onAllNodesWithText("Continue Watching").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            "sweep: the column must actually travel — 'Trending Now' was never composed",
+            composeRule.onAllNodesWithText("Trending Now").fetchSemanticsNodes().isNotEmpty()
+        )
+        println("STAGE sweep finished: 100 steps, travel witnessed by semantics")
     }
 
     @Test
