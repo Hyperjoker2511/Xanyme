@@ -13,8 +13,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertDoesNotExist
-import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -176,14 +174,14 @@ class BrowseProductionProofTest {
 
         val header = composeRule.onNodeWithTag("browse_header").getBoundsInRoot()
         val grid = composeRule.onNodeWithTag("browse_grid").getBoundsInRoot()
-        val headerDp = (grid.top - header.top) / 2f
+        val headerDp = (grid.top - header.top).value
         println("PROOF browse headerHeightDp=$headerDp headerTop=${header.top} gridTop=${grid.top}")
 
         // Unmerged tree: the card's clickable merges its children
         // into one semantics node; the raw image/title nodes carry
         // the true per-element bounds.
         val art = composeRule.onNodeWithContentDescription(firstTitle, useUnmergedTree = true).getBoundsInRoot()
-        val aspect = (art.right - art.left).toFloat() / (art.bottom - art.top)
+        val aspect = (art.right - art.left).value / (art.bottom - art.top).value
         println("PROOF browse artBounds=$art aspect=$aspect")
         assertTrue("art is not 2:3 portrait: aspect=$aspect", aspect in 0.60f..0.73f)
 
@@ -191,14 +189,15 @@ class BrowseProductionProofTest {
         println("PROOF browse titleBounds=$title artBottom=${art.bottom}")
         assertTrue(
             "title is not below the art: title.top=${title.top} art.bottom=${art.bottom}",
-            title.top >= art.bottom - 2
+            title.top >= art.bottom - 2.dp
         )
 
         val bmp = drawRoot()
         // Inside the title block, left of the text inset (10dp),
         // level with the title's first line.
-        val blockX = (art.left + 8).toInt()
-        val blockY = ((title.top + title.bottom) / 2).toInt()
+        val density = RuntimeEnvironment.getApplication().resources.displayMetrics.density
+        val blockX = ((art.left.value + 8f) * density).toInt()
+        val blockY = (((title.top.value + title.bottom.value) / 2f) * density).toInt()
         val block = bmp.getPixel(blockX, blockY)
         val page = bmp.getPixel(6, 6)
         println("PROOF browse blockPixel=${hex(block)} pagePixel=${hex(page)} at ($blockX,$blockY)")
@@ -271,16 +270,20 @@ class BrowseProductionProofTest {
         // Card standard: portrait art, title BELOW it on the
         // shared backed block (same colour as Browse's cards).
         val art = composeRule.onNodeWithContentDescription("Source Proof Anime 1", useUnmergedTree = true).getBoundsInRoot()
-        val aspect = (art.right - art.left).toFloat() / (art.bottom - art.top)
+        val aspect = (art.right - art.left).value / (art.bottom - art.top).value
         println("PROOF source artBounds=$art aspect=$aspect")
         assertTrue("source art is not 2:3 portrait: aspect=$aspect", aspect in 0.60f..0.73f)
         val title = composeRule.onNodeWithText("Source Proof Anime 1", useUnmergedTree = true).getBoundsInRoot()
         assertTrue(
             "source title is not below the art: title.top=${title.top} art.bottom=${art.bottom}",
-            title.top >= art.bottom - 2
+            title.top >= art.bottom - 2.dp
         )
         val bmp = drawRoot()
-        val block = bmp.getPixel((art.left + 8).toInt(), ((title.top + title.bottom) / 2).toInt())
+        val density = RuntimeEnvironment.getApplication().resources.displayMetrics.density
+        val block = bmp.getPixel(
+            ((art.left.value + 8f) * density).toInt(),
+            (((title.top.value + title.bottom.value) / 2f) * density).toInt()
+        )
         println("PROOF source blockPixel=${hex(block)}")
         assertEquals("source title block colour", "#1B1B22", hex(block))
 
