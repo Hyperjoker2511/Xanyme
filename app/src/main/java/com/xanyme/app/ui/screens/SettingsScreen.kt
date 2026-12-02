@@ -1,6 +1,11 @@
 package com.xanyme.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,18 +13,30 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,18 +58,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.components.tvFocus
-import com.xanyme.app.ui.theme.SurfaceDark
-import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRowFocus
-import com.xanyme.app.ui.theme.Accent
+import com.xanyme.app.ui.theme.AccentPreset
+import com.xanyme.app.ui.theme.AccentStore
+
+// Material 3 motion tokens (PLAYER-M3-SPEC-150, the 1.5.0 player
+// language the owner named as this screen's reference): Emphasized
+// Decelerate entering, Emphasized Accelerate exiting, Medium-2
+// 300 ms in / 200 ms out. The overlays on this screen ride them.
+private val SettingsEmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+private val SettingsEmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
 
 @Composable
 fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
-    var autoplay by remember { mutableStateOf(true) }
-    var subtitlesOn by remember { mutableStateOf(true) }
-    var quality by remember { mutableStateOf("Auto") }
-    var hwDecode by remember { mutableStateOf("Decode") }
     // DNS-over-HTTPS (1.1.4): the real mode, read from the network
     // helper (which persists it). Default is Cloudflare — the ISP
     // resolver sinkholes source domains, so encrypted DNS is what
@@ -63,7 +82,6 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 .getOrDefault(eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE)
         )
     }
-    var reduceMotion by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // Preferred track languages (1.3.0, C5): REAL settings — the
     // player reads these same keys (PlayerPrefs) when an episode
@@ -74,6 +92,25 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     val playerPrefs = remember {
         android.preference.PreferenceManager.getDefaultSharedPreferences(context)
     }
+    // Autoplay next episode (1.6.0 honesty pass): a REAL setting —
+    // the player reads this same key (PlayerPrefs.KEY_AUTOPLAY_NEXT)
+    // from this same default SharedPreferences store when an
+    // episode opens. Default true is the shipped behaviour.
+    var autoplay by remember {
+        mutableStateOf(playerPrefs.getBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, true))
+    }
+    // Subtitles by default (1.6.0 honesty pass): a REAL setting —
+    // the switch reflects the GLOBAL subtitle preference
+    // (PlayerPrefs.KEY_SUB_PREF: "auto" | "off" | "track:<key>"),
+    // the value the player falls back to for shows without a
+    // per-show memory. Displaying this screen never writes it: a
+    // stored "track:<key>" choice survives untouched until the
+    // viewer actually toggles, and toggling writes only "off"
+    // (off) or "auto" (on).
+    var storedSubPref by remember {
+        mutableStateOf(playerPrefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto") ?: "auto")
+    }
+    var subtitlesOn by remember { mutableStateOf(storedSubPref != "off") }
     val languageOptions = listOf("", "English", "Hindi", "Telugu", "Tamil", "Japanese")
     var audioLang by remember {
         mutableStateOf(playerPrefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "") ?: "")
@@ -93,6 +130,12 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var edgesOpen by remember { mutableStateOf(false) }
     var edgesCandidate by remember { mutableStateOf(SafeMargins.storedDp(context)) }
     BackHandler(enabled = edgesOpen) { edgesOpen = false }
+    // Accent picker (1.6.0): the row's value is AccentStore's
+    // current preset NAME, read from its snapshot state — picking
+    // a swatch in the dialog recolours the whole app live (the
+    // theme is built from the same state in MainActivity).
+    var accentOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = accentOpen) { accentOpen = false }
     // Backup & restore (1.3.0): one versioned file in the app's
     // external folder; the status line under the doors says what
     // happened, in plain words.
@@ -116,8 +159,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
     }
 
-    // DESIGN-V1 Settings: one grouped list, ~60% of the screen wide
-    // on TV, under small violet headings.
+    // Material 3 rebuild (1.6.0, workstream S): one grouped list,
+    // ~60% of the screen wide on TV. Rows are M3 Surfaces speaking
+    // in colorScheme + typography roles (see SettingRow /
+    // SettingSwitch below); group headings and values follow the
+    // accent discipline — violet only for its four jobs.
     Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
@@ -127,26 +173,28 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Text("Settings", color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 32.sp else 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
+            Text(
+                "Settings",
+                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontSize = if (isTv) 32.sp else 28.sp
+                ),
+                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
+            )
         }
         item { SettingGroup("Playback") }
         item {
-            SettingRow(
-                "Default quality", "Quality used when an episode starts", quality,
+            // The first row now carries the screen's latched
+            // initial-focus claim (it rode the Playback group's
+            // old first row, removed as a dead row by the 1.6.0
+            // honesty pass).
+            SettingSwitch(
+                "Autoplay next episode", "Start the next episode automatically", autoplay,
                 isTv = isTv,
                 modifier = if (isTv) Modifier.focusRequester(firstRowFocusRequester) else Modifier
             ) {
-                quality = when (quality) {
-                    "Auto" -> "720p"; "720p" -> "1080p"; "1080p" -> "480p"; else -> "Auto"
-                }
-            }
-        }
-        item {
-            SettingSwitch("Autoplay next episode", "Start the next episode automatically", autoplay, isTv = isTv) { autoplay = it }
-        }
-        item {
-            SettingRow("HW decode", "Full / Decode / Off — same as Zeph", hwDecode, isTv = isTv) {
-                hwDecode = when (hwDecode) { "Decode" -> "Full"; "Full" -> "Off"; else -> "Decode" }
+                autoplay = it
+                playerPrefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
             }
         }
         item {
@@ -162,7 +210,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         item { SettingGroup("Subtitles") }
         item {
-            SettingSwitch("Subtitles by default", "Show subtitles when the source offers them", subtitlesOn, isTv = isTv) { subtitlesOn = it }
+            SettingSwitch("Subtitles by default", "Show subtitles when the source offers them", subtitlesOn, isTv = isTv) {
+                subtitlesOn = it
+                storedSubPref = if (it) "auto" else "off"
+                playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, storedSubPref).apply()
+            }
         }
         item {
             SettingRow(
@@ -212,14 +264,12 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         item { SettingGroup("Theme") }
         item {
-            SettingRow("Accent colour", "The Full Bleed accent", "Violet", isTv = isTv) { }
-        }
-        item {
-            SettingSwitch("Reduce motion", "Minimal animations", reduceMotion, isTv = isTv) { reduceMotion = it }
-        }
-        item { SettingGroup("Account") }
-        item {
-            SettingRow("AniList login", "Optional — browse and watch work without it", "Not logged in", isTv = isTv) { }
+            SettingRow(
+                "Accent colour",
+                "The colour used for buttons, focus and progress",
+                AccentStore.current.name,
+                isTv = isTv
+            ) { accentOpen = true }
         }
         item { SettingGroup("Help") }
         item {
@@ -294,30 +344,57 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 Text(
                     backupStatus!!,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
         }
         item { SettingGroup("About") }
         item {
-            SettingRow(
+            // Display-only: the version is information, not an
+            // action, so it is NOT a SettingRow — no dead click
+            // target, no focus stop (1.6.0 dead-row sweep; the
+            // AniList login row was removed outright in the same
+            // sweep — sync is not a shipped feature).
+            SettingInfoRow(
                 "Version",
                 "Xanyme for Android + Android TV",
                 com.xanyme.app.data.UpdateNotice.currentVersion(context).ifEmpty { "1.3.0" },
                 isTv = isTv
-            ) { }
+            )
         }
         item {
-            Text("Data from AniList", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp, bottom = 48.dp))
+            Text(
+                "Data from AniList",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp, bottom = 48.dp)
+            )
         }
     }
-    if (edgesOpen) {
-        // The edges overlay: a violet frame at the candidate
-        // margin over black. If any side of the frame is cut off
-        // by the TV, "Bring the frame in" steps the margin up
-        // until the whole frame is visible; confirming saves it
-        // as the app-wide TV margin.
+    if (accentOpen) {
+        AccentPickerDialog(
+            isTv = isTv,
+            current = AccentStore.current,
+            onPick = { preset ->
+                AccentStore.select(context, preset)
+                accentOpen = false
+            },
+            onDismiss = { accentOpen = false }
+        )
+    }
+    AnimatedVisibility(
+        visible = edgesOpen,
+        enter = fadeIn(tween(durationMillis = 300, easing = SettingsEmphasizedDecelerate)),
+        exit = fadeOut(tween(durationMillis = 200, easing = SettingsEmphasizedAccelerate))
+    ) {
+        // The edges overlay: a frame in the primary colour at the
+        // candidate margin over black. If any side of the frame is
+        // cut off by the TV, "Bring the frame in" steps the margin
+        // up until the whole frame is visible; confirming saves it
+        // as the app-wide TV margin. This stays a full-screen
+        // overlay, NOT a dialog — the frame must reach the real
+        // screen edges to test them, which no AlertDialog can do.
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -327,7 +404,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(edgesCandidate.dp)
-                    .border(3.dp, Accent, RoundedCornerShape(6.dp))
+                    .border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
             ) {
                 Text(
                     "TOP LEFT",
@@ -365,7 +442,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    "Can you see the whole violet frame?",
+                    "Can you see the whole frame?",
                     color = Color.White,
                     fontSize = if (isTv) 20.sp else 17.sp,
                     fontWeight = FontWeight.Bold
@@ -376,8 +453,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     fontSize = 15.sp,
                     modifier = Modifier.padding(top = 6.dp, bottom = 16.dp)
                 )
-                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
-                    androidx.compose.material3.OutlinedButton(
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
                         onClick = {
                             edgesCandidate = (edgesCandidate + 8)
                                 .coerceAtMost(SafeMargins.MAX_DP)
@@ -390,14 +467,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     ) {
                         Text("Bring the frame in", color = Color.White, fontSize = 16.sp)
                     }
-                    androidx.compose.material3.Button(
+                    Button(
                         onClick = {
                             SafeMargins.save(context, edgesCandidate)
                             edgesOpen = false
                         },
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -406,7 +483,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     ) {
                         Text("Use this margin", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
-                    androidx.compose.material3.TextButton(
+                    TextButton(
                         onClick = { edgesOpen = false },
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
@@ -419,20 +496,122 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     }
 }
 
+/**
+ * The accent swatch picker (1.6.0): an M3 AlertDialog in the
+ * app's dialog idiom (PairingDialog's shape) — one focusable
+ * row per preset, a real colour swatch, the current preset
+ * marked with a check and holding initial focus on TV.
+ * Choosing one persists through AccentStore and closes; the
+ * whole app recomposes in the new accent behind the dialog.
+ */
+@Composable
+private fun AccentPickerDialog(
+    isTv: Boolean,
+    current: AccentPreset,
+    onPick: (AccentPreset) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                "Accent colour",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = if (isTv) 24.sp else 20.sp
+                )
+            )
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = if (isTv) 420.dp else 360.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(AccentStore.presets, key = { it.name }) { preset ->
+                    val selected = preset.name == current.name
+                    val rowShape = RoundedCornerShape(12.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(rowShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .tvRowFocus(isTv, rowShape)
+                            .then(
+                                if (isTv && selected) Modifier.tvInitialFocusIf(true)
+                                else Modifier
+                            )
+                            .clickable { onPick(preset) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(preset.color)
+                                .then(
+                                    if (selected) {
+                                        Modifier.border(
+                                            2.dp,
+                                            MaterialTheme.colorScheme.onSurface,
+                                            CircleShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        )
+                        Text(
+                            preset.name,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 16.dp)
+                        )
+                        if (selected) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "Current accent",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp)
+            }
+        }
+    )
+}
+
 @Composable
 private fun SettingGroup(title: String) {
     // White, not violet (accent discipline, 1.1.9): a group heading
-    // is not one of the accent's four jobs.
+    // is not one of the accent's four jobs. M3 role: titleSmall.
     Text(
         title.uppercase(),
         color = MaterialTheme.colorScheme.onBackground,
-        fontSize = 15.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 1.sp,
+        style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 1.sp),
         modifier = Modifier.padding(top = 16.dp, bottom = 2.dp)
     )
 }
 
+/**
+ * The shared row geometry (SettingsFocusClipContractTest pins
+ * it): an M3 Surface card, tvRowFocus (ring + tint, NO scale —
+ * drawn bounds can never exceed layout bounds), and the text
+ * inset 16dp inside the ring, so the value ends at a visible
+ * edge instead of the LazyColumn's clip edge. Headline /
+ * supporting / trailing speak in typography + colorScheme
+ * roles (1.6.0 M3 rebuild).
+ */
 @Composable
 internal fun SettingRow(
     label: String,
@@ -442,36 +621,99 @@ internal fun SettingRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    // Focus-clip repair (investigation #6, owner's 1.2.0 box photo
-    // "Settings so ugly"): the shipped row rode tvFocus, whose
-    // graphicsLayer scales the whole row 1.06 about its centre.
-    // The row had NO horizontal padding — its text sat flush on
-    // the layout edges — so the scale drew the text ±14.4dp past
-    // the row's bounds (480dp content width × 3% per side) and the
-    // LazyColumn's viewport clip — which sits exactly on the
-    // SafeMargins edge — cut the first glyph of every line
-    // ("…efault quality", "…uality used…") and the value's tail.
-    // The repair is the app's own full-width-row pattern (the
-    // Details source-strip chain): a SurfaceDark card, tvRowFocus
-    // (ring + tint, NO scale — drawn bounds can never exceed
-    // layout bounds), and the text inset 16dp inside the ring, so
-    // the value ends at a visible edge instead of a clipped one.
     val rowShape = RoundedCornerShape(12.dp)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(rowShape)
-            .background(SurfaceDark)
-            .tvRowFocus(isTv, rowShape)
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        shape = rowShape,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 20.sp else 18.sp)
-            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = if (isTv) 16.sp else 15.sp)
+        Row(
+            // The caller's modifier (the first row's latch
+            // FocusRequester) rides HERE, on the clickable —
+            // the focusable element — exactly as it did when
+            // the row was a bare Row.
+            modifier = modifier
+                .fillMaxWidth()
+                .tvRowFocus(isTv, rowShape)
+                .clickable { onClick() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    label,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = if (isTv) 20.sp else 18.sp
+                    )
+                )
+                Text(
+                    description,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = if (isTv) 16.sp else 15.sp
+                    )
+                )
+            }
+            Text(
+                value,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = if (isTv) 16.sp else 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            )
         }
-        Text(value, color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 16.sp else 15.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/**
+ * Display-only sibling of [SettingRow]: same card, same text
+ * edge, but no click target and no focus stop — for values
+ * that are information, not actions (the version row).
+ */
+@Composable
+private fun SettingInfoRow(
+    label: String,
+    description: String,
+    value: String,
+    isTv: Boolean
+) {
+    val rowShape = RoundedCornerShape(12.dp)
+    Surface(
+        shape = rowShape,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    label,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = if (isTv) 20.sp else 18.sp
+                    )
+                )
+                Text(
+                    description,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = if (isTv) 16.sp else 15.sp
+                    )
+                )
+            }
+            Text(
+                value,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = if (isTv) 16.sp else 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+        }
     }
 }
 
@@ -481,43 +723,62 @@ internal fun SettingSwitch(
     description: String,
     checked: Boolean,
     isTv: Boolean,
+    modifier: Modifier = Modifier,
     onChange: (Boolean) -> Unit
 ) {
     // The Switch is the row's ONE focus stop (1.2.0 sweep):
     // pre-1.2.0 the whole row was clickable with the Switch
     // inside it — a focusable child inside a focused container,
     // the focus-trap family. The row now only RINGS (tvRowFocus)
-    // while its Switch holds focus.
-    // Investigation #6: the row takes the same card chain as
-    // SettingRow (surface + ring + 16dp inset) so both row kinds
-    // share one left text edge and one composed look; the Switch
-    // loses its OWN tvFocus — it carried a second scale+ring on
-    // the page's smallest control, on top of the row's ring
-    // (tvRowFocus's KDoc: the row ring IS the cue when an inner
-    // control holds focus). Double chrome removed; the Switch
-    // itself stays the focus stop.
+    // while its Switch holds focus, and the Switch itself
+    // carries no second tvFocus ring (tvRowFocus's KDoc: the
+    // row ring IS the cue when an inner control holds focus).
+    // 1.6.0: the same card as SettingRow, the Switch coloured
+    // purely from colorScheme roles.
     val rowShape = RoundedCornerShape(12.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(rowShape)
-            .background(SurfaceDark)
-            .tvRowFocus(isTv, rowShape)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        shape = rowShape,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 20.sp else 18.sp)
-            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = if (isTv) 16.sp else 15.sp)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = com.xanyme.app.ui.theme.AccentDarkText,
-                checkedTrackColor = Accent,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
+        Row(
+            modifier = Modifier
+                .tvRowFocus(isTv, rowShape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    label,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = if (isTv) 20.sp else 18.sp
+                    )
+                )
+                Text(
+                    description,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = if (isTv) 16.sp else 15.sp
+                    )
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onChange,
+                // The caller's modifier rides the Switch — the
+                // row's one focusable element (mirrors SettingRow,
+                // whose modifier rides its clickable).
+                modifier = modifier,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                )
             )
-        )
+        }
     }
 }

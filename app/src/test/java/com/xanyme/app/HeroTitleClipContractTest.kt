@@ -35,7 +35,7 @@ import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.FullBleedHero
 import com.xanyme.app.ui.screens.HomeRow
 import com.xanyme.app.ui.screens.heroStickyTitle
-import com.xanyme.app.ui.screens.heroTopFade
+import com.xanyme.app.ui.screens.heroTopDissolve
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import java.io.ByteArrayOutputStream
@@ -80,9 +80,9 @@ import org.robolectric.annotation.GraphicsMode
  * lazy rows is dead in this harness), so it proved the pattern
  * in isolation while the production failure lived in the
  * derived-state → sibling-recomposition link under the real
- * scroll driver. The mechanism is now Modifier.heroTopFade:
- * the fade is painted in the column's own draw pass from the
- * same offsets that place the items, so offset → pixels IS the
+ * scroll driver. The mechanism is now Modifier.heroTopDissolve:
+ * the dissolve is applied in the column's own draw pass from
+ * the same offsets that place the items, so offset → pixels IS the
  * whole mechanism — and that is exactly what this gate drives
  * and samples. The replica below composes the production
  * modifier itself, not a copy of the wiring.
@@ -103,6 +103,29 @@ import org.robolectric.annotation.GraphicsMode
  *    survives in the slice band. Pre-fix this test FAILS on the
  *    scrolled assertions (sliced glyph ink sits at the viewport
  *    top over bright art); that failure is the before-number.
+ *
+ * 1.5.0 ADDENDUM — the standard itself was convicted by the
+ * owner's two 1.5.0 box photos and this gate's scrolled half is
+ * rewritten to the new one. The shipped fade PAINTED the page
+ * colour at 0.98 alpha over the band: the "page-dark pixel"
+ * assertion above pinned a black strip over living art as the
+ * spec, and the sticky title's ramp (in over 200→260dp) doubled
+ * it over the hero title's still-present second line. The
+ * owner's standard: at every scroll position the top reads as
+ * ART + exactly ONE whole title. The mechanism is now
+ * Modifier.heroTopDissolve (the content's alpha is masked so
+ * it melts into the backdrop; nothing is painted) and the
+ * sticky's ramp starts at 332dp, after the hero title's last
+ * ink has melted out. The scrolled test below therefore asserts
+ * the INVERSE of the old darkness bound (the band pixel is ART,
+ * not page-dark), asserts the sticky band is EMPTY at 300dp
+ * (the hand-over gap — the shipped build had the sticky fully
+ * inked there, doubled over the melting title), and asserts
+ * the sticky present and stationary at 380/400dp. The bright-
+ * art sweep (several offsets, band pixels, melt samples) lives
+ * in HeroTopBandContractTest; this class keeps the rest-state
+ * completeness proof and the hand-over landmarks on the
+ * owner's real title.
  *
  * CI WIRING: hero-proof.yml enumerates its test classes
  * explicitly — this class must be added to its --tests list or
@@ -200,9 +223,9 @@ class HeroTitleClipContractTest {
         val scope = rememberCoroutineScope()
         listStateRef.set(listState)
         scopeRef.set(scope)
-        // HomeScreen's fade wiring: the production
-        // Modifier.heroTopFade on the column itself (post-1.3.0
-        // mechanism — the fade is painted in the column's own
+        // HomeScreen's dissolve wiring: the production
+        // Modifier.heroTopDissolve on the column itself (post-1.3.0
+        // mechanism — the dissolve is applied in the column's own
         // draw pass from the same offsets that place the items).
         Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
             FullBleedBackdrop(media = HomeBackdropState.media)
@@ -216,7 +239,7 @@ class HeroTitleClipContractTest {
                             state = listState,
                             modifier = Modifier.fillMaxSize()
                                 .heroStickyTitle(listState, true, hero.titleText())
-                                .heroTopFade(listState, true)
+                                .heroTopDissolve(listState, true)
                         ) {
                             item {
                                 FullBleedHero(
@@ -330,12 +353,13 @@ class HeroTitleClipContractTest {
     }
 
     @Test
-    fun scrolled_titleDissolves_neverSliced() {
+    fun scrolled_titleDissolvesIntoArt_neverSliced_neverDoubled() {
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHome() } }
         capture()
         // Scroll 300dp (600px): the owner's photographed state —
-        // line 1 fully above the viewport, line 2's top inside
-        // the slice zone at the viewport top (144px).
+        // line 1 fully above the viewport, line 2's last ink
+        // melting out inside the dissolve zone at the viewport
+        // top (144px).
         composeRule.runOnIdle {
             scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(0, 600) }
         }
@@ -343,63 +367,85 @@ class HeroTitleClipContractTest {
         println("TITLECLIP scrolled offset=$offset")
         assertEquals("scroll must land at 600px for the measurement to mean anything", 600, offset)
         val bmp = capture()
-        // The fade at full strength covers the slice line: the
-        // pixel just below the viewport top is DARK — every
-        // channel low — and no white glyph ink survives in the
-        // slice band. (Darkness, not an exact colour: the fade
-        // is a 0.98-alpha gradient, so 8px into it a few percent
-        // of the bright art still mixes in — the pixel reads
-        // ~15/255, dissolved to page-dark in every way that
-        // matters. Pre-fix this pixel is bright art (205) or
-        // sliced white ink (255); both fail this bound.)
+        // 1.5.0 standard, first half: the band shows ART, not a
+        // black strip. The pixel just below the viewport top sat
+        // under the shipped fade's 0.98-alpha page-colour paint
+        // and read ~(17,7,7) — the old gate asserted exactly
+        // that darkness. With the dissolve nothing is painted:
+        // the pixel is the backdrop's own top band (red 205)
+        // through the left scrim, ≈ (126,25,25) — red strong,
+        // channels NOT all crushed to page-dark.
         val topPx = bmp.getPixel(200, 152)
         val tr = AndroidColor.red(topPx)
         val tg = AndroidColor.green(topPx)
         val tb = AndroidColor.blue(topPx)
         println("TITLECLIP scrolled viewport-top pixel rgb=($tr,$tg,$tb)")
         assertTrue(
-            "scrolled: fade must cover the slice line — pixel (200,152) rgb=($tr,$tg,$tb), " +
-                "want every channel <= 64 (dissolved to dark); pre-fix this is art or sliced title ink",
-            tr <= 64 && tg <= 64 && tb <= 64
+            "scrolled: the band must show ART, not a black strip — pixel (200,152) rgb=($tr,$tg,$tb), " +
+                "want red >= 80 and channel sum >= 150 (the backdrop's red band through its scrim); " +
+                "the shipped fade painted this pixel to ~(17,7,7)",
+            tr >= 80 && (tr + tg + tb) >= 150
         )
         val sliced = inkRows(bmp, 148, 168)
         assertTrue(
-            "scrolled: no sliced glyph ink at the viewport's top rows [148,168] — ink rows = $sliced; " +
-                "pre-fix the title's second line is cut at the top edge",
+            "scrolled: no full-strength glyph ink at the viewport's top rows [148,168] — ink rows = $sliced; " +
+                "the melting title's remnant is dissolved well below full strength here",
             sliced == 0
         )
-        // 1.5.0 — the sticky title: the fade band now CARRIES
-        // the hero's title (the owner's "no title, black top"
-        // verdict on 1.4.0). Its ink must be present in its
-        // band (drawn at the column top + 14dp → screen
-        // y ≈172–216px), over the fade.
-        val sticky = inkRows(bmp, 176, 216)
-        println("TITLECLIP scrolled sticky inkRows=$sticky")
+        // 1.5.0 standard, second half: exactly ONE title. At
+        // 300dp the hero title's bottom edge (332dp into the
+        // item) is still 32dp inside the viewport, melting at
+        // ≤1/3 strength in the dissolve zone, and the sticky's
+        // ramp has NOT started (it starts at 332dp) — so the
+        // sticky band carries no full-strength title ink at
+        // all. The shipped 200→260dp ramp had the sticky fully
+        // inked at this offset, doubled over the remnant; that
+        // is the before-number this assertion fails on.
+        val bandAt300 = inkRows(bmp, 176, 216)
+        println("TITLECLIP scrolled-600 band inkRows=$bandAt300")
         assertTrue(
-            "scrolled: the sticky title must render in the fade band [176,216] — ink rows = $sticky; " +
-                "without the 1.5.0 modifier the band is empty black here",
-            sticky >= 2
+            "scrolled 300dp: the sticky band [176,216] must carry NO full-strength title ink yet — ink rows = $bandAt300; " +
+                "the hand-over starts only at 332dp of scroll",
+            bandAt300 == 0
         )
-        // Stickiness is the property: scroll further (700px)
-        // and the band's ink must NOT move with the content —
-        // sliced glyph ink would travel 100px down-screen with
-        // the scroll; the sticky title stays in its band.
+        // The hand-over completes: at 380dp (760px) the sticky
+        // is fully in (ramp 332→364dp; the fixture's hero item
+        // is ≈499dp tall, so its exit factor is still 1) and
+        // the hero title is gone — the band names the show with
+        // exactly one title, over art.
         composeRule.runOnIdle {
-            scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(0, 700) }
+            scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(0, 760) }
         }
         val offset2 = composeRule.runOnIdle { listStateRef.get()?.firstVisibleItemScrollOffset ?: -1 }
-        assertEquals("second scroll must land at 700px", 700, offset2)
+        assertEquals("second scroll must land at 760px", 760, offset2)
         val bmp2 = capture()
-        val sticky2 = inkRows(bmp2, 176, 216)
-        val sliced2 = inkRows(bmp2, 148, 168)
-        println("TITLECLIP scrolled-700 sticky inkRows=$sticky2 topRows=$sliced2")
+        val sticky = inkRows(bmp2, 176, 216)
+        println("TITLECLIP scrolled-760 sticky inkRows=$sticky")
         assertTrue(
-            "scrolled 700px: the sticky title stays in its band [176,216] — ink rows = $sticky2",
-            sticky2 >= 2
+            "scrolled 380dp: the sticky title must render in its band [176,216] — ink rows = $sticky",
+            sticky >= 2
+        )
+        // Stickiness is the property: scroll further (800px)
+        // and the band's ink must NOT move with the content —
+        // sliced glyph ink would travel 40px down-screen with
+        // the scroll; the sticky title stays in its band, and
+        // the top rows stay free of sliced ink.
+        composeRule.runOnIdle {
+            scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(0, 800) }
+        }
+        val offset3 = composeRule.runOnIdle { listStateRef.get()?.firstVisibleItemScrollOffset ?: -1 }
+        assertEquals("third scroll must land at 800px", 800, offset3)
+        val bmp3 = capture()
+        val sticky3 = inkRows(bmp3, 176, 216)
+        val sliced3 = inkRows(bmp3, 148, 168)
+        println("TITLECLIP scrolled-800 sticky inkRows=$sticky3 topRows=$sliced3")
+        assertTrue(
+            "scrolled 800px: the sticky title stays in its band [176,216] — ink rows = $sticky3",
+            sticky3 >= 2
         )
         assertTrue(
-            "scrolled 700px: still no sliced ink at the top rows [148,168] — ink rows = $sliced2",
-            sliced2 == 0
+            "scrolled 800px: still no sliced ink at the top rows [148,168] — ink rows = $sliced3",
+            sliced3 == 0
         )
     }
 }

@@ -11,13 +11,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -62,8 +67,6 @@ import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
-import com.xanyme.app.ui.theme.Accent
-import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import com.xanyme.app.ui.theme.TextFaint
 import eu.kanade.tachiyomi.animesource.model.SAnime
@@ -413,8 +416,8 @@ fun SourceDetailsScreen(
                     Button(
                         onClick = { play(playTarget) },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = AccentDarkText
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
@@ -470,7 +473,7 @@ fun SourceDetailsScreen(
                         modifier = Modifier.fillMaxWidth().padding(32.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = Accent)
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -507,7 +510,14 @@ fun SourceDetailsScreen(
                         watchedEp = watchedEp,
                         isNext = ep.episode_number.toInt() == watchedEp + 1,
                         onPlay = { play(ep) },
-                        onActions = { epActionFor = ep }
+                        onActions = { epActionFor = ep },
+                        // The visible toggle and the dialog's
+                        // mark action call the SAME markEpisode —
+                        // one store path, two doors (1.6.0).
+                        onToggleWatched = {
+                            val n = ep.episode_number.toInt()
+                            markEpisode(n, watched = !(n <= watchedEp))
+                        }
                     )
                 }
             }
@@ -536,8 +546,8 @@ fun SourceDetailsScreen(
                             play(ep)
                         },
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -688,11 +698,27 @@ internal fun SourceDetailsHeader(
  * preview_url when it provides one, else a clean "EP n" block),
  * the "E# - Title" line, the episode's own summary where the
  * source provides a real one, and the watched / Next markers
- * this page already tracked. Focus treatment is the shared
- * [tvRowFocus] (observer wrapping the clickable — the proven
- * order), replacing the hand-rolled focus chain this page used
- * to carry; Menu / long-OK opens the episode actions, exactly
- * as before.
+ * this page already tracked. Menu / long-OK opens the episode
+ * actions, exactly as before.
+ *
+ * FOCUS STRUCTURE (1.6.0 restructure — the InstalledSources
+ * sibling-stop pattern): pre-1.6.0 the whole row was ONE
+ * clickable stop and per-episode mark watched/unwatched lived
+ * ONLY behind the Menu/long-press dialog, because a focusable
+ * button INSIDE the clickable row recreates the focus trap.
+ * The row is now TWO SIBLING stops and the container takes no
+ * click and no focus: (1) the content stop — thumbnail, titles
+ * and markers; OK plays, Menu/long-OK opens the actions dialog
+ * (kept as a courtesy) — and (2) the watched toggle
+ * ([SourceWatchedToggle]) at the trailing side, reached by
+ * pressing Right from the content stop. The shared [tvRowFocus]
+ * sits on the CONTAINER as an observer only (it rings the whole
+ * row while either stop holds focus; it is not itself
+ * focusable). Focus travel is spatial and column-preserving,
+ * identical on the main Details page: Right/Left move between
+ * a row's two stops; Up/Down from the content stop lands on
+ * the adjacent row's content stop, and from the toggle on the
+ * adjacent row's toggle — each column walks the rows in order.
  */
 @Composable
 internal fun SourceEpisodeRow(
@@ -702,7 +728,8 @@ internal fun SourceEpisodeRow(
     watchedEp: Int,
     isNext: Boolean,
     onPlay: () -> Unit,
-    onActions: () -> Unit
+    onActions: () -> Unit,
+    onToggleWatched: () -> Unit
 ) {
     val epNum = ep.episode_number.toInt()
     Row(
@@ -711,6 +738,13 @@ internal fun SourceEpisodeRow(
             .padding(horizontal = sidePad, vertical = 4.dp)
             .clip(RoundedCornerShape(14.dp))
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+      Row(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(8.dp))
             .onPreviewKeyEvent { event ->
                 val isMenu = event.key == Key.Menu &&
                     event.type == KeyEventType.KeyDown
@@ -728,9 +762,9 @@ internal fun SourceEpisodeRow(
                 }
             }
             .clickable { onPlay() }
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
-    ) {
+      ) {
         Box(
             modifier = Modifier
                 .width(if (isTv) 150.dp else 112.dp)
@@ -794,10 +828,81 @@ internal fun SourceEpisodeRow(
             }
         }
         if (isNext) {
-            Text("Next", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("Next", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         if (epNum in 1..watchedEp) {
-            Text("✓", color = Accent, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
+            Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
+        }
+      }
+      SourceWatchedToggle(
+          isWatched = epNum in 1..watchedEp,
+          isTv = isTv,
+          onToggle = onToggleWatched
+      )
+    }
+}
+
+/**
+ * The episode row's visible watched toggle (1.6.0): its OWN
+ * focus stop, a SIBLING of the row's content stop — never
+ * nested inside the clickable content (that nesting is the
+ * focus trap the gates assert against). It reflects the same
+ * watched state the row's ✓ marker reads (`epNum in
+ * 1..watchedEp` at the call site, so the two can never
+ * disagree): watched shows a filled primary pill with a check
+ * glyph and the "Mark unwatched" action label; unwatched shows
+ * a muted outline pill with an eye glyph and "Mark watched".
+ * Pressing it calls the screen's shared markEpisode — the
+ * exact function the Menu/long-press dialog's mark action
+ * calls — so the toggle and the dialog can never fork.
+ */
+@Composable
+internal fun SourceWatchedToggle(
+    isWatched: Boolean,
+    isTv: Boolean,
+    onToggle: () -> Unit
+) {
+    if (isWatched) {
+        Button(
+            onClick = onToggle,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            ),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .padding(start = 12.dp)
+                .height(44.dp)
+                .tvFocus(isTv, RoundedCornerShape(24.dp))
+        ) {
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Mark unwatched", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onToggle,
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = SurfaceVariantDark,
+                contentColor = Color.White
+            ),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .padding(start = 12.dp)
+                .height(44.dp)
+                .tvFocus(isTv, RoundedCornerShape(24.dp))
+        ) {
+            Icon(
+                Icons.Filled.Visibility,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Mark watched", fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

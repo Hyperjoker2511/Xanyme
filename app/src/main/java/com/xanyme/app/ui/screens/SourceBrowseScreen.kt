@@ -77,8 +77,6 @@ import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRestoreFocusKey
-import com.xanyme.app.ui.theme.Accent
-import com.xanyme.app.ui.theme.AccentDarkText
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -173,7 +171,7 @@ fun SourcePosterCard(
                     }
                 }
                 .then(
-                    if (isTv && focused) Modifier.border(3.dp, Accent, cardShape) else Modifier
+                    if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier
                 )
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -270,8 +268,8 @@ fun SourceBrowseScreen(
                 Button(
                     onClick = onOpenSources,
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = Accent,
-                        contentColor = AccentDarkText
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier.tvInitialFocusIf(isTv)
                 ) { Text("Go to Sources", fontWeight = FontWeight.Bold) }
@@ -498,7 +496,7 @@ fun SourceBrowseScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Accent)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
             loadError != null -> {
@@ -937,7 +935,7 @@ internal fun SourceResultsGrid(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = Accent)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
         }

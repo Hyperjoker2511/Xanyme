@@ -2,10 +2,12 @@ package com.xanyme.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.xanyme.app.ui.screens.SourceDetailsHeader
 import com.xanyme.app.ui.screens.SourceEpisodeRow
@@ -52,6 +54,16 @@ import org.robolectric.annotation.GraphicsMode
  *    screen arithmetic (header ~640dp → ~185dp of content
  *    above the actions; zero episodes at rest → the first row
  *    plus most of the second) is in the investigation report.
+ *
+ * 1.6.0 addition: the episode row gained a VISIBLE watched
+ * toggle as a second SIBLING focus stop (mark watched was
+ * previously reachable only through the Menu/long-press
+ * dialog). The row tests below pin the new structure: exactly
+ * two click-action stops per row, the toggle's label
+ * reflecting the same watched state as the ✓ marker, the
+ * toggle firing its callback (which the screen wires to the
+ * same markEpisode the dialog uses), and the content stop
+ * still playing.
  *
  * This file was prepared WITHOUT a build (investigation
  * rules: no build, no push); its first run is the next
@@ -108,7 +120,8 @@ class SourceDetailsFocusContractTest {
                         watchedEp = 0,
                         isNext = false,
                         onPlay = {},
-                        onActions = {}
+                        onActions = {},
+                        onToggleWatched = {}
                     )
                 }
             }
@@ -117,9 +130,76 @@ class SourceDetailsFocusContractTest {
         // No preview_url: the slot falls back to its EP block —
         // the slot itself never disappears.
         composeRule.onNodeWithText("EP 5").assertIsDisplayed()
+        // 1.6.0 restructure re-pin: pre-1.6.0 this asserted only
+        // that SOME click action existed (the row was one stop).
+        // The row is now TWO SIBLING stops — the content stop
+        // and the visible watched toggle — so the census is
+        // exactly 2 click-action nodes: the content clickable
+        // and the toggle button. A third would mean a focusable
+        // crept back inside another (the focus trap); fewer
+        // would mean the toggle or the play door vanished.
+        composeRule.onNodeWithText("Mark watched")
+            .assertIsDisplayed().assertHasClickAction()
         assertTrue(
             composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes().isNotEmpty()
         )
+        org.junit.Assert.assertEquals(
+            2,
+            composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes().size
+        )
+    }
+
+    @Test
+    fun episodeRow_watchedToggle_reflectsStateAndFires() {
+        var toggles = 0
+        composeRule.setContent {
+            XanymeTheme {
+                Column {
+                    // Episode 3 with watchedEp 5: watched — its
+                    // toggle must offer the unwatched action.
+                    SourceEpisodeRow(
+                        ep = episode(3f, "Episode 3"),
+                        isTv = true,
+                        sidePad = 64.dp,
+                        watchedEp = 5,
+                        isNext = false,
+                        onPlay = {},
+                        onActions = {},
+                        onToggleWatched = { toggles++ }
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("Mark unwatched")
+            .assertIsDisplayed().assertHasClickAction()
+        composeRule.onNodeWithText("Mark watched").assertDoesNotExist()
+        composeRule.onNodeWithText("Mark unwatched").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(1, toggles)
+    }
+
+    @Test
+    fun episodeRow_contentStop_stillPlays() {
+        var plays = 0
+        composeRule.setContent {
+            XanymeTheme {
+                Column {
+                    SourceEpisodeRow(
+                        ep = episode(5f, "The Death Note"),
+                        isTv = true,
+                        sidePad = 64.dp,
+                        watchedEp = 0,
+                        isNext = false,
+                        onPlay = { plays++ },
+                        onActions = {},
+                        onToggleWatched = {}
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("E5 - The Death Note").performClick()
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(1, plays)
     }
 
     @Test
@@ -134,7 +214,8 @@ class SourceDetailsFocusContractTest {
                         watchedEp = 5,
                         isNext = true,
                         onPlay = {},
-                        onActions = {}
+                        onActions = {},
+                        onToggleWatched = {}
                     )
                     SourceEpisodeRow(
                         ep = episode(3f, "Episode 3"),
@@ -143,7 +224,8 @@ class SourceDetailsFocusContractTest {
                         watchedEp = 5,
                         isNext = false,
                         onPlay = {},
-                        onActions = {}
+                        onActions = {},
+                        onToggleWatched = {}
                     )
                 }
             }

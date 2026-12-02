@@ -41,8 +41,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -69,8 +72,6 @@ import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
-import com.xanyme.app.ui.theme.Accent
-import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.BackgroundDark
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -321,11 +322,32 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
     // cannot exercise (it scrolls the state programmatically;
     // Robolectric focus delivery into lazy rows is dead). The
     // mechanism is now one that cannot lose that link: the fade
-    // is painted by heroTopFade INSIDE the LazyColumn's own draw
-    // pass, computed at draw time from the same offset values
+    // is painted by the fade modifier (heroTopFade; renamed
+    // heroTopDissolve in the 1.5.0 repair below) INSIDE the
+    // LazyColumn's own draw pass, computed at draw time from
+    // the same offset values
     // that place the items in that very pass. If the items moved,
     // the fade in the same frame is right — by construction, not
     // by invalidation.
+    //
+    // 1.5.0 BOX ADDENDUM (owner's two photos, Death Note and
+    // Overgeared): the draw-pass mechanism DID fire on the box —
+    // and convicted its own target. The fade painted the page
+    // colour at 0.98 alpha over the column's top 96dp; over the
+    // fixed backdrop that is a black strip under the nav at
+    // every scrolled position, and the title dissolved into
+    // that black, reading as sliced at the strip's edge. The
+    // sticky title's ramp (in over scroll 200→260dp) also ran
+    // while the hero title's second line was still mid-band, so
+    // the top carried TWO titles, doubled. The repair keeps the
+    // draw-pass placement (the part that finally worked) and
+    // replaces the target and the hand-over: heroTopDissolve
+    // masks the content's alpha so content melts into the art
+    // itself, and the sticky's ramp starts only once the hero
+    // title's bottom edge (332dp into the item) has passed the
+    // top. The standard, in the owner's terms: at every scroll
+    // position the top reads as ART + exactly ONE whole title —
+    // never a black band, never two titles, never sliced glyphs.
     val listState = rememberLazyListState()
 
     Box(
@@ -345,7 +367,7 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             state = listState,
             modifier = Modifier.fillMaxSize()
                 .heroStickyTitle(listState, tv, hero?.titleText().orEmpty())
-                .heroTopFade(listState, tv)
+                .heroTopDissolve(listState, tv)
         ) {
         // Hero
         if (tv) {
@@ -437,8 +459,8 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                     Button(
                         onClick = onOpenDiagnostics,
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -487,7 +509,7 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                         },
                         modifier = Modifier.tvFocus(tv, RoundedCornerShape(20.dp))
                     ) {
-                        Text("Dismiss", color = Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("Dismiss", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -547,11 +569,11 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             item { Spacer(modifier = Modifier.height(48.dp)) }
         }
         }
-        // The top fading edge is NOT a sibling any more — since
+        // The top dissolving edge is NOT a sibling any more — since
         // the 1.3.0 box addendum above it rides the LazyColumn's
-        // own draw pass via Modifier.heroTopFade (see its KDoc),
+        // own draw pass via Modifier.heroTopDissolve (see its KDoc),
         // so no separate composable's recomposition stands
-        // between the scroll and the fade.
+        // between the scroll and the dissolve.
         // Long-press poster actions (Play / My List / Details).
         actionMedia?.let { am ->
             PosterActionsDialog(
@@ -829,7 +851,7 @@ fun FullBleedHero(
                 }
                 Button(
                     onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                     shape = RoundedCornerShape(28.dp),
                     modifier = playModifier.height(56.dp).tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
@@ -904,54 +926,79 @@ fun FullBleedHero(
 }
 
 /**
- * Home's top fading edge (post-1.2.1 investigation; mechanism
- * replaced after the 1.3.0 box photo — see the addendum at the
- * listState declaration in HomeScreen): a 96dp gradient from the
- * page colour to transparent, painted over the top of the
- * scrolling content IN THE COLUMN'S OWN DRAW PASS. The alpha is
- * computed at draw time from [state]'s first visible item index
- * / scroll offset — the same snapshot values that place the
- * items in that very pass — so the fade cannot lag, skip, or
- * lose an invalidation: any frame in which the content has
- * scrolled is a frame in which the fade is painted at the
- * matching strength. (The 1.3.0 shape — a derivedStateOf read by
- * a sibling HeroScrollFade composable — was verified
- * verbatim-correct in code and dex and passed its harness gate,
- * yet never appeared on the box under focus-driven scrolling;
- * this shape removes the recomposition link that failed.) At
- * alpha 0 (at rest) nothing is painted — the at-rest screen is
- * pixel-identical to the build the owner proofed. While scrolled
- * it dissolves content into the page colour before the content
- * reaches the viewport's top edge (the transparent nav's
- * bottom), so the hero title — and every row after it — exits
- * as a fade instead of being sliced mid-glyph at the nav line.
- * A draw modifier intercepts no input: D-pad travel and touches
- * pass straight through. This is a CONTENT-layer fade only: the
- * root backdrop, its scrims and the TopBar gradient are
- * untouched, and the hero gate's survival numbers do not move.
+ * Home's top dissolving edge (post-1.2.1 investigation; the
+ * draw-pass PLACEMENT is the shape the 1.3.0 box photo forced —
+ * see the addenda at the listState declaration in HomeScreen —
+ * but the 1.5.0 box photos convicted its TARGET, replaced here).
+ *
+ * The 1.4.0/1.5.0 shape PAINTED a 96dp gradient of the page
+ * colour (BackgroundDark #050507 at 0.98 alpha) over the
+ * column's top, in the column's own draw pass, at full strength
+ * for any scroll past 56dp. Over a FIXED, living backdrop that
+ * paint is a black strip: the strip's top is 98% opaque black
+ * laid over the artwork, so the bright-art frame shows a black
+ * band under the nav across the width, the dark-art frame a
+ * solid black field at the top-left, and the hero title
+ * dissolves into that black — its remnant reading as glyphs
+ * sliced at the strip's edge — instead of into the picture.
+ *
+ * This shape paints NOTHING. The column renders into an
+ * offscreen layer and a DstIn gradient over the same 96dp
+ * scales the CONTENT's own alpha from (1 − strength) at the
+ * top edge to full at 96dp, so content crossing the band melts
+ * into the backdrop art itself and the band zone shows art at
+ * every scroll position. The strength is computed at draw time
+ * from [state]'s first visible item index / scroll offset —
+ * the same snapshot values that place the items in that very
+ * pass — so the dissolve cannot lag, skip, or lose an
+ * invalidation (the property the 1.3.0 sibling shape lost on
+ * the box). At strength 0 (at rest) the mask is the identity
+ * and nothing is masked — the at-rest screen is pixel-identical
+ * to the build the owner proofed. Readability in the band is
+ * carried by the systems that already guard it — the backdrop's
+ * veil and scrims and the TopBar's gradient, all untouched, as
+ * are the hero gate's survival numbers (this mask touches only
+ * the column's own layer, never the backdrop's pixels). A draw
+ * modifier intercepts no input: D-pad travel and touches pass
+ * straight through.
  */
-internal fun Modifier.heroTopFade(state: LazyListState, enabled: Boolean): Modifier =
-    drawWithContent {
+internal fun Modifier.heroTopDissolve(state: LazyListState, enabled: Boolean): Modifier =
+    graphicsLayer {
+        // The layer isolates the column's drawing so the DstIn
+        // mask below modulates ONLY the content's alpha — on the
+        // shared canvas it would eat the backdrop's alpha too
+        // and open a black window exactly where the strip was.
+        compositingStrategy = CompositingStrategy.Offscreen
+    }.drawWithContent {
         drawContent()
         if (enabled) {
             val fadeRangePx = 56.dp.toPx()
-            val alpha = when {
+            val strength = when {
                 state.firstVisibleItemIndex > 0 -> 1f
                 else -> (state.firstVisibleItemScrollOffset / fadeRangePx)
                     .coerceIn(0f, 1f)
             }
-            if (alpha > 0f) {
+            if (strength > 0f) {
                 val fadeHeightPx = 96.dp.toPx()
+                // DstIn: the destination's alpha is multiplied
+                // by the brush's alpha — (1 − strength) at the
+                // top edge rising to 1 at the band's bottom — so
+                // the content's top melts away and the backdrop
+                // art behind the (transparent) column shows
+                // through the melted zone. Only the band rect is
+                // touched; below 96dp the layer is the content,
+                // unmodified.
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            BackgroundDark.copy(alpha = 0.98f * alpha),
-                            BackgroundDark.copy(alpha = 0f)
+                            Color.White.copy(alpha = 1f - strength),
+                            Color.White.copy(alpha = 1f)
                         ),
                         startY = 0f,
                         endY = fadeHeightPx
                     ),
-                    size = Size(size.width, fadeHeightPx)
+                    size = Size(size.width, fadeHeightPx),
+                    blendMode = BlendMode.DstIn
                 )
             }
         }
@@ -976,9 +1023,20 @@ internal fun Modifier.heroTopFade(state: LazyListState, enabled: Boolean): Modif
  * the hero rotates or focus moves to another poster — the
  * same state the backdrop follows), while the ALPHA is a pure
  * draw-time function of item 0's offset:
- *  - in-ramp: the hero title's top edge sits 220dp into the
- *    hero item; the sticky fades in over scroll 200→260dp, so
- *    it is fully present just as the real title exits the top;
+ *  - in-ramp: the hero title occupies 220→332dp of the hero
+ *    item (the 220dp spacer plus two 56dp lines at 48sp). The
+ *    shipped 1.5.0 ramp (in over scroll 200→260dp) ran while
+ *    the real title's second line was still mid-band — at
+ *    260dp that line sits at column y 16–72dp, directly behind
+ *    this title's glyph box — and the owner's box photos show
+ *    the two titles doubled, the big one half-stuck behind the
+ *    small one. The ramp now starts at 332dp, the scroll at
+ *    which the real title's bottom edge passes the viewport
+ *    top and its last ink has melted out through the dissolve,
+ *    and completes over 32dp: at no scroll position do both
+ *    titles carry ink in the band. (One-line titles clear the
+ *    top at 276dp and hand over a few dozen dp later — a
+ *    mid-gesture gap only, never a doubling.)
  *  - exit: as the hero item's bottom edge crosses the 96dp
  *    band, the sticky fades back out with it — by the time
  *    the rows take over the screen, the band is theirs.
@@ -986,9 +1044,10 @@ internal fun Modifier.heroTopFade(state: LazyListState, enabled: Boolean): Modif
  * at-rest screen is pixel-identical to the proofed build.
  *
  * CHAIN ORDER MATTERS: this modifier goes OUTSIDE (before)
- * heroTopFade in the chain, so its drawContent() runs the
- * fade first and the title paints OVER the gradient — inside
- * the chain it would be dissolved by the very fade it rides.
+ * heroTopDissolve in the chain, so its drawContent() runs the
+ * dissolve first and the title paints OVER the melted zone —
+ * inside the chain its own ink would be masked away by the
+ * very dissolve it rides.
  */
 @Composable
 internal fun Modifier.heroStickyTitle(
@@ -1016,7 +1075,13 @@ internal fun Modifier.heroStickyTitle(
             val item0 = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
             if (item0 != null) {
                 val scrolledPx = (-item0.offset).toFloat()
-                val inRamp = ((scrolledPx - 200.dp.toPx()) / 60.dp.toPx()).coerceIn(0f, 1f)
+                // Hand-over (1.5.0 conviction — see the KDoc):
+                // the in-ramp starts only once the hero title's
+                // bottom edge (332dp into the item, the two-line
+                // worst case) has passed the viewport top, so
+                // this title and the real one never carry ink in
+                // the band at the same time.
+                val inRamp = ((scrolledPx - 332.dp.toPx()) / 32.dp.toPx()).coerceIn(0f, 1f)
                 val exit = ((item0.size + item0.offset) / 96.dp.toPx()).coerceIn(0f, 1f)
                 val alpha = inRamp * exit
                 if (alpha > 0f) {
@@ -1079,7 +1144,7 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
         ) {
             Text(
                 text = "FEATURED",
-                color = Accent,
+                color = MaterialTheme.colorScheme.primary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 2.sp
@@ -1113,7 +1178,7 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
             Row(modifier = Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Button(
                     onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.height(if (isTv) 56.dp else 44.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {

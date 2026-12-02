@@ -42,31 +42,31 @@ val XanymeTypography = Typography(
     labelSmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold)
 )
 
-private val DarkColors = darkColorScheme(
-    primary = Accent,
-    onPrimary = AccentDarkText,
+private fun darkColors(accent: Color, onAccent: Color) = darkColorScheme(
+    primary = accent,
+    onPrimary = onAccent,
     background = BackgroundDark,
     onBackground = TextPrimary,
     surface = SurfaceDark,
     onSurface = TextPrimary,
     surfaceVariant = SurfaceVariantDark,
     onSurfaceVariant = TextSecondary,
-    secondary = Accent,
-    onSecondary = AccentDarkText,
+    secondary = accent,
+    onSecondary = onAccent,
     outline = DividerDark
 )
 
-private val LightColors = lightColorScheme(
-    primary = Accent,
-    onPrimary = AccentDarkText,
+private fun lightColors(accent: Color, onAccent: Color) = lightColorScheme(
+    primary = accent,
+    onPrimary = onAccent,
     background = Color(0xFFF6F6F8),
     onBackground = Color(0xFF111114),
     surface = Color.White,
     onSurface = Color(0xFF111114),
     surfaceVariant = Color(0xFFE8E8EC),
     onSurfaceVariant = Color(0xFF55555E),
-    secondary = Accent,
-    onSecondary = AccentDarkText,
+    secondary = accent,
+    onSecondary = onAccent,
     outline = Color(0xFFD8D8DE)
 )
 
@@ -74,24 +74,29 @@ private val LightColors = lightColorScheme(
 fun XanymeTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     amoled: Boolean = false,
+    // The viewer's accent (1.6.0): [Accent]/[AccentDarkText] stay
+    // the defaults; MainActivity passes AccentStore's current
+    // preset so a Settings pick recolours the whole app live.
+    accent: Color = Accent,
+    onAccent: Color = AccentDarkText,
     content: @Composable () -> Unit
 ) {
     val colors = when {
         amoled -> darkColorScheme(
-            primary = Accent,
-            onPrimary = AccentDarkText,
+            primary = accent,
+            onPrimary = onAccent,
             background = Color.Black,
             onBackground = TextPrimary,
             surface = Color(0xFF0A0A0A),
             onSurface = TextPrimary,
             surfaceVariant = Color(0xFF1A1A1A),
             onSurfaceVariant = TextSecondary,
-            secondary = Accent,
-            onSecondary = AccentDarkText,
+            secondary = accent,
+            onSecondary = onAccent,
             outline = Color(0xFF222222)
         )
-        darkTheme -> DarkColors
-        else -> LightColors
+        darkTheme -> darkColors(accent, onAccent)
+        else -> lightColors(accent, onAccent)
     }
     MaterialTheme(colorScheme = colors, typography = XanymeTypography, content = content)
 }

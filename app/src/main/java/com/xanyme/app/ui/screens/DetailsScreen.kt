@@ -22,9 +22,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -76,8 +80,6 @@ import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
-import com.xanyme.app.ui.theme.Accent
-import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceVariantDark
@@ -278,7 +280,7 @@ fun DetailsScreen(
 
     if (loading) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Accent)
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
         }
         return
     }
@@ -673,7 +675,7 @@ fun DetailsScreen(
                         )
                         androidx.compose.material3.LinearProgressIndicator(
                             progress = { watchedEp.toFloat() / totalEps },
-                            color = Accent,
+                            color = MaterialTheme.colorScheme.primary,
                             trackColor = SurfaceVariantDark,
                             modifier = Modifier
                                 .padding(top = 6.dp)
@@ -775,7 +777,7 @@ fun DetailsScreen(
             ) {
                 Button(
                     onClick = { playEpisode(nextEp) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
                         .height(56.dp)
@@ -784,8 +786,8 @@ fun DetailsScreen(
                         .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                         // The focused primary's ring must NOT be
                         // the fill's own colour (investigation #3):
-                        // tvFocus rings in Accent, and on an
-                        // Accent-filled button that ring is the
+                        // tvFocus rings in the primary colour, and on a
+                        // primary-filled button that ring is the
                         // same colour as the pill it surrounds —
                         // the app's most important button had the
                         // weakest focus cue it gives (a 5% scale
@@ -820,7 +822,7 @@ fun DetailsScreen(
                     // focused primary's fill/label pair is now a
                     // stated fact — violet fill, near-black label,
                     // white ring — not an inheritance.
-                    Text(playLabel, color = AccentDarkText, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(playLabel, color = MaterialTheme.colorScheme.onPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
@@ -998,7 +1000,7 @@ fun DetailsScreen(
                         .tvRowFocus(isTv, RoundedCornerShape(16.dp))
                         .then(
                             if (autoSelected) {
-                                Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp))
+                                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
                             } else {
                                 Modifier
                             }
@@ -1054,7 +1056,7 @@ fun DetailsScreen(
                         .background(SurfaceVariantDark)
                         .then(
                             if (isSelected) {
-                                Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp))
+                                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
                             } else {
                                 Modifier
                             }
@@ -1391,7 +1393,7 @@ fun DetailsScreen(
                             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = SurfaceVariantDark,
                                 unfocusedContainerColor = SurfaceVariantDark,
-                                focusedBorderColor = Accent,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = SurfaceVariantDark
                             ),
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -1446,7 +1448,7 @@ fun DetailsScreen(
                             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = SurfaceVariantDark,
                                 unfocusedContainerColor = SurfaceVariantDark,
-                                focusedBorderColor = Accent,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = SurfaceVariantDark
                             ),
                             modifier = Modifier.width(320.dp)
@@ -1588,7 +1590,13 @@ fun DetailsScreen(
                         isJumpTarget = pendingJumpEp == aep.number,
                         onJumpTargetReady = { pendingJumpEp = null },
                         onPlay = { playEpisode(it) },
-                        onActions = { epActionFor = it }
+                        onActions = { epActionFor = it },
+                        // The visible toggle and the dialog's
+                        // mark action call the SAME markEpisode —
+                        // one store path, two doors (1.6.0).
+                        onToggleWatched = { n ->
+                            markEpisode(n, watched = !(n <= watchedEp))
+                        }
                     )
                     if (rowIdx < activeChunk.lastIndex) {
                         Box(
@@ -1706,8 +1714,8 @@ fun DetailsScreen(
                             playEpisode(n)
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = AccentDarkText
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -1937,7 +1945,7 @@ private fun DetailsTag(text: String) {
             .background(Color.White)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
-        Text(text, color = AccentDarkText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1989,7 +1997,7 @@ internal fun DetailsTabButton(
             .height(if (isTv) 52.dp else 44.dp)
             .tvFocus(isTv, shape, focusedScale = 1.04f)
             .clip(shape)
-            .background(if (selected) Accent else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
             .onFocusChanged { state ->
                 focused = state.isFocused
                 if (isTv && state.isFocused) onClick()
@@ -1999,7 +2007,7 @@ internal fun DetailsTabButton(
                 if (isTv && focused) {
                     Modifier.border(
                         3.dp,
-                        if (selected) Color.White else Accent,
+                        if (selected) Color.White else MaterialTheme.colorScheme.primary,
                         shape
                     )
                 } else {
@@ -2010,7 +2018,7 @@ internal fun DetailsTabButton(
     ) {
         Text(
             label,
-            color = if (selected) AccentDarkText else Color.White,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
             fontSize = if (isTv) 17.sp else 15.sp,
             fontWeight = FontWeight.Bold
         )
@@ -2092,7 +2100,8 @@ internal fun DetailsEpisodeRow(
     isJumpTarget: Boolean,
     onJumpTargetReady: () -> Unit,
     onPlay: (Int) -> Unit,
-    onActions: (Int) -> Unit
+    onActions: (Int) -> Unit,
+    onToggleWatched: (Int) -> Unit
 ) {
     val epNum = aep.number
     val sep = aep.sourceEpisode
@@ -2171,16 +2180,42 @@ internal fun DetailsEpisodeRow(
             onJumpTargetReady()
         }
     }
+    // FOCUS STRUCTURE (1.6.0 restructure — the InstalledSources
+    // sibling-stop pattern, mirrored on SourceDetails): the
+    // container Row takes NO click and NO focus. Inside it are
+    // TWO SIBLING stops: (1) the content stop — thumbnail,
+    // titles, markers and tags; OK plays exactly as before,
+    // Menu/long-OK opens the actions dialog (kept as a
+    // courtesy), and the go-to-episode jump target's
+    // FocusRequester lives here — and (2) the watched toggle
+    // (DetailsWatchedToggle) at the trailing side, reached by
+    // pressing Right from the content stop. Pre-1.6.0 the whole
+    // row was the single clickable stop and mark
+    // watched/unwatched lived ONLY behind that dialog, because
+    // a focusable inside the clickable row recreates the focus
+    // trap; siblings are the cure, not nesting. tvRowFocus sits
+    // on the container as an observer only (rings the whole row
+    // while either stop holds focus). Focus travel is spatial
+    // and column-preserving: Right/Left move between a row's
+    // two stops; Up/Down from the content stop lands on the
+    // adjacent row's content stop, and from the toggle on the
+    // adjacent row's toggle — each column walks rows in order.
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+      Row(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(8.dp))
             .focusRequester(rowFocus)
             // Episode actions (1.2.0, R2): the remote Menu key,
             // or a long-press of OK, opens this episode's
-            // actions (Play / Mark watched) — a button inside
-            // the clickable row would recreate the focus trap.
+            // actions (Play / Mark watched).
             .onPreviewKeyEvent { event ->
                 val isMenu = event.key == Key.Menu &&
                     event.type == KeyEventType.KeyDown
@@ -2198,9 +2233,9 @@ internal fun DetailsEpisodeRow(
                 }
             }
             .clickable { onPlay(epNum) }
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
-    ) {
+      ) {
         // 16:9 thumbnail: AniList's still when it has one, else
         // the source's own preview image, else a clean "EP n"
         // placeholder block — the slot is ALWAYS present (on
@@ -2271,7 +2306,7 @@ internal fun DetailsEpisodeRow(
             if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
                 androidx.compose.material3.LinearProgressIndicator(
                     progress = { (prog.positionMs.toFloat() / prog.durationMs.toFloat()).coerceIn(0f, 1f) },
-                    color = Accent,
+                    color = MaterialTheme.colorScheme.primary,
                     trackColor = Color.Black.copy(alpha = 0.5f),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -2328,6 +2363,81 @@ internal fun DetailsEpisodeRow(
         if (isNext) {
             DetailsTag("NEXT UP")
         }
+      }
+      DetailsWatchedToggle(
+          isWatched = watchedEp > 0 && epNum <= watchedEp,
+          isTv = isTv,
+          onToggle = { onToggleWatched(epNum) }
+      )
+    }
+}
+
+/**
+ * The episode row's visible watched toggle (1.6.0): its OWN
+ * focus stop, a SIBLING of the row's content stop — never
+ * nested inside the clickable content (that nesting is the
+ * focus trap the gates assert against). It reflects the same
+ * watched state the thumbnail's ✓ marker reads
+ * (`watchedEp > 0 && epNum <= watchedEp` at the call site, so
+ * the two can never disagree): watched shows a filled primary
+ * pill with a check glyph and the "Mark unwatched" action
+ * label; unwatched shows a muted outline pill with an eye
+ * glyph and "Mark watched". Pressing it calls the screen's
+ * shared markEpisode — the exact function the Menu/long-press
+ * dialog's mark action calls — so the toggle and the dialog
+ * can never fork. (The unavailable row above — an episode
+ * AniList lists but the selected source lacks — keeps no
+ * toggle and no focus, exactly as before: there is no row
+ * action of any kind on it.)
+ */
+@Composable
+internal fun DetailsWatchedToggle(
+    isWatched: Boolean,
+    isTv: Boolean,
+    onToggle: () -> Unit
+) {
+    if (isWatched) {
+        Button(
+            onClick = onToggle,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            ),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .padding(start = 12.dp)
+                .height(44.dp)
+                .tvFocus(isTv, RoundedCornerShape(24.dp))
+        ) {
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Mark unwatched", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onToggle,
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = SurfaceVariantDark,
+                contentColor = Color.White
+            ),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .padding(start = 12.dp)
+                .height(44.dp)
+                .tvFocus(isTv, RoundedCornerShape(24.dp))
+        ) {
+            Icon(
+                Icons.Filled.Visibility,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Mark watched", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
@@ -2358,7 +2468,7 @@ private fun SourceStripCard(
             .width(if (isTv) 250.dp else 210.dp)
             .clip(shape)
             .background(SurfaceVariantDark)
-            .then(if (selected) Modifier.border(2.dp, Accent, shape) else Modifier)
+            .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
             .then(
                 if (onClick != null) {
                     Modifier.tvRowFocus(isTv, shape).clickable { onClick() }
@@ -2411,7 +2521,7 @@ private fun SourceStripCard(
         if (selected) {
             Text(
                 "Selected",
-                color = Accent,
+                color = MaterialTheme.colorScheme.primary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 4.dp)

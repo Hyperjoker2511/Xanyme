@@ -50,7 +50,6 @@ import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
-import com.xanyme.app.ui.theme.Accent
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 
@@ -234,7 +233,7 @@ internal fun BrowseBody(
                         onClick = onClearFilters,
                         modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
                     ) {
-                        Text("Clear filters", color = Accent)
+                        Text("Clear filters", color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -242,7 +241,7 @@ internal fun BrowseBody(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Accent)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
             error -> {
@@ -257,7 +256,7 @@ internal fun BrowseBody(
                     Text("No anime match these filters", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
                     Text("Try a different genre or clear the filters", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
                     Spacer(modifier = Modifier.height(16.dp))
-                    TextButton(onClick = onClearFilters) { Text("Clear filters", color = Accent) }
+                    TextButton(onClick = onClearFilters) { Text("Clear filters", color = MaterialTheme.colorScheme.primary) }
                 }
             }
             else -> {
@@ -310,7 +309,7 @@ internal fun BrowseBody(
                     if (loadingMore) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = Accent)
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }

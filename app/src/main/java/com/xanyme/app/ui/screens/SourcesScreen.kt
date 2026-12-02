@@ -65,8 +65,6 @@ import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRowFocus
-import com.xanyme.app.ui.theme.Accent
-import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.DividerDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceFill
@@ -446,9 +444,9 @@ fun SourcesScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(32.dp),
                 colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Accent,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
-                    cursorColor = Accent
+                    cursorColor = MaterialTheme.colorScheme.primary
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -483,7 +481,7 @@ fun SourcesScreen(
                         .background(SurfaceFill)
                         .then(
                             if (highlightGuidance) {
-                                Modifier.border(2.dp, Accent, RoundedCornerShape(18.dp))
+                                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(18.dp))
                             } else {
                                 Modifier
                             }
@@ -509,12 +507,6 @@ fun SourcesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 8.dp)
-                    )
-                    Text(
-                        "Installing runs inside the app — nothing is installed on the TV itself.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 15.sp,
-                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }
@@ -561,10 +553,10 @@ fun SourcesScreen(
                             },
                             enabled = updatingPkg == null && installing == null,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = AccentDarkText,
-                                disabledContainerColor = Accent.copy(alpha = 0.45f),
-                                disabledContentColor = AccentDarkText
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                disabledContentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
@@ -587,7 +579,7 @@ fun SourcesScreen(
                     if (searching) {
                         "No installed source matches '$query'."
                     } else {
-                        "No sources installed yet. Pick one below — it downloads into the app and runs inside it, nothing is installed on the TV itself."
+                        "No sources installed yet. Pick one below to start watching."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 14.sp,
@@ -731,7 +723,7 @@ fun SourcesScreen(
         if (loading) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Accent)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
         } else if (repoSections.isEmpty()) {
@@ -787,8 +779,8 @@ fun SourcesScreen(
                                 Button(
                                     onClick = { },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Accent,
-                                        contentColor = AccentDarkText
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
                                     shape = RoundedCornerShape(24.dp),
                                     modifier = Modifier
@@ -981,7 +973,7 @@ fun SourcesScreen(
                                         modifier = Modifier.padding(top = 6.dp)
                                     ) {
                                         CircularProgressIndicator(
-                                            color = Accent,
+                                            color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(14.dp),
                                             strokeWidth = 2.dp
                                         )
@@ -1011,10 +1003,10 @@ fun SourcesScreen(
                                 enabled = installing == null && src.apkUrl.isNotBlank(),
                                 onClick = doInstall,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Accent,
-                                    contentColor = AccentDarkText,
-                                    disabledContainerColor = Accent.copy(alpha = 0.45f),
-                                    disabledContentColor = AccentDarkText
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                    disabledContentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 modifier = Modifier
@@ -1024,7 +1016,7 @@ fun SourcesScreen(
                             ) {
                                 if (rowInstalling) {
                                     CircularProgressIndicator(
-                                        color = AccentDarkText,
+                                        color = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp
                                     )
@@ -1053,8 +1045,7 @@ fun SourcesScreen(
         // Repo info footer
         item {
             Column(modifier = Modifier.padding(top = 24.dp, bottom = 48.dp)) {
-                Text("Extensions install inside the app — they are never installed as separate apps on the TV, so the box can't block them. Updates come from the repos.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                Text(lastChecked, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                Text(lastChecked, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 TextButton(
                     onClick = { refresh() },
                     modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
@@ -1274,7 +1265,7 @@ fun InstalledSourceRow(
                     modifier = Modifier.padding(top = 4.dp)
                 ) {
                     CircularProgressIndicator(
-                        color = Accent,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp
                     )
@@ -1311,7 +1302,7 @@ fun InstalledSourceRow(
                     modifier = Modifier.padding(top = 4.dp)
                 ) {
                     CircularProgressIndicator(
-                        color = Accent,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp
                     )
@@ -1348,10 +1339,10 @@ fun InstalledSourceRow(
                 onClick = onUpdate,
                 enabled = !anyBusy,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Accent,
-                    contentColor = AccentDarkText,
-                    disabledContainerColor = Accent.copy(alpha = 0.45f),
-                    disabledContentColor = AccentDarkText
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                    disabledContentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
@@ -1361,7 +1352,7 @@ fun InstalledSourceRow(
             ) {
                 if (updating) {
                     CircularProgressIndicator(
-                        color = AccentDarkText,
+                        color = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp
                     )
@@ -1390,7 +1381,7 @@ fun InstalledSourceRow(
         Switch(
             checked = enabled,
             onCheckedChange = onToggleEnabled,
-            colors = SwitchDefaults.colors(checkedThumbColor = Accent),
+            colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary),
             modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
         )
         // Uninstall (1.1.4): asks first — the confirmation's focus

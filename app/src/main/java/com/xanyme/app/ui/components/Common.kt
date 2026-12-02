@@ -58,9 +58,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.xanyme.app.data.Media
-import com.xanyme.app.ui.theme.Accent
 import kotlinx.coroutines.launch
-import com.xanyme.app.ui.theme.AccentDarkText
 import com.xanyme.app.ui.theme.SurfaceFill
 
 /**
@@ -137,7 +135,7 @@ fun PosterActionsDialog(
                 if (onPlay != null) {
                     Button(
                         onClick = { onDismiss(); onPlay() },
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                         shape = RoundedCornerShape(28.dp),
                         modifier = (if (isTv && playFocus) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
@@ -174,7 +172,7 @@ fun PosterActionsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = Accent, fontSize = 16.sp) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp) }
         }
     )
 }
@@ -201,7 +199,7 @@ fun Modifier.tvFocus(
             scaleY = if (focused) focusedScale else 1f
         }
         .then(
-            if (focused) Modifier.border(3.dp, Accent, shape) else Modifier
+            if (focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier
         )
 }
 
@@ -225,9 +223,14 @@ fun Modifier.tvRowFocus(
 ): Modifier {
     if (!isTv) return this
     var focused by remember { mutableStateOf(false) }
+    // The ring colour is read HERE, where composition is legal,
+    // and threaded into the plain factory below (1.6.0 accent
+    // sweep, last site): the ring now follows the live accent
+    // (colorScheme.primary) like every other focus ring.
+    val ringColor = MaterialTheme.colorScheme.primary
     return this
         .onFocusChanged { state -> focused = state.hasFocus || state.isFocused }
-        .tvRowFocusRing(focused, shape)
+        .tvRowFocusRing(focused, shape, ringColor)
 }
 
 /**
@@ -240,12 +243,16 @@ fun Modifier.tvRowFocus(
  * The handler mechanism itself (onFocusChanged hasFocus) is the
  * same one tvFocus/PosterCard already ride on the box.
  */
-fun Modifier.tvRowFocusRing(focused: Boolean, shape: Shape): Modifier =
+fun Modifier.tvRowFocusRing(
+    focused: Boolean,
+    shape: Shape,
+    ringColor: androidx.compose.ui.graphics.Color
+): Modifier =
     then(
         if (focused) {
             Modifier
-                .border(3.dp, Accent, shape)
-                .background(Accent.copy(alpha = 0.14f), shape)
+                .border(3.dp, ringColor, shape)
+                .background(ringColor.copy(alpha = 0.14f), shape)
         } else {
             Modifier
         }
@@ -422,7 +429,7 @@ fun PosterCard(
                     }
                 }
                 .then(
-                    if (isTv && focused) Modifier.border(3.dp, Accent, cardShape) else Modifier
+                    if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier
                 )
                 .clip(cardShape)
                 .background(SurfaceFill)
@@ -451,10 +458,10 @@ fun PosterCard(
                         .align(Alignment.TopStart)
                         .padding(8.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Accent)
+                        .background(MaterialTheme.colorScheme.primary)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Text(badge, fontSize = 11.sp, color = com.xanyme.app.ui.theme.AccentDarkText, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    Text(badge, fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 }
             }
             // Visible actions door (1.5.0): the poster actions
@@ -491,7 +498,7 @@ fun PosterCard(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(4.dp),
-                    color = Accent,
+                    color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             }
@@ -802,7 +809,7 @@ fun TvChip(
             .height(if (isTv) 52.dp else 40.dp)
             .clip(shape)
             .background(
-                if (selected) Accent
+                if (selected) MaterialTheme.colorScheme.primary
                 else com.xanyme.app.ui.theme.SurfaceVariantDark
             )
             .tvFocus(isTv, shape)
@@ -812,7 +819,7 @@ fun TvChip(
     ) {
         Text(
             label,
-            color = if (selected) AccentDarkText else androidx.compose.ui.graphics.Color.White,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else androidx.compose.ui.graphics.Color.White,
             fontSize = if (isTv) 16.sp else 14.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
         )

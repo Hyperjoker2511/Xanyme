@@ -120,7 +120,8 @@ class DetailsEpisodesRecyclingTest {
             isJumpTarget = false,
             onJumpTargetReady = {},
             onPlay = {},
-            onActions = {}
+            onActions = {},
+            onToggleWatched = {}
         )
     }
 

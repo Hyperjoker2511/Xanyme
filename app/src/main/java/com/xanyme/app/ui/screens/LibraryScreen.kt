@@ -17,15 +17,19 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,9 +45,6 @@ import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvInitialFocus
-import com.xanyme.app.ui.components.tvRestoreFocus
-import com.xanyme.app.ui.theme.Accent
-import com.xanyme.app.ui.theme.AccentDarkText
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.launch
 
@@ -102,14 +103,46 @@ fun LibraryScreen(
     val watching = library.filter { it.status == "WATCHING" }
     val completed = library.filter { it.status == "COMPLETED" }
 
-    // Which row renders first — its first card carries the TV focus
-    // treatment (restore-after-Details, else initial focus).
-    val firstRow = when {
-        continueWatching.isNotEmpty() -> "continue"
-        watchlist.isNotEmpty() -> "watchlist"
-        watching.isNotEmpty() -> "watching"
-        completed.isNotEmpty() -> "completed"
-        else -> null
+    // TV focus claim, LATCHED (1.6.0, workstream L). Pre-fix, the
+    // first card of the first row carried tvRestoreFocus /
+    // tvInitialFocus INSIDE its LazyRow item: those helpers'
+    // LaunchedEffects re-ran every time the item was disposed and
+    // recomposed (scroll it away and back), teleporting focus to
+    // the top mid-travel — the defect every other screen was cured
+    // of in 1.5.0. The claim now lives HERE, in the screen body,
+    // outside every list (the SourceDetailsScreen / DetailsScreen
+    // latch discipline):
+    //
+    //  - [focusClaimed] is a plain `remember`, so it is scoped to
+    //    THIS entry into Library: leaving disposes it, returning
+    //    is a fresh entry whose claim consults TvFocusMemory
+    //    again — exactly the contract the in-item claim served.
+    //  - [rememberedFocusKey] snapshots TvFocusMemory at entry.
+    //    MainActivity writes lastDetailsId right before navigating
+    //    to Details (unchanged), so on return the snapshot names
+    //    the card the viewer came from; it is cleared below at
+    //    the moment this screen reclaims it, as tvRestoreFocus
+    //    cleared it before.
+    //  - Cards register their FocusRequester by mediaId in
+    //    [cardFocusRequesters] (first composed occurrence wins —
+    //    a show can sit in two rows, e.g. Continue Watching and
+    //    Watching); the pure [libraryFocusClaimKey] decides which
+    //    key claims, and the effect fires only when that key's
+    //    card is actually composed (its requester is an effect
+    //    key, so registration re-runs the effect).
+    val rememberedFocusKey = remember { TvFocusMemory.lastDetailsId }
+    val cardKeysInOrder = (continueWatching + watchlist + watching + completed)
+        .map { it.mediaId }
+    var focusClaimed by remember { mutableStateOf(false) }
+    val cardFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+    val claimKey = libraryFocusClaimKey(rememberedFocusKey, cardKeysInOrder, focusClaimed)
+    LaunchedEffect(claimKey, claimKey?.let { cardFocusRequesters[it] }) {
+        val key = claimKey ?: return@LaunchedEffect
+        if (!isTv || focusClaimed) return@LaunchedEffect
+        val requester = cardFocusRequesters[key] ?: return@LaunchedEffect
+        focusClaimed = true
+        if (key == rememberedFocusKey) TvFocusMemory.lastDetailsId = null
+        runCatching { requester.requestFocus() }
     }
 
     // A library entry that came from a source (it has a stored source
@@ -145,7 +178,7 @@ fun LibraryScreen(
             Spacer(modifier = Modifier.height(16.dp))
             Button(
                 onClick = { onBrowse() },
-                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = AccentDarkText),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                 // The empty state's one action is the screen's
                 // primary action — it takes first focus on TV.
                 modifier = if (isTv) Modifier.tvInitialFocus() else Modifier
@@ -179,7 +212,7 @@ fun LibraryScreen(
                     subtitleOf = { e -> "Ep ${e.watchedEpisode} of ${e.totalEpisodes ?: "?"}" },
                     badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null },
                     isTv = isTv,
-                    isFirstRow = firstRow == "continue",
+                    cardFocusRequesters = cardFocusRequesters,
                     onPosterFocused = { focusedEntry = it },
                     onPosterLongClick = { actionEntry = it }
                 )
@@ -188,19 +221,19 @@ fun LibraryScreen(
         }
         if (watchlist.isNotEmpty()) {
             item {
-                LibraryRow("Watchlist", watchlist, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, isFirstRow = firstRow == "watchlist", onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Watchlist", watchlist, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (watching.isNotEmpty()) {
             item {
-                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, isFirstRow = firstRow == "watching", onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (completed.isNotEmpty()) {
             item {
-                LibraryRow("Completed", completed, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, isFirstRow = firstRow == "completed", onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Completed", completed, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
@@ -250,7 +283,7 @@ private fun LibraryRow(
     subtitleOf: ((LibraryEntry) -> String?)? = null,
     badgeOf: ((LibraryEntry) -> String?)? = null,
     isTv: Boolean = false,
-    isFirstRow: Boolean = false,
+    cardFocusRequesters: MutableMap<Int, FocusRequester> = mutableMapOf(),
     onPosterFocused: (LibraryEntry) -> Unit = {},
     onPosterLongClick: (LibraryEntry) -> Unit = {}
 ) {
@@ -273,20 +306,26 @@ private fun LibraryRow(
                     coverImage = CoverImage(large = e.coverUrl),
                     episodes = e.totalEpisodes
                 )
-                // First card of the first visible row: returning from
-                // Details restores focus to it; with nothing remembered
-                // it takes initial focus on TV so the first D-pad press
-                // is never dead.
-                val focusModifier = if (isFirstRow && index == 0) {
-                    Modifier.tvRestoreFocus(e.mediaId).then(
-                        if (isTv && TvFocusMemory.lastDetailsId == null) {
-                            Modifier.tvInitialFocus()
-                        } else {
-                            Modifier
+                // No focus CLAIM lives in this item any more
+                // (1.6.0, workstream L): the card only REGISTERS
+                // its FocusRequester, by mediaId, in the screen
+                // body's map — the latched claim in LibraryScreen
+                // decides whether (and which) a registered card
+                // takes focus, exactly once per entry. An item
+                // leaving and re-entering composition while the
+                // viewer scrolls therefore re-registers (first
+                // composed occurrence of an id wins) but can never
+                // re-fire a claim and teleport focus.
+                val cardRequester = remember(e.mediaId) { FocusRequester() }
+                DisposableEffect(cardRequester) {
+                    if (cardFocusRequesters[e.mediaId] == null) {
+                        cardFocusRequesters[e.mediaId] = cardRequester
+                    }
+                    onDispose {
+                        if (cardFocusRequesters[e.mediaId] == cardRequester) {
+                            cardFocusRequesters.remove(e.mediaId)
                         }
-                    )
-                } else {
-                    Modifier
+                    }
                 }
                 PosterCard(
                     media = media,
@@ -298,9 +337,42 @@ private fun LibraryRow(
                     isTv = isTv,
                     onFocused = { onPosterFocused(e) },
                     onLongClick = { onPosterLongClick(e) },
-                    modifier = focusModifier
+                    modifier = Modifier.focusRequester(cardRequester)
                 )
             }
         }
+    }
+}
+
+/**
+ * The Library focus-claim decision, pure (1.6.0, workstream L —
+ * the PlayerNextDerivationContractTest house pattern: the claim
+ * wiring in [LibraryScreen] routes through this one function, so
+ * the return-focus rules are pinned exactly, off-device).
+ *
+ * Rules, in order:
+ *  1. This entry already claimed → claim nothing (the latch:
+ *     focus is the viewer's after the one claim, never stolen
+ *     back by a recomposition or a scroll-away-and-back).
+ *  2. The remembered key (TvFocusMemory's, snapshotted at entry)
+ *     is among the cards → claim THAT card, wherever it sits —
+ *     returning from Details restores the card the viewer came
+ *     from, not the top of the screen.
+ *  3. Otherwise (fresh visit, or the remembered card is gone
+ *     from the library) → claim the first card in display order,
+ *     so the first D-pad press is never dead.
+ * An empty list claims nothing.
+ */
+internal fun libraryFocusClaimKey(
+    rememberedKey: Int?,
+    cardKeys: List<Int>,
+    alreadyClaimed: Boolean
+): Int? {
+    if (alreadyClaimed) return null
+    if (cardKeys.isEmpty()) return null
+    return if (rememberedKey != null && rememberedKey in cardKeys) {
+        rememberedKey
+    } else {
+        cardKeys.first()
     }
 }

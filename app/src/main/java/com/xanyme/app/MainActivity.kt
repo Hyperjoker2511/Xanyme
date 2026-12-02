@@ -62,7 +62,6 @@ import com.xanyme.app.ui.screens.SearchScreen
 import com.xanyme.app.ui.screens.SettingsScreen
 import com.xanyme.app.ui.screens.SourcesScreen
 import com.xanyme.app.ui.components.tvFocus
-import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.XanymeTheme
 
 fun Context.isTv(): Boolean {
@@ -136,8 +135,16 @@ class MainActivity : ComponentActivity() {
                 runCatching { com.xanyme.app.data.SourceHealth.selfTest(source, db) }
             }
         }
+        // The viewer's accent (1.6.0): load the persisted preset
+        // before composition; setContent below reads the store's
+        // snapshot state, so a Settings pick recomposes the whole
+        // app in the new accent live.
+        com.xanyme.app.ui.theme.AccentStore.init(this)
         setContent {
-            XanymeTheme(darkTheme = true) {
+            XanymeTheme(
+                darkTheme = true,
+                accent = com.xanyme.app.ui.theme.AccentStore.current.color
+            ) {
                 XanymeApp(db)
             }
         }
@@ -495,7 +502,7 @@ private fun TopNavItem(label: String, selected: Boolean, onClick: () -> Unit) {
                 }
             }
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-            .background(if (focused) Accent else androidx.compose.ui.graphics.Color.Transparent)
+            .background(if (focused) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
             .clickable { onClick() }
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
@@ -503,8 +510,8 @@ private fun TopNavItem(label: String, selected: Boolean, onClick: () -> Unit) {
         Text(
             text = label,
             color = when {
-                focused -> com.xanyme.app.ui.theme.AccentDarkText
-                selected -> Accent
+                focused -> MaterialTheme.colorScheme.onPrimary
+                selected -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
             fontSize = 16.sp,

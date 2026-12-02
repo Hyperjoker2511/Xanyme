@@ -53,7 +53,6 @@ import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
-import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import kotlinx.coroutines.Dispatchers
@@ -268,8 +267,8 @@ fun InstalledSourcesScreen(
                     Button(
                         onClick = onManageSources,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -415,7 +414,7 @@ fun InstalledSourcesScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "Install, update or remove sources, and browse the repos",
+                            "Install, update or remove sources, and browse the source lists",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(top = 2.dp)

@@ -4,14 +4,21 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.xanyme.app.data.AnchoredEpisode
+import com.xanyme.app.ui.screens.DetailsEpisodeRow
 import com.xanyme.app.ui.screens.DetailsTabButton
 import com.xanyme.app.ui.screens.episodesStatText
 import com.xanyme.app.ui.theme.XanymeTheme
+import eu.kanade.tachiyomi.animesource.model.SEpisode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -77,6 +84,101 @@ class DetailsHygieneContractTest {
         for (label in listOf("Overview", "Episodes", "Sources", "Related")) {
             composeRule.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
         }
+    }
+
+    // ---- Episode row watched toggle (1.6.0 restructure) ----
+    //
+    // Pre-1.6.0 the Details episode row was ONE clickable stop
+    // and mark watched/unwatched lived only behind its
+    // Menu/long-press dialog. The row is now two SIBLING stops
+    // (content + visible toggle), mirroring SourceDetails.
+    // These tests pin: the toggle's presence and label
+    // reflecting the same watched state as the thumbnail ✓
+    // marker, exactly two click-action stops (no nested
+    // focusable), the toggle firing onToggleWatched with the
+    // episode number (the screen wires it to the same
+    // markEpisode the dialog uses), and the content stop
+    // still playing.
+
+    private fun anchored(n: Int): AnchoredEpisode = AnchoredEpisode(
+        number = n,
+        anilistTitle = "Title $n",
+        thumbnail = null,
+        sourceEpisode = SEpisode.create().apply {
+            episode_number = n.toFloat()
+            name = "Episode $n"
+            url = "/episode/$n"
+        },
+        isExtra = false
+    )
+
+    @Test
+    fun episodeRow_watchedToggle_twoSiblingStops_toggleFiresAndContentPlays() {
+        var toggledEp = -1
+        var playedEp = -1
+        composeRule.setContent {
+            XanymeTheme {
+                Column {
+                    DetailsEpisodeRow(
+                        aep = anchored(3),
+                        isTv = true,
+                        watchedEp = 5,
+                        prog = null,
+                        showDurationMins = null,
+                        sourceName = "ProofSource",
+                        isJumpTarget = false,
+                        onJumpTargetReady = {},
+                        onPlay = { playedEp = it },
+                        onActions = {},
+                        onToggleWatched = { toggledEp = it }
+                    )
+                }
+            }
+        }
+        // Episode 3 is watched (watchedEp 5): the toggle offers
+        // the unwatched action, and only that label exists.
+        composeRule.onNodeWithText("Mark unwatched")
+            .assertIsDisplayed().assertHasClickAction()
+        composeRule.onNodeWithText("Mark watched").assertDoesNotExist()
+        assertEquals(
+            2,
+            composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes().size
+        )
+        composeRule.onNodeWithText("Mark unwatched").performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, toggledEp)
+        composeRule.onNodeWithText("E3 - Title 3", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, playedEp)
+    }
+
+    @Test
+    fun episodeRow_unwatchedToggle_offersMarkWatched() {
+        composeRule.setContent {
+            XanymeTheme {
+                Column {
+                    DetailsEpisodeRow(
+                        aep = anchored(7),
+                        isTv = true,
+                        watchedEp = 5,
+                        prog = null,
+                        showDurationMins = null,
+                        sourceName = "ProofSource",
+                        isJumpTarget = false,
+                        onJumpTargetReady = {},
+                        onPlay = {},
+                        onActions = {},
+                        onToggleWatched = {}
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("Mark watched")
+            .assertIsDisplayed().assertHasClickAction()
+        composeRule.onNodeWithText("Mark unwatched").assertDoesNotExist()
+        assertTrue(
+            composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+        )
     }
 
     // ---- Episodes stat (Black Clover Season 2 case) ----

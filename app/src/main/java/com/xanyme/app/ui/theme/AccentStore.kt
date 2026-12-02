@@ -1,0 +1,71 @@
+package com.xanyme.app.ui.theme
+
+import android.content.Context
+import android.preference.PreferenceManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+
+/**
+ * One accent preset: the name the Settings row shows and the
+ * colour the whole theme's primary/secondary roles take.
+ */
+data class AccentPreset(val name: String, val color: Color)
+
+/**
+ * The viewer's accent choice (1.6.0, Settings workstream S).
+ *
+ * The selection is a Compose snapshot state: MainActivity reads
+ * [current] inside its setContent composition and hands the
+ * colour to XanymeTheme, so picking a swatch in Settings
+ * recomposes the whole app in the new accent live — no restart.
+ *
+ * Persisted as the preset NAME under [KEY] in the DEFAULT
+ * SharedPreferences (the same store Settings already opens for
+ * the preferred track languages, and the store BackupStore
+ * round-trips wholesale via `prefs.all`, so the choice rides
+ * backups for free). Storing the name, not a raw hex, keeps old
+ * backups valid if a preset's hex is ever retuned.
+ *
+ * Every preset is checked for the app's on-accent text
+ * (near-black #0B0B10, [AccentDarkText]): all six are bright,
+ * mid-to-light colours whose luminance keeps near-black text
+ * comfortably readable — the same relationship the default
+ * violet already ships with.
+ */
+object AccentStore {
+
+    const val KEY = "accent_color"
+
+    val presets: List<AccentPreset> = listOf(
+        AccentPreset("Violet", Color(0xFF8B5CF6)),
+        AccentPreset("Blue", Color(0xFF5B9BFF)),
+        AccentPreset("Teal", Color(0xFF2DD4BF)),
+        AccentPreset("Green", Color(0xFF4ADE80)),
+        AccentPreset("Amber", Color(0xFFFBBF24)),
+        AccentPreset("Rose", Color(0xFFFB7185))
+    )
+
+    /** The default — the shipped Full Bleed violet. */
+    val defaultPreset: AccentPreset = presets.first()
+
+    var current: AccentPreset by mutableStateOf(defaultPreset)
+        private set
+
+    /** Load the persisted choice. Call before composition. */
+    fun init(context: Context) {
+        @Suppress("DEPRECATION")
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val name = prefs.getString(KEY, null)
+        current = presets.firstOrNull { it.name == name } ?: defaultPreset
+    }
+
+    /** Persist + publish a new choice; the app recomposes live. */
+    fun select(context: Context, preset: AccentPreset) {
+        current = preset
+        @Suppress("DEPRECATION")
+        PreferenceManager.getDefaultSharedPreferences(context)
+            .edit().putString(KEY, preset.name).apply()
+    }
+}

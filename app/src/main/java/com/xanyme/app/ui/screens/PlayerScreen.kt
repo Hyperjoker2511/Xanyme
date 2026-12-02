@@ -111,7 +111,6 @@ import com.xanyme.app.isTv
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
-import com.xanyme.app.ui.theme.Accent
 import eu.kanade.tachiyomi.animesource.model.Video
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -353,6 +352,7 @@ internal object PlayerPrefs {
     const val KEY_SUB_POSITION = "player_sub_position" // 0 Low, 1 Raised, 2 High
     const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
     const val KEY_SPEED = "player_speed" // float
+    const val KEY_AUTOPLAY_NEXT = "player_autoplay_next" // Boolean; absent = true (autoplay on)
     const val KEY_SUB_PREF = "player_sub_pref" // "auto" | "off" | "track:<key>"
     // Preferred track languages (1.3.0, C5): the canonical
     // language NAME ("Hindi"), or "" for no preference. Applied
@@ -882,8 +882,8 @@ private fun PlayerErrorView(
                     Button(
                         onClick = onOpenSources,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
                             .tvInitialFocusIf(isTvLocal)
@@ -989,6 +989,14 @@ private fun PlayerCore(
     // above them). Read once per player open.
     val prefSubLang = remember { prefs.getString(PlayerPrefs.KEY_SUB_LANG, "") ?: "" }
     val prefAudioLang = remember { prefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "") ?: "" }
+    // Autoplay next episode (Settings switch, 1.6.0): read once
+    // per player open, like the language prefs above. Default
+    // TRUE is the shipped behaviour — the up-next card counts
+    // down and auto-advances. When off, the card is shown with
+    // its countdown already stopped (see the STATE_ENDED site),
+    // so it stays as a manual Play-now door and never advances
+    // on its own.
+    val prefAutoplayNext = remember { prefs.getBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, true) }
     val subPrefFromShow = remember {
         showSubKey?.let { prefs.getString(it, null) } != null
     }
@@ -1062,7 +1070,9 @@ private fun PlayerCore(
     // PLAYS it on its own (the owner's settled answer); any
     // keypress stops the countdown (the card stays as a plain
     // offer), Back dismisses the card, and Cancel is the first
-    // focus stop while it counts.
+    // focus stop while it counts. With autoplay off in Settings
+    // (prefAutoplayNext) the card is born stopped: no countdown,
+    // the same plain offer from the first frame.
     var nextCardVisible by remember { mutableStateOf(false) }
     var nextCardStopped by remember { mutableStateOf(false) }
     var nextCountdown by remember { mutableStateOf(10) }
@@ -1652,7 +1662,14 @@ private fun PlayerCore(
                     // next episode with its countdown — unless the
                     // settings panel is open over the ending.
                     if (onNext != null && !settingsOpen) {
-                        nextCardStopped = false
+                        // Autoplay off (prefAutoplayNext): the
+                        // card arrives with its countdown already
+                        // stopped — the LaunchedEffect countdown
+                        // never runs, the card's text offers the
+                        // manual Play-now door, and Back/Cancel
+                        // dismiss it exactly as when a keypress
+                        // stops a live countdown.
+                        nextCardStopped = !prefAutoplayNext
                         nextCardVisible = true
                     }
                 }
@@ -2159,7 +2176,7 @@ private fun PlayerCore(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                CircularProgressIndicator(color = com.xanyme.app.ui.theme.Accent)
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 Text("Loading…", color = Color.White, modifier = Modifier.padding(top = 16.dp))
                 Text(
                     if (title.isNotBlank()) "$title — $episodeLabel" else episodeLabel,
@@ -2238,8 +2255,8 @@ private fun PlayerCore(
                         Button(
                             onClick = { tryNextSource() },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Accent,
-                                contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             modifier = Modifier
                                 .tvInitialFocusIf(isTv)
@@ -2286,7 +2303,7 @@ private fun PlayerCore(
             )
             if (buffering) {
                 CircularProgressIndicator(
-                    color = com.xanyme.app.ui.theme.Accent,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
@@ -2323,7 +2340,7 @@ private fun PlayerCore(
                             startAtMs = saved.positionMs
                             resumePrompt = null
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = com.xanyme.app.ui.theme.AccentDarkText),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
                         modifier = Modifier
                             .height(56.dp)
@@ -2344,7 +2361,7 @@ private fun PlayerCore(
                         Text("Start over", fontSize = 18.sp, color = Color.White)
                     }
                     TextButton(onClick = onBack) {
-                        Text("Back", color = Accent, fontSize = 16.sp)
+                        Text("Back", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp)
                     }
                 }
             }
@@ -2436,8 +2453,8 @@ private fun PlayerCore(
                             positionMs = target
                         },
                         colors = SliderDefaults.colors(
-                            thumbColor = Accent,
-                            activeTrackColor = Accent,
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
                             inactiveTrackColor = Color.White.copy(alpha = 0.30f)
                         ),
                         modifier = Modifier
@@ -3343,7 +3360,7 @@ private fun PlayerSettingsRow(
             }
             .tvFocus(isTv, shape, focusedScale = 1.02f)
             .clip(shape)
-            .background(if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
             .clickable { onClick() }
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -3357,7 +3374,7 @@ private fun PlayerSettingsRow(
             modifier = Modifier.weight(1f)
         )
         if (selected) {
-            Icon(Icons.Filled.Check, contentDescription = "Selected", tint = Accent)
+            Icon(Icons.Filled.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
         }
     }
 }

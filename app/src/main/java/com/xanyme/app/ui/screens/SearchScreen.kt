@@ -84,7 +84,6 @@ import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.components.tvRestoreFocusKey
-import com.xanyme.app.ui.theme.Accent
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.delay
@@ -153,7 +152,7 @@ private fun SourceHitCard(
                     }
                 }
                 .then(
-                    if (isTv && focused) Modifier.border(3.dp, Accent, cardShape) else Modifier
+                    if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier
                 )
                 .clip(cardShape)
                 .background(com.xanyme.app.ui.theme.SurfaceFill)
@@ -321,11 +320,11 @@ fun SearchScreen(
             // (Crunchyroll study A9): the focused border is the
             // accent's focus job, at the field's full 2dp weight.
             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Accent,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
                 unfocusedBorderColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f),
                 focusedTextColor = MaterialTheme.colorScheme.onBackground,
                 unfocusedTextColor = MaterialTheme.colorScheme.onBackground,
-                cursorColor = Accent
+                cursorColor = MaterialTheme.colorScheme.primary
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -351,7 +350,7 @@ fun SearchScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(22.dp))
-                            .background(if (selected) Accent else androidx.compose.ui.graphics.Color.Transparent)
+                            .background(if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
                             // Visible focus + a taller D-pad
                             // target (1.2.0 sweep): this custom
                             // tab previously had NO focus treatment
@@ -363,7 +362,7 @@ fun SearchScreen(
                     ) {
                         Text(
                             label,
-                            color = if (selected) com.xanyme.app.ui.theme.AccentDarkText else androidx.compose.ui.graphics.Color.White,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else androidx.compose.ui.graphics.Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -401,7 +400,7 @@ fun SearchScreen(
                             selected = false,
                             onClick = { query = p },
                             label = { Text(p, fontSize = 15.sp) },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Accent)
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary)
                         )
                     }
                 }
@@ -416,7 +415,7 @@ fun SearchScreen(
                         selected = false,
                         onClick = { query = g },
                         label = { Text(g, fontSize = 15.sp) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Accent)
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary)
                     )
                 }
             }
@@ -425,7 +424,7 @@ fun SearchScreen(
 
         if (searching) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Accent)
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
             return@Column
         }

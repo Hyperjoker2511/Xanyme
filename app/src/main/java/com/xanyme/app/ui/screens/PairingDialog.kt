@@ -51,7 +51,6 @@ import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
-import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
@@ -185,8 +184,8 @@ fun PairingSearchDialog(
                         onClick = { runSearch() },
                         enabled = !searching,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Accent,
-                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.height(52.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
@@ -201,7 +200,7 @@ fun PairingSearchDialog(
                     when {
                         searching -> {
                             CircularProgressIndicator(
-                                color = Accent,
+                                color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.align(Alignment.Center)
                             )
                         }
