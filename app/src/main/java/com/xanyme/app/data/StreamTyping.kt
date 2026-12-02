@@ -31,7 +31,7 @@ object StreamTyping {
         val path = u.substringBefore('?').substringBefore('#')
         return when {
             path.endsWith(".m3u8") || u.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
-            path.endsWith(".mpd") || u.contains(".mpd") -> MimeTypes.APPLICATION_DASH_XML
+            path.endsWith(".mpd") || u.contains(".mpd") -> MimeTypes.APPLICATION_MPD
             else -> null
         }
     }

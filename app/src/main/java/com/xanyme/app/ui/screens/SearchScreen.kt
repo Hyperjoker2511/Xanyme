@@ -270,7 +270,7 @@ fun SearchScreen(
                     // error is saved to Diagnostics.
                     failures += source.name to t.plainUserReason()
                     com.xanyme.app.data.Diagnostics.record(
-                        db, source.name, source.id, "Searching from Search", t
+                        db, source.name, source.id.toString(), "Searching from Search", t
                     )
                 }
         }

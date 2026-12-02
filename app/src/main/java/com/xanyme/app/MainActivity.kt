@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
         // NetworkHelper, Json and ProtoBuf through it at their first
         // real work, so it must be populated before any source runs.
         com.xanyme.app.di.initInjekt(application)
+        val db = AppDatabase.get(this)
         // Load any extension APKs already in private storage, so they are
         // usable right after the app starts (no reinstall needed), then
         // prove each one with the Step 1b self-test (a real catalogue
@@ -123,7 +124,6 @@ class MainActivity : ComponentActivity() {
                 runCatching { com.xanyme.app.data.SourceHealth.selfTest(source, db) }
             }
         }
-        val db = AppDatabase.get(this)
         setContent {
             XanymeTheme(darkTheme = true) {
                 XanymeApp(db)

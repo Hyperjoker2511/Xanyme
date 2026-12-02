@@ -3,6 +3,7 @@ package com.xanyme.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1203,7 +1204,7 @@ fun DetailsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 10.dp, vertical = 10.dp)
-                                        .androidx.compose.ui.draw.alpha(0.62f),
+                                        .alpha(0.62f),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
