@@ -474,20 +474,21 @@ fun FullBleedBackdrop(media: Media?) {
             }
         }
         // Left scrim: the hero text lives low-left. Capped at
-        // 0.78 since 1.2.0 (item 9): this full-height scrim
-        // multiplies with the bottom scrim, and at the old 0.85
-        // the lower-left corner kept only ~7% of the art — flat
-        // black in the owner's photo even though art existed
-        // underneath. No scrim over the backdrop may approach
-        // full opacity; legibility comes from the cap plus the
-        // localised gradients behind the hero text itself.
+        // 0.74 since 1.2.0 (item 9): this full-height scrim
+        // multiplies with the top and bottom scrims AND the top
+        // bar's own gradient — the corner gate measured the
+        // top-left corner at ~5% art survival (flat canvas) with
+        // the caps at 0.85/0.78. No scrim over the backdrop may
+        // approach full opacity; legibility comes from the cap
+        // plus the localised gradients behind the hero text
+        // itself.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.78f),
+                            0f to Color.Black.copy(alpha = 0.74f),
                             0.55f to Color.Black.copy(alpha = 0.34f),
                             1f to Color.Transparent
                         )
@@ -499,15 +500,20 @@ fun FullBleedBackdrop(media: Media?) {
         // reach the opaque canvas colour: the moment it did (it used to
         // end at 1f to BackgroundDark), the artwork was erased well
         // before the bottom edge and Home read as a hero band over a
-        // black void. Capped at 50% black, the art stays visible —
+        // black void. Capped at 42% black, the art stays visible —
         // darkened, but present — all the way to the bottom edge.
+        // The TOP stop is only 0.18: the top bar carries its own
+        // 0.55→0 gradient for nav legibility, and when this layer
+        // also ran 0.55 the two multiplied (with the left scrim) to
+        // a flat-canvas top-left corner — measured by the 1.2.0
+        // corner-sampling gate (g=12 of 220). One nav scrim, not two.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.55f),
+                            0f to Color.Black.copy(alpha = 0.18f),
                             0.15f to Color.Transparent,
                             0.55f to Color.Transparent,
                             1f to Color.Black.copy(alpha = 0.42f)
