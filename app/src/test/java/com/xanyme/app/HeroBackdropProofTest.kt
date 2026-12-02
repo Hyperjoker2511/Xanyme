@@ -51,6 +51,7 @@ import coil.request.ImageRequest
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.ui.components.BackdropVeil
 import com.xanyme.app.ui.components.HomeBackdropState
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvRowFocusRing
@@ -61,6 +62,7 @@ import com.xanyme.app.ui.screens.PlayerPrefs
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import com.xanyme.app.ui.theme.XanymeTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -125,6 +127,12 @@ class HeroBackdropProofTest {
                     data.contains("bannerW") -> AndroidColor.rgb(255, 255, 255)
                     // The focus proof's second title: magenta banner.
                     data.contains("bannerB") -> AndroidColor.rgb(220, 0, 220)
+                    // Bright sky-class art (bright-art wash gate,
+                    // post-1.3.0): dominant channel 210, text-zone
+                    // luma ≈ 164 — the class of the owner's
+                    // daytime-sky photo. Must precede the generic
+                    // "banner" branch below.
+                    data.contains("bannerSky") -> AndroidColor.rgb(110, 175, 210)
                     // Photographic-class brightness (post-1.2.0):
                     // 150, not the old 220. A 220 source stays
                     // "green family" through almost any scrim
@@ -166,6 +174,24 @@ class HeroBackdropProofTest {
         format = "TV",
         seasonYear = 2026
     )
+
+    private val skyHero = fakeHero.copy(
+        id = 7,
+        title = MediaTitle(english = "Sky Proof Anime"),
+        bannerImage = "fake://bannerSky"
+    )
+
+    private fun isSkyFamily(c: Int): Boolean {
+        val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
+        return b >= 40 && b > r + 20 && b > g + 5
+    }
+
+    /** The veil measurement runs on a background dispatcher;
+     *  wait until FullBleedBackdrop has published its target. */
+    private fun awaitVeilAtLeast(min: Float) {
+        composeRule.waitUntil(10_000) { HomeBackdropState.veilTarget >= min }
+        settle()
+    }
 
     // ---- pixel helpers ----
     private fun hex(c: Int): String = "#%06X".format(c and 0xFFFFFF)
@@ -813,6 +839,190 @@ class HeroBackdropProofTest {
         assertTrue(
             "row fill did not lift on focus (blue lift $lift)",
             lift >= 10
+        )
+    }
+
+    /**
+     * The veil curve's contract (bright-art wash fix,
+     * post-1.3.0): dark art — including the 150-class art this
+     * file's production gate runs on (text-zone luma ≈ 107) —
+     * gets veil 0, so the proven 1.2.1 screen cannot move; the
+     * sky class (luma ≈ 164) lands at ≈ 0.35; the cap is 0.50;
+     * the curve never runs backwards; the TopBar peak is the
+     * shipped 0.35 at veil 0.
+     */
+    @Test
+    fun veilCurve_darkUntouched_brightCapped() {
+        assertEquals(0f, BackdropVeil.veilFor(43f), 0.001f)
+        assertEquals(0f, BackdropVeil.veilFor(107f), 0.001f)
+        assertEquals(0f, BackdropVeil.veilFor(BackdropVeil.LUMA_FLOOR), 0.001f)
+        assertEquals(0.35f, BackdropVeil.veilFor(164f), 0.01f)
+        assertEquals(BackdropVeil.VEIL_CAP, BackdropVeil.veilFor(255f), 0.001f)
+        var prev = -1f
+        var l = 0f
+        while (l <= 255f) {
+            val v = BackdropVeil.veilFor(l)
+            assertTrue("veil must be monotonic (luma $l: $v after $prev)", v >= prev)
+            prev = v
+            l += 5f
+        }
+        assertEquals(0.35f, BackdropVeil.topBarPeakFor(0f), 0.001f)
+        assertEquals(0.65f, BackdropVeil.topBarPeakFor(BackdropVeil.VEIL_CAP), 0.001f)
+        println("HEROPROOF veil curve sky164=${BackdropVeil.veilFor(164f)}")
+    }
+
+    /**
+     * The bright-art gate, layer one (post-1.3.0): the real
+     * [FullBleedBackdrop] ALONE over sky-class art (110,175,210 —
+     * dominant 210, text-zone luma ≈ 164), so the sampled zone
+     * carries no glyphs. On the SHIPPED 1.3.0 stack the same
+     * samples measure, by the gate's own multiplication
+     * (validated against CI at 150): title-zone dominant ≈ 152,
+     * bottom-centre ≈ 135, veil target 0 — every floor below
+     * fails there. Required here: the measurement publishes a
+     * veil of ≈ 0.35, the title zone's average dominant channel
+     * is ≤ 105 (white-title contrast ≈ 8:1, synopsis ≈ 5.8:1 by
+     * the BackdropVeil table), the bottom-centre ≤ 95, and the
+     * bottom-left still keeps ≥ 48 of the art — the veil must
+     * not eat the Full Bleed aliveness the 1.2.1 gate protects.
+     */
+    @Test
+    fun brightArt_backdropOnly_veilFloors() {
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                FullBleedBackdrop(media = skyHero)
+            }
+        }
+        awaitVeilAtLeast(0.30f)
+        val veil = HomeBackdropState.veilTarget
+        println("HEROPROOF bright veilTarget=$veil (expect ≈0.35)")
+        assertTrue("sky art must call a veil of 0.30–0.40, was $veil", veil in 0.30f..0.40f)
+        val bmp = capture()
+        val w = bmp.width; val h = bmp.height
+        // Title-zone average (the measurement's own zone): mean
+        // of each channel over x 5%–67%, y 50%–80%.
+        var sumR = 0L; var sumG = 0L; var sumB = 0L; var n = 0
+        var y = (0.50f * h).toInt()
+        while (y < (0.80f * h).toInt()) {
+            var x = (0.05f * w).toInt()
+            while (x < (0.67f * w).toInt()) {
+                val c = bmp.getPixel(x, y)
+                sumR += AndroidColor.red(c); sumG += AndroidColor.green(c); sumB += AndroidColor.blue(c)
+                n++
+                x += 6
+            }
+            y += 6
+        }
+        val avgR = (sumR / n).toInt(); val avgG = (sumG / n).toInt(); val avgB = (sumB / n).toInt()
+        val zoneDom = maxOf(avgR, avgG, avgB)
+        println("HEROPROOF bright titleZone avg=($avgR,$avgG,$avgB) dominant=$zoneDom (shipped ≈152, floor ≤105)")
+        val bottomCentre = bmp.getPixel(w / 2, h - 6)
+        val bottomLeft = bmp.getPixel(8, h - 8)
+        println(
+            "HEROPROOF bright bottomCentre=${hex(bottomCentre)} (shipped dominant ≈135, floor ≤95) " +
+                "bottomLeft=${hex(bottomLeft)} (aliveness floor: dominant ≥48)"
+        )
+        assertTrue(
+            "title zone dominant $zoneDom > 105 — bright art still washes the hero text zone",
+            zoneDom <= 105
+        )
+        assertTrue(
+            "bottom-centre dominant ${maxOf(AndroidColor.red(bottomCentre), AndroidColor.green(bottomCentre), AndroidColor.blue(bottomCentre))} > 95",
+            maxOf(AndroidColor.red(bottomCentre), AndroidColor.green(bottomCentre), AndroidColor.blue(bottomCentre)) <= 95
+        )
+        assertTrue(
+            "bottom-left dominant dropped below 48 — the veil ate the art's aliveness",
+            maxOf(AndroidColor.red(bottomLeft), AndroidColor.green(bottomLeft), AndroidColor.blue(bottomLeft)) >= 48
+        )
+    }
+
+    /**
+     * The bright-art gate, layer two: the FULL production
+     * structure (root backdrop + real Scaffold/TopBar + hero +
+     * first row, as in [production_backdrop_reachesBottomEdge])
+     * over sky art, with the TopBar handed the published veil —
+     * the nav band must keep a near-black read. On the shipped
+     * stack the same points measure TL ≈ 78 / TR ≈ 140. Floors:
+     * TL ≤ 40, TR ≤ 70, no corner is the flat canvas, and the
+     * bottom-right is still sky-family art (veiled, not killed).
+     */
+    @Test
+    fun brightArt_production_navStaysNearBlack() {
+        val trending = listOf(skyHero, skyHero.copy(id = 8), skyHero.copy(id = 9))
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BackgroundDark)
+                ) {
+                    FullBleedBackdrop(media = skyHero)
+                    Scaffold(
+                        containerColor = Color.Transparent,
+                        topBar = {
+                            TopBar(
+                                currentRoute = "home",
+                                onNavigate = {},
+                                veilTarget = HomeBackdropState.veilTarget
+                            )
+                        }
+                    ) { padding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding)
+                        ) {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                item {
+                                    FullBleedHero(
+                                        media = skyHero,
+                                        inList = false,
+                                        claimInitialFocus = false,
+                                        onInitialFocusClaimed = {},
+                                        onPlay = {},
+                                        onMoreInfo = {},
+                                        onToggleList = {}
+                                    )
+                                }
+                                item { Spacer(modifier = Modifier.height(32.dp)) }
+                                item {
+                                    HomeRow(
+                                        "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
+                                        onOpenDetails = {}
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        awaitVeilAtLeast(0.30f)
+        val bmp = capture()
+        printGrid("brightProduction", bmp)
+        val w = bmp.width; val h = bmp.height
+        val topLeft = bmp.getPixel(8, 8)
+        val topRight = bmp.getPixel(w - 8, 8)
+        val bottomRight = bmp.getPixel(w - 8, h - 8)
+        fun dom(c: Int) = maxOf(AndroidColor.red(c), AndroidColor.green(c), AndroidColor.blue(c))
+        println(
+            "HEROPROOF brightProduction topLeft=${hex(topLeft)} dom=${dom(topLeft)} (shipped ≈78, floor ≤40) " +
+                "topRight=${hex(topRight)} dom=${dom(topRight)} (shipped ≈140, floor ≤70) " +
+                "bottomRight=${hex(bottomRight)}"
+        )
+        assertTrue("top-left is the flat canvas — backdrop lost", !isCanvas(topLeft))
+        assertTrue("top-right is the flat canvas — backdrop lost", !isCanvas(topRight))
+        assertTrue(
+            "top-left dominant ${dom(topLeft)} > 40 — the nav's left corner still floods on bright art",
+            dom(topLeft) <= 40
+        )
+        assertTrue(
+            "top-right dominant ${dom(topRight)} > 70 — the nav band still floods on bright art",
+            dom(topRight) <= 70
+        )
+        assertTrue(
+            "bottom-right is not sky-family art any more: ${hex(bottomRight)} — the veil killed the bleed",
+            isSkyFamily(bottomRight)
         )
     }
 

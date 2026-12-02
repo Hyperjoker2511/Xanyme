@@ -703,6 +703,16 @@ object SafeMargins {
  */
 object HomeBackdropState {
     var media: Media? by mutableStateOf(null)
+
+    /**
+     * The adaptive veil the current hero's art calls for
+     * (bright-art wash fix, post-1.3.0): written by
+     * FullBleedBackdrop's measurement of the hero bitmap, read
+     * by MainActivity to hand the TopBar its scrim peak. 0 for
+     * dark art — the proven 1.2.1 screen — and whenever the art
+     * could not be measured.
+     */
+    var veilTarget: Float by mutableStateOf(0f)
 }
 
 /**

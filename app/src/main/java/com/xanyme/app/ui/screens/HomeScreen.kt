@@ -1,6 +1,7 @@
 package com.xanyme.app.ui.screens
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -29,7 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -45,7 +48,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -298,18 +300,32 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
     // pixel-identical. The fade reaches full strength over the
     // first 56dp of scroll (one title line), well before any glyph
     // can reach the clip edge.
+    //
+    // 1.3.0 BOX ADDENDUM (owner's first 1.3.0 photo): the build
+    // shipped the fade as a derivedStateOf read by a sibling
+    // overlay (HeroScrollFade). The code and the shipped dex were
+    // verified verbatim-correct (one listState, the derived lambda
+    // at these very lines, the overlay called as the column's
+    // sibling), and the harness gate passed — yet on the box the
+    // photographed scrolled frame (offset ≈300dp, Continue
+    // Watching visible) shows NO fade band: the band below the
+    // nav measures bright art (blue channel 230–252), where a
+    // live fade reads near-black. Mid-animation cannot explain
+    // it: the fade's alpha is a pure function of the same frame's
+    // offset, and at any offset where Continue Watching is
+    // visible (>147dp) alpha is already 1 — a settled photo
+    // cannot catch it at 0. The failure therefore lives in the
+    // derived-state → sibling-recomposition link under the box's
+    // FOCUS-DRIVEN scroll — the one scroll driver the harness
+    // cannot exercise (it scrolls the state programmatically;
+    // Robolectric focus delivery into lazy rows is dead). The
+    // mechanism is now one that cannot lose that link: the fade
+    // is painted by heroTopFade INSIDE the LazyColumn's own draw
+    // pass, computed at draw time from the same offset values
+    // that place the items in that very pass. If the items moved,
+    // the fade in the same frame is right — by construction, not
+    // by invalidation.
     val listState = rememberLazyListState()
-    val fadeRangePx = with(LocalDensity.current) { 56.dp.toPx() }
-    val heroFade by remember {
-        derivedStateOf {
-            when {
-                !tv -> 0f
-                listState.firstVisibleItemIndex > 0 -> 1f
-                else -> (listState.firstVisibleItemScrollOffset / fadeRangePx)
-                    .coerceIn(0f, 1f)
-            }
-        }
-    }
 
     Box(
         modifier = Modifier
@@ -324,7 +340,7 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
         // (MainActivity) so it can fill the whole screen; this
         // screen only publishes the hero (above) and lays its
         // content over the root layer.
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().heroTopFade(listState, tv)) {
         // Hero
         if (tv) {
             hero?.let { h ->
@@ -429,38 +445,14 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                 }
             }
         }
-        // Some-sources-down slim line (1.3.0, C4): one quiet row,
-        // not a banner — some sources failed their check, the
-        // rest are fine, and the door is the same Diagnostics the
-        // all-down banner uses.
-        if (someSourcesDown > 0) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = sidePad, vertical = 6.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(com.xanyme.app.ui.theme.SurfaceDark)
-                        .tvFocus(tv, RoundedCornerShape(12.dp))
-                        .clickable { onOpenDiagnostics() }
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "$someSourcesDown source${if (someSourcesDown == 1) "" else "s"} couldn't check",
-                        color = androidx.compose.ui.graphics.Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        "See what they said ›",
-                        color = com.xanyme.app.ui.theme.TextSecondary,
-                        fontSize = 15.sp
-                    )
-                }
-            }
-        }
+        // The some-sources-down slim line (1.3.0, C4) NO LONGER
+        // sits here: the owner's 1.3.0 box proof confirmed it
+        // chopped the hero in half between the hero buttons and
+        // Continue Watching. Since 1.4.0 it is composed BELOW the
+        // Continue Watching row (see SomeSourcesDownLine's item
+        // after the CW block below; with no CW it lands directly
+        // under the hero cluster instead). Wording, count logic
+        // and the Diagnostics door are unchanged.
         // New-version notice (1.3.0): one slim dismissible line.
         // Dismissing silences this version only; the next
         // release still gets its line.
@@ -514,6 +506,23 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
+        // Some-sources-down slim line (1.3.0, C4; RELOCATED in
+        // 1.4.0 on the owner's word): directly below the Continue
+        // Watching row, still in the first screen's flow, one tap
+        // to Diagnostics. When there is no Continue Watching row
+        // this item lands directly under the hero cluster — the
+        // line never sits inside the hero again.
+        if (someSourcesDown > 0) {
+            item {
+                SomeSourcesDownLine(
+                    count = someSourcesDown,
+                    tv = tv,
+                    sidePad = sidePad,
+                    onOpenDiagnostics = onOpenDiagnostics
+                )
+            }
+            item { Spacer(modifier = Modifier.height(32.dp)) }
+        }
         // Rows
         if (trending.isNotEmpty()) {
             item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
@@ -532,14 +541,11 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             item { Spacer(modifier = Modifier.height(48.dp)) }
         }
         }
-        // The top fading edge (see heroFade above): drawn over
-        // the LazyColumn at the viewport's top, present only
-        // while scrolled. A plain Box with a background — not
-        // focusable, not clickable — so D-pad travel and touches
-        // pass straight through it.
-        if (tv) {
-            HeroScrollFade(alphaProvider = { heroFade })
-        }
+        // The top fading edge is NOT a sibling any more — since
+        // the 1.3.0 box addendum above it rides the LazyColumn's
+        // own draw pass via Modifier.heroTopFade (see its KDoc),
+        // so no separate composable's recomposition stands
+        // between the scroll and the fade.
         // Long-press poster actions (Play / My List / Details).
         actionMedia?.let { am ->
             PosterActionsDialog(
@@ -597,6 +603,40 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
 fun FullBleedBackdrop(media: Media?) {
     val context = LocalContext.current
     val url = media?.bannerImage ?: media?.coverUrl()
+    // The adaptive veil (bright-art wash fix, post-1.3.0 — see
+    // BackdropVeil for the full reasoning): the 1.2.1 scrim caps
+    // were tuned on dark art, so a bright banner (the owner's
+    // daytime-sky photo) floods the screen and thins the white
+    // hero text. The hero bitmap's text-zone luma is measured
+    // once per URL (a 48x27 Coil request through the same
+    // loader — disk-cache served, cached per URL) and the veil
+    // answers in proportion: 0 for dark art, so the proven
+    // at-rest screen is pixel-identical, up to 0.50 for a white
+    // banner. The animated value moves on the backdrop's own
+    // 400 ms tween, in step with the art Crossfade; the target
+    // is published to HomeBackdropState so MainActivity can
+    // strengthen the TopBar's peak by the same signal. A failed
+    // measurement leaves the veil at 0 — the proven screen.
+    var veilTarget by remember { mutableStateOf(0f) }
+    LaunchedEffect(url) {
+        val target = if (url == null) {
+            0f
+        } else {
+            withContext(Dispatchers.Default) {
+                com.xanyme.app.ui.components.BackdropVeil
+                    .measureTextZoneLuma(context, url)
+                    ?.let { com.xanyme.app.ui.components.BackdropVeil.veilFor(it) }
+                    ?: 0f
+            }
+        }
+        veilTarget = target
+        com.xanyme.app.ui.components.HomeBackdropState.veilTarget = target
+    }
+    val veil by animateFloatAsState(
+        targetValue = veilTarget,
+        animationSpec = tween(durationMillis = 400),
+        label = "backdropVeil"
+    )
     Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
         // The Crossfade MUST carry fillMaxSize itself (1.1.4,
         // measured — see HeroBackdropProofTest): a modifier-less
@@ -628,6 +668,20 @@ fun FullBleedBackdrop(media: Media?) {
                     )
                 }
             }
+        }
+        // The adaptive veil (see the measurement above): ONE
+        // uniform black layer over the art, under every scrim,
+        // present only when the measured art is bright. It
+        // multiplies with the scrims below exactly like another
+        // scrim would, so the survival arithmetic in the notes
+        // under it still holds — every kept value simply scales
+        // by (1 − veil). At veil 0 it composes nothing.
+        if (veil > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = veil))
+            )
         }
         // Left scrim: the hero text lives low-left. THE CAPS ARE
         // SET BY SURVIVAL ARITHMETIC, not by eye (post-1.2.0
@@ -844,38 +898,58 @@ fun FullBleedHero(
 }
 
 /**
- * Home's top fading edge (post-1.2.1 investigation): a 96dp
- * gradient from the page colour to transparent, drawn over the
- * top of the scrolling content. [alphaProvider] is read here so
- * only this small composable recomposes while scrolling. At
- * alpha 0 (at rest) it composes nothing — the at-rest screen is
+ * Home's top fading edge (post-1.2.1 investigation; mechanism
+ * replaced after the 1.3.0 box photo — see the addendum at the
+ * listState declaration in HomeScreen): a 96dp gradient from the
+ * page colour to transparent, painted over the top of the
+ * scrolling content IN THE COLUMN'S OWN DRAW PASS. The alpha is
+ * computed at draw time from [state]'s first visible item index
+ * / scroll offset — the same snapshot values that place the
+ * items in that very pass — so the fade cannot lag, skip, or
+ * lose an invalidation: any frame in which the content has
+ * scrolled is a frame in which the fade is painted at the
+ * matching strength. (The 1.3.0 shape — a derivedStateOf read by
+ * a sibling HeroScrollFade composable — was verified
+ * verbatim-correct in code and dex and passed its harness gate,
+ * yet never appeared on the box under focus-driven scrolling;
+ * this shape removes the recomposition link that failed.) At
+ * alpha 0 (at rest) nothing is painted — the at-rest screen is
  * pixel-identical to the build the owner proofed. While scrolled
  * it dissolves content into the page colour before the content
- * reaches the viewport's top edge (the transparent nav's bottom),
- * so the hero title — and every row after it — exits as a fade
- * instead of being sliced mid-glyph at the nav line. This is a
- * CONTENT-layer fade only: the root backdrop, its scrims and the
- * TopBar gradient are untouched, and the hero gate's survival
- * numbers do not move.
+ * reaches the viewport's top edge (the transparent nav's
+ * bottom), so the hero title — and every row after it — exits
+ * as a fade instead of being sliced mid-glyph at the nav line.
+ * A draw modifier intercepts no input: D-pad travel and touches
+ * pass straight through. This is a CONTENT-layer fade only: the
+ * root backdrop, its scrims and the TopBar gradient are
+ * untouched, and the hero gate's survival numbers do not move.
  */
-@Composable
-fun HeroScrollFade(alphaProvider: () -> Float) {
-    val alpha = alphaProvider()
-    if (alpha <= 0f) return
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(96.dp)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        BackgroundDark.copy(alpha = 0.98f * alpha),
-                        BackgroundDark.copy(alpha = 0f)
-                    )
+internal fun Modifier.heroTopFade(state: LazyListState, enabled: Boolean): Modifier =
+    drawWithContent {
+        drawContent()
+        if (enabled) {
+            val fadeRangePx = 56.dp.toPx()
+            val alpha = when {
+                state.firstVisibleItemIndex > 0 -> 1f
+                else -> (state.firstVisibleItemScrollOffset / fadeRangePx)
+                    .coerceIn(0f, 1f)
+            }
+            if (alpha > 0f) {
+                val fadeHeightPx = 96.dp.toPx()
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            BackgroundDark.copy(alpha = 0.98f * alpha),
+                            BackgroundDark.copy(alpha = 0f)
+                        ),
+                        startY = 0f,
+                        endY = fadeHeightPx
+                    ),
+                    size = Size(size.width, fadeHeightPx)
                 )
-            )
-    )
-}
+            }
+        }
+    }
 
 private fun mediaMetaLine(media: Media): String = listOfNotNull(
     media.scoreText()?.let { "★ $it" },
@@ -967,6 +1041,52 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
                 }
             }
         }
+    }
+}
+
+/**
+ * The some-sources-down slim line (1.3.0, C4): one quiet row,
+ * not a banner — some sources failed their check, the rest are
+ * fine, and the door is the same Diagnostics the all-down banner
+ * uses. Extracted as its own composable in 1.4.0 when the line
+ * moved below Continue Watching (owner's 1.3.0 box verdict: in
+ * its original seat between the hero buttons and Continue
+ * Watching it chopped the hero in half). The line's geometry is
+ * unchanged by the move: full width inside [sidePad], SurfaceDark
+ * on a 12dp radius, 20dp horizontal / 14dp vertical inner
+ * padding, count text leading and "See what they said ›"
+ * trailing on the same centre line.
+ */
+@Composable
+fun SomeSourcesDownLine(
+    count: Int,
+    tv: Boolean,
+    sidePad: androidx.compose.ui.unit.Dp,
+    onOpenDiagnostics: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = sidePad, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(com.xanyme.app.ui.theme.SurfaceDark)
+            .tvFocus(tv, RoundedCornerShape(12.dp))
+            .clickable { onOpenDiagnostics() }
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "$count source${if (count == 1) "" else "s"} couldn't check",
+            color = androidx.compose.ui.graphics.Color.White,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            "See what they said ›",
+            color = com.xanyme.app.ui.theme.TextSecondary,
+            fontSize = 15.sp
+        )
     }
 }
 

@@ -460,125 +460,30 @@ fun SourceBrowseScreen(
     // inside SourceResultsGrid from its measured viewport — see
     // compactGridSizing. The width-only math it replaces made
     // this grid's rows even taller relative to their viewport
-    // than Browse's (this screen's header is ~220dp).
+    // than Browse's (this screen's header was ~220dp before
+    // the slim one-row header — see SourceBrowseHeader).
     // Primary action on a fresh visit is the search box; on a return
     // from a show, the remembered poster takes focus instead.
     val searchFocus = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Header: source name + health line + Back
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = sidePad, end = sidePad, top = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    source.name,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = when (health) {
-                        is SourceStatus.Working -> "Working"
-                        is SourceStatus.Failed -> health.reason
-                        SourceStatus.Testing -> "Checking…"
-                        SourceStatus.Unknown -> "Not checked yet"
-                    },
-                    color = if (health is SourceStatus.Failed) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-            OutlinedButton(
-                onClick = onBack,
-                modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
-            ) { Text("Back") }
-        }
-
-        // Outcome of a poster action (Play / Add to Library), in
-        // plain words under the header — never a silent failure.
-        actionNote?.let { note ->
-            Text(
-                note,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(start = sidePad, end = sidePad, top = 8.dp)
-            )
-        }
-
-        // In-source search
-        OutlinedTextField(
-            value = searchText,
-            onValueChange = { searchText = it },
-            placeholder = { Text("Search in ${source.name}…") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (searchText.isNotEmpty()) {
-                    IconButton(onClick = { searchText = "" }) {
-                        Icon(Icons.Filled.Clear, contentDescription = "Clear")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(32.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = sidePad, vertical = 12.dp)
-                .height(64.dp)
-                .then(searchFocus)
+        SourceBrowseHeader(
+            sourceName = source.name,
+            health = health,
+            actionNote = actionNote,
+            searchText = searchText,
+            onSearchChange = { searchText = it },
+            activeQuery = activeQuery,
+            tab = tab,
+            onTabChange = { tab = it },
+            itemCount = items.size,
+            hasNext = hasNext,
+            loading = loading,
+            sidePad = sidePad,
+            isTv = isTv,
+            searchModifier = searchFocus,
+            onBack = onBack
         )
-
-        // Tabs (hidden while searching) — TvChips since 1.2.0:
-        // the Material FilterChips were pointer-sized with no
-        // visible focus state, which is why "Latest" felt
-        // unselectable by remote (owner, hygiene item 4).
-        if (searchText.isBlank()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                com.xanyme.app.ui.components.TvChip(
-                    label = "Popular",
-                    selected = tab == 0,
-                    isTv = isTv,
-                    onClick = { tab = 0 }
-                )
-                com.xanyme.app.ui.components.TvChip(
-                    label = "Latest",
-                    selected = tab == 1,
-                    isTv = isTv,
-                    onClick = { tab = 1 }
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                // The count + end state, always on screen
-                // (investigation #4): the grid's own end line
-                // sits below the last focusable card, where
-                // D-pad scrolling can never reveal it — the
-                // list just "stopped". Here the viewer can see
-                // how many there are and that the end is real.
-                Text(
-                    text = "${items.size} anime" +
-                        if (!hasNext && items.isNotEmpty() && !loading) "  ·  End of list" else "",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp
-                )
-            }
-        } else if (activeQuery.isNotBlank()) {
-            Text(
-                "Results for '$activeQuery'  ·  ${items.size} anime" +
-                    if (!hasNext && items.isNotEmpty() && !loading) "  ·  End of list" else "",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(start = sidePad, top = 4.dp, bottom = 4.dp)
-            )
-        }
 
         when {
             loading -> {
@@ -665,6 +570,265 @@ fun SourceBrowseScreen(
 }
 
 /**
+ * The source page's header, extracted as a seam so the proof
+ * tests compose the PRODUCTION header (the BrowseBody lesson:
+ * a header no harness composes is a header nobody measures —
+ * this one's "~220dp" lived only in comments until the owner's
+ * photo convicted it).
+ *
+ * TV shape (screen-waste fix, 2026-12-02): ONE row, in the
+ * spirit of the owner's Browse ruling (one slim row of controls,
+ * the results own the rest of the screen). The shipped TV header
+ * stacked THREE blocks — name/status row (~71dp), a 64dp search
+ * field in 24dp of vertical padding (88), and the 52dp chips row
+ * in its padding (60) — ~220dp, 41% of the 540dp screen, before
+ * the grid saw a pixel. The grid's viewport was the remaining
+ * ~248dp: exactly ONE poster row fit and the rest of the screen
+ * read as dead space (owner: "Wasting so much screen"). The
+ * one-row header is 72dp (12 top + the 52dp row the chips and
+ * the slimmed search field share + 8 bottom): name + status
+ * stacked at the left, Popular/Latest, the in-source search as
+ * a compact 52dp field, the count with its end-of-list marker,
+ * and Back. Every function the stacked header carried is on
+ * the row; while searching, the chips give their place to the
+ * results line, exactly as the shipped layout behaved. The
+ * grid viewport grows ~248 → ~396dp, and the compact rule
+ * answers with 6 across × 124dp and a second row half on
+ * screen — no dead band. (Two FULL rows cannot exist at
+ * 960×540 under the 72dp TopBar: even the 100dp-floor card
+ * makes a 220dp row, and 16 + 220 + 24 + 220 = 480 > 468 —
+ * the arithmetic is pinned in SourceBrowseHeaderProofTest.)
+ *
+ * Phone keeps the shipped stacked shape verbatim: the
+ * conviction was the TV's fixed 540dp height taxing a
+ * height-sized grid, not the phone's taller scrolling page.
+ */
+@Composable
+internal fun SourceBrowseHeader(
+    sourceName: String,
+    health: SourceStatus,
+    actionNote: String?,
+    searchText: String,
+    onSearchChange: (String) -> Unit,
+    activeQuery: String,
+    tab: Int,
+    onTabChange: (Int) -> Unit,
+    itemCount: Int,
+    hasNext: Boolean,
+    loading: Boolean,
+    sidePad: Dp,
+    isTv: Boolean,
+    searchModifier: Modifier,
+    onBack: () -> Unit
+) {
+    val statusText = when (health) {
+        is SourceStatus.Working -> "Working"
+        is SourceStatus.Failed -> health.reason
+        SourceStatus.Testing -> "Checking…"
+        SourceStatus.Unknown -> "Not checked yet"
+    }
+    val statusColor = if (health is SourceStatus.Failed) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    // The count + end state, always on screen (investigation
+    // #4): the grid's own end line sits below the last focusable
+    // card, where D-pad scrolling can never reveal it — the
+    // list just "stopped". Here the viewer can see how many
+    // there are and that the end is real.
+    val endMarker =
+        if (!hasNext && itemCount > 0 && !loading) "  ·  End of list" else ""
+    val searching = searchText.isNotBlank()
+
+    Column(modifier = Modifier.testTag("source_header")) {
+        if (isTv) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = sidePad, end = sidePad, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.width(190.dp)) {
+                    Text(
+                        sourceName,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        statusText,
+                        color = statusColor,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                if (!searching) {
+                    com.xanyme.app.ui.components.TvChip(
+                        label = "Popular",
+                        selected = tab == 0,
+                        isTv = true,
+                        onClick = { onTabChange(0) }
+                    )
+                    com.xanyme.app.ui.components.TvChip(
+                        label = "Latest",
+                        selected = tab == 1,
+                        isTv = true,
+                        onClick = { onTabChange(1) }
+                    )
+                }
+                OutlinedTextField(
+                    value = searchText,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Search in $sourceName…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchText.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(32.dp),
+                    modifier = Modifier.weight(1f).height(52.dp).then(searchModifier)
+                )
+                if (!searching) {
+                    Text(
+                        text = "$itemCount anime$endMarker",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp,
+                        maxLines = 1
+                    )
+                } else if (activeQuery.isNotBlank()) {
+                    Text(
+                        text = "Results for '$activeQuery'  ·  $itemCount anime$endMarker",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(170.dp)
+                    )
+                }
+                OutlinedButton(
+                    onClick = onBack,
+                    modifier = Modifier.tvFocus(true, RoundedCornerShape(24.dp))
+                ) { Text("Back") }
+            }
+            // Outcome of a poster action (Play / Add to Library),
+            // in plain words under the header — never a silent
+            // failure. Conditional: costs nothing at rest.
+            actionNote?.let { note ->
+                Text(
+                    note,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(start = sidePad, end = sidePad, bottom = 4.dp)
+                )
+            }
+        } else {
+            // Phone: the shipped stacked shape, verbatim.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = sidePad, end = sidePad, top = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        sourceName,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = statusText,
+                        color = statusColor,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                OutlinedButton(
+                    onClick = onBack,
+                    modifier = Modifier.tvFocus(false, RoundedCornerShape(24.dp))
+                ) { Text("Back") }
+            }
+
+            actionNote?.let { note ->
+                Text(
+                    note,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(start = sidePad, end = sidePad, top = 8.dp)
+                )
+            }
+
+            OutlinedTextField(
+                value = searchText,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Search in $sourceName…") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchText.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(32.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = sidePad, vertical = 12.dp)
+                    .height(64.dp)
+                    .then(searchModifier)
+            )
+
+            // Tabs (hidden while searching) — TvChips since
+            // 1.2.0: the Material FilterChips were pointer-sized
+            // with no visible focus state, which is why "Latest"
+            // felt unselectable by remote (owner, hygiene item 4).
+            if (!searching) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    com.xanyme.app.ui.components.TvChip(
+                        label = "Popular",
+                        selected = tab == 0,
+                        isTv = false,
+                        onClick = { onTabChange(0) }
+                    )
+                    com.xanyme.app.ui.components.TvChip(
+                        label = "Latest",
+                        selected = tab == 1,
+                        isTv = false,
+                        onClick = { onTabChange(1) }
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "$itemCount anime$endMarker",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp
+                    )
+                }
+            } else if (activeQuery.isNotBlank()) {
+                Text(
+                    "Results for '$activeQuery'  ·  $itemCount anime$endMarker",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(start = sidePad, top = 4.dp, bottom = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
  * The source-browse results grid, extracted verbatim from
  * SourceBrowseScreen (investigation #4, 2026-12-02) so the proof
  * tests compose the PRODUCTION grid — the real SourcePosterCard,
@@ -690,14 +854,15 @@ internal fun SourceResultsGrid(
     onEndReached: () -> Unit
 ) {
     // Compact sizing from the MEASURED grid viewport (owner:
-    // "Compact", 2026-12-02), the same rule as Browse: at the
-    // box config this grid's viewport is only ~248dp (72 TopBar
-    // + ~220 of this screen's own header), where the shipped
-    // 4 × 198dp card made a 343–366dp row — its titles began
-    // below the screen's bottom edge. The rule lands on
-    // 7 across × 102dp (art 153, row 223): the full row fits
-    // with ~9dp to spare; no next-row peek is affordable under
-    // this header at a sane card width, and none is promised.
+    // "Compact", 2026-12-02), the same rule as Browse. Under
+    // the shipped ~220dp header this grid's viewport was only
+    // ~248dp, where the rule landed on 7 across × 102dp (art
+    // 153, row 223) — one full row and a 9dp sliver, the rest
+    // of the screen dead (owner: "Wasting so much screen").
+    // Under the slim one-row header (72dp, see
+    // SourceBrowseHeader) the viewport is ~396dp and the same
+    // rule lands on 6 across × 124dp (art 186, row 256) with
+    // the second row half on screen.
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier.fillMaxSize()
     ) {

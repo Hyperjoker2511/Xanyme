@@ -2,6 +2,7 @@ package com.xanyme.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -23,13 +25,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -46,6 +55,7 @@ import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.Accent
+import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -59,9 +69,20 @@ import kotlinx.coroutines.withContext
  * from the four-leg check. Tapping a source opens THAT SOURCE'S
  * OWN page (its popular/latest lists and its own search).
  *
- * Install / update / uninstall and the repos stay on the
- * management screen (the "Manage sources" row at the bottom) —
- * this page's job is using sources, not administering them.
+ * Install / update and the repos stay on the management screen
+ * (the "Manage sources" row at the bottom). UNINSTALL also lives
+ * HERE since the 1.3.0 fix: the original split stranded it — this
+ * page listed every installed source with no remove action
+ * anywhere (the owner's "Can't uninstall" standing on this very
+ * list), and the one door that existed sat a screen away on a
+ * row whose count ("4 installed") didn't match this page's
+ * sections. A long-press (remote Menu key, or a long press of
+ * OK — PosterCard's exact mechanism) on any row of an extension
+ * now opens that extension's actions with Uninstall inside, and
+ * the removal runs through the management screen's own routine
+ * ([uninstallExtensionEverywhere]) so both doors remove the same
+ * things. A section is never removed alone: an extension is one
+ * file, and the confirmation says so.
  */
 @Composable
 fun InstalledSourcesScreen(
@@ -75,6 +96,14 @@ fun InstalledSourcesScreen(
     val healthStatuses by SourceHealth.statuses.collectAsState()
     val testResults by SourceTestStore.results.collectAsState()
     val scope = rememberCoroutineScope()
+    // The extension whose long-press actions are open, and the
+    // one whose Uninstall is being confirmed (1.3.0 fix).
+    var actionGroup by remember { mutableStateOf<ExtensionGroup?>(null) }
+    var uninstallGroup by remember { mutableStateOf<ExtensionGroup?>(null) }
+    // Group entries whose sections are folded away. The group
+    // header is a real door: a tap folds/opens its sections
+    // (they start open, exactly as they rendered before the fix).
+    var collapsedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
 
     val loaded = remember(installed) { LoadedExtensions.all() }
@@ -167,7 +196,11 @@ fun InstalledSourcesScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "${groups.size} installed — tap one to browse what it carries",
+                        // Both units named (1.3.0 fix): extensions
+                        // (files installed) and sources (what they
+                        // provide) — a bare count contradicted the
+                        // management screen's number.
+                        "${installedCountText(groups.size, rows.size)} — tap one to browse what it carries",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 4.dp)
@@ -266,12 +299,23 @@ fun InstalledSourcesScreen(
                         .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                         .clip(RoundedCornerShape(12.dp))
                         .background(SurfaceFill)
-                        .then(
-                            if (single != null) {
-                                Modifier.clickable { onOpenSourcePage(single.first.id) }
-                            } else {
-                                Modifier
-                            }
+                        // A tap browses (single-section entry) or
+                        // folds/opens the sections (group entry);
+                        // a long-press / Menu key opens the
+                        // extension's actions, Uninstall inside
+                        // (1.3.0 fix — this row previously took no
+                        // press at all in its group form).
+                        .rowPressActions(
+                            onClick = {
+                                if (single != null) {
+                                    onOpenSourcePage(single.first.id)
+                                } else if (group.key in collapsedKeys) {
+                                    collapsedKeys = collapsedKeys - group.key
+                                } else {
+                                    collapsedKeys = collapsedKeys + group.key
+                                }
+                            },
+                            onLongPress = { actionGroup = group }
                         )
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -334,7 +378,9 @@ fun InstalledSourcesScreen(
             // The sections inside a multi-source entry: each
             // keeps its own name/language, its own check words
             // and its own Browse door — grouped, not merged.
-            if (group.sections.size > 1) {
+            // Filed under the entry, not hidden by it: the entry
+            // folds them away only when the viewer taps it shut.
+            if (group.sections.size > 1 && group.key !in collapsedKeys) {
                 items(group.sections, key = { "sec-${it.first.id}" }) { (source, row) ->
                     val (healthText, healthColor) = sectionHealth(source)
                     val sectionName = row?.name ?: source.name
@@ -342,11 +388,24 @@ fun InstalledSourcesScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 24.dp, top = 4.dp, bottom = 4.dp)
+                            // Indent (gridlines pass, 1.4.0): the
+                            // section card's leading edge sits on
+                            // the entry's icon line — sidePad + the
+                            // card's own 16dp padding = 64dp — not
+                            // on an arbitrary 24dp step (which put
+                            // the edge at 72dp, on no line at all).
+                            .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
                             .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                             .clip(RoundedCornerShape(12.dp))
                             .background(SurfaceFill)
-                            .clickable { onOpenSourcePage(source.id) }
+                            // Tap browses this section; a
+                            // long-press / Menu key opens the
+                            // EXTENSION's actions (a section is
+                            // not removed alone — one file).
+                            .rowPressActions(
+                                onClick = { onOpenSourcePage(source.id) },
+                                onLongPress = { actionGroup = group }
+                            )
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -419,7 +478,196 @@ fun InstalledSourcesScreen(
             }
         }
     }
+
+    // Long-press actions for one extension (1.3.0 fix): the only
+    // action is Uninstall — browsing is the rows' own tap. Focus
+    // starts on Cancel: the menu's one substantive action is
+    // destructive, so it is never the landing spot (the same
+    // rule the management screen's confirmation follows).
+    actionGroup?.let { group ->
+        val target = group.uninstallTarget()
+        AlertDialog(
+            onDismissRequest = { actionGroup = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    group.name,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = if (isTv) 26.sp else 20.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (group.sections.size > 1) {
+                        Text(
+                            "One extension with ${group.sections.size} sections. " +
+                                "It is removed as one file — a section can't be removed on its own.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Button(
+                        onClick = { actionGroup = null },
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text("Cancel", fontSize = 18.sp) }
+                    if (target != null) {
+                        Button(
+                            onClick = {
+                                actionGroup = null
+                                uninstallGroup = group
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier
+                                .fillMaxWidth().height(56.dp)
+                                .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                        ) { Text("Uninstall ${group.name}", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
+    }
+
+    // Uninstall confirmation (1.3.0 fix): the same shape and the
+    // same safety as the management screen's — focus starts on
+    // Cancel, and the words name exactly what goes. For a
+    // multi-section extension that is the WHOLE extension, every
+    // section, because the file is one file.
+    uninstallGroup?.let { group ->
+        val target = group.uninstallTarget()
+        val sectionLangs = group.sections
+            .map { languageName(it.second?.language ?: it.first.lang) }
+            .distinct()
+        AlertDialog(
+            onDismissRequest = { uninstallGroup = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "Uninstall ${group.name}?",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = if (isTv) 26.sp else 20.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        if (group.sections.size > 1) {
+                            "This extension provides ${group.sections.size} sections " +
+                                "(${sectionLangs.joinToString(", ")}). All of them are removed " +
+                                "from the app, and the extension file is deleted. " +
+                                "You can install it again any time from Manage sources."
+                        } else {
+                            "The source is removed from the app and its extension file is deleted. " +
+                                "You can install it again any time from Manage sources."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 15.sp
+                    )
+                    Button(
+                        onClick = { uninstallGroup = null },
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text("Cancel", fontSize = 18.sp) }
+                    Button(
+                        onClick = {
+                            uninstallGroup = null
+                            if (target != null) {
+                                scope.launch {
+                                    uninstallExtensionEverywhere(context, db, installed, target)
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                    ) { Text("Uninstall", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
+    }
 }
+
+/**
+ * PosterCard's press mechanism, for full-width rows (1.3.0 fix):
+ * a normal press fires [onClick]; the remote Menu key, or a long
+ * press of the centre/OK button, fires [onLongPress]. A plain
+ * combinedClickable alone misses the Menu key — which is how a
+ * TV remote actually asks for a menu — so the key handler rides
+ * in front of it, exactly as on the poster cards.
+ */
+internal fun Modifier.rowPressActions(
+    onClick: () -> Unit,
+    onLongPress: () -> Unit
+): Modifier = this
+    .onPreviewKeyEvent { event ->
+        val isMenu = event.key == Key.Menu && event.type == KeyEventType.KeyDown
+        val isLongCenter = event.type == KeyEventType.KeyUp &&
+            (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+            event.nativeKeyEvent.isLongPress
+        if (isMenu || isLongCenter) {
+            onLongPress()
+            true
+        } else {
+            false
+        }
+    }
+    .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+
+/**
+ * The installed count with BOTH units named (1.3.0 fix):
+ * extensions are the files that were installed, sources are
+ * what those files provide. Either number alone contradicted
+ * the other screen's count ("4 installed" in Manage against
+ * 11+ sections on the Sources tab — both true, neither named).
+ */
+internal fun installedCountText(extensions: Int, sources: Int): String {
+    val e = if (extensions == 1) "1 extension" else "$extensions extensions"
+    val s = if (sources == 1) "1 source" else "$sources sources"
+    return "$e  •  $s"
+}
+
+/**
+ * The DB row an extension group's Uninstall targets (1.3.0 fix):
+ * any of the group's recorded rows — the shared routine expands
+ * it to the whole package. A group whose sections loaded but
+ * matched no DB row (an install the record lost) still gets a
+ * target, synthesised from its package alone: the routine then
+ * deletes the file, unregisters the sections and clears their
+ * verdicts/picks/pairings, and its row expansion finds any rows
+ * the package does have. Only a group with neither a row nor a
+ * package has nothing removable to name.
+ */
+internal fun ExtensionGroup.uninstallTarget(): com.xanyme.app.data.InstalledSource? =
+    sections.firstNotNullOfOrNull { it.second }
+        ?: pkg.takeIf { it.isNotBlank() }?.let { p ->
+            com.xanyme.app.data.InstalledSource(
+                id = "",
+                name = name,
+                language = "",
+                version = "",
+                repoUrl = "",
+                pkg = p
+            )
+        }
 
 /** One installed entry = one extension (1.3.0 owner addition). */
 internal data class ExtensionGroup(

@@ -266,35 +266,12 @@ fun SourcesScreen(
         scope.launch { doUpdateNow(pkg) }
     }
 
-    // Uninstall one extension (1.1.4): the APK file is deleted from
-    // private storage, its sources leave the loaded registry, and
-    // its DB rows, health entries, stored picks and load errors are
-    // cleared. Afterwards the app behaves exactly as if it was never
-    // installed — the source reappears under its repo in Available.
+    // Uninstall one extension (1.1.4): the work lives in
+    // [uninstallExtensionEverywhere] so the Installed Sources page
+    // removes through the exact same routine — one implementation,
+    // no drift between the two doors.
     fun doUninstall(target: InstalledSource) {
-        scope.launch {
-            val pkg = target.pkg
-            val rows = if (pkg.isBlank()) {
-                listOf(target)
-            } else {
-                installed.filter { it.pkg == pkg }
-            }
-            val loadedOfPkg = rows.mapNotNull { LoadedExtensions.byName(it.name) }
-            if (pkg.isNotBlank()) {
-                withContext(Dispatchers.IO) { ExtensionLoader.uninstall(context, pkg) }
-                LoadedExtensions.clearLoadError(pkg)
-            }
-            LoadedExtensions.unregister(loadedOfPkg)
-            for (s in loadedOfPkg) {
-                SourceHealth.remove(s.id)
-                db.source().deletePick(s.id.toString())
-            }
-            for (row in rows) {
-                db.source().delete(row.id)
-                db.source().deletePick(row.id)
-                row.id.toLongOrNull()?.let { SourceHealth.remove(it) }
-            }
-        }
+        scope.launch { uninstallExtensionEverywhere(context, db, installed, target) }
     }
 
     LaunchedEffect(Unit) { refresh() }
@@ -495,10 +472,18 @@ fun SourcesScreen(
                 }
             }
         }
-        // Installed — always the top section.
+        // Installed — always the top section. The count names
+        // BOTH units (1.3.0 fix): extensions (the files that were
+        // installed) and sources (what those files provide). A
+        // bare number here said "4" while the Sources tab listed
+        // the same install's 11+ sections — two true numbers that
+        // read as a contradiction because neither named its unit.
         item {
             Text(
-                "Installed  •  ${installed.size} installed",
+                "Installed  •  " + installedCountText(
+                    installed.map { it.pkg.ifBlank { "row:${it.id}" } }.distinct().size,
+                    LoadedExtensions.all().size
+                ),
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Medium,
@@ -565,8 +550,20 @@ fun SourcesScreen(
         } else {
             items(installedShown, key = { it.id }) { src ->
                 val loadedSource = LoadedExtensions.byName(src.name)
+                // Every loaded section of this row's extension
+                // (1.3.0 fix): a multi-source extension's row used
+                // to speak for only the first same-named section —
+                // its other sections were rendered NOWHERE on this
+                // screen, so the sections the viewer saw failing
+                // on the Sources tab were invisible and
+                // unactionable here. They are listed under the
+                // row below, each with its own check words and
+                // its own Browse door.
+                val sectionsOfRow = LoadedExtensions.all()
+                    .filter { it.name.equals(src.name, ignoreCase = true) }
                 val health = loadedSource?.let { healthStatuses[it.id] } ?: SourceStatus.Unknown
                 val updateRepo = updateRepoFor(src)
+              Column {
                 // The row itself is InstalledSourceRow (1.2.0):
                 // extracted so its focus structure — no clickable
                 // container around the buttons — is contract-
@@ -593,10 +590,18 @@ fun SourcesScreen(
                     onOpen = loadedSource?.let { ls -> { onOpenSourcePage(ls.id) } },
                     onUpdate = { doUpdate(src.pkg) },
                     onTest = {
-                        val source = loadedSource
-                        if (source != null) {
+                        // Every section of the extension, not just
+                        // the first — the row represents all of
+                        // them, so its "Test again" checks all of
+                        // them (1.3.0 fix).
+                        val toTest = sectionsOfRow.ifEmpty {
+                            listOfNotNull(loadedSource)
+                        }
+                        if (toTest.isNotEmpty()) {
                             scope.launch {
-                                withContext(Dispatchers.IO) { SourceHealth.selfTest(source, db) }
+                                for (s in toTest) {
+                                    withContext(Dispatchers.IO) { SourceHealth.selfTest(s, db) }
+                                }
                             }
                         }
                     },
@@ -605,6 +610,74 @@ fun SourcesScreen(
                     },
                     onUninstall = { uninstallTarget = src }
                 )
+                // The extension's sections, filed under its row
+                // (1.3.0 fix): each section keeps its own name/
+                // language, its own four-leg check words and its
+                // own Browse door — the same arrangement as the
+                // Sources tab's grouped entry, so both screens
+                // show the same install the same way. Extension-
+                // level actions (Update / Test / Uninstall) stay
+                // on the row above: a section is not separately
+                // removable — it is one file.
+                if (sectionsOfRow.size > 1) {
+                    for (section in sectionsOfRow) {
+                        val sHealth = healthStatuses[section.id] ?: SourceStatus.Unknown
+                        val sLine = when (sHealth) {
+                            is SourceStatus.Working ->
+                                com.xanyme.app.data.SourceTestStore.of(section.id)?.summaryLine() ?: "Working"
+                            is SourceStatus.Failed -> sHealth.reason
+                            is SourceStatus.Testing -> "Checking…"
+                            SourceStatus.Unknown -> "Not checked yet"
+                        }
+                        val sFailed = sHealth is SourceStatus.Failed ||
+                            (com.xanyme.app.data.SourceTestStore.of(section.id)?.allOk == false)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                // Indent (gridlines pass, 1.4.0):
+                                // the section card's leading edge
+                                // sits on the row's text line —
+                                // sidePad + the card's own 16dp
+                                // padding = 64dp — the same line the
+                                // Sources tab's sections use, not an
+                                // arbitrary 24dp step (edge at 72dp,
+                                // on no line at all).
+                                .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
+                                .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SurfaceFill)
+                                .clickable { onOpenSourcePage(section.id) }
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${src.name}  •  ${languageName(section.lang)}",
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    sLine,
+                                    color = if (sFailed) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            Text(
+                                "Browse ›",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+              }
             }
         }
         // Available — one clearly separated section PER REPO.
@@ -979,6 +1052,64 @@ fun SourcesScreen(
             confirmButton = {},
             dismissButton = {}
         )
+    }
+}
+
+/**
+ * Remove one extension completely (1.1.4, shared 1.3.0 fix): the
+ * APK file is deleted from private storage, ALL of the package's
+ * sources leave the loaded registry, and its DB rows, health
+ * entries, stored picks, pairings, four-leg verdicts and load
+ * errors are cleared. Afterwards the app behaves exactly as if it
+ * was never installed — the source reappears under its repo in
+ * Available, and a reinstall starts with no verdict, no pick and
+ * no pairing left over from the previous install.
+ *
+ * The verdict/pairing cleanup is the 1.3.0 fix's addition: the
+ * original routine cleared health and picks only, so a removed
+ * source's "Failed its check…" verdict survived in
+ * [com.xanyme.app.data.SourceTestStore] and in the
+ * source_test_results table (both keyed by the source's id, which
+ * a reinstall of the same extension reproduces exactly — the
+ * stale verdict reappeared against the fresh install), and its
+ * source_show_ref pairings survived with it. [target] is any one
+ * of the package's DB rows; the removal expands to every row of
+ * the package, because the package is the file that was installed.
+ */
+internal suspend fun uninstallExtensionEverywhere(
+    context: android.content.Context,
+    db: AppDatabase,
+    installed: List<InstalledSource>,
+    target: InstalledSource
+) {
+    val pkg = target.pkg
+    val rows = if (pkg.isBlank()) {
+        listOf(target)
+    } else {
+        installed.filter { it.pkg == pkg }
+    }
+    // Every loaded source of the package — for a multi-source
+    // extension that is every section, not just the first the
+    // by-name lookup happens to return.
+    val loadedOfPkg = rows.flatMap { row ->
+        LoadedExtensions.all().filter { it.name.equals(row.name, ignoreCase = true) }
+    }.distinctBy { it.id }
+    if (pkg.isNotBlank()) {
+        withContext(Dispatchers.IO) { ExtensionLoader.uninstall(context, pkg) }
+        LoadedExtensions.clearLoadError(pkg)
+    }
+    LoadedExtensions.unregister(loadedOfPkg)
+    for (s in loadedOfPkg) {
+        SourceHealth.remove(s.id)
+        com.xanyme.app.data.SourceTestStore.remove(s.id)
+        db.sourceTests().delete(s.id)
+        db.source().deletePick(s.id.toString())
+        db.sourceShow().deleteAllForSource(s.id)
+    }
+    for (row in rows) {
+        db.source().delete(row.id)
+        db.source().deletePick(row.id)
+        row.id.toLongOrNull()?.let { SourceHealth.remove(it) }
     }
 }
 

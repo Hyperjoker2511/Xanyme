@@ -303,6 +303,13 @@ interface SourceShowDao {
     /** Remove one title's pairing with one source (unpair, 1.1.9). */
     @Query("DELETE FROM source_show_ref WHERE mediaId = :mediaId AND sourceId = :sourceId")
     suspend fun deletePair(mediaId: Int, sourceId: Long)
+
+    /** Drop EVERY stored link/pairing of one source (uninstall:
+     *  the same no-ghost rule [SourceDao.deletePick] states for
+     *  picks — a pairing must not keep pointing at a source that
+     *  no longer exists, to revive silently on a reinstall). */
+    @Query("DELETE FROM source_show_ref WHERE sourceId = :sourceId")
+    suspend fun deleteAllForSource(sourceId: Long)
 }
 
 @Dao

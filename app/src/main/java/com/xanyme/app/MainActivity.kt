@@ -204,6 +204,15 @@ fun XanymeApp(db: AppDatabase) {
                             popUpTo("home") { inclusive = false }
                             launchSingleTop = true
                         }
+                    },
+                    // The bright-art veil signal (post-1.3.0):
+                    // only while the Home backdrop is on screen —
+                    // every other screen keeps the shipped 0.35
+                    // peak exactly.
+                    veilTarget = if (onHomeTv) {
+                        com.xanyme.app.ui.components.HomeBackdropState.veilTarget
+                    } else {
+                        0f
                     }
                 )
             }
@@ -505,7 +514,20 @@ private fun TopNavItem(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-fun TopBar(currentRoute: String, onNavigate: (String) -> Unit) {
+fun TopBar(currentRoute: String, onNavigate: (String) -> Unit, veilTarget: Float = 0f) {
+    // The gradient's peak follows the hero's bright-art veil
+    // (post-1.3.0): 0.35 at veil 0 — the value the 1.2.1 survival
+    // gate proved — rising to 0.65 at full veil so the nav band
+    // keeps its near-black read when the backdrop art is bright.
+    // Animated on the backdrop's own 400 ms tween so the bar and
+    // the veil strengthen in step. Off Home (or on dark art) the
+    // peak is the shipped 0.35, unchanged.
+    val veil by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = veilTarget,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 400),
+        label = "topBarVeil"
+    )
+    val peak = com.xanyme.app.ui.components.BackdropVeil.topBarPeakFor(veil)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -519,7 +541,7 @@ fun TopBar(currentRoute: String, onNavigate: (String) -> Unit) {
             .background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(
                     colors = listOf(
-                        androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f),
+                        androidx.compose.ui.graphics.Color.Black.copy(alpha = peak),
                         androidx.compose.ui.graphics.Color.Transparent
                     )
                 )

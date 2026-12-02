@@ -16,13 +16,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import coil.Coil
@@ -37,8 +33,8 @@ import com.xanyme.app.ui.components.HomeBackdropState
 import com.xanyme.app.ui.screens.ContinueWatchingRow
 import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.FullBleedHero
-import com.xanyme.app.ui.screens.HeroScrollFade
 import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.screens.heroTopFade
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import java.io.ByteArrayOutputStream
@@ -67,9 +63,28 @@ import org.robolectric.annotation.GraphicsMode
  * LazyColumn's viewport top (the transparent nav's bottom edge,
  * y = 72dp) slices the title's first line ("The Laid-Off") while
  * the ellipsized second line ("Cheat-Granting Mage …") stays
- * visible hard under the nav. The repair is HomeScreen's
- * HeroScrollFade: a content-layer fading edge whose alpha tracks
- * the scroll (0 at rest, full over the first 56dp of scroll).
+ * visible hard under the nav. The repair is HomeScreen's top
+ * fading edge: a content-layer gradient whose alpha tracks the
+ * scroll (0 at rest, full over the first 56dp of scroll).
+ *
+ * 1.3.0 ADDENDUM — this gate's own blind spot, named: the 1.3.0
+ * build shipped the fade as a derivedStateOf read by a sibling
+ * composable; the wiring was verified verbatim in code and in
+ * the shipped dex, and this gate (in its replica form) passed —
+ * yet the owner's first 1.3.0 box photo showed the scrolled
+ * hero with NO fade band (the band measures bright art; a live
+ * fade reads near-black). The gate scrolls the state
+ * programmatically to a settled offset and cannot exercise the
+ * box's focus-driven scroll (Robolectric focus delivery into
+ * lazy rows is dead in this harness), so it proved the pattern
+ * in isolation while the production failure lived in the
+ * derived-state → sibling-recomposition link under the real
+ * scroll driver. The mechanism is now Modifier.heroTopFade:
+ * the fade is painted in the column's own draw pass from the
+ * same offsets that place the items, so offset → pixels IS the
+ * whole mechanism — and that is exactly what this gate drives
+ * and samples. The replica below composes the production
+ * modifier itself, not a copy of the wiring.
  *
  * This test renders the production composition (MainActivity's
  * nesting + HomeScreen's structure, verbatim in shape, following
@@ -184,14 +199,10 @@ class HeroTitleClipContractTest {
         val scope = rememberCoroutineScope()
         listStateRef.set(listState)
         scopeRef.set(scope)
-        // HomeScreen's fade wiring, verbatim.
-        val fadeRangePx = with(LocalDensity.current) { 56.dp.toPx() }
-        val heroFade by remember {
-            derivedStateOf {
-                if (listState.firstVisibleItemIndex > 0) 1f
-                else (listState.firstVisibleItemScrollOffset / fadeRangePx).coerceIn(0f, 1f)
-            }
-        }
+        // HomeScreen's fade wiring: the production
+        // Modifier.heroTopFade on the column itself (post-1.3.0
+        // mechanism — the fade is painted in the column's own
+        // draw pass from the same offsets that place the items).
         Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
             FullBleedBackdrop(media = HomeBackdropState.media)
             Scaffold(
@@ -200,7 +211,7 @@ class HeroTitleClipContractTest {
             ) { padding ->
                 Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().heroTopFade(listState, true)) {
                             item {
                                 FullBleedHero(
                                     media = hero,
@@ -227,7 +238,6 @@ class HeroTitleClipContractTest {
                             }
                             item { Spacer(modifier = Modifier.height(48.dp)) }
                         }
-                        HeroScrollFade(alphaProvider = { heroFade })
                     }
                 }
             }
