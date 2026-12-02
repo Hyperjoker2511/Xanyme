@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,6 +51,7 @@ import coil.request.ImageRequest
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.ui.components.HomeBackdropState
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvRowFocusRing
 import com.xanyme.app.ui.screens.FullBleedBackdrop
@@ -325,6 +327,26 @@ class HeroBackdropProofTest {
         )
     }
 
+    /**
+     * The item-9 gate (1.2.0). The owner's repeated "No bleed
+     * full": in 1.1.9 the backdrop was composed inside
+     * HomeScreen's content Box — bounded by the Scaffold's
+     * content padding, so the art never reached behind the top
+     * nav — and the compounded full-height scrims left the
+     * lower-left at ~7% art visibility. Past proofs verified the
+     * image LOADS and FOLLOWS FOCUS, never that it COVERS.
+     *
+     * This test composes the 1.2.0 production structure exactly
+     * as MainActivity nests it: a root Box (canvas background)
+     * whose FIRST child is the real [FullBleedBackdrop], then the
+     * real Scaffold (transparent container) with the real TopBar,
+     * its content padding applied to a content Box holding the
+     * real hero + first row. Required: ALL FOUR CORNERS and the
+     * bottom-edge centre are art-derived (green family through
+     * the capped scrims), NONE is the flat canvas colour, the
+     * right edge shows no canvas at any height, and the bottom
+     * edge stays mostly backdrop across its right portion.
+     */
     @Test
     fun production_backdrop_reachesBottomEdge() {
         val trending = listOf(
@@ -334,29 +356,44 @@ class HeroBackdropProofTest {
         )
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
-                // HomeScreen's TV structure, verbatim: the backdrop
-                // at the root of the screen's Box, the scrolling
-                // column over it.
-                Box(modifier = Modifier.fillMaxSize()) {
+                // MainActivity's 1.2.0 nesting, verbatim in
+                // structure: root layer backdrop, transparent
+                // Scaffold, padded content.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(BackgroundDark)
+                ) {
                     FullBleedBackdrop(media = fakeHero)
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        item {
-                            FullBleedHero(
-                                media = fakeHero,
-                                inList = false,
-                                claimInitialFocus = false,
-                                onInitialFocusClaimed = {},
-                                onPlay = {},
-                                onMoreInfo = {},
-                                onToggleList = {}
-                            )
-                        }
-                        item { Spacer(modifier = Modifier.height(32.dp)) }
-                        item {
-                            HomeRow(
-                                "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
-                                onOpenDetails = {}
-                            )
+                    Scaffold(
+                        containerColor = Color.Transparent,
+                        topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
+                    ) { padding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding)
+                        ) {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                item {
+                                    FullBleedHero(
+                                        media = fakeHero,
+                                        inList = false,
+                                        claimInitialFocus = false,
+                                        onInitialFocusClaimed = {},
+                                        onPlay = {},
+                                        onMoreInfo = {},
+                                        onToggleList = {}
+                                    )
+                                }
+                                item { Spacer(modifier = Modifier.height(32.dp)) }
+                                item {
+                                    HomeRow(
+                                        "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
+                                        onOpenDetails = {}
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -366,10 +403,33 @@ class HeroBackdropProofTest {
         val bmp = capture()
         printGrid("production", bmp)
         val w = bmp.width; val h = bmp.height
+        val topLeft = bmp.getPixel(8, 8)
+        val topRight = bmp.getPixel(w - 8, 8)
         val bottomLeft = bmp.getPixel(8, h - 8)
         val bottomRight = bmp.getPixel(w - 8, h - 8)
+        val bottomCentre = bmp.getPixel(w / 2, h - 6)
         println("HEROPROOF production bitmap=${w}x$h")
-        println("HEROPROOF production bottomLeft=${hex(bottomLeft)} bottomRight=${hex(bottomRight)}")
+        println(
+            "HEROPROOF production corners topLeft=${hex(topLeft)} topRight=${hex(topRight)} " +
+                "bottomLeft=${hex(bottomLeft)} bottomRight=${hex(bottomRight)} " +
+                "bottomCentre=${hex(bottomCentre)}"
+        )
+
+        // The item-9 corner gate: every corner + the bottom-edge
+        // centre is art-derived, none is the flat canvas.
+        val corners = listOf(
+            "topLeft" to topLeft, "topRight" to topRight,
+            "bottomLeft" to bottomLeft, "bottomRight" to bottomRight,
+            "bottomCentre" to bottomCentre
+        )
+        for ((name, px) in corners) {
+            if (isCanvas(px)) {
+                fail("$name corner is the flat canvas ${hex(px)} — the backdrop does not cover the screen")
+            }
+            if (!isGreenFamily(px)) {
+                fail("$name corner is not art-derived (backdrop green family): ${hex(px)}")
+            }
+        }
 
         // Right-edge vertical scan: the backdrop must be present at
         // EVERY height on the side where the scrims are thinnest —
@@ -404,9 +464,6 @@ class HeroBackdropProofTest {
         val gR = AndroidColor.green(bottomRight); val rR = AndroidColor.red(bottomRight)
         if (!(gR >= 60 && gR > rR + 30)) {
             fail("bottom-right corner is not the backdrop's colour family: ${hex(bottomRight)}")
-        }
-        if (!isGreenFamily(bottomLeft)) {
-            fail("bottom-left corner is not the backdrop's colour family: ${hex(bottomLeft)}")
         }
         if (firstCanvasY >= 0) {
             fail("canvas shows on the right edge at y=$firstCanvasY of $h — the art is still bounded")
@@ -474,34 +531,54 @@ class HeroBackdropProofTest {
                 var userMoved by remember { mutableStateOf(false) }
                 chainSet.set { m: Media -> heroMedia = m }
                 val hero = heroMedia ?: titleA
+                // The 1.2.0 chain, both hops: HomeScreen publishes
+                // the hero into HomeBackdropState; MainActivity's
+                // root layer reads it. (Pre-1.2.0 the backdrop was
+                // composed inside the screen's Box from the same
+                // hero state directly.)
+                androidx.compose.runtime.LaunchedEffect(hero) {
+                    HomeBackdropState.media = hero
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown) userMoved = true
-                            false
-                        }
+                        .background(BackgroundDark)
                 ) {
-                    FullBleedBackdrop(media = hero)
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        item {
-                            FullBleedHero(
-                                media = hero,
-                                inList = false,
-                                claimInitialFocus = true,
-                                onInitialFocusClaimed = {},
-                                onPlay = {},
-                                onMoreInfo = {},
-                                onToggleList = {}
-                            )
-                        }
-                        item { Spacer(modifier = Modifier.height(32.dp)) }
-                        item {
-                            HomeRow(
-                                "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
-                                onOpenDetails = {},
-                                onPosterFocused = { heroMedia = it }
-                            )
+                    FullBleedBackdrop(media = HomeBackdropState.media)
+                    Scaffold(
+                        containerColor = Color.Transparent,
+                        topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
+                    ) { padding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown) userMoved = true
+                                    false
+                                }
+                        ) {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                item {
+                                    FullBleedHero(
+                                        media = hero,
+                                        inList = false,
+                                        claimInitialFocus = true,
+                                        onInitialFocusClaimed = {},
+                                        onPlay = {},
+                                        onMoreInfo = {},
+                                        onToggleList = {}
+                                    )
+                                }
+                                item { Spacer(modifier = Modifier.height(32.dp)) }
+                                item {
+                                    HomeRow(
+                                        "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
+                                        onOpenDetails = {},
+                                        onPosterFocused = { heroMedia = it }
+                                    )
+                                }
+                            }
                         }
                     }
                 }

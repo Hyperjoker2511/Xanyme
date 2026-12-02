@@ -133,9 +133,15 @@ fun SourcesScreen(
     var diskCodes by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     // The installed row whose Uninstall is being confirmed.
     var uninstallTarget by remember { mutableStateOf<InstalledSource?>(null) }
+    // Catalogue search (1.2.0, item 6c): the standard TV pattern —
+    // tap the box, the system keyboard opens, typing filters BOTH
+    // the installed rows and the available catalogue (across both
+    // repos while a search is active).
+    var query by remember { mutableStateOf("") }
+    val searching = query.isNotBlank()
     val loadErrors by LoadedExtensions.loadErrors.collectAsState()
     val scope = rememberCoroutineScope()
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
     val listState = rememberLazyListState()
 
     // Source update detection (1.1.4): the repo index rows by
@@ -199,11 +205,15 @@ fun SourcesScreen(
     // the new version no longer contains loses its row — with its
     // picks and health cleared — so nothing points at a ghost.
     // Other installed sources are untouched.
-    fun doUpdate(pkg: String) {
+    // The update itself, as a suspend function so "Update all"
+    // (1.2.0, item 6b) can run several packages one after another
+    // in a single coroutine — each row shows its own Updating…
+    // state in turn.
+    suspend fun doUpdateNow(pkg: String) {
         val repo = repoByPkg[pkg] ?: return
         val rows = installed.filter { it.pkg == pkg }
         if (rows.isEmpty()) return
-        scope.launch {
+        run {
             updatingPkg = pkg
             updateErrors = updateErrors - pkg
             try {
@@ -244,6 +254,10 @@ fun SourcesScreen(
                 updatingPkg = null
             }
         }
+    }
+
+    fun doUpdate(pkg: String) {
+        scope.launch { doUpdateNow(pkg) }
     }
 
     // Uninstall one extension (1.1.4): the APK file is deleted from
@@ -326,8 +340,19 @@ fun SourcesScreen(
     val selectedRepoUrl = selectedRepo?.takeIf { url -> repoSections.any { it.first == url } }
         ?: repoSections.firstOrNull { it.first == REPO_YUZONO }?.first
         ?: repoSections.firstOrNull()?.first
-    val visibleRepoSources = repoSections.firstOrNull { it.first == selectedRepoUrl }?.second
-        ?: emptyList()
+    // While searching, the catalogue list is the matches across
+    // BOTH repos (the repo tabs step aside); otherwise it's the
+    // selected repo's sources, as before.
+    val visibleRepoSources = if (searching) {
+        availableShown.filter { it.name.contains(query.trim(), ignoreCase = true) }
+    } else {
+        repoSections.firstOrNull { it.first == selectedRepoUrl }?.second ?: emptyList()
+    }
+    val installedShown = if (searching) {
+        installed.filter { it.name.contains(query.trim(), ignoreCase = true) }
+    } else {
+        installed
+    }
 
     // Start-here guidance leads the screen whenever nothing is
     // installed yet, and whenever the viewer was routed here because
@@ -357,6 +382,44 @@ fun SourcesScreen(
                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                 ) { Text("Refresh") }
             }
+        }
+        // Catalogue search (1.2.0, item 6c): a standard text
+        // field — tapping it opens the TV's own keyboard, the
+        // way every Android TV app searches. Typing filters the
+        // installed rows and the catalogue below.
+        item {
+            androidx.compose.material3.OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search sources…") },
+                leadingIcon = {
+                    androidx.compose.material3.Icon(
+                        androidx.compose.material.icons.Icons.Filled.Search,
+                        contentDescription = null
+                    )
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        androidx.compose.material3.IconButton(onClick = { query = "" }) {
+                            androidx.compose.material3.Icon(
+                                androidx.compose.material.icons.Icons.Filled.Clear,
+                                contentDescription = "Clear search"
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(32.dp),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Accent,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                    cursorColor = Accent
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+                    .height(60.dp)
+            )
         }
         // Sources that are on disk but failed to load at startup.
         if (loadErrors.isNotEmpty()) {
@@ -433,153 +496,26 @@ fun SourcesScreen(
         }
         if (updatePkgs.isNotEmpty()) {
             item {
-                Text(
-                    "${updatePkgs.size} source update${if (updatePkgs.size == 1) "" else "s"} available",
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-            }
-        }
-        if (installed.isEmpty()) {
-            item {
-                Text(
-                    "No sources installed yet. Pick one below — it downloads into the app and runs inside it, nothing is installed on the TV itself.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(bottom = 16.dp)
-                )
-            }
-        } else {
-            items(installed, key = { it.id }) { src ->
-                val loadedSource = LoadedExtensions.byName(src.name)
-                val health = loadedSource?.let { healthStatuses[it.id] } ?: SourceStatus.Unknown
-                val testing = health is SourceStatus.Testing
-                // Row focus (1.1.6): the shared tvRowFocus — ring +
-                // fill lift whenever the row OR any control inside
-                // it holds focus. The pre-1.1.6 ring tracked only
-                // the row's own isFocused, so it vanished the moment
-                // focus moved onto Test again / the Switch /
-                // Uninstall, leaving one thin ring on one small
-                // button to say where the viewer was — the owner's
-                // "hard to see what I'm selecting".
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SurfaceFill)
-                        .then(
-                            if (loadedSource != null) {
-                                Modifier.clickable { onOpenSourcePage(loadedSource.id) }
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(src.name, color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            "${src.language.uppercase()}  •  v${src.version}  •  ${repoDisplayName(src.repoUrl)}  •  ${if (src.enabled) "Enabled" else "Disabled"}",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 14.sp
-                        )
-                        // The row's proven state, in words, always
-                        // visible — never only in a toast. With a
-                        // four-leg verdict stored (1.1.9), Working
-                        // speaks the verdict's own line.
-                        when (health) {
-                            is SourceStatus.Working -> Text(
-                                com.xanyme.app.data.SourceTestStore.of(loadedSource?.id ?: -1)
-                                    ?.summaryLine() ?: "Working",
-                                color = MaterialTheme.colorScheme.onBackground,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                            is SourceStatus.Testing -> Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(top = 4.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    color = Accent,
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Text(
-                                    "Testing…",
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.padding(start = 8.dp)
-                                )
-                            }
-                            is SourceStatus.Failed -> Text(
-                                health.reason,
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                            SourceStatus.Unknown -> Text(
-                                if (loadedSource == null) {
-                                    "Not loaded right now — reopen the app, or reinstall it below."
-                                } else {
-                                    "Not checked yet"
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                        }
-                        // Source update (1.1.4): the repo carries a
-                        // newer version of this extension. Progress
-                        // and failure live on the row, like install.
-                        if (updatingPkg == src.pkg) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(top = 4.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    color = Accent,
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Text(
-                                    "Updating…",
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.padding(start = 8.dp)
-                                )
-                            }
-                        } else {
-                            updateRepoFor(src)?.let { repo ->
-                                Text(
-                                    "Update available — v${src.version} → v${repo.version}",
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
-                        }
-                        updateErrors[src.pkg]?.let { err ->
-                            Text(
-                                err,
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                        }
-                    }
-                    // Update (1.1.4): while a newer repo version
-                    // exists, it is the row's big primary action —
-                    // the same solid violet pill as Install.
-                    if (updateRepoFor(src) != null) {
+                    Text(
+                        "${updatePkgs.size} source update${if (updatePkgs.size == 1) "" else "s"} available",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    // Update all (1.2.0, item 6b): one tap updates
+                    // every waiting extension, one after another.
+                    if (updatePkgs.size >= 2) {
+                        Spacer(modifier = Modifier.size(16.dp))
                         Button(
-                            onClick = { doUpdate(src.pkg) },
+                            onClick = {
+                                scope.launch {
+                                    for (pkg in updatePkgs) doUpdateNow(pkg)
+                                }
+                            },
                             enabled = updatingPkg == null && installing == null,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Accent,
@@ -589,63 +525,75 @@ fun SourcesScreen(
                             ),
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
-                                .padding(end = 12.dp)
-                                .height(52.dp)
+                                .height(48.dp)
                                 .tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) {
-                            if (updatingPkg == src.pkg) {
-                                CircularProgressIndicator(
-                                    color = AccentDarkText,
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Text(
-                                    "Updating…",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp,
-                                    modifier = Modifier.padding(start = 8.dp)
-                                )
-                            } else {
-                                Text("Update", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            }
+                            Text(
+                                "Update all (${updatePkgs.size})",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
                         }
                     }
-                    // Test again: re-runs the four-leg check live
-                    // (1.1.9); the row's state updates when it
-                    // finishes, and the verdict is stored.
-                    OutlinedButton(
-                        onClick = {
-                            val source = loadedSource ?: return@OutlinedButton
+                }
+            }
+        }
+        if (installedShown.isEmpty()) {
+            item {
+                Text(
+                    if (searching) {
+                        "No installed source matches '$query'."
+                    } else {
+                        "No sources installed yet. Pick one below — it downloads into the app and runs inside it, nothing is installed on the TV itself."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(bottom = 16.dp)
+                )
+            }
+        } else {
+            items(installedShown, key = { it.id }) { src ->
+                val loadedSource = LoadedExtensions.byName(src.name)
+                val health = loadedSource?.let { healthStatuses[it.id] } ?: SourceStatus.Unknown
+                val updateRepo = updateRepoFor(src)
+                // The row itself is InstalledSourceRow (1.2.0):
+                // extracted so its focus structure — no clickable
+                // container around the buttons — is contract-
+                // tested. See its own comment.
+                InstalledSourceRow(
+                    name = src.name,
+                    metaLine = "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${repoDisplayName(src.repoUrl)}  \u2022  ${if (src.enabled) "Enabled" else "Disabled"}",
+                    health = health,
+                    healthSummary = if (health is SourceStatus.Working) {
+                        com.xanyme.app.data.SourceTestStore.of(loadedSource?.id ?: -1)?.summaryLine()
+                    } else {
+                        null
+                    },
+                    loaded = loadedSource != null,
+                    updateLine = updateRepo?.let { repo ->
+                        "Update available — v${src.version} → v${repo.version}"
+                    },
+                    updating = updatingPkg == src.pkg,
+                    anyBusy = updatingPkg != null || installing != null,
+                    uninstallEnabled = updatingPkg != src.pkg,
+                    updateError = updateErrors[src.pkg],
+                    enabled = src.enabled,
+                    isTv = isTv,
+                    onOpen = loadedSource?.let { ls -> { onOpenSourcePage(ls.id) } },
+                    onUpdate = { doUpdate(src.pkg) },
+                    onTest = {
+                        val source = loadedSource
+                        if (source != null) {
                             scope.launch {
                                 withContext(Dispatchers.IO) { SourceHealth.selfTest(source, db) }
                             }
-                        },
-                        enabled = loadedSource != null && !testing,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
-                    ) { Text(if (testing) "Testing…" else "Test again") }
-                    Switch(
-                        checked = src.enabled,
-                        onCheckedChange = { enabled ->
-                            scope.launch { db.source().upsert(src.copy(enabled = enabled)) }
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Accent),
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
-                    )
-                    // Uninstall (1.1.4): asks first — the
-                    // confirmation's focus starts on Cancel, never
-                    // on the destructive choice.
-                    OutlinedButton(
-                        onClick = { uninstallTarget = src },
-                        enabled = updatingPkg != src.pkg,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
-                    ) { Text("Uninstall") }
-                }
+                        }
+                    },
+                    onToggleEnabled = { en ->
+                        scope.launch { db.source().upsert(src.copy(enabled = en)) }
+                    },
+                    onUninstall = { uninstallTarget = src }
+                )
             }
         }
         // Available — one clearly separated section PER REPO.
@@ -668,6 +616,28 @@ fun SourcesScreen(
             // Repo tabs (1.1.4): two big pills, one per repo, with
             // its source count. The selected repo's tab is the solid
             // violet pill; the list below shows ONLY that repo.
+            if (searching) {
+                // While searching, the tabs step aside (1.2.0,
+                // item 6c): results come from BOTH repos, and the
+                // language grouping below still applies.
+                item(key = "search-results-head") {
+                    Column(modifier = Modifier.padding(top = 28.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(DividerDark)
+                        )
+                        Text(
+                            "Results for '$query'  •  ${visibleRepoSources.size} available",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 16.dp)
+                        )
+                    }
+                }
+            } else {
             item(key = "repo-tabs") {
                 Column(modifier = Modifier.padding(top = 28.dp)) {
                     Box(
@@ -715,6 +685,7 @@ fun SourcesScreen(
                         }
                     }
                 }
+            }
             }
             // Language grouping kept WITHIN the selected repo —
             // English first, then A–Z.
@@ -984,5 +955,222 @@ fun SourcesScreen(
             confirmButton = {},
             dismissButton = {}
         )
+    }
+}
+
+/**
+ * One installed source's row on the Sources page (extracted in
+ * 1.2.0 so its focus structure is contract-tested).
+ *
+ * THE 1.2.0 FIX (hygiene item 6a, owner's words: "not only the
+ * Test button — TEST AND ALL THE BUTTONS"): pre-1.2.0 this row
+ * was itself `.clickable` across its full width, with the Update
+ * button, "Test again", the enable Switch and Uninstall INSIDE
+ * it. A focusable child inside a focused container's bounds is
+ * unreachable by directional focus search — focus lands on the
+ * row, OK opens the source page, and no button on the row can
+ * ever be selected by remote. Now the row container takes NO
+ * click and NO focus; the name/status column is its own clickable
+ * stop (it opens the source page), and Update / Test again / the
+ * Switch / Uninstall are individual stops beside it. tvRowFocus
+ * still rings the whole row whenever any stop inside it holds
+ * focus, so the viewer always sees where they are.
+ */
+@Composable
+fun InstalledSourceRow(
+    name: String,
+    metaLine: String,
+    health: SourceStatus,
+    healthSummary: String?,
+    loaded: Boolean,
+    updateLine: String?,
+    updating: Boolean,
+    anyBusy: Boolean,
+    uninstallEnabled: Boolean,
+    updateError: String?,
+    enabled: Boolean,
+    isTv: Boolean,
+    onOpen: (() -> Unit)?,
+    onUpdate: () -> Unit,
+    onTest: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onUninstall: () -> Unit
+) {
+    val testing = health is SourceStatus.Testing
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceFill)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (onOpen != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpen() }
+                            .padding(end = 4.dp)
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            Text(name, color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(
+                metaLine,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp
+            )
+            // The row's proven state, in words, always visible —
+            // never only in a toast. With a four-leg verdict
+            // stored (1.1.9), Working speaks the verdict's line.
+            when (health) {
+                is SourceStatus.Working -> Text(
+                    healthSummary ?: "Working",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                is SourceStatus.Testing -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Accent,
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        "Testing…",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+                is SourceStatus.Failed -> Text(
+                    health.reason,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                SourceStatus.Unknown -> Text(
+                    if (!loaded) {
+                        "Not loaded right now — reopen the app, or reinstall it below."
+                    } else {
+                        "Not checked yet"
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            // Source update (1.1.4): the repo carries a newer
+            // version of this extension. Progress and failure
+            // live on the row, like install.
+            if (updating) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Accent,
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        "Updating…",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
+            } else if (updateLine != null) {
+                Text(
+                    updateLine,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            updateError?.let { err ->
+                Text(
+                    err,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+        // Update (1.1.4): while a newer repo version exists, it is
+        // the row's big primary action — the same solid violet
+        // pill as Install.
+        if (updateLine != null) {
+            Button(
+                onClick = onUpdate,
+                enabled = !anyBusy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Accent,
+                    contentColor = AccentDarkText,
+                    disabledContainerColor = Accent.copy(alpha = 0.45f),
+                    disabledContentColor = AccentDarkText
+                ),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .height(52.dp)
+                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+            ) {
+                if (updating) {
+                    CircularProgressIndicator(
+                        color = AccentDarkText,
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        "Updating…",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                } else {
+                    Text("Update", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            }
+        }
+        // Test again: re-runs the four-leg check live (1.1.9); the
+        // row's state updates when it finishes, and the verdict is
+        // stored.
+        OutlinedButton(
+            onClick = onTest,
+            enabled = loaded && !testing,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .padding(end = 12.dp)
+                .tvFocus(isTv, RoundedCornerShape(24.dp))
+        ) { Text(if (testing) "Testing…" else "Test again") }
+        Switch(
+            checked = enabled,
+            onCheckedChange = onToggleEnabled,
+            colors = SwitchDefaults.colors(checkedThumbColor = Accent),
+            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+        )
+        // Uninstall (1.1.4): asks first — the confirmation's focus
+        // starts on Cancel, never on the destructive choice.
+        OutlinedButton(
+            onClick = onUninstall,
+            enabled = uninstallEnabled,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .padding(start = 12.dp)
+                .tvFocus(isTv, RoundedCornerShape(24.dp))
+        ) { Text("Uninstall") }
     }
 }

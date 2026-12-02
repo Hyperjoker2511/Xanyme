@@ -89,12 +89,35 @@ sealed interface SourceMatch {
         val episodes: List<SEpisode>,
         // True when a stored pairing produced this match (1.1.9):
         // the card says so, and offers re-pair / unpair.
-        val paired: Boolean = false
+        val paired: Boolean = false,
+        // True when the source FAILED its install self-test but
+        // matched this title live anyway (1.2.0, hygiene item 8):
+        // the check is advisory — it can fail on a transient
+        // network/CDN hiccup — so the source stays selectable with
+        // its warning on the row instead of being locked out of
+        // manual picking entirely (the 1.1.9 behaviour the owner
+        // hit on 123Anime).
+        val checkFailed: Boolean = false
     ) : SourceMatch
 
     data class NoMatch(override val source: AnimeCatalogueSource) : SourceMatch
     data class Errored(override val source: AnimeCatalogueSource, val reason: String) : SourceMatch
     data class HealthFailed(override val source: AnimeCatalogueSource, val reason: String) : SourceMatch
+}
+
+/**
+ * Auto's pick among the sources that HAVE a title (1.2.0,
+ * hygiene item 8): the index of the first whose self-test did
+ * NOT fail; when every candidate failed its check, the first
+ * candidate (Auto still needs a route, and a failed check is
+ * advisory). -1 when there are no candidates. Pure, so the
+ * contract tests drive it directly. [failedFlags] is parallel to
+ * the candidate list.
+ */
+internal fun autoPickIndex(failedFlags: List<Boolean>): Int {
+    if (failedFlags.isEmpty()) return -1
+    val passed = failedFlags.indexOfFirst { !it }
+    return if (passed >= 0) passed else 0
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -120,6 +143,9 @@ fun DetailsScreen(
     var epProgress by remember { mutableStateOf<Map<Int, com.xanyme.app.data.WatchProgress>>(emptyMap()) }
     // Long-press on the poster opens the actions dialog.
     var posterActionsOpen by remember { mutableStateOf(false) }
+    // Episode-row actions (1.2.0, R2): the episode number whose
+    // actions dialog is open (Menu key / long-press on the row).
+    var epActionFor by remember { mutableStateOf<Int?>(null) }
     // Per-source match state for the "Watch from" picker.
     var matches by remember { mutableStateOf<List<SourceMatch>>(emptyList()) }
     // The user's Watch-from choice for this title, exactly as stored:
@@ -141,7 +167,14 @@ fun DetailsScreen(
     // came back — never a fake tab). Sources got its own tab in
     // 1.1.7 on the owner's word: tapping Episodes used to land on
     // the installed-sources list, which belongs in its own place.
-    var tab by remember { mutableStateOf(0) }
+    // Episodes is the DEFAULT tab (1.2.0, hygiene item 5): the
+    // page opens on the episodes — the primary surface — with the
+    // Play button directly under the header and the source strip
+    // one stop below the tab bar. Pre-1.2.0 the page opened on
+    // Overview, with genres + synopsis pushing even the actions
+    // down the screen (owner: "UI is not good showing ep and all
+    // that bottom screen").
+    var tab by remember { mutableStateOf(1) }
     // Episode range chunk state (1.1.7): which 50-episode block the
     // Episodes tab shows (-1 = the block holding the next unwatched
     // episode), and the jump-to-episode field's text.
@@ -159,26 +192,31 @@ fun DetailsScreen(
     val autoRowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val healthStatuses by SourceHealth.statuses.collectAsState()
     val scope = rememberCoroutineScope()
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
+        androidx.compose.ui.platform.LocalContext.current, isTv
+    )
 
     // The per-source matching pass, shared by the page load and by
     // pairing changes (a pair / re-pair / unpair re-runs ONLY this,
     // not the whole page load).
     suspend fun runMatching(mm: Media) {
         val sources = LoadedExtensions.all()
-        matches = sources.map { source ->
-            when (val st = SourceHealth.statusOf(source.id)) {
-                is SourceStatus.Failed -> SourceMatch.HealthFailed(source, st.reason)
-                else -> SourceMatch.Checking(source)
-            }
-        }
+        // Every source starts as Checking — including one whose
+        // self-test failed (1.2.0, hygiene item 8): the check is
+        // advisory, so a failed source is matched live like any
+        // other and stays selectable with its warning if it has
+        // the title. Only a check still RUNNING (Testing) waits.
+        matches = sources.map { source -> SourceMatch.Checking(source) }
         for (source in sources) {
             val health = SourceHealth.statusOf(source.id)
-            if (health is SourceStatus.Failed || health is SourceStatus.Testing) continue
+            if (health is SourceStatus.Testing) continue
             val result: SourceMatch =
                 when (val out = com.xanyme.app.data.TitleMatcher.match(source, mm, db)) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
-                        SourceMatch.Has(source, out.anime, out.episodes, paired = out.paired)
+                        SourceMatch.Has(
+                            source, out.anime, out.episodes, paired = out.paired,
+                            checkFailed = health is SourceStatus.Failed
+                        )
                     is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
                         SourceMatch.NoMatch(source)
                     is com.xanyme.app.data.TitleMatcher.Outcome.Errored ->
@@ -235,28 +273,43 @@ fun DetailsScreen(
     }
     val m = media!!
 
-    // A source that failed its health check since matching shows its
-    // real reason in the picker instead of stale match state.
+    // A source whose health check failed (at match time or since)
+    // keeps its live match and gains the warning flag (1.2.0,
+    // item 8) — pre-1.2.0 this mapping REPLACED any match with a
+    // HealthFailed dead-end, which is what locked 123Anime out of
+    // the picker in the owner's proof video.
     val displayMatches = matches.map { match ->
-        val st = healthStatuses[match.source.id]
-        if (st is SourceStatus.Failed && match !is SourceMatch.HealthFailed) {
-            SourceMatch.HealthFailed(match.source, st.reason)
+        if (match is SourceMatch.Has &&
+            healthStatuses[match.source.id] is SourceStatus.Failed &&
+            !match.checkFailed
+        ) {
+            match.copy(checkFailed = true)
         } else {
             match
         }
     }
     // The effective source — what the episode list shows and Play
     // uses, derived ONLY from the user's choice:
-    //  - manual pick: exactly that source, no substitution;
+    //  - manual pick: exactly that source, no substitution (a
+    //    failed check does not substitute it either — item 8);
     //  - Auto: the first source (in match order) that returned
-    //    episodes for this title — a source that fails to return
-    //    episodes is skipped, which is Auto's failover;
+    //    episodes for this title AND passed its check; if every
+    //    candidate failed its check, the first candidate — a
+    //    source that fails to return episodes is skipped, which
+    //    is Auto's failover;
     //  - no pick yet: no effective source, and Play takes him to the
     //    picker instead of choosing for him.
     val hasList = displayMatches.filterIsInstance<SourceMatch.Has>()
+    val autoResolvedMatch = hasList.getOrNull(
+        autoPickIndex(
+            hasList.map {
+                it.checkFailed || healthStatuses[it.source.id] is SourceStatus.Failed
+            }
+        )
+    )
     val selected = when {
         pickChoice == null -> null
-        pickChoice == "auto" -> hasList.firstOrNull()
+        pickChoice == "auto" -> autoResolvedMatch
         else -> hasList.firstOrNull { it.source.id.toString() == pickChoice }
     }
 
@@ -345,16 +398,18 @@ fun DetailsScreen(
 
     // Jump-to-episode: once the target's range is active, scroll
     // the two-pane block into view (on this tab the items are:
-    // header, actions, tabs, episodes header, jump row, pane —
-    // the pane is index 5 whenever the jump row exists, and the
-    // jump row only exists on multi-range shows, which are the
-    // only shows a jump can target). The target row itself takes
-    // focus and clears [pendingJumpEp] once composed.
+    // header, actions, tabs, source strip, episodes header, jump
+    // row, pane — the pane is index 6 whenever the jump row
+    // exists, and the jump row only exists on multi-range shows,
+    // which are the only shows a jump can target). The target row
+    // itself takes focus and clears [pendingJumpEp] once composed.
+    // (Pre-1.2.0 this scrolled to 5 — the jump row, not the pane:
+    // the count forgot the strip item.)
     var pendingJumpEp by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(pendingJumpEp, activeChunkIdx) {
         val n = pendingJumpEp ?: return@LaunchedEffect
         if (activeChunk.any { it.number == n }) {
-            listState.animateScrollToItem(5)
+            listState.animateScrollToItem(6)
         }
     }
 
@@ -373,11 +428,14 @@ fun DetailsScreen(
                 )
             )
             onPlaySession(token, epNum)
-        } else if (!SourceHealth.hasWorkingSource()) {
-            // No working source exists (none installed, or every
-            // installed source failed its check): route to Sources
-            // with the start-here guidance instead of ending on a
-            // bare player error.
+        } else if (LoadedExtensions.all().isEmpty()) {
+            // Nothing is installed at all: route to Sources with
+            // the start-here guidance instead of ending on a bare
+            // player error. (Pre-1.2.0 this branch also fired when
+            // every installed source had FAILED its check — with
+            // item 8 a failed check no longer locks a source out,
+            // so installed-but-failed sources go to the picker,
+            // where they can be picked and tried.)
             onOpenSources()
         } else {
             // A choice is his to make (nothing picked yet, or his
@@ -387,6 +445,63 @@ fun DetailsScreen(
             // never pick a source for him.
             tab = 2
             focusPickerTick++
+        }
+    }
+
+    // Mark watched / unwatched from the episode row (1.2.0, R2).
+    // Watched: the library's watched count advances to at least
+    // this episode (never backwards), the episode's saved position
+    // is cleared, and reaching the show's total completes it.
+    // Unwatched: the count retreats to just before this episode
+    // and its saved position is cleared. Continue Watching and the
+    // rows' states all read these same stores, so they follow.
+    fun markEpisode(n: Int, watched: Boolean) {
+        scope.launch {
+            val entry = db.library().get(mediaId)
+            val total = m.episodes
+            if (watched) {
+                val newWatched = maxOf(watchedEp, n)
+                val base = entry ?: LibraryEntry(
+                    mediaId = mediaId,
+                    title = m.titleText(),
+                    coverUrl = m.coverUrl(),
+                    status = "WATCHING",
+                    watchedEpisode = 0,
+                    totalEpisodes = total,
+                    lastWatched = System.currentTimeMillis()
+                )
+                db.library().upsert(
+                    base.copy(
+                        watchedEpisode = newWatched,
+                        status = if (total != null && total > 0 && newWatched >= total) {
+                            "COMPLETED"
+                        } else if (base.status == "PLANNING") {
+                            "WATCHING"
+                        } else {
+                            base.status
+                        },
+                        lastWatched = System.currentTimeMillis()
+                    )
+                )
+                if (entry == null) inLibrary = true
+                watchedEp = newWatched
+            } else {
+                if (n <= watchedEp) {
+                    val newWatched = n - 1
+                    if (entry != null) {
+                        db.library().upsert(
+                            entry.copy(
+                                watchedEpisode = newWatched,
+                                status = if (entry.status == "COMPLETED") "WATCHING" else entry.status,
+                                lastWatched = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    watchedEp = newWatched
+                }
+            }
+            db.progress().deleteForEpisode(mediaId, n)
+            epProgress = epProgress - n
         }
     }
 
@@ -437,7 +552,7 @@ fun DetailsScreen(
         // Poster + titles — the poster sits over the backdrop wash,
         // large, corner 20, with a real shadow (DESIGN-V1 Details).
         item {
-            Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 32.dp)) {
+            Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp)) {
             Row {
                 Column {
                     AsyncImage(
@@ -445,8 +560,8 @@ fun DetailsScreen(
                         contentDescription = m.titleText(),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .width(if (isTv) 180.dp else 140.dp)
-                            .height(if (isTv) 270.dp else 210.dp)
+                            .width(if (isTv) 156.dp else 140.dp)
+                            .height(if (isTv) 234.dp else 210.dp)
                             .shadow(24.dp, RoundedCornerShape(20.dp))
                             .clip(RoundedCornerShape(20.dp))
                             .background(SurfaceVariantDark)
@@ -462,7 +577,7 @@ fun DetailsScreen(
                             "Your progress — $watchedEp of $totalEps",
                             color = TextSecondary,
                             fontSize = 15.sp,
-                            modifier = Modifier.padding(top = 14.dp).width(if (isTv) 180.dp else 140.dp)
+                            modifier = Modifier.padding(top = 14.dp).width(if (isTv) 156.dp else 140.dp)
                         )
                         androidx.compose.material3.LinearProgressIndicator(
                             progress = { watchedEp.toFloat() / totalEps },
@@ -470,7 +585,7 @@ fun DetailsScreen(
                             trackColor = SurfaceVariantDark,
                             modifier = Modifier
                                 .padding(top = 6.dp)
-                                .width(if (isTv) 180.dp else 140.dp)
+                                .width(if (isTv) 156.dp else 140.dp)
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp))
                         )
@@ -517,7 +632,7 @@ fun DetailsScreen(
                             }
                         }
                     }
-                    Text(m.titleText(), color = Color.White, fontSize = if (isTv) 48.sp else 24.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
+                    Text(m.titleText(), color = Color.White, fontSize = if (isTv) 40.sp else 24.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
                     val romaji = m.title?.romaji
                     if (!romaji.isNullOrBlank() && romaji != m.titleText()) {
                         Text(romaji, color = TextSecondary, fontSize = if (isTv) 18.sp else 15.sp, modifier = Modifier.padding(top = 4.dp))
@@ -531,68 +646,6 @@ fun DetailsScreen(
             StatsRow(m)
             CountdownLine(m, nowSec)
             }
-        }
-        if (tab == 0) {
-        // Genres — solid label pills on the sheet (1.1.8). They are
-        // labels, not controls: the old FilterChip carried a dead
-        // no-op click, a touch-shaped target that did nothing when
-        // the viewer landed on it. (Home's genre chips DO navigate;
-        // they live on Home's hero, not here.)
-        if (!m.genres.isNullOrEmpty()) {
-            item {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(m.genres) { g ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(SurfaceVariantDark)
-                                .padding(horizontal = 16.dp, vertical = 9.dp)
-                        ) {
-                            Text(g, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
-            }
-        }
-        // Synopsis
-        m.description?.let { desc ->
-            val clean = desc.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
-            if (clean.isNotBlank()) {
-                item {
-                    Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp)) {
-                        DetailsSectionTitle("Synopsis", isTv)
-                        Text(
-                            text = clean,
-                            color = TextSecondary,
-                            fontSize = if (isTv) 18.sp else 16.sp,
-                            lineHeight = 26.sp,
-                            maxLines = if (expanded) Int.MAX_VALUE else 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                        if (clean.length > 300) {
-                            OutlinedButton(
-                                onClick = { expanded = !expanded },
-                                shape = RoundedCornerShape(24.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = SurfaceVariantDark,
-                                    contentColor = Color.White
-                                ),
-                                modifier = Modifier
-                                    .padding(top = 12.dp)
-                                    .height(48.dp)
-                                    .tvFocus(isTv, RoundedCornerShape(24.dp))
-                            ) {
-                                Text(if (expanded) "Show less" else "Read more", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-        }
         }
         // Actions
         item {
@@ -690,6 +743,68 @@ fun DetailsScreen(
                 }
             }
         }
+        if (tab == 0) {
+        // Genres — solid label pills on the sheet (1.1.8). They are
+        // labels, not controls: the old FilterChip carried a dead
+        // no-op click, a touch-shaped target that did nothing when
+        // the viewer landed on it. (Home's genre chips DO navigate;
+        // they live on Home's hero, not here.)
+        if (!m.genres.isNullOrEmpty()) {
+            item {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(m.genres) { g ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(SurfaceVariantDark)
+                                .padding(horizontal = 16.dp, vertical = 9.dp)
+                        ) {
+                            Text(g, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+        // Synopsis
+        m.description?.let { desc ->
+            val clean = desc.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
+            if (clean.isNotBlank()) {
+                item {
+                    Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp)) {
+                        DetailsSectionTitle("Synopsis", isTv)
+                        Text(
+                            text = clean,
+                            color = TextSecondary,
+                            fontSize = if (isTv) 18.sp else 16.sp,
+                            lineHeight = 26.sp,
+                            maxLines = if (expanded) Int.MAX_VALUE else 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                        if (clean.length > 300) {
+                            OutlinedButton(
+                                onClick = { expanded = !expanded },
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = SurfaceVariantDark,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .padding(top = 12.dp)
+                                    .height(48.dp)
+                                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            ) {
+                                Text(if (expanded) "Show less" else "Read more", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
         if (tab == 2) {
         // "Watch from" picker — one row per installed source (Step 1).
         item {
@@ -731,7 +846,7 @@ fun DetailsScreen(
             // currently resolves to, so he can see what it picked.
             item {
                 val autoSelected = pickChoice == "auto"
-                val autoResolved = hasList.firstOrNull()
+                val autoResolved = autoResolvedMatch
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -783,14 +898,19 @@ fun DetailsScreen(
             }
             items(displayMatches, key = { it.source.id }) { match ->
                 val isSelected = pickChoice == match.source.id.toString()
-                Row(
+                // Card = a Column (1.2.0 sweep): the pick area is
+                // its own clickable Row and the pairing buttons
+                // are SIBLINGS below it, never children of the
+                // clickable — focusable controls inside a focused
+                // container's bounds are unreachable by D-pad (the
+                // focus trap, same family as the player's panel).
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .detailsSheet()
                         .padding(horizontal = sidePad, vertical = 4.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(SurfaceVariantDark)
-                        .tvRowFocus(isTv, RoundedCornerShape(16.dp))
                         .then(
                             if (isSelected) {
                                 Modifier.border(2.dp, Accent, RoundedCornerShape(16.dp))
@@ -798,6 +918,11 @@ fun DetailsScreen(
                                 Modifier
                             }
                         )
+                ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvRowFocus(isTv, RoundedCornerShape(16.dp))
                         .then(
                             if (match is SourceMatch.Has) {
                                 Modifier.clickable {
@@ -828,18 +953,27 @@ fun DetailsScreen(
                         val stateColor: Color
                         when (match) {
                             is SourceMatch.Has -> {
-                                // Coverage, not a bare count
-                                // (1.1.9): how much of AniList's
-                                // list this source carries.
-                                stateText = com.xanyme.app.data.coverageText(
-                                    match.episodes.count { ep ->
-                                        ep.episode_number % 1f == 0f &&
-                                            (m.episodes == null ||
-                                                ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
-                                    },
-                                    m.episodes
-                                )
-                                stateColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                if (match.checkFailed) {
+                                    // Item 8 (1.2.0): the warning
+                                    // rides the row, and the row
+                                    // stays tappable — the check is
+                                    // advisory, not a lock.
+                                    stateText = "Didn't pass its check — you can still try it"
+                                    stateColor = MaterialTheme.colorScheme.error
+                                } else {
+                                    // Coverage, not a bare count
+                                    // (1.1.9): how much of AniList's
+                                    // list this source carries.
+                                    stateText = com.xanyme.app.data.coverageText(
+                                        match.episodes.count { ep ->
+                                            ep.episode_number % 1f == 0f &&
+                                                (m.episodes == null ||
+                                                    ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
+                                        },
+                                        m.episodes
+                                    )
+                                    stateColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             }
                             is SourceMatch.NoMatch -> {
                                 // Honest state (owner ruling,
@@ -891,11 +1025,10 @@ fun DetailsScreen(
                                 modifier = Modifier.padding(top = 2.dp)
                             )
                         }
-                        // Pairing controls (1.1.9): a paired source
-                        // says so and can be re-paired or unpaired
-                        // from this same card; an unmatched source
-                        // offers "Find it on X" — offered on
-                        // failure only, never forced.
+                        // A paired source says so on the row; its
+                        // re-pair / unpair buttons live BELOW the
+                        // pick row as siblings (1.2.0 — see the
+                        // card-structure note above).
                         if (match is SourceMatch.Has && match.paired) {
                             Text(
                                 "Paired by you",
@@ -903,48 +1036,6 @@ fun DetailsScreen(
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(top = 2.dp)
                             )
-                            Row(
-                                modifier = Modifier.padding(top = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { pairingSource = match.source },
-                                    shape = RoundedCornerShape(24.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = SurfaceVariantDark,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
-                                ) { Text("Change pairing", fontSize = 14.sp) }
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            db.sourceShow().deletePair(mediaId, match.source.id)
-                                            pairTick++
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(24.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = SurfaceVariantDark,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
-                                ) { Text("Remove pairing", fontSize = 14.sp) }
-                            }
-                        }
-                        if (match is SourceMatch.NoMatch || match is SourceMatch.Errored) {
-                            Button(
-                                onClick = { pairingSource = match.source },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = SurfaceVariantDark,
-                                    contentColor = Color.White
-                                ),
-                                shape = RoundedCornerShape(24.dp),
-                                modifier = Modifier
-                                    .padding(top = 8.dp)
-                                    .height(44.dp)
-                                    .tvFocus(isTv, RoundedCornerShape(24.dp))
-                            ) { Text("Find it on ${match.source.name}", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
                     if (isSelected) {
@@ -953,6 +1044,56 @@ fun DetailsScreen(
                     if (pickChoice == "auto" && selected?.source?.id == match.source.id) {
                         DetailsTag("Auto's pick")
                     }
+                }
+                // Pairing controls (1.1.9; restructured 1.2.0 as
+                // siblings of the pick row — see the card note):
+                // a paired source can be re-paired or unpaired; an
+                // unmatched source offers "Find it on X" — offered
+                // on failure only, never forced.
+                if (match is SourceMatch.Has && match.paired) {
+                    Row(
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { pairingSource = match.source },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = SurfaceVariantDark,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                        ) { Text("Change pairing", fontSize = 14.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    db.sourceShow().deletePair(mediaId, match.source.id)
+                                    pairTick++
+                                }
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = SurfaceVariantDark,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                        ) { Text("Remove pairing", fontSize = 14.sp) }
+                    }
+                }
+                if (match is SourceMatch.NoMatch || match is SourceMatch.Errored) {
+                    Button(
+                        onClick = { pairingSource = match.source },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SurfaceVariantDark,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .padding(start = 18.dp, bottom = 14.dp)
+                            .height(44.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) { Text("Find it on ${match.source.name}", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                }
                 }
             }
         }
@@ -977,7 +1118,7 @@ fun DetailsScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item {
-                            val autoResolved = hasList.firstOrNull()
+                            val autoResolved = autoResolvedMatch
                             SourceStripCard(
                                 name = "Auto",
                                 line1 = if (autoResolved != null) {
@@ -1011,6 +1152,10 @@ fun DetailsScreen(
                                         m.episodes
                                     ),
                                     line2 = when {
+                                        // Item 8 (1.2.0): the failed
+                                        // check warns on the card too —
+                                        // and the card stays tappable.
+                                        match.checkFailed -> "Didn't pass its check — you can still try it"
                                         match.paired -> "Paired by you"
                                         match.anime.title.isNotBlank() &&
                                             !match.anime.title.equals(m.titleText(), ignoreCase = true) ->
@@ -1267,6 +1412,29 @@ fun DetailsScreen(
                                     .clip(RoundedCornerShape(14.dp))
                                     .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                                     .focusRequester(rowFocus)
+                                    // Episode actions (1.2.0, R2):
+                                    // the remote Menu key, or a
+                                    // long-press of OK, opens this
+                                    // episode's actions (Play / Mark
+                                    // watched) — a button inside the
+                                    // clickable row would recreate
+                                    // the focus trap.
+                                    .androidx.compose.ui.input.key.onPreviewKeyEvent { event ->
+                                        val isMenu = event.key == androidx.compose.ui.input.key.Key.Menu &&
+                                            event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown
+                                        val isLongCenter =
+                                            event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp &&
+                                                (event.key == androidx.compose.ui.input.key.Key.DirectionCenter ||
+                                                    event.key == androidx.compose.ui.input.key.Key.Enter ||
+                                                    event.key == androidx.compose.ui.input.key.Key.NumPadEnter) &&
+                                                event.nativeKeyEvent.isLongPress
+                                        if (isMenu || isLongCenter) {
+                                            epActionFor = epNum
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
                                     .clickable { playEpisode(epNum) }
                                     .padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1500,6 +1668,74 @@ fun DetailsScreen(
                     }
                 }
             }
+        )
+    }
+    // Episode actions (1.2.0, R2): Play, or mark this episode
+    // watched / unwatched — the library state, the rows' watched
+    // markers and Continue Watching all follow (markEpisode).
+    epActionFor?.let { n ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { epActionFor = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "Episode $n",
+                    color = Color.White,
+                    fontSize = if (isTv) 24.sp else 20.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = {
+                            epActionFor = null
+                            playEpisode(n)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Accent,
+                            contentColor = AccentDarkText
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Play episode $n", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val wasWatched = n <= watchedEp
+                            epActionFor = null
+                            markEpisode(n, watched = !wasWatched)
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = SurfaceVariantDark,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text(
+                            if (n <= watchedEp) "Mark as unwatched" else "Mark as watched",
+                            fontSize = 16.sp
+                        )
+                    }
+                    TextButton(
+                        onClick = { epActionFor = null },
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Cancel", color = Color.White, fontSize = 16.sp)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
         )
     }
     // Manual pairing (1.1.9): "Find it on X" — the source's own

@@ -70,7 +70,9 @@ fun LibraryScreen(
     }
     val cardW = if (isTv) 180.dp else 120.dp
     val cardH = if (isTv) 270.dp else 180.dp
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
+        androidx.compose.ui.platform.LocalContext.current, isTv
+    )
     // Long-press / Menu-key poster actions target.
     var actionEntry by remember { mutableStateOf<LibraryEntry?>(null) }
 

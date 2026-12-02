@@ -75,7 +75,7 @@ fun InstalledSourcesScreen(
     val healthStatuses by SourceHealth.statuses.collectAsState()
     val testResults by SourceTestStore.results.collectAsState()
     val scope = rememberCoroutineScope()
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
 
     val loaded = remember(installed) { LoadedExtensions.all() }
     // Installed DB row per loaded source, matched by name (the same

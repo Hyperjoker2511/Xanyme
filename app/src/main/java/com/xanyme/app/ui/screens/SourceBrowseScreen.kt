@@ -180,13 +180,29 @@ fun SourcePosterCard(
         Text(
             text = anime.title,
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 14.sp,
+            fontSize = if (isTv) 17.sp else 14.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }
 }
+
+/**
+ * Whether another browse page is worth asking for (1.2.0,
+ * hygiene item 4). A source's own hasNextPage flag UNDER-REPORTS
+ * on real sources (the host's MangasPage flag is only as honest
+ * as the source's parser), so the walk keeps going while pages
+ * return NEW items even when the flag says stop — and stops the
+ * moment a page adds nothing new, whatever the flag claims.
+ * Pure, so the contract tests drive it directly.
+ */
+internal fun nextPageExists(
+    reportedHasNext: Boolean,
+    pageItemCount: Int,
+    newItemCount: Int
+): Boolean =
+    if (newItemCount == 0) false else (reportedHasNext || pageItemCount > 0)
 
 /**
  * Browse inside one installed source (plan Step 1c): Popular and
@@ -205,7 +221,7 @@ fun SourceBrowseScreen(
     onOpenSources: () -> Unit = {}
 ) {
     val source = remember(sourceId) { LoadedExtensions.byId(sourceId) }
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(LocalContext.current, isTv)
 
     if (source == null) {
         Column(
@@ -367,13 +383,19 @@ fun SourceBrowseScreen(
                 else -> source.getLatestUpdates(p)
             }
             if (reset) {
-                items = result.animes.distinctBy { it.url }
+                val first = result.animes.distinctBy { it.url }
+                items = first
                 loading = false
+                // Pagination follows nextPageExists, not the
+                // source's flag alone (1.2.0, item 4).
+                hasNext = nextPageExists(result.hasNextPage, result.animes.size, first.size)
             } else {
-                items = (items + result.animes).distinctBy { it.url }
+                val known = items.map { it.url }.toHashSet()
+                val fresh = result.animes.filter { it.url !in known }
+                items = items + fresh
                 loadingMore = false
+                hasNext = nextPageExists(result.hasNextPage, result.animes.size, fresh.size)
             }
-            hasNext = result.hasNextPage
             page = p
         } catch (e: CancellationException) {
             throw e
@@ -405,8 +427,23 @@ fun SourceBrowseScreen(
             .collect { loadPage(page + 1, false) }
     }
 
-    val cardW = if (isTv) 280.dp else 112.dp
-    val cardH = if (isTv) 420.dp else 168.dp
+    // Same density-safe grid math as Browse (1.2.0): columns and
+    // card size derive from the real screen width.
+    val browseContext = LocalContext.current
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val tvColumns = when {
+        screenWidthDp >= 1600 -> 6
+        screenWidthDp >= 1100 -> 5
+        screenWidthDp >= 800 -> 4
+        else -> 3
+    }
+    val cardW = if (isTv) {
+        val gaps = (tvColumns - 1) * 24
+        ((screenWidthDp - com.xanyme.app.ui.components.SafeMargins.storedDp(browseContext) * 2 - gaps) / tvColumns).dp
+    } else {
+        112.dp
+    }
+    val cardH = if (isTv) cardW * 1.5f else 168.dp
     // Primary action on a fresh visit is the search box; on a return
     // from a show, the remembered poster takes focus instead.
     val searchFocus = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
@@ -481,29 +518,26 @@ fun SourceBrowseScreen(
                 .then(searchFocus)
         )
 
-        // Tabs (hidden while searching)
+        // Tabs (hidden while searching) — TvChips since 1.2.0:
+        // the Material FilterChips were pointer-sized with no
+        // visible focus state, which is why "Latest" felt
+        // unselectable by remote (owner, hygiene item 4).
         if (searchText.isBlank()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
+                com.xanyme.app.ui.components.TvChip(
+                    label = "Popular",
                     selected = tab == 0,
-                    onClick = { tab = 0 },
-                    label = { Text("Popular") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Accent,
-                        selectedLabelColor = AccentDarkText
-                    )
+                    isTv = isTv,
+                    onClick = { tab = 0 }
                 )
-                FilterChip(
+                com.xanyme.app.ui.components.TvChip(
+                    label = "Latest",
                     selected = tab == 1,
-                    onClick = { tab = 1 },
-                    label = { Text("Latest") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Accent,
-                        selectedLabelColor = AccentDarkText
-                    )
+                    isTv = isTv,
+                    onClick = { tab = 1 }
                 )
             }
         } else if (activeQuery.isNotBlank()) {
@@ -553,9 +587,12 @@ fun SourceBrowseScreen(
             }
             else -> {
                 LazyVerticalGrid(
-                    columns = if (isTv) GridCells.Fixed(6) else GridCells.Fixed(3),
+                    columns = if (isTv) GridCells.Fixed(tvColumns) else GridCells.Fixed(3),
                     state = gridState,
-                    contentPadding = PaddingValues(16.dp),
+                    // TV safe margins on the sides (1.2.0): the
+                    // grid previously padded 16dp all round, which
+                    // put the outer columns under the TV's crop.
+                    contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
                     modifier = Modifier.fillMaxSize()
@@ -605,6 +642,22 @@ fun SourceBrowseScreen(
                                     Text("Retry")
                                 }
                             }
+                        }
+                    }
+                    if (!hasNext && !loadingMore && moreError == null && items.isNotEmpty()) {
+                        // The end of the list, in plain words
+                        // (1.2.0, item 4) — Popular and Latest
+                        // both land here instead of just stopping.
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                "That's everything ${source.name} lists here.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 24.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
                         }
                     }
                 }

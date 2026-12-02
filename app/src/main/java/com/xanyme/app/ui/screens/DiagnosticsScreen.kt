@@ -64,7 +64,9 @@ fun DiagnosticsScreen(
     val entries by db.diagnostics().recent().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     var expandedId by remember { mutableStateOf<Long?>(null) }
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
+        androidx.compose.ui.platform.LocalContext.current, isTv
+    )
     val timeFormat = remember { SimpleDateFormat("d MMM, HH:mm", Locale.ENGLISH) }
 
     LazyColumn(
@@ -172,7 +174,7 @@ fun DiagnosticsScreen(
                         Text(
                             entry.detail,
                             color = Color(0xFFCCCCCC),
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier
                                 .fillMaxWidth()

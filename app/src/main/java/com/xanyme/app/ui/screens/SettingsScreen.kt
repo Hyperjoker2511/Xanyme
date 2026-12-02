@@ -1,6 +1,10 @@
 package com.xanyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,11 +26,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.tvInitialFocusIf
+import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.Accent
 
 @Composable
@@ -46,10 +55,19 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         )
     }
     var reduceMotion by remember { mutableStateOf(false) }
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val context = LocalContext.current
+    val sidePad = SafeMargins.margin(context, isTv)
+    // Screen edges check (1.2.0, R3): the overlay draws a frame at
+    // the candidate margin; the viewer brings it in until the
+    // whole frame is visible on THEIR TV, then confirms — the
+    // confirmed margin is adopted app-wide (SafeMargins).
+    var edgesOpen by remember { mutableStateOf(false) }
+    var edgesCandidate by remember { mutableStateOf(SafeMargins.storedDp(context)) }
+    BackHandler(enabled = edgesOpen) { edgesOpen = false }
 
     // DESIGN-V1 Settings: one grouped list, ~60% of the screen wide
     // on TV, under small violet headings.
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
             .fillMaxHeight()
@@ -106,6 +124,18 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(next) }
             }
         }
+        item { SettingGroup("Screen") }
+        item {
+            SettingRow(
+                "Screen edges",
+                "Show a test frame and set the margin your TV actually displays — it applies across the app",
+                "${SafeMargins.storedDp(context)}dp",
+                isTv = isTv
+            ) {
+                edgesCandidate = SafeMargins.storedDp(context)
+                edgesOpen = true
+            }
+        }
         item { SettingGroup("Theme") }
         item {
             SettingRow("Accent colour", "The Full Bleed accent", "Violet", isTv = isTv) { }
@@ -128,11 +158,116 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         item { SettingGroup("About") }
         item {
-            SettingRow("Version", "Xanyme for Android + Android TV", "1.1.9", isTv = isTv) { }
+            SettingRow("Version", "Xanyme for Android + Android TV", "1.2.0", isTv = isTv) { }
         }
         item {
             Text("Data from AniList", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp, bottom = 48.dp))
         }
+    }
+    if (edgesOpen) {
+        // The edges overlay: a violet frame at the candidate
+        // margin over black. If any side of the frame is cut off
+        // by the TV, "Bring the frame in" steps the margin up
+        // until the whole frame is visible; confirming saves it
+        // as the app-wide TV margin.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(edgesCandidate.dp)
+                    .border(3.dp, Accent, RoundedCornerShape(6.dp))
+            ) {
+                Text(
+                    "TOP LEFT",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                )
+                Text(
+                    "TOP RIGHT",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                )
+                Text(
+                    "BOTTOM LEFT",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
+                )
+                Text(
+                    "BOTTOM RIGHT",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    "Can you see the whole violet frame?",
+                    color = Color.White,
+                    fontSize = if (isTv) 20.sp else 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Margin: ${edgesCandidate}dp — if the frame is cut off, bring it in until it fits.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 16.dp)
+                )
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            edgesCandidate = (edgesCandidate + 8)
+                                .coerceAtMost(SafeMargins.MAX_DP)
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .height(52.dp)
+                            .tvInitialFocusIf(isTv)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Bring the frame in", color = Color.White, fontSize = 16.sp)
+                    }
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            SafeMargins.save(context, edgesCandidate)
+                            edgesOpen = false
+                        },
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = Accent,
+                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .height(52.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Use this margin", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                    androidx.compose.material3.TextButton(
+                        onClick = { edgesOpen = false },
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Cancel", color = Color.White, fontSize = 16.sp)
+                    }
+                }
+            }
+        }
+    }
     }
 }
 
@@ -183,11 +318,15 @@ private fun SettingSwitch(
     isTv: Boolean,
     onChange: (Boolean) -> Unit
 ) {
+    // The Switch is the row's ONE focus stop (1.2.0 sweep):
+    // pre-1.2.0 the whole row was clickable with the Switch
+    // inside it — a focusable child inside a focused container,
+    // the focus-trap family. The row now only RINGS (tvRowFocus)
+    // while its Switch holds focus.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .tvFocus(isTv, RoundedCornerShape(12.dp))
-            .clickable { onChange(!checked) }
+            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -198,6 +337,7 @@ private fun SettingSwitch(
         Switch(
             checked = checked,
             onCheckedChange = onChange,
+            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp)),
             colors = SwitchDefaults.colors(
                 checkedThumbColor = com.xanyme.app.ui.theme.AccentDarkText,
                 checkedTrackColor = Accent,

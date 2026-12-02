@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,7 +72,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
-fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onPlay: (Int, Int) -> Unit, onBrowseGenre: (String?) -> Unit = {}) {
+fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onPlay: (Int, Int) -> Unit, onBrowseGenre: (String?) -> Unit = {}, onOpenDiagnostics: () -> Unit = {}) {
     // TV-class hardening: MainActivity decides isTv from the UI mode
     // alone, and some TV boxes (the Jio box is the primary target)
     // report a non-television UI mode. The Leanback system feature is
@@ -176,7 +177,19 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
 
     val cardW = if (tv) 180.dp else 120.dp
     val cardH = if (tv) 270.dp else 180.dp
-    val sidePad = if (tv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
+        androidx.compose.ui.platform.LocalContext.current, tv
+    )
+    // All-sources-down state (1.2.0, R4): at least one source is
+    // loaded and EVERY loaded source's last check failed.
+    val healthStatuses by com.xanyme.app.data.SourceHealth.statuses
+        .collectAsState()
+    val allSourcesDown = run {
+        val loaded = com.xanyme.app.data.LoadedExtensions.all()
+        loaded.isNotEmpty() && loaded.all {
+            healthStatuses[it.id] is com.xanyme.app.data.SourceStatus.Failed
+        }
+    }
 
     if (loading) {
         Column(
@@ -202,6 +215,19 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
     // trending) show as the floor.
     val hero = heroMedia ?: featured
 
+    // Publish the hero to the app-root backdrop layer (1.2.0,
+    // hygiene item 9): MainActivity composes FullBleedBackdrop at
+    // the screen's ROOT — behind the top nav and every content
+    // row, sized by the screen itself. Pre-1.2.0 the backdrop
+    // lived in this screen's content box, bounded by the
+    // Scaffold's content padding, so the art never reached behind
+    // the nav or the screen edges, and the compounded scrims
+    // (full-height left 0.85 × bottom 0.5) left the lower-left at
+    // ~7% art visibility — the owner's "No bleed full" photo.
+    LaunchedEffect(hero?.id, hero?.bannerImage, hero?.coverUrl()) {
+        if (tv) com.xanyme.app.ui.components.HomeBackdropState.media = hero
+    }
+
     // My List state for the hero's show, re-checked whenever it changes.
     val scope = rememberCoroutineScope()
     var heroInList by remember { mutableStateOf(false) }
@@ -221,9 +247,10 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                 false
             }
     ) {
-        if (tv) {
-            FullBleedBackdrop(media = hero)
-        }
+        // No backdrop here since 1.2.0 — it lives at the app root
+        // (MainActivity) so it can fill the whole screen; this
+        // screen only publishes the hero (above) and lays its
+        // content over the root layer.
         LazyColumn(modifier = Modifier.fillMaxSize()) {
         // Hero
         if (tv) {
@@ -283,6 +310,49 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                         onPlay = { onPlay(f.id, 1) },
                         onMoreInfo = { onOpenDetails(f.id) }
                     )
+                }
+            }
+        }
+        // All-sources-down banner (1.2.0, R4): when every loaded
+        // source failed its last check, Home says so in plain
+        // words with a door to Diagnostics — instead of the app
+        // quietly failing one tap at a time.
+        if (allSourcesDown) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = sidePad)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(com.xanyme.app.ui.theme.SurfaceDark)
+                        .padding(20.dp)
+                ) {
+                    Text(
+                        "Your sources aren't answering right now",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = if (tv) 19.sp else 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Every installed source failed its last check. You can see what each one said in Diagnostics.",
+                        color = com.xanyme.app.ui.theme.TextSecondary,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    Button(
+                        onClick = onOpenDiagnostics,
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = Accent,
+                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .padding(top = 14.dp)
+                            .height(48.dp)
+                            .tvFocus(tv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("See Diagnostics", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -403,15 +473,22 @@ fun FullBleedBackdrop(media: Media?) {
                 }
             }
         }
-        // Left scrim: the hero text lives low-left.
+        // Left scrim: the hero text lives low-left. Capped at
+        // 0.78 since 1.2.0 (item 9): this full-height scrim
+        // multiplies with the bottom scrim, and at the old 0.85
+        // the lower-left corner kept only ~7% of the art — flat
+        // black in the owner's photo even though art existed
+        // underneath. No scrim over the backdrop may approach
+        // full opacity; legibility comes from the cap plus the
+        // localised gradients behind the hero text itself.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.85f),
-                            0.55f to Color.Black.copy(alpha = 0.38f),
+                            0f to Color.Black.copy(alpha = 0.78f),
+                            0.55f to Color.Black.copy(alpha = 0.34f),
                             1f to Color.Transparent
                         )
                     )
@@ -433,7 +510,7 @@ fun FullBleedBackdrop(media: Media?) {
                             0f to Color.Black.copy(alpha = 0.55f),
                             0.15f to Color.Transparent,
                             0.55f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.5f)
+                            1f to Color.Black.copy(alpha = 0.42f)
                         )
                     )
                 )

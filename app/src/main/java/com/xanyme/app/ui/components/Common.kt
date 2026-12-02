@@ -292,7 +292,8 @@ fun PosterCard(
     isTv: Boolean = false,
     onFocused: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backed: Boolean = false
 ) {
     var focused by remember { mutableStateOf(false) }
     val cardShape = RoundedCornerShape(14.dp)
@@ -304,6 +305,20 @@ fun PosterCard(
     Column(
         modifier = modifier
             .width(width)
+            .then(
+                // Backed (1.2.0, hygiene item 3 — Browse's portrait
+                // cards): the title and meta sit on a solid card
+                // block under the art instead of floating on
+                // whatever is behind the grid.
+                if (backed) {
+                    Modifier
+                        .clip(cardShape)
+                        .background(com.xanyme.app.ui.theme.SurfaceDark)
+                        .padding(bottom = 12.dp)
+                } else {
+                    Modifier
+                }
+            )
             .bringIntoViewRequester(bringIntoViewRequester)
             .onFocusChanged { state ->
                 val nowFocused = state.isFocused || state.hasFocus
@@ -400,10 +415,11 @@ fun PosterCard(
         Text(
             text = media.titleText(),
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = if (isTv) 17.sp else 14.sp,
+            fontSize = if (isTv) 19.sp else 14.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = if (backed) 10.dp else 0.dp)
         )
         val sub = subtitle ?: run {
             val score = media.scoreText()?.let { "★ $it" }
@@ -414,10 +430,10 @@ fun PosterCard(
             Text(
                 text = sub,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = if (isTv) 15.sp else 12.sp,
+                fontSize = if (isTv) 16.sp else 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp)
+                modifier = Modifier.padding(top = 2.dp).padding(horizontal = if (backed) 10.dp else 0.dp)
             )
         }
     }
@@ -540,4 +556,86 @@ fun Modifier.tvRestoreFocus(id: Int): Modifier {
         }
     }
     return this.focusRequester(requester)
+}
+
+/**
+ * Screen-edge safe margin (1.2.0, hygiene R3). The Settings
+ * "Screen edges" check lets the viewer confirm how much of the
+ * screen their TV actually shows; the confirmed margin is then
+ * adopted automatically by every screen's side padding on TV
+ * (the app-wide replacement for the old fixed 48dp), so key UI —
+ * subtitles, error cards, source strips, settings rows — never
+ * sits under a cropped edge. Phone keeps its 16dp.
+ */
+object SafeMargins {
+    private const val PREFS = "xanyme_ui"
+    private const val KEY = "safe_margin_dp"
+    const val DEFAULT_TV_DP = 48
+    const val MIN_DP = 24
+    const val MAX_DP = 96
+
+    fun storedDp(context: android.content.Context): Int =
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+            .getInt(KEY, DEFAULT_TV_DP).coerceIn(MIN_DP, MAX_DP)
+
+    fun save(context: android.content.Context, dp: Int) {
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+            .edit().putInt(KEY, dp.coerceIn(MIN_DP, MAX_DP)).apply()
+    }
+
+    fun margin(context: android.content.Context, isTv: Boolean): Dp =
+        if (isTv) storedDp(context).dp else 16.dp
+}
+
+/**
+ * The Home hero backdrop's shared state (1.2.0, hygiene item 9).
+ * The backdrop layer is composed at the APP ROOT (MainActivity),
+ * sized by the screen itself and sitting behind the top nav and
+ * every content row; HomeScreen publishes the hero it settled on
+ * here. Before 1.2.0 the backdrop lived inside HomeScreen's
+ * content box, bounded by the Scaffold's content padding, so the
+ * art stopped at the content area and the lower-left read flat
+ * black through the compounded scrims.
+ */
+object HomeBackdropState {
+    var media: Media? by mutableStateOf(null)
+}
+
+/**
+ * TV-first chip (1.2.0, hygiene items 3 and 4). The Material
+ * FilterChip is a 32dp pointer-sized target whose focus state is
+ * nearly invisible from the couch; the genre/sort/tab rows the
+ * viewer steers with the D-pad use this pill instead: 52dp tall
+ * on TV, 16sp type, the violet focus ring, and the accent fill
+ * when selected (the active tab is one of violet's four jobs).
+ */
+@Composable
+fun TvChip(
+    label: String,
+    selected: Boolean,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(26.dp)
+    Box(
+        modifier = modifier
+            .height(if (isTv) 52.dp else 40.dp)
+            .clip(shape)
+            .background(
+                if (selected) Accent
+                else com.xanyme.app.ui.theme.SurfaceVariantDark
+            )
+            .tvFocus(isTv, shape)
+            .clickable { onClick() }
+            .padding(horizontal = if (isTv) 22.dp else 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (selected) AccentDarkText else androidx.compose.ui.graphics.Color.White,
+            fontSize = if (isTv) 16.sp else 14.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+        )
+    }
 }

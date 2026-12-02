@@ -160,8 +160,30 @@ fun XanymeApp(db: AppDatabase) {
         }
     }
 
-    Scaffold(
-        topBar = {
+    // Full Bleed at the ROOT (1.2.0, hygiene item 9): on TV Home,
+    // the hero backdrop is composed HERE — a sibling beneath the
+    // whole Scaffold, sized by the screen itself — so the art
+    // fills the entire screen: behind the top nav and behind the
+    // content rows. Pre-1.2.0 the backdrop lived inside
+    // HomeScreen's content box, bounded by the Scaffold's content
+    // padding (the art stopped at the content area; the nav band
+    // stayed black) — the parent-bounded shape behind the owner's
+    // repeated "No bleed full". The pixel gate in
+    // HeroBackdropProofTest now samples this exact root structure.
+    val onHomeTv = isTv && currentRouteBase == "home"
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(com.xanyme.app.ui.theme.BackgroundDark)
+    ) {
+        if (onHomeTv) {
+            com.xanyme.app.ui.screens.FullBleedBackdrop(
+                media = com.xanyme.app.ui.components.HomeBackdropState.media
+            )
+        }
+        Scaffold(
+            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            topBar = {
             if (isTv && !isPlayer) {
                 TopBar(
                     currentRoute = currentRouteBase,
@@ -194,13 +216,23 @@ fun XanymeApp(db: AppDatabase) {
                 }
             }
         }
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .padding(padding)
-        ) {
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // On TV Home the content paints NO background
+                    // of its own — the root backdrop layer shows
+                    // through (1.2.0, item 9). Everywhere else the
+                    // theme background stands as before.
+                    .then(
+                        if (onHomeTv) {
+                            Modifier
+                        } else {
+                            Modifier.background(MaterialTheme.colorScheme.background)
+                        }
+                    )
+                    .padding(padding)
+            ) {
             NavHost(navController = navController, startDestination = "home") {
                 composable("home") {
                     HomeScreen(
@@ -211,6 +243,7 @@ fun XanymeApp(db: AppDatabase) {
                             navController.navigate("details/$id")
                         },
                         onPlay = { id, ep -> guardedPlay("player/$id/$ep") },
+                        onOpenDiagnostics = { navController.navigate("diagnostics") },
                         onBrowseGenre = { genre ->
                             // A hero genre chip (1.1.5) opens Browse
                             // filtered to that genre; "All" opens it
@@ -416,6 +449,7 @@ fun XanymeApp(db: AppDatabase) {
                         }
                     )
                 }
+            }
             }
         }
     }

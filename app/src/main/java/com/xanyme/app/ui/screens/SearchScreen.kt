@@ -79,6 +79,7 @@ import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
+import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
@@ -283,7 +284,7 @@ fun SearchScreen(
 
     val cardW = if (isTv) 280.dp else 112.dp
     val cardH = if (isTv) 420.dp else 168.dp
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
     // Returning from a show: its poster reclaims focus instead of
     // the search box claiming initial focus again.
     val returningToPoster = remember {
@@ -341,8 +342,13 @@ fun SearchScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(22.dp))
                             .background(if (selected) Accent else androidx.compose.ui.graphics.Color.Transparent)
+                            // Visible focus + a taller D-pad
+                            // target (1.2.0 sweep): this custom
+                            // tab previously had NO focus treatment
+                            // at all.
+                            .tvFocus(isTv, RoundedCornerShape(22.dp))
                             .clickable { kind = index }
-                            .padding(horizontal = 22.dp, vertical = 10.dp),
+                            .padding(horizontal = 22.dp, vertical = if (isTv) 13.dp else 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(

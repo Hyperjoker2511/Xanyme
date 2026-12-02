@@ -17,8 +17,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,7 +37,10 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
+import com.xanyme.app.ui.components.SafeMargins
+import com.xanyme.app.ui.components.TvChip
 import com.xanyme.app.ui.components.TvFocusMemory
+import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.theme.Accent
@@ -99,11 +100,30 @@ fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (In
             .collect { loadPage(page + 1, false) }
     }
 
-    val columns = if (isTv) GridCells.Fixed(6) else GridCells.Fixed(3)
-    val cardW = if (isTv) 280.dp else 112.dp
-    val cardH = if (isTv) 420.dp else 168.dp
-    // 48dp TV safe frame (DESIGN-V1 frame rule).
-    val sidePad = if (isTv) 48.dp else 16.dp
+    // Portrait grid (1.2.0, hygiene item 3 — settled Q3): the
+    // column count and card size derive from the REAL screen
+    // width, so the cards are true portrait posters at any TV
+    // density. Pre-1.2.0 the grid was Fixed(6) with a fixed
+    // 280x420dp card: on a density-2 TV (960dp across) each cell
+    // is ~124dp wide and the card was crushed into it — the
+    // owner's "can't read can't see" Browse video.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val sidePad = SafeMargins.margin(context, isTv)
+    val tvColumns = when {
+        screenWidthDp >= 1600 -> 6
+        screenWidthDp >= 1100 -> 5
+        screenWidthDp >= 800 -> 4
+        else -> 3
+    }
+    val columns = if (isTv) GridCells.Fixed(tvColumns) else GridCells.Fixed(3)
+    val cardW = if (isTv) {
+        val gaps = (tvColumns - 1) * 24
+        ((screenWidthDp - SafeMargins.storedDp(context) * 2 - gaps) / tvColumns).dp
+    } else {
+        112.dp
+    }
+    val cardH = if (isTv) cardW * 1.5f else 168.dp
     // Long-press / Menu-key poster actions target. Browse's only
     // callback is Details, so the dialog offers that one big action.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
@@ -127,19 +147,23 @@ fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (In
         ) {
             itemsIndexed(GENRES) { index, g ->
                 val selected = genre == g
-                FilterChip(
+                // TvChip, not FilterChip (1.2.0): a 52dp D-pad
+                // target with a visible focus ring — the Material
+                // chip is pointer-sized with a near-invisible
+                // focus state at couch distance.
+                TvChip(
+                    label = g,
                     selected = selected,
+                    isTv = isTv,
                     onClick = { genre = if (selected) null else g },
-                    label = { Text(g) },
-                    modifier = if (isTv && index == 0 && !returningToPoster) Modifier.tvInitialFocus() else Modifier,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Accent,
-                        selectedLabelColor = com.xanyme.app.ui.theme.AccentDarkText
-                    )
+                    modifier = if (isTv && index == 0 && !returningToPoster) Modifier.tvInitialFocus() else Modifier
                 )
             }
             item {
-                TextButton(onClick = { genre = null; sort = "TRENDING_DESC" }) {
+                TextButton(
+                    onClick = { genre = null; sort = "TRENDING_DESC" },
+                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                ) {
                     Text("Clear filters", color = Accent)
                 }
             }
@@ -150,15 +174,11 @@ fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (In
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(SORTS) { (value, label) ->
-                val selected = sort == value
-                FilterChip(
-                    selected = selected,
-                    onClick = { sort = value },
-                    label = { Text(label) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Accent,
-                        selectedLabelColor = com.xanyme.app.ui.theme.AccentDarkText
-                    )
+                TvChip(
+                    label = label,
+                    selected = sort == value,
+                    isTv = isTv,
+                    onClick = { sort = value }
                 )
             }
         }
@@ -205,6 +225,9 @@ fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (In
                     onClick = { onOpenDetails(m.id) },
                     onLongClick = { actionMedia = m },
                     isTv = isTv,
+                    // Portrait card with its title on a solid
+                    // block under the art (1.2.0, item 3).
+                    backed = isTv,
                     modifier = if (isTv) Modifier.tvRestoreFocus(m.id) else Modifier
                 )
             }

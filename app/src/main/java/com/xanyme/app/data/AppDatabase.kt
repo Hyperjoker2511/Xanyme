@@ -196,6 +196,11 @@ interface ProgressDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(p: WatchProgress)
 
+    // Mark watched/unwatched from the episode row (1.2.0, R2)
+    // clears the episode's saved position.
+    @Query("DELETE FROM progress WHERE mediaId = :mediaId AND episode = :episode")
+    suspend fun deleteForEpisode(mediaId: Int, episode: Int)
+
     @Query("SELECT * FROM progress ORDER BY updatedAt DESC LIMIT 50")
     suspend fun recent(): List<WatchProgress>
 }

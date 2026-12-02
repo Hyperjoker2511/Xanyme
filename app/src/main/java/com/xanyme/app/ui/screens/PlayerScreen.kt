@@ -2,7 +2,16 @@ package com.xanyme.app.ui.screens
 
 import android.net.Uri
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -337,18 +346,78 @@ internal object PlayerPrefs {
     /** Caption block's distance from the bottom edge, as a fraction
      *  of the view height. SubtitleView's built-in default is 0.08,
      *  which a TV's overscan crop eats into — captions rendered
-     *  half buried (owner, 1.1.5 box proof). Raised (0.13) is the
-     *  default here: clear of overscan, not floating mid-screen. */
+     *  half buried (owner, 1.1.5 box proof). The 1.1.6 ladder
+     *  (0.06 / 0.13 / 0.22) still sat too low on the owner's TV
+     *  (1.1.9 box proof: "Subtitles is very below"), so 1.2.0
+     *  shifts the whole ladder up: Low 0.13, Raised (the default)
+     *  0.20, High 0.28. The stored preference is the position
+     *  INDEX — the name — so an existing pick keeps its name and
+     *  simply lands at the name's new height; nothing migrates by
+     *  raw fraction. */
     fun subtitleBottomPaddingFraction(position: Int): Float = when (position) {
-        0 -> 0.06f
-        2 -> 0.22f
-        else -> 0.13f
+        0 -> 0.13f
+        2 -> 0.28f
+        else -> 0.20f
     }
 
     fun resizeMode(mode: Int): Int = when (mode) {
         1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+}
+
+/**
+ * What the remote's Back key does in the player (1.2.0, hygiene
+ * item 1). Before 1.2.0 the player had NO Back handler at all:
+ * Back over the open settings panel popped the whole player
+ * destination. The discipline is a pure function so the contract
+ * is testable off-device: the topmost overlay eats Back first —
+ * the settings panel, then the next-episode card — and only with
+ * nothing open does Back leave the player.
+ */
+internal enum class PlayerBackAction { CLOSE_PANEL, DISMISS_NEXT_CARD, EXIT }
+
+internal object PlayerBackDiscipline {
+    fun onBack(settingsOpen: Boolean, nextCardVisible: Boolean): PlayerBackAction = when {
+        settingsOpen -> PlayerBackAction.CLOSE_PANEL
+        nextCardVisible -> PlayerBackAction.DISMISS_NEXT_CARD
+        else -> PlayerBackAction.EXIT
+    }
+}
+
+/**
+ * Focus bookkeeping for the settings panel (1.2.0, hygiene
+ * item 1). A selection that re-prepares the stream (audio, a
+ * quality) resets the player's track list; the panel's option
+ * rows leave composition for a beat, and the focused row takes
+ * the panel's focus with it — the owner's "after selecting
+ * anything in settings, focus is gone". Every row click records
+ * its key here BEFORE the selection applies; when the row
+ * recomposes it sees its key pending and claims focus back. If
+ * the row never returns (its option vanished with the rebuild),
+ * the panel falls back to the Audio summary row — the panel's
+ * home — instead of focus dying. Pure state, no composition, so
+ * the contract tests drive it directly.
+ */
+internal class PanelFocusRestore {
+    var pendingKey by mutableStateOf<String?>(null)
+        private set
+
+    fun onRowSelected(key: String) {
+        pendingKey = key
+    }
+
+    fun onRowFocused(key: String) {
+        if (pendingKey == key) pendingKey = null
+    }
+
+    fun fallbackHome() {
+        pendingKey = HOME_KEY
+    }
+
+    companion object {
+        const val HOME_KEY = "sum:audio"
     }
 }
 
@@ -627,7 +696,10 @@ private fun PlayerErrorView(
             modifier = Modifier
                 .align(Alignment.Center)
                 .then(if (isTvLocal) Modifier.fillMaxWidth(0.78f) else Modifier.fillMaxWidth())
-                .padding(horizontal = if (isTvLocal) 48.dp else 24.dp, vertical = 32.dp),
+                .padding(
+                    horizontal = com.xanyme.app.ui.components.SafeMargins.margin(context, isTvLocal),
+                    vertical = 32.dp
+                ),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -654,10 +726,28 @@ private fun PlayerErrorView(
                 )
             }
             Row(modifier = Modifier.padding(top = 24.dp)) {
-                TextButton(onClick = onBack) { Text("Back", color = Color.White) }
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                ) { Text("Back", color = Color.White) }
                 if (onRetry != null) {
                     Spacer(modifier = Modifier.padding(8.dp))
-                    Button(onClick = onRetry) { Text("Retry") }
+                    Button(
+                        onClick = onRetry,
+                        // Retry takes first focus when the accent
+                        // Sources door isn't the one claiming it
+                        // (1.2.0 sweep — this row previously gave a
+                        // remote user no landing spot at all).
+                        modifier = Modifier
+                            .then(
+                                if (onOpenSources == null || !sourceRelated) {
+                                    Modifier.tvInitialFocusIf(isTvLocal)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                    ) { Text("Retry") }
                 }
                 if (onOpenSources != null && sourceRelated) {
                     Spacer(modifier = Modifier.padding(8.dp))
@@ -745,8 +835,19 @@ private fun PlayerCore(
     var subSize by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1)) }
     var subPos by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_POSITION, 1)) }
     var resizePref by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_RESIZE, 0)) }
+    // Per-show track memory (1.2.0, hygiene R5): a subtitle or
+    // audio choice made while watching a show is remembered FOR
+    // THAT SHOW (keyed by its AniList id) and re-applied when the
+    // show plays again; the global PlayerPrefs value remains the
+    // default for shows without a memory. Source-only plays
+    // (mediaId null) ride the global value.
+    val showSubKey = mediaId?.let { "player_sub_pref_$it" }
+    val showAudioKey = mediaId?.let { "player_audio_pref_$it" }
     var subPref by remember {
-        mutableStateOf(prefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto") ?: "auto")
+        mutableStateOf(
+            (showSubKey?.let { prefs.getString(it, null) }
+                ?: prefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto")) ?: "auto"
+        )
     }
     var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
     var appliedAudioKey by remember { mutableStateOf<String?>(null) }
@@ -784,7 +885,50 @@ private fun PlayerCore(
     var resumePrompt by remember { mutableStateOf<WatchProgress?>(null) }
     var startAtMs by remember { mutableStateOf<Long?>(null) }
     val isTv = remember { context.isTv() }
-    val sidePad = if (isTv) 48.dp else 16.dp
+    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+    // Settings-panel focus discipline (1.2.0, hygiene item 1):
+    // closing the panel returns focus to the gear that opened it.
+    val gearFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    var settingsWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsOpen) {
+        if (!settingsOpen && settingsWasOpen && isTv) {
+            runCatching { gearFocusRequester.requestFocus() }
+        }
+        settingsWasOpen = settingsOpen
+    }
+    // Next-episode card (1.2.0, hygiene R1): when an episode ends
+    // and a next one exists, the card counts down from 10 and then
+    // PLAYS it on its own (the owner's settled answer); any
+    // keypress stops the countdown (the card stays as a plain
+    // offer), Back dismisses the card, and Cancel is the first
+    // focus stop while it counts.
+    var nextCardVisible by remember { mutableStateOf(false) }
+    var nextCardStopped by remember { mutableStateOf(false) }
+    var nextCountdown by remember { mutableStateOf(10) }
+    LaunchedEffect(nextCardVisible, nextCardStopped) {
+        if (nextCardVisible && !nextCardStopped) {
+            nextCountdown = 10
+            while (nextCountdown > 0) {
+                kotlinx.coroutines.delay(1000L)
+                nextCountdown -= 1
+            }
+            if (nextCardVisible && !nextCardStopped) {
+                nextCardVisible = false
+                onNext?.invoke()
+            }
+        }
+    }
+    // Back discipline (1.2.0, hygiene item 1): an open overlay
+    // eats Back; the player itself only leaves when nothing is
+    // open. (Pre-1.2.0 there was no handler anywhere in the app,
+    // so Back over the settings panel closed the whole player.)
+    BackHandler(enabled = settingsOpen || nextCardVisible) {
+        when (PlayerBackDiscipline.onBack(settingsOpen, nextCardVisible)) {
+            PlayerBackAction.CLOSE_PANEL -> settingsOpen = false
+            PlayerBackAction.DISMISS_NEXT_CARD -> nextCardVisible = false
+            PlayerBackAction.EXIT -> onBack()
+        }
+    }
 
     // The player. 1.1.6 ran the renderers factory in
     // EXTENSION_RENDERER_MODE_ON so the bundled FFmpeg audio
@@ -1064,18 +1208,66 @@ private fun PlayerCore(
                 if (itemKey != null && appliedAudioKey != itemKey) {
                     appliedAudioKey = itemKey
                     val audioGroups = newTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-                    val anySelected = audioGroups.any { g ->
-                        (0 until g.length).any { g.isTrackSelected(it) }
+                    // Per-show audio memory (1.2.0, hygiene R5)
+                    // applies before the pin-first heuristic: the
+                    // viewer's remembered choice for THIS show wins.
+                    // "ext:<lang>" re-picks the separate-file audio
+                    // by language; "lang:<code>" overrides to the
+                    // embedded track of that language; "orig" is
+                    // the video's own audio (nothing to do).
+                    val audioMemory = showAudioKey?.let { prefs.getString(it, null) }
+                    var memoryApplied = false
+                    if (audioMemory != null && audioMemory != "orig") {
+                        if (audioMemory.startsWith("ext:") && link != null) {
+                            val lang = audioMemory.removePrefix("ext:")
+                            val idx = link.audioUrls.keys.indexOf(lang)
+                            if (idx >= 0 && audioPick != idx) {
+                                audioPick = idx
+                                mergeFallbackUsed = false
+                                prepare(link, exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.playWhenReady)
+                                memoryApplied = true
+                            } else if (idx >= 0) {
+                                memoryApplied = true
+                            }
+                        } else if (audioMemory.startsWith("lang:")) {
+                            val lang = audioMemory.removePrefix("lang:")
+                            for (g in audioGroups) {
+                                var hit = -1
+                                for (t in 0 until g.length) {
+                                    val fmt = g.getTrackFormat(t)
+                                    if (fmt.language != null && fmt.language.equals(lang, ignoreCase = true)) {
+                                        hit = t
+                                        break
+                                    }
+                                }
+                                if (hit >= 0) {
+                                    exoPlayer.trackSelectionParameters =
+                                        exoPlayer.trackSelectionParameters.buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                            .setOverrideForType(
+                                                TrackSelectionOverride(g.mediaTrackGroup, listOf(hit))
+                                            )
+                                            .build()
+                                    memoryApplied = true
+                                    break
+                                }
+                            }
+                        }
                     }
-                    val firstGroup = audioGroups.firstOrNull { it.length > 0 }
-                    if (!anySelected && firstGroup != null) {
-                        exoPlayer.trackSelectionParameters =
-                            exoPlayer.trackSelectionParameters.buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                .setOverrideForType(
-                                    TrackSelectionOverride(firstGroup.mediaTrackGroup, listOf(0))
-                                )
-                                .build()
+                    if (!memoryApplied) {
+                        val anySelected = audioGroups.any { g ->
+                            (0 until g.length).any { g.isTrackSelected(it) }
+                        }
+                        val firstGroup = audioGroups.firstOrNull { it.length > 0 }
+                        if (!anySelected && firstGroup != null) {
+                            exoPlayer.trackSelectionParameters =
+                                exoPlayer.trackSelectionParameters.buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                    .setOverrideForType(
+                                        TrackSelectionOverride(firstGroup.mediaTrackGroup, listOf(0))
+                                    )
+                                    .build()
+                        }
                     }
                 }
             }
@@ -1095,6 +1287,13 @@ private fun PlayerCore(
                         val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: pos
                         persist(pos, dur)
                         markWatched()
+                    }
+                    // Next-episode card (1.2.0, R1): offer the
+                    // next episode with its countdown — unless the
+                    // settings panel is open over the ending.
+                    if (onNext != null && !settingsOpen) {
+                        nextCardStopped = false
+                        nextCardVisible = true
                     }
                 }
             }
@@ -1394,8 +1593,19 @@ private fun PlayerCore(
     }
 
     fun selectAudio(option: TrackOption) {
+        // Per-show memory (1.2.0, R5) is written BEFORE any
+        // re-prepare, so the once-per-item application that the
+        // prepare triggers re-applies THIS choice, never a stale
+        // one. Separate-file audio is remembered by language (its
+        // index can shift between episodes); embedded audio by its
+        // track language; the video's own audio as "orig".
+        fun rememberAudio(value: String) {
+            showAudioKey?.let { prefs.edit().putString(it, value).apply() }
+        }
         when {
             option.externalAudioIndex >= 0 -> {
+                currentLink?.audioUrls?.keys?.elementAtOrNull(option.externalAudioIndex)
+                    ?.let { rememberAudio("ext:$it") }
                 audioPick = option.externalAudioIndex
                 // A fresh deliberate pick gets its own fall-back
                 // chance if the merged item fails.
@@ -1405,12 +1615,14 @@ private fun PlayerCore(
                 currentLink?.let { prepare(it, positionMs, isPlaying) }
             }
             option.externalAudioIndex == -1 -> {
+                rememberAudio("orig")
                 if (audioPick != -1) {
                     audioPick = -1
                     currentLink?.let { prepare(it, positionMs, isPlaying) }
                 }
             }
             else -> {
+                option.format?.language?.let { rememberAudio("lang:$it") }
                 val group = option.group ?: return
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon()
@@ -1425,6 +1637,8 @@ private fun PlayerCore(
     fun selectSubtitleMode(mode: String) {
         subPref = mode
         prefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, mode).apply()
+        // The same choice is this show's memory (1.2.0, R5).
+        showSubKey?.let { prefs.edit().putString(it, mode).apply() }
         // The once-per-item guard must not swallow the viewer's own
         // tap: mark this item applied, then apply right now.
         appliedSubPrefKey = currentLink?.let { "${it.url}#$currentIndex" }
@@ -1464,7 +1678,37 @@ private fun PlayerCore(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable { controlsVisible = !controlsVisible }
+            // Tap toggles the controls — via pointerInput, NOT
+            // clickable (1.2.0, hygiene item 1): a clickable root
+            // is a full-screen FOCUSABLE container, and once focus
+            // fell to it (its focused child having left
+            // composition), directional focus search could never
+            // move INTO its children — their bounds sit inside
+            // its own — which is half of the owner's "focus is
+            // gone, can't select anything". The root now takes no
+            // focus at all. The key preview keeps the TV contract:
+            // any key wakes the controls when they're hidden, OK
+            // also toggles play, and any keypress stops the
+            // next-episode countdown (R1).
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    if (nextCardVisible && !nextCardStopped) {
+                        nextCardStopped = true
+                    }
+                    if (!controlsVisible && !settingsOpen && resumePrompt == null && streamError == null) {
+                        controlsVisible = true
+                        if (event.key == Key.DirectionCenter || event.key == Key.Enter ||
+                            event.key == Key.NumPadEnter
+                        ) {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        }
+                    }
+                }
+                false
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { controlsVisible = !controlsVisible }
+            }
     ) {
         if (loading) {
             Column(
@@ -1492,7 +1736,7 @@ private fun PlayerCore(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .then(if (isTv) Modifier.fillMaxWidth(0.78f) else Modifier.fillMaxWidth())
-                    .padding(horizontal = if (isTv) 48.dp else 24.dp, vertical = 32.dp),
+                    .padding(horizontal = sidePad, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -1520,19 +1764,31 @@ private fun PlayerCore(
                     modifier = Modifier.padding(top = 8.dp)
                 )
                 Row(modifier = Modifier.padding(top = 24.dp)) {
-                    TextButton(onClick = onBack) { Text("Back", color = Color.White) }
+                    TextButton(
+                        onClick = onBack,
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                    ) { Text("Back", color = Color.White) }
                     Spacer(modifier = Modifier.padding(8.dp))
-                    Button(onClick = {
-                        val link = videos.getOrNull(currentIndex)
-                        if (link != null) {
-                            hlsRetriedIndex = -1
-                            untypedRetriedIndex = -1
-                            streamError = null
-                            prepare(link, positionMs, true)
-                        } else {
-                            retryTick++
-                        }
-                    }) { Text("Retry") }
+                    Button(
+                        onClick = {
+                            val link = videos.getOrNull(currentIndex)
+                            if (link != null) {
+                                hlsRetriedIndex = -1
+                                untypedRetriedIndex = -1
+                                streamError = null
+                                prepare(link, positionMs, true)
+                            } else {
+                                retryTick++
+                            }
+                        },
+                        // When no source switch is on offer, Retry
+                        // is where a remote user lands (1.2.0 sweep:
+                        // this view previously composed with NO
+                        // initial focus at all).
+                        modifier = Modifier
+                            .then(if (!showSourceOffer) Modifier.tvInitialFocusIf(isTv) else Modifier)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                    ) { Text("Retry") }
                     if (showSourceOffer) {
                         Spacer(modifier = Modifier.padding(8.dp))
                         Button(
@@ -1541,7 +1797,9 @@ private fun PlayerCore(
                                 containerColor = Accent,
                                 contentColor = com.xanyme.app.ui.theme.AccentDarkText
                             ),
-                            modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            modifier = Modifier
+                                .tvInitialFocusIf(isTv)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                         ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                     }
                     Spacer(modifier = Modifier.padding(8.dp))
@@ -1566,8 +1824,8 @@ private fun PlayerCore(
                     // for the half-buried subtitles: SubtitleView's
                     // built-in bottom padding (0.08 of height) sits
                     // inside a TV's overscan crop, so the persisted
-                    // Raised position (0.13) is applied instead,
-                    // at the persisted text size.
+                    // position (Raised = 0.20 since 1.2.0) is
+                    // applied instead, at the persisted text size.
                     view.resizeMode = PlayerPrefs.resizeMode(resizePref)
                     view.subtitleView?.apply {
                         setBottomPaddingFraction(PlayerPrefs.subtitleBottomPaddingFraction(subPos))
@@ -1684,7 +1942,9 @@ private fun PlayerCore(
                 }
                 IconButton(
                     onClick = { settingsOpen = true },
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                    modifier = Modifier
+                        .focusRequester(gearFocusRequester)
+                        .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(Icons.Filled.Settings, contentDescription = "Playback settings", tint = Color.White)
                 }
@@ -1764,6 +2024,81 @@ private fun PlayerCore(
                         .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
                     Text(note, color = Color.White, fontSize = 15.sp)
+                }
+            }
+            // Next-episode card (1.2.0, R1): appears when an
+            // episode ends with a next one available. While it
+            // counts down, Cancel holds first focus; the countdown
+            // ending PLAYS the next episode on its own (owner's
+            // settled answer); any keypress stops the countdown
+            // and leaves the card as a plain offer; Back dismisses
+            // it (PlayerBackDiscipline).
+            if (nextCardVisible && onNext != null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = sidePad, bottom = 96.dp)
+                        .width(if (isTv) 420.dp else 320.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                        .background(com.xanyme.app.ui.theme.SurfaceDark)
+                        .padding(20.dp)
+                ) {
+                    Text(
+                        "Up next",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                    Text(
+                        "Episode ${episodeNumber + 1}",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    Text(
+                        if (nextCardStopped) {
+                            "Press Play now when you're ready."
+                        } else {
+                            "Playing in $nextCountdown s — any key stops the countdown."
+                        },
+                        color = Color(0xFFCCCCCC),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    Row(modifier = Modifier.padding(top = 16.dp)) {
+                        OutlinedButton(
+                            onClick = { nextCardVisible = false },
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .tvInitialFocusIf(isTv)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        ) {
+                            Text("Cancel", color = Color.White, fontSize = 16.sp)
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Button(
+                            onClick = {
+                                nextCardVisible = false
+                                onNext()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Accent,
+                                contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                            ),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        ) {
+                            Text(
+                                "Play now",
+                                fontSize = 16.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
             // Settings & tracks sheet (1.1.6) — replaces the old
@@ -1877,11 +2212,35 @@ private fun PlayerSettingsPanel(
     onResize: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    // Focus restoration (1.2.0, hygiene item 1): every row click
+    // records its key in [focusRestore] BEFORE the selection
+    // applies; a row that recomposes with its key pending claims
+    // focus back and clears the key. If the key is still pending
+    // after a rebuild window, the row is gone — fall back to the
+    // panel's home row instead of letting focus die.
+    val focusRestore = remember { PanelFocusRestore() }
+    val rowRequesters = remember { mutableMapOf<String, androidx.compose.ui.focus.FocusRequester>() }
+    fun requesterFor(key: String): androidx.compose.ui.focus.FocusRequester =
+        rowRequesters.getOrPut(key) { androidx.compose.ui.focus.FocusRequester() }
+    val pendingKey = focusRestore.pendingKey
+    LaunchedEffect(pendingKey) {
+        val pending = pendingKey ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(600)
+        if (focusRestore.pendingKey == pending && pending != PanelFocusRestore.HOME_KEY) {
+            focusRestore.fallbackHome()
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable { onDismiss() }
+            // Scrim + panel body take taps via pointerInput, NOT
+            // clickable (1.2.0): a clickable here is a FOCUSABLE
+            // container whose bounds contain every row — once
+            // focus landed on it, directional search could never
+            // enter the rows (the focus trap behind the owner's
+            // "can't select anything").
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } }
     ) {
         Column(
             modifier = Modifier
@@ -1889,10 +2248,7 @@ private fun PlayerSettingsPanel(
                 .fillMaxHeight()
                 .width(if (isTv) 500.dp else 340.dp)
                 .background(com.xanyme.app.ui.theme.SurfaceDark)
-                .clickable(
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null
-                ) { }
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 24.dp, vertical = 20.dp)
         ) {
             Text(
@@ -1916,7 +2272,13 @@ private fun PlayerSettingsPanel(
                         expanded = expanded == "audio",
                         isTv = isTv,
                         claimFocus = true,
-                        onClick = { expanded = if (expanded == "audio") null else "audio" }
+                        onClick = {
+                            focusRestore.onRowSelected(PanelFocusRestore.HOME_KEY)
+                            expanded = if (expanded == "audio") null else "audio"
+                        },
+                        focusKey = PanelFocusRestore.HOME_KEY,
+                        focusRestore = focusRestore,
+                        focusRequester = requesterFor(PanelFocusRestore.HOME_KEY)
                     )
                 }
                 if (expanded == "audio") {
@@ -1954,7 +2316,13 @@ private fun PlayerSettingsPanel(
                             selected = option.selected,
                             isTv = isTv,
                             claimFocus = false,
-                            onClick = { onAudio(option) }
+                            onClick = {
+                                focusRestore.onRowSelected("audio:$i")
+                                onAudio(option)
+                            },
+                            focusKey = "audio:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("audio:$i")
                         )
                     }
                 }
@@ -1966,7 +2334,13 @@ private fun PlayerSettingsPanel(
                         expanded = expanded == "subs",
                         isTv = isTv,
                         claimFocus = false,
-                        onClick = { expanded = if (expanded == "subs") null else "subs" }
+                        onClick = {
+                            focusRestore.onRowSelected("sum:subs")
+                            expanded = if (expanded == "subs") null else "subs"
+                        },
+                        focusKey = "sum:subs",
+                        focusRestore = focusRestore,
+                        focusRequester = requesterFor("sum:subs")
                     )
                 }
                 if (expanded == "subs") {
@@ -1976,7 +2350,13 @@ private fun PlayerSettingsPanel(
                             selected = subtitleMode == "off",
                             isTv = isTv,
                             claimFocus = false,
-                            onClick = { onSubtitleMode("off") }
+                            onClick = {
+                                focusRestore.onRowSelected("submode:off")
+                                onSubtitleMode("off")
+                            },
+                            focusKey = "submode:off",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("submode:off")
                         )
                     }
                     item {
@@ -1985,7 +2365,13 @@ private fun PlayerSettingsPanel(
                             selected = subtitleMode == "auto",
                             isTv = isTv,
                             claimFocus = false,
-                            onClick = { onSubtitleMode("auto") }
+                            onClick = {
+                                focusRestore.onRowSelected("submode:auto")
+                                onSubtitleMode("auto")
+                            },
+                            focusKey = "submode:auto",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("submode:auto")
                         )
                     }
                     items(subtitleOptions.size) { i ->
@@ -1995,7 +2381,13 @@ private fun PlayerSettingsPanel(
                             selected = option.selected,
                             isTv = isTv,
                             claimFocus = false,
-                            onClick = { onSubtitle(option) }
+                            onClick = {
+                                focusRestore.onRowSelected("sub:$i")
+                                onSubtitle(option)
+                            },
+                            focusKey = "sub:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("sub:$i")
                         )
                     }
                     item { PlayerSettingsHeader("Subtitle size") }
@@ -2005,7 +2397,13 @@ private fun PlayerSettingsPanel(
                             selected = subSize == i,
                             isTv = isTv,
                             claimFocus = false,
-                            onClick = { onSubSize(i) }
+                            onClick = {
+                                focusRestore.onRowSelected("size:$i")
+                                onSubSize(i)
+                            },
+                            focusKey = "size:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("size:$i")
                         )
                     }
                     item { PlayerSettingsHeader("Subtitle position") }
@@ -2015,7 +2413,13 @@ private fun PlayerSettingsPanel(
                             selected = subPos == i,
                             isTv = isTv,
                             claimFocus = false,
-                            onClick = { onSubPos(i) }
+                            onClick = {
+                                focusRestore.onRowSelected("pos:$i")
+                                onSubPos(i)
+                            },
+                            focusKey = "pos:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("pos:$i")
                         )
                     }
                 }
@@ -2027,7 +2431,13 @@ private fun PlayerSettingsPanel(
                             selected = idx == currentQuality,
                             isTv = isTv,
                             claimFocus = false,
-                            onClick = { onQuality(idx) }
+                            onClick = {
+                                focusRestore.onRowSelected("q:$idx")
+                                onQuality(idx)
+                            },
+                            focusKey = "q:$idx",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("q:$idx")
                         )
                     }
                 }
@@ -2039,7 +2449,13 @@ private fun PlayerSettingsPanel(
                         selected = speed == s,
                         isTv = isTv,
                         claimFocus = false,
-                        onClick = { onSpeed(s) }
+                        onClick = {
+                            focusRestore.onRowSelected("speed:$i")
+                            onSpeed(s)
+                        },
+                        focusKey = "speed:$i",
+                        focusRestore = focusRestore,
+                        focusRequester = requesterFor("speed:$i")
                     )
                 }
                 item { PlayerSettingsHeader("Screen") }
@@ -2049,7 +2465,13 @@ private fun PlayerSettingsPanel(
                         selected = resizePref == i,
                         isTv = isTv,
                         claimFocus = false,
-                        onClick = { onResize(i) }
+                        onClick = {
+                            focusRestore.onRowSelected("resize:$i")
+                            onResize(i)
+                        },
+                        focusKey = "resize:$i",
+                        focusRestore = focusRestore,
+                        focusRequester = requesterFor("resize:$i")
                     )
                 }
                 if (hasPrev || hasNext) {
@@ -2061,7 +2483,13 @@ private fun PlayerSettingsPanel(
                                 selected = false,
                                 isTv = isTv,
                                 claimFocus = false,
-                                onClick = onPrevEpisode
+                                onClick = {
+                                    focusRestore.onRowSelected("ep:prev")
+                                    onPrevEpisode()
+                                },
+                                focusKey = "ep:prev",
+                                focusRestore = focusRestore,
+                                focusRequester = requesterFor("ep:prev")
                             )
                         }
                     }
@@ -2072,7 +2500,13 @@ private fun PlayerSettingsPanel(
                                 selected = false,
                                 isTv = isTv,
                                 claimFocus = false,
-                                onClick = onNextEpisode
+                                onClick = {
+                                    focusRestore.onRowSelected("ep:next")
+                                    onNextEpisode()
+                                },
+                                focusKey = "ep:next",
+                                focusRestore = focusRestore,
+                                focusRequester = requesterFor("ep:next")
                             )
                         }
                     }
@@ -2095,14 +2529,32 @@ private fun PlayerSettingsSummaryRow(
     expanded: Boolean,
     isTv: Boolean,
     claimFocus: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    focusKey: String? = null,
+    focusRestore: PanelFocusRestore? = null,
+    focusRequester: androidx.compose.ui.focus.FocusRequester? = null
 ) {
+    // Focus restoration (1.2.0): if this row's key is the pending
+    // one, claim focus back and clear the key.
+    if (focusKey != null && focusRestore != null && focusRequester != null) {
+        val pending = focusRestore.pendingKey
+        LaunchedEffect(pending) {
+            if (pending == focusKey) {
+                runCatching { focusRequester.requestFocus() }
+                focusRestore.onRowFocused(focusKey)
+            }
+        }
+    }
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(60.dp)
             .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .androidx.compose.ui.focus.onFocusChanged { state ->
+                if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
+            }
             .tvFocus(isTv, shape, focusedScale = 1.02f)
             .clip(shape)
             .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
@@ -2148,14 +2600,32 @@ private fun PlayerSettingsRow(
     selected: Boolean,
     isTv: Boolean,
     claimFocus: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    focusKey: String? = null,
+    focusRestore: PanelFocusRestore? = null,
+    focusRequester: androidx.compose.ui.focus.FocusRequester? = null
 ) {
+    // Focus restoration (1.2.0): if this row's key is the pending
+    // one, claim focus back and clear the key.
+    if (focusKey != null && focusRestore != null && focusRequester != null) {
+        val pending = focusRestore.pendingKey
+        LaunchedEffect(pending) {
+            if (pending == focusKey) {
+                runCatching { focusRequester.requestFocus() }
+                focusRestore.onRowFocused(focusKey)
+            }
+        }
+    }
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(54.dp)
             .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .androidx.compose.ui.focus.onFocusChanged { state ->
+                if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
+            }
             .tvFocus(isTv, shape, focusedScale = 1.02f)
             .clip(shape)
             .background(if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent)

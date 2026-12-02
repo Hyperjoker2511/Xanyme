@@ -277,6 +277,68 @@ fun SourceDetailsScreen(
         }
     }
 
+    // Episode-row actions (1.2.0, R2 — parity with the AniList
+    // Details page): Menu / long-press on a row opens Play / Mark
+    // watched for that episode, writing the same library stores.
+    var epActionFor by remember { mutableStateOf<SEpisode?>(null) }
+
+    fun markEpisode(epNum: Int, watched: Boolean) {
+        scope.launch {
+            var id = resolvedId
+            if (id == null) {
+                id = syntheticMediaId(source.id, anime.url)
+                db.sourceShow().upsert(
+                    com.xanyme.app.data.SourceShowRef(id, source.id, anime.url, anime.title)
+                )
+                resolvedId = id
+            }
+            val entry = db.library().get(id)
+            val total = episodes.size.takeIf { it > 0 }
+            if (watched) {
+                val newWatched = maxOf(watchedEp, epNum)
+                val base = entry ?: LibraryEntry(
+                    mediaId = id,
+                    title = fullAnime.title,
+                    coverUrl = fullAnime.thumbnail_url,
+                    status = "WATCHING",
+                    watchedEpisode = 0,
+                    totalEpisodes = total,
+                    lastWatched = System.currentTimeMillis()
+                )
+                db.library().upsert(
+                    base.copy(
+                        watchedEpisode = newWatched,
+                        status = if (total != null && newWatched >= total) {
+                            "COMPLETED"
+                        } else if (base.status == "PLANNING") {
+                            "WATCHING"
+                        } else {
+                            base.status
+                        },
+                        lastWatched = System.currentTimeMillis()
+                    )
+                )
+                if (entry == null) inLibrary = true
+                watchedEp = newWatched
+            } else {
+                if (epNum <= watchedEp) {
+                    val newWatched = epNum - 1
+                    if (entry != null) {
+                        db.library().upsert(
+                            entry.copy(
+                                watchedEpisode = newWatched,
+                                status = if (entry.status == "COMPLETED") "WATCHING" else entry.status,
+                                lastWatched = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    watchedEp = newWatched
+                }
+            }
+            db.progress().deleteForEpisode(id, epNum)
+        }
+    }
+
     val playTarget = episodes.firstOrNull { it.episode_number.toInt() == watchedEp + 1 }
         ?: episodes.firstOrNull { it.episode_number.toInt() > watchedEp }
         ?: episodes.firstOrNull()
@@ -477,6 +539,22 @@ fun SourceDetailsScreen(
                                     MaterialTheme.colorScheme.surface
                                 }
                             )
+                            .androidx.compose.ui.input.key.onPreviewKeyEvent { event ->
+                                val isMenu = event.key == androidx.compose.ui.input.key.Key.Menu &&
+                                    event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown
+                                val isLongCenter =
+                                    event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp &&
+                                        (event.key == androidx.compose.ui.input.key.Key.DirectionCenter ||
+                                            event.key == androidx.compose.ui.input.key.Key.Enter ||
+                                            event.key == androidx.compose.ui.input.key.Key.NumPadEnter) &&
+                                        event.nativeKeyEvent.isLongPress
+                                if (isMenu || isLongCenter) {
+                                    epActionFor = ep
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .clickable { play(ep) }
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -510,5 +588,72 @@ fun SourceDetailsScreen(
             }
         }
         item { Spacer(modifier = Modifier.height(48.dp)) }
+    }
+    // Episode actions dialog (1.2.0, R2).
+    epActionFor?.let { ep ->
+        val n = ep.episode_number.toInt()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { epActionFor = null },
+            containerColor = com.xanyme.app.ui.theme.SurfaceDark,
+            title = {
+                Text(
+                    "Episode $n",
+                    color = Color.White,
+                    fontSize = if (isTv) 24.sp else 20.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            epActionFor = null
+                            play(ep)
+                        },
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = Accent,
+                            contentColor = com.xanyme.app.ui.theme.AccentDarkText
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Play episode $n", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            val wasWatched = n <= watchedEp
+                            epActionFor = null
+                            markEpisode(n, watched = !wasWatched)
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text(
+                            if (n <= watchedEp) "Mark as unwatched" else "Mark as watched",
+                            fontSize = 16.sp
+                        )
+                    }
+                    androidx.compose.material3.TextButton(
+                        onClick = { epActionFor = null },
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Cancel", color = Color.White, fontSize = 16.sp)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
     }
 }
