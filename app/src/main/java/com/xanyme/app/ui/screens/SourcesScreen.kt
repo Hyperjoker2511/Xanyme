@@ -394,7 +394,7 @@ fun SourcesScreen(
                 placeholder = { Text("Search sources…") },
                 leadingIcon = {
                     androidx.compose.material3.Icon(
-                        androidx.compose.material.icons.Icons.Filled.Search,
+                        androidx.compose.material.icons.filled.Search,
                         contentDescription = null
                     )
                 },
@@ -402,7 +402,7 @@ fun SourcesScreen(
                     if (query.isNotEmpty()) {
                         androidx.compose.material3.IconButton(onClick = { query = "" }) {
                             androidx.compose.material3.Icon(
-                                androidx.compose.material.icons.Icons.Filled.Clear,
+                                androidx.compose.material.icons.filled.Clear,
                                 contentDescription = "Clear search"
                             )
                         }
