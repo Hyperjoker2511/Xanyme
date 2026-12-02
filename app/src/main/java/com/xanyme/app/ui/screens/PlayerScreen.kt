@@ -465,9 +465,10 @@ internal fun canonicalLanguageName(raw: String?): String? {
         "ja", "jpn", "japanese" -> return "Japanese"
     }
     // A full name the source wrote out ("spanish", "portuguese"):
-    // keep it as the name it is.
+    // keep it as the name it is (from the normalised form, so the
+    // capitalisation is canonical too).
     if (t.length > 3 && t.all { it.isLetter() || it == ' ' }) {
-        return raw.trim().replaceFirstChar { it.uppercase() }
+        return t.replaceFirstChar { it.uppercase() }
     }
     // A BCP-47 primary subtag Locale knows ("fr", "deu" is not
     // BCP-47 — forLanguageTag handles the 2-letter forms).

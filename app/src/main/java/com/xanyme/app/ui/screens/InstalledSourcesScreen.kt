@@ -131,6 +131,7 @@ fun InstalledSourcesScreen(
     // One section's health, in plain words: the four-leg verdict
     // when one exists, else the live registry state. (Extracted
     // from the 1.1.9 row body — same words, same colours.)
+    @Composable
     fun sectionHealth(source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource): Pair<String, Color> {
         val health = healthStatuses[source.id] ?: SourceStatus.Unknown
         val test = testResults[source.id]
