@@ -71,7 +71,7 @@ class SettingsFocusClipContractTest {
 
     private fun setProductionColumn() {
         composeRule.setContent {
-            XanymeTheme {
+            XanymeTheme(darkTheme = true) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     // The production column, replicated exactly:
                     // 60% width on TV, SafeMargins' default 48dp

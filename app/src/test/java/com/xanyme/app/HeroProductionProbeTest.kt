@@ -28,11 +28,7 @@ import androidx.compose.ui.unit.dp
 import coil.Coil
 import coil.ImageLoader
 import coil.decode.DataSource
-import coil.decode.ImageSource
-import coil.fetch.FetchResult
-import coil.fetch.Fetcher
-import coil.fetch.SourceResult
-import coil.request.Options
+import coil.intercept.Interceptor
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
@@ -48,7 +44,6 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import okio.Buffer
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -66,7 +61,7 @@ import org.robolectric.annotation.GraphicsMode
  * branch, HomeScreen's Box + LazyColumn with the real hero, the real
  * ContinueWatchingRow FIRST (the owner has progress), then the real
  * HomeRows) — with REAL encoded images at REAL AniList dimensions
- * served through a real Coil Fetcher so the production request
+ * served as real encoded JPEG bytes, really decoded, so the production request
  * (.size(1280,720)) and the real decoder run: a 1920x450 banner
  * (AniList's banner class) painted in three horizontal bands
  * (top RED / mid GREEN / bottom BLUE) so the Crop mapping is
@@ -116,20 +111,33 @@ class HeroProductionProbeTest {
         jpeg(460, 690, listOf(AndroidColor.rgb(205, 40, 40), AndroidColor.rgb(40, 205, 40), AndroidColor.rgb(40, 40, 205)))
     }
 
-    private class BytesFetcher(private val bytes: ByteArray) : Fetcher {
-        override suspend fun fetch(): FetchResult = SourceResult(
-            source = ImageSource(Buffer().write(bytes), RuntimeEnvironment.getApplication()),
-            mimeType = "image/jpeg",
-            dataSource = DataSource.NETWORK
-        )
-    }
-
-    private inner class RealFetcherFactory : Fetcher.Factory<String> {
-        override fun create(data: String, options: Options, imageLoader: ImageLoader): Fetcher? = when {
-            data.contains("portrait") -> BytesFetcher(portraitBannerJpeg)
-            data.contains("banner") -> BytesFetcher(bannerJpeg)
-            data.contains("cover") -> BytesFetcher(coverJpeg)
-            else -> null
+    /**
+     * Image delivery: the encoded JPEG bytes are decoded for
+     * real (BitmapFactory) and handed to Coil as the result.
+     * The delivery PLUMBING is an interceptor — the shape both
+     * sibling harnesses prove — because the custom Fetcher.Factory
+     * route delivered NOTHING in this harness across two CI runs
+     * (46846537277: canvas everywhere; 46847771883: a 12-attempt
+     * bounded poll still canvas). What stays real, and is the
+     * probe's point: real encoded images at real AniList
+     * dimensions, really decoded, through the production
+     * composition.
+     */
+    private inner class RealBytesInterceptor : Interceptor {
+        override suspend fun intercept(chain: Interceptor.Chain): coil.request.ImageResult {
+            val data = chain.request.data.toString()
+            val bytes = when {
+                data.contains("portrait") -> portraitBannerJpeg
+                data.contains("banner") -> bannerJpeg
+                data.contains("cover") -> coverJpeg
+                else -> return chain.proceed(chain.request)
+            }
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            return coil.request.SuccessResult(
+                drawable = android.graphics.drawable.BitmapDrawable(chain.request.context.resources, bmp),
+                request = chain.request,
+                dataSource = DataSource.MEMORY
+            )
         }
     }
 
@@ -137,7 +145,7 @@ class HeroProductionProbeTest {
     fun realCoil() {
         Coil.setImageLoader(
             ImageLoader.Builder(RuntimeEnvironment.getApplication())
-                .components { add(RealFetcherFactory()) }
+                .components { add(RealBytesInterceptor()) }
                 .build()
         )
     }
