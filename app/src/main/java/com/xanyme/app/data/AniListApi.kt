@@ -26,12 +26,35 @@ data class PageInfo(
 
 data class MediaWrapper(val Media: Media? = null)
 
+// ---- Airing schedule wire types (1.7.0) ----
+// The Page of an airing query carries `airingSchedules`, not
+// `media`, so it needs its own wrapper pair; PageInfo is shared.
+data class AiringPageWrapper(val Page: AiringPageData? = null)
+data class AiringPageData(
+    val airingSchedules: List<AiringScheduleEntry>? = null,
+    val pageInfo: PageInfo? = null
+)
+
+/**
+ * One scheduled airing: when (epoch seconds), which episode, and
+ * the show it belongs to. The media is the app's ordinary [Media],
+ * so a schedule entry opens the ordinary Details screen.
+ */
+data class AiringScheduleEntry(
+    val airingAt: Long? = null,
+    val episode: Int? = null,
+    val media: Media? = null
+)
+
 interface AniListService {
     @POST("/")
     suspend fun query(@Body body: GraphQlRequest): GraphQlResponse<PageWrapper<Media>>
 
     @POST("/")
     suspend fun media(@Body body: GraphQlRequest): GraphQlResponse<MediaWrapper>
+
+    @POST("/")
+    suspend fun airing(@Body body: GraphQlRequest): GraphQlResponse<AiringPageWrapper>
 }
 
 private const val MEDIA_FIELDS = """
@@ -180,6 +203,72 @@ object AniListApi {
                 latestAiredCount(m.status, m.episodes, m.nextAiringEpisode?.episode)
                     ?.let { out[m.id] = it }
             }
+        }
+        return out
+    }
+
+    // The schedule page needs only the identity/art slice of a
+    // show, not the full list payload — a week of airings is
+    // hundreds of entries and the box's link is shared with the
+    // video itself.
+    private const val AIRING_MEDIA_FIELDS = """
+        id idMal title { romaji english native }
+        coverImage { large extraLarge } bannerImage
+        episodes status
+        nextAiringEpisode { airingAt episode }
+    """
+
+    private const val AIRING_QUERY = """
+        query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}start: Int, ${'$'}end: Int) {
+            Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                pageInfo { total currentPage hasNextPage }
+                airingSchedules(
+                    airingAt_greater: ${'$'}start,
+                    airingAt_lesser: ${'$'}end,
+                    sort: TIME
+                ) { airingAt episode media { $AIRING_MEDIA_FIELDS } }
+            }
+        }
+    """
+
+    /** Hard stop on schedule pagination: 20 pages × 50 = 1,000
+     *  airings is far past any real week; beyond it something is
+     *  wrong upstream and the page is better served by an error
+     *  than by an endless fetch. */
+    private const val AIRING_MAX_PAGES = 20
+
+    /**
+     * Every airing in [startEpochSec, endEpochSec), oldest first,
+     * for the Airing Schedule page (1.7.0). Follows pagination to
+     * the cap above.
+     *
+     * Returns null when the schedule could not be loaded at all —
+     * the page shows its plain-words error and a retry — versus an
+     * empty list, which is a true "nothing airing" answer. The
+     * distinction is the same one [latestAiredByIds] draws for the
+     * NEW badge: unknown must never read as "none".
+     */
+    suspend fun airingSchedule(startEpochSec: Long, endEpochSec: Long): List<AiringScheduleEntry>? {
+        val out = mutableListOf<AiringScheduleEntry>()
+        var page = 1
+        while (page <= AIRING_MAX_PAGES) {
+            val res = runCatching {
+                service.airing(
+                    GraphQlRequest(
+                        AIRING_QUERY,
+                        mapOf(
+                            "page" to page,
+                            "perPage" to 50,
+                            "start" to startEpochSec.toInt(),
+                            "end" to endEpochSec.toInt()
+                        )
+                    )
+                )
+            }.getOrNull() ?: return null
+            val data = res.data?.Page ?: return null
+            out += data.airingSchedules.orEmpty()
+            if (data.pageInfo?.hasNextPage != true) return out
+            page++
         }
         return out
     }

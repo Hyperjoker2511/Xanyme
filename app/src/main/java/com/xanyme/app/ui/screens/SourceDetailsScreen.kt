@@ -57,7 +57,9 @@ import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Diagnostics
 import com.xanyme.app.data.ExtensionBridge
+import com.xanyme.app.data.FillerGuide
 import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.Media
 import com.xanyme.app.data.PlaybackRequest
 import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.SourceShowRef
@@ -69,6 +71,7 @@ import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import com.xanyme.app.ui.theme.TextFaint
+import com.xanyme.app.ui.theme.TextSecondary
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import kotlinx.coroutines.CancellationException
@@ -135,6 +138,23 @@ fun SourceDetailsScreen(
     var inLibrary by remember { mutableStateOf(false) }
     var watchedEp by remember { mutableStateOf(0) }
     var adding by remember { mutableStateOf(false) }
+    // Filler labels (1.7.0): this screen works from a SOURCE's
+    // show, which has no AniList entry of its own. Labels are
+    // applied ONLY when a confident AniList association already
+    // exists for this exact source show — a stored SourceShowRef
+    // (the manual pairing / library link record for this source
+    // + this show's URL) pointing at a real AniList id. That
+    // record is a pairing a person (or the Details page's
+    // matcher) already made; this screen never invents a match
+    // by title for the sake of a label. No ref → no Media → no
+    // labels, silently.
+    var pairedMedia by remember { mutableStateOf<Media?>(null) }
+    var fillerEpisodes by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    val fillerContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(pairedMedia?.id) {
+        val m = pairedMedia ?: return@LaunchedEffect
+        fillerEpisodes = FillerGuide.load(fillerContext, m)
+    }
 
     LaunchedEffect(token, retryKey) {
         // Full details through the source itself; on failure keep the
@@ -166,6 +186,16 @@ fun SourceDetailsScreen(
             }
         }
         if (!inLibrary && ref != null) resolvedId = ref.mediaId
+
+        // The filler association (1.7.0): ONLY the stored
+        // pairing/link record for this exact source show counts
+        // (see pairedMedia's declaration). A synthetic (negative)
+        // id is a source-only show — no AniList entry exists.
+        pairedMedia = if (ref != null && ref.mediaId > 0) {
+            AniListApi.mediaById(ref.mediaId)
+        } else {
+            null
+        }
 
         epsLoading = true
         epsError = null
@@ -264,6 +294,10 @@ fun SourceDetailsScreen(
                             db.sourceShow().upsert(
                                 SourceShowRef(best.id, source.id, anime.url, anime.title)
                             )
+                            // The pairing this just stored is
+                            // the confident association the
+                            // filler labels key on (1.7.0).
+                            pairedMedia = best
                             id = best.id
                             watchedEp = existing?.watchedEpisode ?: 0
                         } else {
@@ -509,6 +543,8 @@ fun SourceDetailsScreen(
                         sidePad = sidePad,
                         watchedEp = watchedEp,
                         isNext = ep.episode_number.toInt() == watchedEp + 1,
+                        isFiller = ep.episode_number % 1f == 0f &&
+                            ep.episode_number.toInt() in fillerEpisodes,
                         onPlay = { play(ep) },
                         onActions = { epActionFor = ep },
                         // The visible toggle and the dialog's
@@ -727,6 +763,7 @@ internal fun SourceEpisodeRow(
     sidePad: Dp,
     watchedEp: Int,
     isNext: Boolean,
+    isFiller: Boolean = false,
     onPlay: () -> Unit,
     onActions: () -> Unit,
     onToggleWatched: () -> Unit
@@ -829,6 +866,22 @@ internal fun SourceEpisodeRow(
         }
         if (isNext) {
             Text("Next", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        if (isFiller) {
+            // The "Filler" pill (1.7.0): the main Details page's
+            // muted pill in this row's idiom — a dark
+            // surface-variant fill with grey text, never the
+            // accent. Plain Box + Text: no click, no focus, so
+            // the row's two sibling stops are unchanged.
+            Box(
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(SurfaceVariantDark)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("Filler", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
         }
         if (epNum in 1..watchedEp) {
             Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))

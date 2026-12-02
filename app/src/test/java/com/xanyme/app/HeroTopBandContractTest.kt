@@ -34,6 +34,7 @@ import com.xanyme.app.ui.screens.ContinueWatchingRow
 import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.FullBleedHero
 import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.screens.HeroTitleOverlay
 import com.xanyme.app.ui.screens.heroStickyTitle
 import com.xanyme.app.ui.screens.heroTopDissolve
 import com.xanyme.app.ui.theme.BackgroundDark
@@ -236,6 +237,7 @@ class HeroTopBandContractTest {
                                 FullBleedHero(
                                     media = hero,
                                     inList = true,
+                                    titlePaintedExternally = true,
                                     claimInitialFocus = false,
                                     onInitialFocusClaimed = {},
                                     onPlay = {},
@@ -258,6 +260,7 @@ class HeroTopBandContractTest {
                             }
                             item { Spacer(modifier = Modifier.height(48.dp)) }
                         }
+                        HeroTitleOverlay(state = listState, media = hero, enabled = true)
                     }
                 }
             }
@@ -310,6 +313,7 @@ class HeroTopBandContractTest {
                                 FullBleedHero(
                                     media = minimalHero,
                                     inList = true,
+                                    titlePaintedExternally = true,
                                     claimInitialFocus = false,
                                     onInitialFocusClaimed = {},
                                     onPlay = {},
@@ -332,6 +336,7 @@ class HeroTopBandContractTest {
                             }
                             item { Spacer(modifier = Modifier.height(48.dp)) }
                         }
+                        HeroTitleOverlay(state = listState, media = minimalHero, enabled = true)
                     }
                 }
             }
@@ -496,21 +501,38 @@ class HeroTopBandContractTest {
         // titles, and (per Parts B+C) never two.
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHome() } }
         capture()
-        // Part A — the crossing on the production hero: the
-        // band carries the hero's own single title at every
-        // crossing scroll (line-1 tops at 200dp, line-2 tops at
-        // 260dp, the meta line at 320dp — arithmetic above).
-        for (px in listOf(400, 520, 640)) {
+        // Part A — RE-SCOPED in 1.7.0 (the title left the melt):
+        // at 200dp and 260dp of scroll the band frames item
+        // 216–236 / 276–296 — the zone the two-line title's ink
+        // crossed in 1.6.0, where the shipped melt read 4–6 ink
+        // rows of SLICED glyphs (the sibling gate's measured
+        // before-numbers). The title now fades as one whole
+        // (heroTitleAlpha: gone by 200dp) and paints outside the
+        // layer, so this band must be EMPTY of title ink at both
+        // offsets — no remnant, no slice. At 320dp (640px) the
+        // band frames item 336–356, the hero META line — row
+        // content, still in the melt — and it must READ there:
+        // the melt assertions are re-scoped to rows/art content,
+        // which is what still crosses.
+        for (px in listOf(400, 520)) {
             scrollToPx(px)
             val bmp = capture()
             val ink = inkRows(bmp, 176, 216)
-            println("TOPBAND handover ${px}px band inkRows=$ink")
+            println("TOPBAND titleGone ${px}px band inkRows=$ink")
             assertTrue(
-                "scrolled ${px}px: the band [176,216] must carry the hero's OWN title ink — ink rows = $ink; " +
-                    "an empty band mid-crossing is the title-less top the owner convicted",
-                ink >= 1
+                "scrolled ${px}px: the band [176,216] must carry NO title ink — ink rows = $ink; " +
+                    "the title faded out whole by 200dp and any ink here is a sliced remnant (1.6.0 read 4–6 rows)",
+                ink == 0
             )
         }
+        scrollToPx(640)
+        val bmpA = capture()
+        val inkA = inkRows(bmpA, 176, 216)
+        println("TOPBAND handover 640px band inkRows=$inkA")
+        assertTrue(
+            "scrolled 320dp: the band [176,216] must carry the hero META line's ink (row content in the melt) — ink rows = $inkA",
+            inkA >= 1
+        )
         // Part C — the hand-over completes: at 400dp the sticky
         // is fully in and the hero title is gone — exactly one
         // title.
@@ -555,14 +577,18 @@ class HeroTopBandContractTest {
     }
 
     @Test
-    fun brightArt_titleMeltsIntoArt_notIntoBlack() {
+    fun brightArt_contentMeltsIntoArt_notIntoBlack() {
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHome() } }
         capture()
-        // 260dp (520px): the hero title's second line is mid-band
-        // (column y 16–72dp). Samples inside its own zone — on
-        // glyph ink or on the art between glyphs — must read as
-        // art or melted ink, never the strip's near-black the
-        // shipped paint laid over the same pixels (~86–115 sum).
+        // 260dp (520px): RE-SCOPED in 1.7.0 — this zone (column
+        // y 16–72dp) is where the hero title's second line was
+        // sliced by the melt in 1.6.0; the title no longer
+        // crosses here at all (it faded out whole by 200dp,
+        // outside the layer). What crosses the band now is hero
+        // ROW content over art, and samples inside the zone must
+        // read as art or melted content, never the strip's
+        // near-black the shipped paint laid over the same pixels
+        // (~86–115 sum).
         scrollToPx(520)
         val bmp = capture()
         for ((x, y) in listOf(700 to 190, 500 to 196)) {
@@ -570,7 +596,7 @@ class HeroTopBandContractTest {
             val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
             println("TOPBAND melt pixel ($x,$y) rgb=($r,$g,$b)")
             assertTrue(
-                "scrolled 260dp: title-zone pixel ($x,$y) rgb=($r,$g,$b) must be art or melted ink — " +
+                "scrolled 260dp: content-zone pixel ($x,$y) rgb=($r,$g,$b) must be art or melted content — " +
                     "want channel sum >= 130; the shipped fade dissolved the title into its black strip here",
                 (r + g + b) >= 130
             )

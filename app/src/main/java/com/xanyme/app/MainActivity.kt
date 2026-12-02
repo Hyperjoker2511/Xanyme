@@ -4,6 +4,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -58,6 +59,7 @@ import com.xanyme.app.ui.screens.DetailsScreen
 import com.xanyme.app.ui.screens.HomeScreen
 import com.xanyme.app.ui.screens.LibraryScreen
 import com.xanyme.app.ui.screens.PlayerScreen
+import com.xanyme.app.ui.screens.ScheduleScreen
 import com.xanyme.app.ui.screens.SearchScreen
 import com.xanyme.app.ui.screens.SettingsScreen
 import com.xanyme.app.ui.screens.SourcesScreen
@@ -84,6 +86,26 @@ val BOTTOM_NAV = listOf(
 val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountCircle)
 
 class MainActivity : ComponentActivity() {
+
+    /**
+     * Splash key skip (1.7.0): while the cold-launch branded
+     * moment is on screen, ANY remote key dismisses it at once.
+     * Intercepted here, above Compose, because TV key events go
+     * to whichever view holds focus and the moment must not
+     * depend on winning that race. The press is consumed (both
+     * halves) so it does not also act on the app underneath.
+     * With no moment on screen the hook is null and keys flow
+     * exactly as before.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val dismiss = com.xanyme.app.ui.components.SplashGate.keyDismiss
+        if (dismiss != null) {
+            if (event.action == KeyEvent.ACTION_DOWN) dismiss()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Host API for runtime-loaded extensions: gives every extension
@@ -145,7 +167,16 @@ class MainActivity : ComponentActivity() {
                 darkTheme = true,
                 accent = com.xanyme.app.ui.theme.AccentStore.current.color
             ) {
-                XanymeApp(db)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    XanymeApp(db)
+                    // The cold-launch branded moment (1.7.0): an
+                    // overlay on the first composition — the app
+                    // composes and loads underneath it, and the
+                    // moment dismisses on animation end or any
+                    // key press (see SplashMoment.kt). It never
+                    // gates content.
+                    com.xanyme.app.ui.components.SplashOverlay()
+                }
             }
         }
     }
@@ -332,7 +363,19 @@ fun XanymeApp(db: AppDatabase) {
                                 launchSingleTop = true
                             }
                         },
-                        onOpenSourceShow = { token -> navController.navigate("sdetails/$token") }
+                        onOpenSourceShow = { token -> navController.navigate("sdetails/$token") },
+                        onOpenSchedule = { navController.navigate("schedule") }
+                    )
+                }
+                composable("schedule") {
+                    ScheduleScreen(
+                        isTv = isTv,
+                        db = db,
+                        onBack = { navController.popBackStack() },
+                        onOpenDetails = { media ->
+                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = media.id
+                            navController.navigate("details/${media.id}")
+                        }
                     )
                 }
                 composable("installed") {

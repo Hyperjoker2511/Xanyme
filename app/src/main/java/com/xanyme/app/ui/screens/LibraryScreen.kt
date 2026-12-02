@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +45,7 @@ import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
+import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.launch
@@ -55,7 +57,11 @@ fun LibraryScreen(
     onOpenDetails: (Int) -> Unit,
     onPlay: (Int, Int) -> Unit,
     onBrowse: () -> Unit,
-    onOpenSourceShow: (String) -> Unit
+    onOpenSourceShow: (String) -> Unit,
+    // The Airing Schedule door (1.7.0): defaulted so every
+    // existing call site compiles untouched; MainActivity wires
+    // it to the "schedule" route.
+    onOpenSchedule: () -> Unit = {}
 ) {
     val library by db.library().all().collectAsState(initial = emptyList())
     val history by db.history().all().collectAsState(initial = emptyList())
@@ -183,6 +189,15 @@ fun LibraryScreen(
                 // primary action — it takes first focus on TV.
                 modifier = if (isTv) Modifier.tvInitialFocus() else Modifier
             ) { Text("Browse anime") }
+            Spacer(modifier = Modifier.height(12.dp))
+            // The schedule door stands even with an empty
+            // library: the week's airings are worth seeing
+            // before anything has been added.
+            Button(
+                onClick = { onOpenSchedule() },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onBackground),
+                modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+            ) { Text("Airing this week") }
         }
         return
     }
@@ -194,6 +209,24 @@ fun LibraryScreen(
             )
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
+        // The Airing Schedule door (1.7.0): the first item of the
+        // list, above every row, so D-pad Up from the first row's
+        // cards lands on it and it is the first thing read on the
+        // screen. It carries no focus claim of its own — the
+        // latched card claim below still owns first focus, and
+        // the door is reached by steering up to it.
+        item {
+            Button(
+                onClick = { onOpenSchedule() },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onBackground),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .padding(start = sidePad, top = 16.dp)
+                    .height(if (isTv) 52.dp else 44.dp)
+                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+            ) { Text("Airing this week", fontSize = if (isTv) 17.sp else 15.sp, fontWeight = FontWeight.SemiBold) }
+        }
+        item { Spacer(modifier = Modifier.height(24.dp)) }
         if (continueWatching.isNotEmpty()) {
             item {
                 LibraryRow(

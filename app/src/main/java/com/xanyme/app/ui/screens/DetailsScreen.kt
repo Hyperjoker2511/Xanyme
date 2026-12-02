@@ -65,6 +65,7 @@ import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionBridge
+import com.xanyme.app.data.FillerGuide
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.Media
@@ -197,6 +198,17 @@ fun DetailsScreen(
     // so clearing it leaves the full list exactly as it was.
     var epSearchText by remember { mutableStateOf("") }
     var epSearchNote by remember { mutableStateOf<String?>(null) }
+    // Filler labels (1.7.0): the verified filler episode set for
+    // this show (AnimeFillerList, cross-validated and cached by
+    // FillerGuide). Empty until — and unless — a verified set
+    // exists; a show with no verified data simply shows no
+    // labels, and the fetch never blocks the page.
+    var fillerEpisodes by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    val fillerContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(media?.id) {
+        val m = media ?: return@LaunchedEffect
+        fillerEpisodes = FillerGuide.load(fillerContext, m)
+    }
     // Minute-granularity clock for the next-episode countdown.
     var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(media?.nextAiringEpisode?.airingAt) {
@@ -1587,6 +1599,7 @@ fun DetailsScreen(
                         prog = epProgress[aep.number],
                         showDurationMins = m.duration,
                         sourceName = selected.source.name,
+                        isFiller = aep.number in fillerEpisodes,
                         isJumpTarget = pendingJumpEp == aep.number,
                         onJumpTargetReady = { pendingJumpEp = null },
                         onPlay = { playEpisode(it) },
@@ -1950,6 +1963,28 @@ private fun DetailsTag(text: String) {
 }
 
 /**
+ * The "Filler" pill on an episode row (1.7.0): the same pill
+ * shape as [DetailsTag], but deliberately MUTED — a dark
+ * surface-variant fill with grey text, never the accent and
+ * never the white state pill. Filler is a quiet heads-up, not
+ * a state the viewer acted on, and the accent has its four
+ * jobs already. Plain Box + Text: no click, no focus — the
+ * row's two sibling stops are unchanged by its presence.
+ */
+@Composable
+private fun DetailsFillerTag() {
+    Box(
+        modifier = Modifier
+            .padding(start = 6.dp)
+            .clip(RoundedCornerShape(50))
+            .background(SurfaceVariantDark)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text("Filler", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/**
  * One segment of the Details tab bar (1.1.8; focus behaviour
  * rebuilt in investigation #3). An equal-width, full-height D-pad
  * target inside the segmented container — accent-filled when
@@ -2097,6 +2132,7 @@ internal fun DetailsEpisodeRow(
     prog: com.xanyme.app.data.WatchProgress?,
     showDurationMins: Int?,
     sourceName: String,
+    isFiller: Boolean = false,
     isJumpTarget: Boolean,
     onJumpTargetReady: () -> Unit,
     onPlay: (Int) -> Unit,
@@ -2165,6 +2201,12 @@ internal fun DetailsEpisodeRow(
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 3.dp)
                 )
+            }
+            // Filler is a fact about the EPISODE, not about this
+            // source's coverage of it — the label shows on the
+            // unavailable row too.
+            if (isFiller) {
+                DetailsFillerTag()
             }
         }
         return
@@ -2362,6 +2404,9 @@ internal fun DetailsEpisodeRow(
         }
         if (isNext) {
             DetailsTag("NEXT UP")
+        }
+        if (isFiller) {
+            DetailsFillerTag()
         }
       }
       DetailsWatchedToggle(

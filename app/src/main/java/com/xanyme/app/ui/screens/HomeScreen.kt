@@ -3,6 +3,7 @@ package com.xanyme.app.ui.screens
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,9 +14,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -46,6 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -54,6 +58,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -79,6 +84,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onPlay: (Int, Int) -> Unit, onBrowseGenre: (String?) -> Unit = {}, onOpenDiagnostics: () -> Unit = {}) {
@@ -214,27 +220,16 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             healthStatuses[it.id] is com.xanyme.app.data.SourceStatus.Failed
         }
     }
-    // Some-sources-down line (1.3.0, C4): the silent middle state
-    // the all-down banner can't see — SOME sources failed their
-    // stored startup check while others passed (the owner's AniDB
-    // pattern: dead for a day while Home looked fine). The
-    // evidence standard is the banner's own: the stored four-leg
-    // verdicts of the sources actually loaded. All-failed is the
-    // banner's territory and suppresses this line.
-    val testResults by com.xanyme.app.data.SourceTestStore.results
-        .collectAsState()
-    val someSourcesDown = run {
-        if (allSourcesDown) {
-            0
-        } else {
-            val loadedIds = com.xanyme.app.data.LoadedExtensions.all().map { it.id }.toSet()
-            val verdicts = testResults.filterKeys { it in loadedIds }
-            partialFailureCount(
-                failing = verdicts.values.count { !it.allOk },
-                withVerdicts = verdicts.size
-            )
-        }
-    }
+    // The some-sources-down line is GONE from Home (owner
+    // ruling, 2026-12-02: "We don't need sources check out in
+    // home"). Home no longer reads SourceTestStore at all: the
+    // partial-failure state that fed the line (testResults /
+    // someSourcesDown, 1.3.0 C4) is removed with the line itself.
+    // The health data is untouched — Sources and Diagnostics keep
+    // their own surfaces over SourceTestStore / SourceHealth —
+    // and the all-sources-down banner above (a different state:
+    // EVERY source down, from SourceHealth) stays, as does
+    // [partialFailureCount], which other callers still use.
 
     if (loading) {
         Column(
@@ -376,6 +371,12 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                     FullBleedHero(
                         media = h,
                         inList = heroInList,
+                        // 1.7.0 (owner's "Reincarnated as a
+                        // Sword" photo): the hero title no longer
+                        // renders inside this dissolved column —
+                        // HeroTitleOverlay (below, a sibling of the
+                        // column) paints it. See heroTitleAlpha.
+                        titlePaintedExternally = true,
                         claimInitialFocus = !initialFocusClaimed && TvFocusMemory.lastDetailsId == null,
                         onInitialFocusClaimed = { initialFocusClaimed = true },
                         onPlay = { onPlay(h.id, 1) },
@@ -473,14 +474,9 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
                 }
             }
         }
-        // The some-sources-down slim line (1.3.0, C4) NO LONGER
-        // sits here: the owner's 1.3.0 box proof confirmed it
-        // chopped the hero in half between the hero buttons and
-        // Continue Watching. Since 1.4.0 it is composed BELOW the
-        // Continue Watching row (see SomeSourcesDownLine's item
-        // after the CW block below; with no CW it lands directly
-        // under the hero cluster instead). Wording, count logic
-        // and the Diagnostics door are unchanged.
+        // (The some-sources-down slim line that once sat in this
+        // flow is removed from Home entirely — owner ruling
+        // 2026-12-02, see the note at the health state above.)
         // New-version notice (1.3.0): one slim dismissible line.
         // Dismissing silences this version only; the next
         // release still gets its line.
@@ -534,23 +530,6 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
-        // Some-sources-down slim line (1.3.0, C4; RELOCATED in
-        // 1.4.0 on the owner's word): directly below the Continue
-        // Watching row, still in the first screen's flow, one tap
-        // to Diagnostics. When there is no Continue Watching row
-        // this item lands directly under the hero cluster — the
-        // line never sits inside the hero again.
-        if (someSourcesDown > 0) {
-            item {
-                SomeSourcesDownLine(
-                    count = someSourcesDown,
-                    tv = tv,
-                    sidePad = sidePad,
-                    onOpenDiagnostics = onOpenDiagnostics
-                )
-            }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
         // Rows
         if (trending.isNotEmpty()) {
             item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
@@ -568,6 +547,16 @@ fun HomeScreen(isTv: Boolean, db: AppDatabase, onOpenDetails: (Int) -> Unit, onP
             item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(48.dp)) }
         }
+        }
+        // The hero title overlay (1.7.0): a sibling of the column,
+        // OUTSIDE its offscreen dissolve layer, so the melt can
+        // never touch the title's pixels. It tracks the scroll in
+        // the layout/draw phases (offset + graphicsLayer lambdas
+        // reading the list state — no recomposition link of the
+        // kind the 1.3.0 sibling fade lost) and fades as ONE whole
+        // at a single uniform alpha (see heroTitleAlpha).
+        if (tv) {
+            HeroTitleOverlay(state = listState, media = hero, enabled = true)
         }
         // The top dissolving edge is NOT a sibling any more — since
         // the 1.3.0 box addendum above it rides the LazyColumn's
@@ -666,37 +655,11 @@ fun FullBleedBackdrop(media: Media?) {
         label = "backdropVeil"
     )
     Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
-        // The Crossfade MUST carry fillMaxSize itself (1.1.4,
-        // measured — see HeroBackdropProofTest): a modifier-less
-        // Crossfade sizes to its content, and its content is an
-        // AsyncImage whose request size is 1280x720 — so the whole
-        // backdrop, image included, was laid out at 1280x720 in the
-        // top-left of a 1920x1080 screen and the canvas showed below
-        // it. That layout bound, not the scrims, was the hard edge
-        // in the owner's photos. With the Crossfade pinned to the
-        // full screen (and the image wrapped in a full-size Box),
-        // the art is cropped only by the screen edges, as designed.
-        Crossfade(
-            targetState = url,
-            modifier = Modifier.fillMaxSize(),
-            animationSpec = tween(durationMillis = 400),
-            label = "fullBleedBackdrop"
-        ) { target ->
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (target != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(target)
-                            .size(1280, 720)
-                            .crossfade(false)
-                            .build(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-        }
+        // The artwork itself (banner crop-fill, or the portrait
+        // treatment for cover-only shows) lives in BackdropArtwork
+        // (1.7.0 shape rule — see its KDoc); the veil and scrims
+        // below are unchanged and sit over either shape.
+        BackdropArtwork(media = media)
         // The adaptive veil (see the measurement above): ONE
         // uniform black layer over the art, under every scrim,
         // present only when the measured art is bright. It
@@ -767,6 +730,168 @@ fun FullBleedBackdrop(media: Media?) {
 }
 
 /**
+ * The backdrop's artwork layer (extracted from [FullBleedBackdrop]
+ * in 1.7.0 so the shape rule below is composable — and gateable —
+ * on its own, without the veil/scrims that sit over it).
+ *
+ * SHAPE RULE (owner, 1.7.0): the treatment follows the SHAPE of
+ * the art the show actually has.
+ *  - Wide banner art ([Media.bannerImage] present): sharp
+ *    full-bleed crop-fill, exactly as shipped since 1.1.4. The
+ *    Crossfade MUST carry fillMaxSize itself (1.1.4, measured —
+ *    see HeroBackdropProofTest): a modifier-less Crossfade sizes
+ *    to its content, and its content is an AsyncImage whose
+ *    request size is 1280x720 — so the whole backdrop, image
+ *    included, was laid out at 1280x720 in the top-left of a
+ *    1920x1080 screen and the canvas showed below it. With the
+ *    Crossfade pinned to the full screen (and the image wrapped
+ *    in a full-size Box), the art is cropped only by the screen
+ *    edges, as designed.
+ *  - Portrait-only art (no banner, only a cover): the cover is
+ *    NEVER crop-filled — crop-filling a 2:3 poster to 16:9 blows
+ *    a face up across the whole TV. Instead the SAME cover,
+ *    blurred and darkened at bitmap level ([blurredDarkenedBitmap]),
+ *    fills the whole backdrop, and the sharp cover sits over it
+ *    at its natural aspect (ContentScale.Fit — no crop on either
+ *    axis), centred, at 85% of the backdrop height.
+ * The Crossfade behaviour is the shipped one for both shapes
+ * (400 ms on the target URL).
+ */
+@Composable
+internal fun BackdropArtwork(media: Media?) {
+    val context = LocalContext.current
+    val bannerUrl = media?.bannerImage
+    val coverUrl = media?.coverUrl()
+    val targetUrl = bannerUrl ?: coverUrl
+    // Portrait-only: a cover with no banner behind it. Decided
+    // from the media (not the crossfading URL) so the treatment
+    // cannot flip mid-fade.
+    val portraitOnly = bannerUrl == null && coverUrl != null
+    Crossfade(
+        targetState = targetUrl,
+        modifier = Modifier.fillMaxSize(),
+        animationSpec = tween(durationMillis = 400),
+        label = "fullBleedBackdrop"
+    ) { target ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (target != null) {
+                if (portraitOnly) {
+                    BlurredCoverFill(url = target)
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(target)
+                            .size(720, 1080)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = null,
+                        // Fit, never Crop: the sharp cover keeps
+                        // its intrinsic aspect whole.
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxHeight(0.85f)
+                    )
+                } else {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(target)
+                            .size(1280, 720)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The portrait backdrop's fill layer: the cover itself, blurred
+ * and darkened, crop-filled over the whole backdrop BEHIND the
+ * sharp cover (see [BackdropArtwork]). The bitmap is produced
+ * off the main thread by [loadBlurredBackdropBitmap]; until it
+ * lands, the backdrop's own BackgroundDark base shows — a brief
+ * dark frame on a focus change, never a crop-filled face.
+ */
+@Composable
+private fun BlurredCoverFill(url: String) {
+    val context = LocalContext.current
+    var blurred by remember(url) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(url) {
+        blurred = withContext(Dispatchers.Default) {
+            loadBlurredBackdropBitmap(context, url)
+        }
+    }
+    val bmp = blurred
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+/** Loads [url] through the app's own Coil loader (software
+ *  bitmap, modest size — the fill is blurred anyway) and returns
+ *  its blurred/darkened form, or null on any failure (the caller
+ *  then simply shows the dark base under the sharp cover). */
+private suspend fun loadBlurredBackdropBitmap(
+    context: android.content.Context,
+    url: String
+): android.graphics.Bitmap? {
+    val request = ImageRequest.Builder(context)
+        .data(url)
+        .size(480, 720)
+        .allowHardware(false)
+        .build()
+    val result = try {
+        coil.Coil.imageLoader(context).execute(request)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        return null
+    }
+    val source = (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        ?: return null
+    return blurredDarkenedBitmap(source)
+}
+
+/**
+ * Bitmap-level blur + darken for the portrait backdrop fill —
+ * the API-26-safe route: the box is Android 11 (API 30) and
+ * minSdk is 26, so RenderEffect / createBlurEffect (API 31+)
+ * does not exist there. Downscaling the bitmap hard (to 1/16 in
+ * each dimension, bilinear) and upscaling it back is a cheap box
+ * blur: every output pixel averages a ~16x16 source block, which
+ * is all a background fill needs. A 45%-alpha black pass then
+ * darkens it, so the fill reads as atmosphere behind the sharp
+ * cover and under the (unchanged) BackdropVeil scrims, never as
+ * a second picture. The source bitmap is Coil's and is NOT
+ * recycled or mutated; the returned bitmap is a fresh one.
+ */
+internal fun blurredDarkenedBitmap(source: android.graphics.Bitmap): android.graphics.Bitmap {
+    val divisor = 16
+    val smallW = (source.width / divisor).coerceAtLeast(1)
+    val smallH = (source.height / divisor).coerceAtLeast(1)
+    val small = android.graphics.Bitmap.createScaledBitmap(source, smallW, smallH, true)
+    val up = android.graphics.Bitmap.createScaledBitmap(small, source.width, source.height, true)
+    if (small !== source && small !== up) small.recycle()
+    val out = if (up.isMutable) {
+        up
+    } else {
+        up.copy(android.graphics.Bitmap.Config.ARGB_8888, true) ?: up
+    }
+    if (out !== up) up.recycle()
+    android.graphics.Canvas(out).drawColor(android.graphics.Color.argb(115, 0, 0, 0))
+    return out
+}
+
+/**
  * The Full Bleed hero: giant title low-left over the backdrop
  * artwork, meta line, synopsis (max 2 lines) and Play / More Info /
  * My List. There is deliberately NO fixed-height hero container —
@@ -788,7 +913,17 @@ fun FullBleedHero(
     // auto-rotating (before the viewer's first key press), the dots
     // show which of the rotating titles is up. -1 / 0 = not rotating.
     rotationIndex: Int = -1,
-    rotationCount: Int = 0
+    rotationCount: Int = 0,
+    // 1.7.0 (owner's sliced-title photo): when true, this block
+    // lays the title out but paints NO title ink — the real title
+    // is painted by HeroTitleOverlay, outside the column's
+    // dissolve layer, fading as one whole. The transparent text
+    // keeps the hero item's geometry (220dp spacer + the title's
+    // own two-line height) byte-for-byte the shipped geometry, so
+    // every hand-over landmark (332dp etc.) is unmoved. Home's TV
+    // branch passes true; direct compositions (phone, gates that
+    // want the in-column title) keep the default.
+    titlePaintedExternally: Boolean = false
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         // 220dp (was 290): the first row's title must PEEK at the
@@ -813,7 +948,7 @@ fun FullBleedHero(
         ) {
             Text(
                 text = m.titleText(),
-                color = Color.White,
+                color = if (titlePaintedExternally) Color.Transparent else Color.White,
                 fontSize = 48.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
@@ -921,6 +1056,106 @@ fun FullBleedHero(
                 }
             }
         }
+        }
+    }
+}
+
+/**
+ * The hero title's whole-title fade (1.7.0 — the owner's box
+ * photo of "Reincarnated as a Sword" with the title half-eaten
+ * by the melt). The 1.6.0 shape carried the title INSIDE the
+ * dissolved column, so while it crossed the 96dp melt band the
+ * DstIn gradient multiplied its alpha by a different factor at
+ * every height — (1 − strength) at the band's top rising to 1
+ * at its bottom — and the two-line, ~112dp-tall title (taller
+ * than the band itself) read sliced mid-glyph for the whole
+ * crossing. No re-timing of the melt can fix that: any
+ * height-varying mask over a taller-than-the-band title slices
+ * it by construction.
+ *
+ * The title therefore leaves the melt entirely. It is painted
+ * by [HeroTitleOverlay], a sibling ABOVE the column and outside
+ * its offscreen layer, and this function gives its ONE alpha:
+ * a single scalar applied uniformly to the whole title, so at
+ * every scroll offset the title is either fully formed at that
+ * alpha or gone — never partially clipped by height.
+ *
+ * The ramp, in scroll dp (the title's box is item 220→332dp;
+ * its TOP edge reaches the viewport top at scroll 220dp):
+ *  - 0→64dp: alpha 1 — the title sits whole and untouched
+ *    through the first movement (before: it was already losing
+ *    its top lines to the band from the first pixels).
+ *  - 64→200dp: alpha falls linearly 1→0. The fade completes at
+ *    200dp — BEFORE the title's top edge would reach the
+ *    viewport top (220dp, where the screen edge itself would
+ *    start clipping it by height), and well before the sticky
+ *    hand-over point (332dp; the sticky's own 332→364dp ramp is
+ *    unchanged). Between 200 and 332dp the top carries art and
+ *    no title — a gap, never a doubling and never a slice.
+ *  - ≥200dp (and whenever item 0 has scrolled off entirely):
+ *    alpha 0.
+ */
+internal fun heroTitleAlpha(scrollDp: Float): Float =
+    (1f - (scrollDp - 64f) / (200f - 64f)).coerceIn(0f, 1f)
+
+/** How far item 0 has scrolled past the column's top, in px —
+ *  the same layout snapshot the sticky title reads. A large
+ *  sentinel once item 0 is gone entirely. */
+private fun heroScrolledPx(state: LazyListState): Float {
+    val item0 = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
+    return when {
+        item0 != null -> (-item0.offset).toFloat()
+        state.firstVisibleItemIndex > 0 -> 1_000_000f
+        else -> 0f
+    }
+}
+
+/**
+ * The hero title, painted OUTSIDE the dissolved column (1.7.0 —
+ * see [heroTitleAlpha] for why it had to leave). A real Compose
+ * [Text] with the hero title's exact shipped style (48sp bold,
+ * white, 2 lines, ellipsized) in the hero column's exact shipped
+ * seat — 62% width, 48dp start / 16dp end padding, its top at
+ * the hero item's 220dp mark — so at rest the screen is the
+ * proofed screen, pixel for pixel. Two snapshot-reading lambdas
+ * move it, both without recomposition (the link the 1.3.0
+ * sibling fade lost on the box):
+ *  - the offset lambda (layout phase) shifts it up by exactly
+ *    the column's scroll, so it travels WITH the hero;
+ *  - the graphicsLayer lambda (draw phase) applies
+ *    [heroTitleAlpha] as one uniform alpha over the whole title.
+ * It carries no click/focus handlers — D-pad travel and touches
+ * pass to the column beneath as before. The title string follows
+ * the hero state (rotation / focus) exactly as the in-column
+ * title did; the backdrop's 400 ms Crossfade remains the motion
+ * smoothing for a hero change.
+ */
+@Composable
+fun HeroTitleOverlay(state: LazyListState, media: Media?, enabled: Boolean) {
+    if (!enabled || media == null) return
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.62f)
+                .padding(start = 48.dp, end = 16.dp)
+                .offset {
+                    IntOffset(
+                        0,
+                        (220.dp.toPx() - heroScrolledPx(state)).roundToInt()
+                    )
+                }
+                .graphicsLayer {
+                    alpha = heroTitleAlpha(heroScrolledPx(state) / density)
+                }
+        ) {
+            Text(
+                text = media.titleText(),
+                color = Color.White,
+                fontSize = 48.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1193,52 +1428,6 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
                 }
             }
         }
-    }
-}
-
-/**
- * The some-sources-down slim line (1.3.0, C4): one quiet row,
- * not a banner — some sources failed their check, the rest are
- * fine, and the door is the same Diagnostics the all-down banner
- * uses. Extracted as its own composable in 1.4.0 when the line
- * moved below Continue Watching (owner's 1.3.0 box verdict: in
- * its original seat between the hero buttons and Continue
- * Watching it chopped the hero in half). The line's geometry is
- * unchanged by the move: full width inside [sidePad], SurfaceDark
- * on a 12dp radius, 20dp horizontal / 14dp vertical inner
- * padding, count text leading and "See what they said ›"
- * trailing on the same centre line.
- */
-@Composable
-fun SomeSourcesDownLine(
-    count: Int,
-    tv: Boolean,
-    sidePad: androidx.compose.ui.unit.Dp,
-    onOpenDiagnostics: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = sidePad, vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(com.xanyme.app.ui.theme.SurfaceDark)
-            .tvFocus(tv, RoundedCornerShape(12.dp))
-            .clickable { onOpenDiagnostics() }
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            "$count source${if (count == 1) "" else "s"} couldn't check",
-            color = androidx.compose.ui.graphics.Color.White,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            "See what they said ›",
-            color = com.xanyme.app.ui.theme.TextSecondary,
-            fontSize = 15.sp
-        )
     }
 }
 
