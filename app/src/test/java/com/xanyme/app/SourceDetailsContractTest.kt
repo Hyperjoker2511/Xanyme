@@ -146,7 +146,14 @@ class SourceDetailsContractTest {
 
         override fun episodeListParse(response: Response): List<SEpisode> {
             val text = response.body?.string().orEmpty()
-            return Regex("""data-id="([^"]+)"""").findAll(text).map { m ->
+            // The real extension parses the JSON envelope first and
+            // works on the DECODED html — regexing the raw body
+            // would meet backslash-escaped quotes (data-id=\")
+            // and match nothing.
+            val html = runCatching { org.json.JSONObject(text).optString("html") }
+                .getOrDefault("")
+                .ifBlank { text }
+            return Regex("""data-id="([^"]+)"""").findAll(html).map { m ->
                 val dataId = m.groupValues[1]
                 SEpisode.create().apply {
                     url = dataId

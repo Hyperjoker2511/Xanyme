@@ -249,6 +249,26 @@ class HeroProductionProbeTest {
     }
 
     private fun capture(): Bitmap {
+        // The probe's image path is the longest of any harness
+        // here (real fetch + real JPEG decode on Coil's IO
+        // threads); a fixed idle pattern can draw before the
+        // image lands (CI run 46846537277: canvas everywhere).
+        // Poll the draw until the backdrop's top-left classifies
+        // as art, bounded — if the art never arrives, the last
+        // frame is returned and the band assertions fail honestly.
+        var bmp = drawFrame()
+        var attempt = 0
+        while (classify(bmp.getPixel(8, 8)) == '.' && attempt < 12) {
+            attempt++
+            println("PROBE capture attempt $attempt: TL still canvas, waiting for the image")
+            Thread.sleep(200)
+            bmp = drawFrame()
+        }
+        println("PROBE capture settled after $attempt extra attempts")
+        return bmp
+    }
+
+    private fun drawFrame(): Bitmap {
         settle()
         val root = composeRule.activity.window.decorView
         if (root.width == 0 || root.height == 0) {

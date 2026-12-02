@@ -109,7 +109,7 @@ class SettingsFocusClipContractTest {
     fun rowText_insetInsideTheRing_neverAtTheClipEdge() {
         setProductionColumn()
         val expectedLeftPx = with(composeRule.density) { 64.dp.roundToPx() }.toFloat()
-        val labelBounds = composeRule.onNodeWithText("Default quality")
+        val labelBounds = composeRule.onNodeWithText("Default quality", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         assertEquals(
             "label left edge must be margin(48) + inset(16) = 64dp",
@@ -117,7 +117,7 @@ class SettingsFocusClipContractTest {
         )
         // The switch row shares the same text edge — one straight
         // left line down the page.
-        val switchLabelBounds = composeRule.onNodeWithText("Autoplay next episode")
+        val switchLabelBounds = composeRule.onNodeWithText("Autoplay next episode", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         assertEquals(
             "switch-row label must share the same 64dp text edge",
@@ -126,7 +126,7 @@ class SettingsFocusClipContractTest {
         // The value ends at the row's real right edge minus the
         // inset: viewport right = 576 − 48 = 528dp; 528 − 16 = 512.
         val expectedRightPx = with(composeRule.density) { 512.dp.roundToPx() }.toFloat()
-        val valueBounds = composeRule.onNodeWithText("Auto")
+        val valueBounds = composeRule.onNodeWithText("Auto", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         assertEquals(
             "value right edge must sit 16dp inside the row's right edge",
@@ -137,7 +137,7 @@ class SettingsFocusClipContractTest {
     @Test
     fun firstGlyph_rendersWhole_noInkAcrossTheMargin() {
         setProductionColumn()
-        val labelBounds = composeRule.onNodeWithText("Default quality")
+        val labelBounds = composeRule.onNodeWithText("Default quality", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         val bmp = capture()
         val insetPx = with(composeRule.density) { 64.dp.roundToPx() }
