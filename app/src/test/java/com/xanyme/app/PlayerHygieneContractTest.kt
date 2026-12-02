@@ -1,13 +1,32 @@
 package com.xanyme.app
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.BitmapDrawable
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
+import coil.ImageLoader
+import coil.decode.DataSource
+import coil.intercept.Interceptor
+import com.xanyme.app.data.CoverImage
+import com.xanyme.app.data.Media
+import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.SourceStatus
+import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.screens.InstalledSourceRow
 import com.xanyme.app.ui.screens.PanelFocusRestore
@@ -20,6 +39,7 @@ import com.xanyme.app.ui.theme.XanymeTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,6 +80,111 @@ class PlayerHygieneContractTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    /** Covers come back solid blue; anything else solid green. */
+    private class CardImageInterceptor : Interceptor {
+        override suspend fun intercept(chain: Interceptor.Chain): coil.request.ImageResult {
+            val data = chain.request.data.toString()
+            val bmp = Bitmap.createBitmap(720, 1080, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(
+                if (data.contains("cover")) AndroidColor.rgb(0, 0, 220)
+                else AndroidColor.rgb(0, 220, 0)
+            )
+            return coil.request.SuccessResult(
+                drawable = BitmapDrawable(chain.request.context.resources, bmp),
+                request = chain.request,
+                dataSource = DataSource.MEMORY
+            )
+        }
+    }
+
+    @Before
+    fun fakeCoil() {
+        coil.Coil.setImageLoader(
+            ImageLoader.Builder(RuntimeEnvironment.getApplication())
+                .components { add(CardImageInterceptor()) }
+                .build()
+        )
+    }
+
+    // ---- Browse portrait card, rendered (item 3) ----
+
+    @Test
+    fun browseCard_backed_titleBlockIsSolid_artIsPortrait() {
+        val media = Media(
+            id = 7,
+            title = MediaTitle(english = "A Very Long Proof Title For The Backed Card"),
+            description = "proof",
+            coverImage = CoverImage(large = "fake://cover", extraLarge = "fake://cover"),
+            bannerImage = null,
+            averageScore = 80,
+            genres = listOf("Action"),
+            episodes = 12,
+            status = "RELEASING",
+            format = "TV",
+            seasonYear = 2026
+        )
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                // The "page" behind the grid is bright green: if the
+                // title floated over the page (the pre-1.2.0 Browse
+                // defect), the text zone would sample green.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0, 220, 0))
+                        .padding(24.dp)
+                ) {
+                    PosterCard(
+                        media = media,
+                        width = 180.dp,
+                        height = 270.dp,
+                        onClick = {},
+                        subtitle = "2026  •  12 episodes",
+                        isTv = true,
+                        backed = true
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("A Very Long Proof Title For The Backed Card")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("2026  •  12 episodes").assertIsDisplayed()
+
+        val bmp = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        fun hex(c: Int) = "#%06X".format(c and 0xFFFFFF)
+        // Density 2: the card starts at (48,48) px, is 360 px wide,
+        // its art 540 px tall.
+        val art = bmp.getPixel(48 + 180, 48 + 200)
+        // Inside the solid block, left of the text inset, level with
+        // the title lines (below the art + 10dp spacer).
+        val block = bmp.getPixel(48 + 5, 48 + 540 + 40)
+        // Far below the card: the green page itself.
+        val page = bmp.getPixel(48 + 5, 1000)
+        println(
+            "HYGIENE browseCard art=${hex(art)} block=${hex(block)} page=${hex(page)} " +
+                "bitmap=${bmp.width}x${bmp.height}"
+        )
+        // Art zone is the cover (blue family).
+        assertTrue(
+            "art zone is not the cover: ${hex(art)}",
+            AndroidColor.blue(art) >= 40 &&
+                AndroidColor.blue(art) > AndroidColor.red(art) + 30 &&
+                AndroidColor.blue(art) > AndroidColor.green(art) + 30
+        )
+        // The title block is a dark solid — NOT the green page.
+        assertTrue(
+            "title block is not a dark solid (page showing through?): ${hex(block)}",
+            AndroidColor.red(block) <= 56 && AndroidColor.green(block) <= 56 &&
+                AndroidColor.blue(block) <= 64
+        )
+        // And the page really is green where the card isn't.
+        assertTrue(
+            "page sample is not green: ${hex(page)}",
+            AndroidColor.green(page) >= 100 && AndroidColor.green(page) > AndroidColor.blue(page) + 30
+        )
+    }
 
     // ---- Player settings panel focus (item 1) ----
 
