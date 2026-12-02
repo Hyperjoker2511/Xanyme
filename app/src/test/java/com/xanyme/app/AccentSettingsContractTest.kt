@@ -344,8 +344,11 @@ class AccentSettingsContractTest {
     fun themeAndMainActivity_wiredForTheAccent() {
         val theme = sourceOf("src/main/java/com/xanyme/app/ui/theme/Theme.kt")
         assertTrue(
-            "XanymeTheme must take the accent as a parameter defaulting to Accent",
-            theme.contains("accent: Color = Accent")
+            // Default re-pinned 1.6.0: the owner's white-default
+            // ruling (2026-12-02 ~21:58 IST) changed XanymeTheme's
+            // default accent from the violet Accent to White.
+            "XanymeTheme must take the accent as a parameter defaulting to White (owner ruling, 2026-12-02)",
+            theme.contains("accent: Color = Color.White")
         )
         val main = sourceOf("src/main/java/com/xanyme/app/MainActivity.kt")
         assertTrue(main.contains("AccentStore.init"))

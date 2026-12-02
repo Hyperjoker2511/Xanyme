@@ -522,11 +522,19 @@ class HeroTopBandContractTest {
             "scrolled 400dp: the sticky title must render in its band [176,216] — ink rows = $ink",
             ink >= 2
         )
-        // Part B — the constructed window: the minimal hero
-        // (one-line title, no meta, no synopsis) leaves item 0
-        // ink-free at item 270–296dp (title ink ends ≈270, the
-        // button pills start 296). At scroll 256dp (512px) the
-        // band frames exactly item 272–292 — a window that can
+    }
+
+    @Test
+    fun brightArt_stickyAbsentInCleanWindow_minimalHero() {
+        // Part B of the one-title property, split into its own
+        // test (1.6.0): a compose rule allows ONE setContent per
+        // test, and this half needs the minimal-hero fixture.
+        //
+        // The constructed window: the minimal hero (one-line
+        // title, no meta, no synopsis) leaves item 0 ink-free
+        // at item 270–296dp (title ink ends ≈270, the button
+        // pills start 296). At scroll 256dp (512px) the band
+        // frames exactly item 272–292 — a window that can
         // carry ONLY sticky ink. The shipped fix: the sticky's
         // ramp opens at 332dp, so its alpha here is 0 and the
         // band must be EMPTY. The shipped 1.5.0 ramp (in over

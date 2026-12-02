@@ -60,6 +60,7 @@ import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.FullBleedHero
 import com.xanyme.app.ui.screens.HomeRow
 import com.xanyme.app.ui.screens.PlayerPrefs
+import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import com.xanyme.app.ui.theme.XanymeTheme
@@ -768,7 +769,15 @@ class HeroBackdropProofTest {
     fun sourcesRow_focusTreatmentVisible() {
         var ringOn by mutableStateOf(false)
         composeRule.setContent {
-            XanymeTheme(darkTheme = true) {
+            // The fixture carries the VIOLET accent explicitly:
+            // the ring assertions below classify violet pixels,
+            // and the property under test is that tvRowFocusRing
+            // renders its ring in the colour it is handed (the
+            // theme's primary). Production's default accent is
+            // White since the owner's 2026-12-02 ruling — the
+            // ring follows it the same way; violet is used here
+            // because it is the classifier's distinctive colour.
+            XanymeTheme(darkTheme = true, accent = Accent) {
                 Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
                     Column(modifier = Modifier.padding(48.dp)) {
                         Row(

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Adaptive-icon background: the Full Bleed near-black
+         (#050507), matching the legacy icon's ground (icon
+         family, owner pick "Clean X", 2026-12-02). -->
+    <color name="ic_launcher_background">#050507</color>
+</resources>
