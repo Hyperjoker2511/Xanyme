@@ -77,7 +77,14 @@ fun XanymeTheme(
     // The viewer's accent (1.6.0): [Accent]/[AccentDarkText] stay
     // the defaults; MainActivity passes AccentStore's current
     // preset so a Settings pick recolours the whole app live.
-    accent: Color = Accent,
+    // Default accent is WHITE (owner ruling, 2026-12-02: white
+    // like Zangetsu — "very good for my eyes"); MainActivity
+    // always passes AccentStore's current colour, so this
+    // default only shapes compositions the store doesn't feed
+    // (test fixtures, previews) — it must match production's
+    // no-preference state, which is White. The violet [Accent]
+    // remains as a picker preset in AccentStore.
+    accent: Color = Color.White,
     onAccent: Color = AccentDarkText,
     content: @Composable () -> Unit
 ) {

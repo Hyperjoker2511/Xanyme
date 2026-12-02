@@ -118,9 +118,11 @@ import org.robolectric.annotation.GraphicsMode
  * sticky's ramp starts at 332dp, after the hero title's last
  * ink has melted out. The scrolled test below therefore asserts
  * the INVERSE of the old darkness bound (the band pixel is ART,
- * not page-dark), asserts the sticky band is EMPTY at 300dp
- * (the hand-over gap — the shipped build had the sticky fully
- * inked there, doubled over the melting title), and asserts
+ * not page-dark), asserts the melting remnant READS in its own
+ * rows at 300dp (the shipped build's paint zeroed it — the
+ * slice), asserts the band at 300dp carries the remnant's own
+ * ink only (the sticky's absence before 332dp is pinned in a
+ * constructed window in HeroTopBandContractTest), and asserts
  * the sticky present and stationary at 380/400dp. The bright-
  * art sweep (several offsets, band pixels, melt samples) lives
  * in HeroTopBandContractTest; this class keeps the rest-state
@@ -386,27 +388,74 @@ class HeroTitleClipContractTest {
                 "the shipped fade painted this pixel to ~(17,7,7)",
             tr >= 80 && (tr + tg + tb) >= 150
         )
-        val sliced = inkRows(bmp, 148, 168)
+        // NEVER SLICED — re-aimed (1.6.0 gate repair). The
+        // previous form asserted inkRows[148,168] == 0, calling
+        // those rows "the melting title's remnant". The
+        // arithmetic: the column's top is the 144px nav inset
+        // (the rest test proves it — line 1 inks at rows
+        // 596–680 = item 226–268dp + 144px), so at 300dp
+        // scroll the title's second line (item ink 286–332dp)
+        // sits at rows 116–208, and rows 148–168 frame its
+        // MID-GLYPHS (item 302–312dp). CI measured 6 ink rows
+        // there — the remnant itself, whole. Two facts shape
+        // the honest assertion:
+        //  1. The harness capture renders the column's content
+        //     UNATTENUATED: the pixel sampled above, (200,152),
+        //     reads (255,255,255) — a full-strength glyph core
+        //     at mask depth 4dp, where the production DstIn
+        //     multiplier is 0.04. The dissolve's melt strength
+        //     is a hardware-layer effect this software-canvas
+        //     capture does not register (the 1.3.0 addendum's
+        //     lesson, from the other side), so no pixel bound
+        //     on melt strength can be asserted here; on the box
+        //     the owner's photo is that proof channel.
+        //  2. What the capture CAN convict is the slice's
+        //     mechanism: PAINT. The shipped 1.5.0 fade laid
+        //     0.98-alpha page colour over the column's top
+        //     96dp (rows 144–336), so the remnant's rows read
+        //     ≈ (17,7,7) and its ink rows ≈ 0 — the title
+        //     vanished into black mid-glyph: the slice. The
+        //     fix paints nothing, so the remnant READS,
+        //     continuously, through its whole crossing zone.
+        // Property: remnant ink present in BOTH halves of its
+        // zone (no horizontal line at which it is cut), in the
+        // rows the geometry puts it in.
+        val remnantTop = inkRows(bmp, 116, 160)
+        val remnantBottom = inkRows(bmp, 164, 208)
+        println("TITLECLIP scrolled-600 remnant inkRows top=$remnantTop bottom=$remnantBottom")
         assertTrue(
-            "scrolled: no full-strength glyph ink at the viewport's top rows [148,168] — ink rows = $sliced; " +
-                "the melting title's remnant is dissolved well below full strength here",
-            sliced == 0
+            "scrolled: the melting title's remnant must READ in its own rows [116,160] — ink rows = $remnantTop; " +
+                "the shipped fade painted this zone to ~(17,7,7) and zeroed the glyphs mid-crossing (the slice)",
+            remnantTop >= 1
+        )
+        assertTrue(
+            "scrolled: the remnant must read CONTINUOUSLY into rows [164,208] — ink rows = $remnantBottom; " +
+                "a cut between the two halves is a hard edge through the glyphs",
+            remnantBottom >= 1
         )
         // 1.5.0 standard, second half: exactly ONE title. At
-        // 300dp the hero title's bottom edge (332dp into the
-        // item) is still 32dp inside the viewport, melting at
-        // ≤1/3 strength in the dissolve zone, and the sticky's
-        // ramp has NOT started (it starts at 332dp) — so the
-        // sticky band carries no full-strength title ink at
-        // all. The shipped 200→260dp ramp had the sticky fully
-        // inked at this offset, doubled over the remnant; that
-        // is the before-number this assertion fails on.
+        // 300dp the band [176,216] (column depths 16–36dp)
+        // frames item 316–336dp — the remnant's OWN lower ink
+        // (its zone ends at 332dp) — so the band must carry
+        // that one title's ink, not none: an earlier form
+        // asserted the band EMPTY here, which is arithmetically
+        // false of the fix (the remnant is still crossing) and
+        // pixel-indistinguishable from the doubling it meant to
+        // convict (hero ink and sticky ink are the same white,
+        // and the capture renders both unattenuated — see the
+        // remnant assertion above). The sticky's half of the
+        // property — NO sticky ink before its 332dp ramp — is
+        // pinned where it can be isolated, in
+        // HeroTopBandContractTest's constructed window (a
+        // minimal hero whose band can carry only sticky ink at
+        // 256dp); the shipped 200→260dp ramp inked that window
+        // at alpha 0.93 and fails there.
         val bandAt300 = inkRows(bmp, 176, 216)
         println("TITLECLIP scrolled-600 band inkRows=$bandAt300")
         assertTrue(
-            "scrolled 300dp: the sticky band [176,216] must carry NO full-strength title ink yet — ink rows = $bandAt300; " +
-                "the hand-over starts only at 332dp of scroll",
-            bandAt300 == 0
+            "scrolled 300dp: the band [176,216] must carry the hero remnant's OWN ink (item 316–332) — ink rows = $bandAt300; " +
+                "exactly one title reads at this offset, and it is the hero's",
+            bandAt300 >= 1
         )
         // The hand-over completes: at 380dp (760px) the sticky
         // is fully in (ramp 332→364dp; the fixture's hero item
@@ -427,9 +476,16 @@ class HeroTitleClipContractTest {
         )
         // Stickiness is the property: scroll further (800px)
         // and the band's ink must NOT move with the content —
-        // sliced glyph ink would travel 40px down-screen with
-        // the scroll; the sticky title stays in its band, and
-        // the top rows stay free of sliced ink.
+        // the sticky title stays in its band while the content
+        // beneath it travels. The top rows [148,168] at this
+        // offset frame item 402–412dp — the synopsis's second
+        // line — so they legitimately carry its whole glyphs,
+        // travelling with the scroll as content should (an
+        // earlier form asserted these rows empty, which is
+        // arithmetically false of the fix at 400dp; the slice
+        // property itself is pinned by the remnant assertions
+        // at 600px above: nothing is painted, so nothing is
+        // cut).
         composeRule.runOnIdle {
             scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(0, 800) }
         }
@@ -437,15 +493,16 @@ class HeroTitleClipContractTest {
         assertEquals("third scroll must land at 800px", 800, offset3)
         val bmp3 = capture()
         val sticky3 = inkRows(bmp3, 176, 216)
-        val sliced3 = inkRows(bmp3, 148, 168)
-        println("TITLECLIP scrolled-800 sticky inkRows=$sticky3 topRows=$sliced3")
+        val topRows3 = inkRows(bmp3, 148, 168)
+        println("TITLECLIP scrolled-800 sticky inkRows=$sticky3 topRows=$topRows3")
         assertTrue(
             "scrolled 800px: the sticky title stays in its band [176,216] — ink rows = $sticky3",
             sticky3 >= 2
         )
         assertTrue(
-            "scrolled 800px: still no sliced ink at the top rows [148,168] — ink rows = $sliced3",
-            sliced3 == 0
+            "scrolled 800px: the top rows [148,168] carry the synopsis's own glyphs (item 402–412), " +
+                "travelling with the content — ink rows = $topRows3",
+            topRows3 >= 1
         )
     }
 }

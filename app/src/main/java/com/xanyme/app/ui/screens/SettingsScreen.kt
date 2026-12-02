@@ -354,7 +354,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             // Display-only: the version is information, not an
             // action, so it is NOT a SettingRow — no dead click
             // target, no focus stop (1.6.0 dead-row sweep; the
-            // AniList login row was removed outright in the same
+            // The account placeholder row was removed outright in the same
             // sweep — sync is not a shipped feature).
             SettingInfoRow(
                 "Version",

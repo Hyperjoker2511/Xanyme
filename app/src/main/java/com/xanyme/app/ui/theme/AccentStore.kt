@@ -29,16 +29,24 @@ data class AccentPreset(val name: String, val color: Color)
  * backups valid if a preset's hex is ever retuned.
  *
  * Every preset is checked for the app's on-accent text
- * (near-black #0B0B10, [AccentDarkText]): all six are bright,
+ * (near-black #0B0B10, [AccentDarkText]): all seven are bright,
  * mid-to-light colours whose luminance keeps near-black text
- * comfortably readable — the same relationship the default
- * violet already ships with.
+ * comfortably readable.
+ *
+ * DEFAULT = WHITE (owner ruling, 2026-12-02 ~21:58 IST: "Make
+ * it white not purple color default like zangetsu it's very
+ * good for my eyes it's easy and beautiful"). The primary CTA
+ * renders as a white fill with black on-accent text (Zangetsu's
+ * Play pill); active tab, progress and focus take white. The
+ * Full Bleed violet stays as a selectable preset, no longer
+ * the default.
  */
 object AccentStore {
 
     const val KEY = "accent_color"
 
     val presets: List<AccentPreset> = listOf(
+        AccentPreset("White", Color(0xFFFFFFFF)),
         AccentPreset("Violet", Color(0xFF8B5CF6)),
         AccentPreset("Blue", Color(0xFF5B9BFF)),
         AccentPreset("Teal", Color(0xFF2DD4BF)),
@@ -47,7 +55,7 @@ object AccentStore {
         AccentPreset("Rose", Color(0xFFFB7185))
     )
 
-    /** The default — the shipped Full Bleed violet. */
+    /** The default — White (owner ruling, 2026-12-02). */
     val defaultPreset: AccentPreset = presets.first()
 
     var current: AccentPreset by mutableStateOf(defaultPreset)

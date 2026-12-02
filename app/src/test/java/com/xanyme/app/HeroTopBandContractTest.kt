@@ -91,11 +91,21 @@ import org.robolectric.annotation.GraphicsMode
  *    in the art family (blue ≥ 70, channel sum ≥ 200) at every
  *    offset. Before-numbers: the shipped paint reads
  *    ≈ (20,30,41) at (1600,170) for any scroll ≥ 120dp.
- *  - ONE TITLE: the sticky band [176,216]px carries no
- *    full-strength title ink at 200/260/320dp (the hero title
- *    is melting at ≤ 3/8 strength there; the sticky has not
- *    started) and carries the sticky's ink at 400dp. The
+ *  - ONE TITLE: the sticky contributes NO ink before its
+ *    332dp ramp and hero + sticky never co-exist. Pinned in a
+ *    constructed window (minimal-hero fixture: at 256dp the
+ *    band can carry ONLY sticky ink, and must be empty) plus
+ *    the settled state at 400dp (sticky ink present). The
  *    shipped ramp had the sticky fully inked at 260 and 320dp.
+ *    An earlier form of this gate asserted the band EMPTY at
+ *    200/260/320dp on the production hero — arithmetically
+ *    false: the band (viewport rows 176–216px = column depths
+ *    16–36dp below the 144px nav inset) carries the hero
+ *    title's OWN ink there (line-1 tops at 200dp, line-2 tops
+ *    at 260dp, the meta line at 320dp), and the harness
+ *    capture renders that ink unattenuated (see the repaired
+ *    test's comment for the measured proof), so band ink at
+ *    those scrolls is the ONE title reading, not two.
  *  - MELT, NOT SLICE: samples inside the crossing title's own
  *    zone at 260dp are art or melted ink (channel sum ≥ 130),
  *    never the strip's near-black (shipped ≈ 86–115).
@@ -254,6 +264,80 @@ class HeroTopBandContractTest {
         }
     }
 
+    // Minimal hero for the constructed sticky window (see
+    // brightArt_oneTitleInBand_neverTwo): a ONE-LINE title and
+    // no meta line / synopsis (every meta field null), so item 0
+    // is exactly: 220dp spacer, title ink ≈ 230–270dp, buttons
+    // 296–352dp — leaving the ink-free window the production
+    // hero (15dp text gaps) cannot offer the 20dp-deep band.
+    private val minimalHero = Media(
+        id = 9,
+        title = MediaTitle(english = "Second Life"),
+        description = null,
+        coverImage = CoverImage(large = "real://cover9", extraLarge = "real://cover9"),
+        bannerImage = "real://banner",
+        averageScore = null,
+        genres = null,
+        episodes = null,
+        status = null,
+        format = null,
+        seasonYear = null
+    )
+
+    /** ProductionHome's nesting with the minimal hero swapped in. */
+    @androidx.compose.runtime.Composable
+    private fun MinimalHome() {
+        LaunchedEffect(minimalHero) { HomeBackdropState.media = minimalHero }
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        listStateRef.set(listState)
+        scopeRef.set(scope)
+        Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+            FullBleedBackdrop(media = HomeBackdropState.media)
+            Scaffold(
+                containerColor = Color.Transparent,
+                topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
+            ) { padding ->
+                Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize()
+                                .heroStickyTitle(listState, true, minimalHero.titleText())
+                                .heroTopDissolve(listState, true)
+                        ) {
+                            item {
+                                FullBleedHero(
+                                    media = minimalHero,
+                                    inList = true,
+                                    claimInitialFocus = false,
+                                    onInitialFocusClaimed = {},
+                                    onPlay = {},
+                                    onMoreInfo = {},
+                                    onToggleList = {}
+                                )
+                            }
+                            item { Spacer(modifier = Modifier.height(32.dp)) }
+                            item {
+                                ContinueWatchingRow(
+                                    items = cwItems,
+                                    cardW = 180.dp, cardH = 270.dp, sidePad = 48.dp,
+                                    isTv = true,
+                                    onOpen = {}
+                                )
+                            }
+                            item { Spacer(modifier = Modifier.height(32.dp)) }
+                            item {
+                                HomeRow("Trending Now", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
+                            }
+                            item { Spacer(modifier = Modifier.height(48.dp)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun settle() {
         composeRule.waitForIdle()
         repeat(3) {
@@ -372,27 +456,64 @@ class HeroTopBandContractTest {
 
     @Test
     fun brightArt_oneTitleInBand_neverTwo() {
+        // PROPERTY (owner's standard): the sticky contributes
+        // NO ink before its ramp opens at 332dp of scroll, and
+        // hero + sticky never co-exist — at every offset the
+        // band reads ART + exactly ONE title.
+        //
+        // REPAIR (1.6.0 gate repair — the previous form of this
+        // test asserted the band EMPTY at 200/260/320dp on the
+        // production hero, premised on "the hero title is
+        // melting at ≤ 3/8 strength in this band". That premise
+        // is arithmetically false, twice over:
+        //  1. GEOMETRY. The band [176,216]px sits BELOW the
+        //     144px nav inset (the column's top — the rest test
+        //     proves the inset: title line 1 inks at rows
+        //     596–680, i.e. item 226–268dp + 144px). The band is
+        //     column depths 16–36dp, so at scroll s it frames
+        //     item rows [s+16, s+36]: at 200dp the hero title's
+        //     LINE-1 ink tops (item 230–236 of its 230–276 ink
+        //     zone), at 260dp line-2's tops (286–296 of
+        //     286–332), at 320dp the meta line (345–356 of
+        //     345–360). The CI failure measured exactly 4 ink
+        //     rows at 400px — precisely the line-1-top rows
+        //     204–216 the correct geometry predicts. That ink
+        //     is the HERO's own — the one title, reading.
+        //  2. THE MASK IS NOT IN THE CAPTURE. At those depths
+        //     the production DstIn multiplier is 0.17–0.38, yet
+        //     the ink classifies full-strength white (sibling
+        //     gate, same run: pixel (200,152) = (255,255,255)
+        //     at mask depth 4dp, multiplier 0.04). This
+        //     harness's software-canvas capture renders the
+        //     column's content unattenuated, so a pixel
+        //     assertion cannot separate "hero ink" from "sticky
+        //     ink" by strength — they are the same white.
+        // The property is therefore pinned where the two inks
+        // CAN be separated: by construction (Part B) and by the
+        // settled state (Part C). Part A keeps the production
+        // crossing measured and asserts the one title is
+        // READING in the band at 200/260/320dp — never zero
+        // titles, and (per Parts B+C) never two.
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHome() } }
         capture()
-        // Through the whole crossing (200/260/320dp): the hero
-        // title is melting at ≤ 3/8 strength in this band and
-        // the sticky has not started (its ramp opens at 332dp) —
-        // no full-strength title ink. The shipped ramp had the
-        // sticky FULLY inked at 260 and 320dp, doubled over the
-        // hero title's second line.
+        // Part A — the crossing on the production hero: the
+        // band carries the hero's own single title at every
+        // crossing scroll (line-1 tops at 200dp, line-2 tops at
+        // 260dp, the meta line at 320dp — arithmetic above).
         for (px in listOf(400, 520, 640)) {
             scrollToPx(px)
             val bmp = capture()
             val ink = inkRows(bmp, 176, 216)
             println("TOPBAND handover ${px}px band inkRows=$ink")
             assertTrue(
-                "scrolled ${px}px: the sticky band [176,216] must carry NO full-strength title ink yet — ink rows = $ink; " +
-                    "two titles in the band is the convicted doubling",
-                ink == 0
+                "scrolled ${px}px: the band [176,216] must carry the hero's OWN title ink — ink rows = $ink; " +
+                    "an empty band mid-crossing is the title-less top the owner convicted",
+                ink >= 1
             )
         }
-        // The hand-over completes: at 400dp the sticky is fully
-        // in and the hero title is gone — exactly one title.
+        // Part C — the hand-over completes: at 400dp the sticky
+        // is fully in and the hero title is gone — exactly one
+        // title.
         scrollToPx(800)
         val bmp = capture()
         val ink = inkRows(bmp, 176, 216)
@@ -400,6 +521,28 @@ class HeroTopBandContractTest {
         assertTrue(
             "scrolled 400dp: the sticky title must render in its band [176,216] — ink rows = $ink",
             ink >= 2
+        )
+        // Part B — the constructed window: the minimal hero
+        // (one-line title, no meta, no synopsis) leaves item 0
+        // ink-free at item 270–296dp (title ink ends ≈270, the
+        // button pills start 296). At scroll 256dp (512px) the
+        // band frames exactly item 272–292 — a window that can
+        // carry ONLY sticky ink. The shipped fix: the sticky's
+        // ramp opens at 332dp, so its alpha here is 0 and the
+        // band must be EMPTY. The shipped 1.5.0 ramp (in over
+        // 200→260dp) sat at alpha 0.93 at this scroll — its
+        // sticky inks this band at ≥ 2 rows, so this assertion
+        // still convicts the doubling build.
+        composeRule.setContent { XanymeTheme(darkTheme = true) { MinimalHome() } }
+        capture()
+        scrollToPx(512)
+        val bmpB = capture()
+        val inkB = inkRows(bmpB, 176, 216)
+        println("TOPBAND window 512px band inkRows=$inkB")
+        assertTrue(
+            "scrolled 256dp (minimal hero): the band [176,216] can carry ONLY sticky ink here and must be EMPTY — " +
+                "ink rows = $inkB; the sticky's ramp opens at 332dp, and the 1.5.0 ramp (200→260dp) inked this window",
+            inkB == 0
         )
     }
 

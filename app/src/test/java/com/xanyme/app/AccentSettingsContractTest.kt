@@ -30,16 +30,19 @@ import org.robolectric.annotation.GraphicsMode
  * an empty onClick, no picker, no preference, and the theme's
  * Accent constant read directly across the tree. The contracts:
  *
- *  - AccentStore holds the six presets, Violet first and the
- *    default, with the exact shipped hexes.
+ *  - AccentStore holds the seven presets, White first and the
+ *    default, with the exact shipped hexes. (Default changed
+ *    from Violet to White by owner ruling, 2026-12-02 ~21:58
+ *    IST — white like Zangetsu, "very good for my eyes"; the
+ *    violet stays as the second preset.)
  *  - select() persists the preset NAME under "accent_color" in
  *    the default SharedPreferences (the store BackupStore
  *    round-trips wholesale, so the choice rides backups) and
  *    publishes it as snapshot state; init() reloads it, and an
- *    unknown stored name falls back to Violet.
+ *    unknown stored name falls back to White.
  *  - XanymeTheme takes the accent as a parameter and builds its
  *    schemes from it (primary AND secondary, onPrimary the
- *    near-black on-accent), defaulting to the shipped violet.
+ *    near-black on-accent), defaulting to White.
  *  - SettingsScreen's structure: the accent row's value is the
  *    store's state (never a literal), the picker exists and
  *    selects through the store, and NO SettingRow in the file
@@ -84,19 +87,23 @@ class AccentSettingsContractTest {
     // ---- The presets ----
 
     @Test
-    fun presets_sixNamed_violetFirstAndDefault() {
+    fun presets_sevenNamed_whiteFirstAndDefault() {
         assertEquals(
-            listOf("Violet", "Blue", "Teal", "Green", "Amber", "Rose"),
+            listOf("White", "Violet", "Blue", "Teal", "Green", "Amber", "Rose"),
             AccentStore.presets.map { it.name }
         )
-        assertEquals("Violet", AccentStore.defaultPreset.name)
-        assertEquals(Color(0xFF8B5CF6), AccentStore.defaultPreset.color)
-        assertEquals(Accent, AccentStore.defaultPreset.color)
-        assertEquals(Color(0xFF5B9BFF), AccentStore.presets[1].color)
-        assertEquals(Color(0xFF2DD4BF), AccentStore.presets[2].color)
-        assertEquals(Color(0xFF4ADE80), AccentStore.presets[3].color)
-        assertEquals(Color(0xFFFBBF24), AccentStore.presets[4].color)
-        assertEquals(Color(0xFFFB7185), AccentStore.presets[5].color)
+        assertEquals("White", AccentStore.defaultPreset.name)
+        assertEquals(Color(0xFFFFFFFF), AccentStore.defaultPreset.color)
+        // The violet survives as the second preset, still the
+        // theme's Accent constant (owner ruling: preset, not
+        // default).
+        assertEquals(Color(0xFF8B5CF6), AccentStore.presets[1].color)
+        assertEquals(Accent, AccentStore.presets[1].color)
+        assertEquals(Color(0xFF5B9BFF), AccentStore.presets[2].color)
+        assertEquals(Color(0xFF2DD4BF), AccentStore.presets[3].color)
+        assertEquals(Color(0xFF4ADE80), AccentStore.presets[4].color)
+        assertEquals(Color(0xFFFBBF24), AccentStore.presets[5].color)
+        assertEquals(Color(0xFFFB7185), AccentStore.presets[6].color)
     }
 
     // ---- Persistence ----
@@ -128,13 +135,13 @@ class AccentSettingsContractTest {
     }
 
     @Test
-    fun init_unknownStoredName_fallsBackToViolet() {
+    fun init_unknownStoredName_fallsBackToWhite() {
         val ctx = RuntimeEnvironment.getApplication()
         @Suppress("DEPRECATION")
         PreferenceManager.getDefaultSharedPreferences(ctx)
             .edit().putString("accent_color", "NoSuchColour").commit()
         AccentStore.init(ctx)
-        assertEquals("Violet", AccentStore.current.name)
+        assertEquals("White", AccentStore.current.name)
     }
 
     // ---- The theme takes the accent ----
@@ -162,7 +169,7 @@ class AccentSettingsContractTest {
     }
 
     @Test
-    fun theme_defaultAccent_isTheShippedViolet() {
+    fun theme_defaultAccent_isWhite() {
         var primary: Color? = null
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
@@ -171,7 +178,7 @@ class AccentSettingsContractTest {
             }
         }
         composeRule.waitForIdle()
-        assertEquals(Color(0xFF8B5CF6), primary)
+        assertEquals(Color(0xFFFFFFFF), primary)
     }
 
     // ---- SettingsScreen structure ----
