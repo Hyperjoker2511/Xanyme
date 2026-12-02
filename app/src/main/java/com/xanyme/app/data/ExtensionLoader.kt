@@ -394,7 +394,16 @@ object ExtensionBridge {
 
     /** Full details for a show, from the source itself. */
     suspend fun details(source: AnimeCatalogueSource, anime: SAnime): SAnime =
-        withContext(Dispatchers.IO) { source.getAnimeDetails(anime) }
+        withContext(Dispatchers.IO) {
+            val detailed = source.getAnimeDetails(anime)
+            // Same guard as the host's getAnimeDetails, at the
+            // bridge choke point: a source that OVERRIDES
+            // getAnimeDetails (bypassing the host default) can
+            // still hand back a url-less result, and the caller's
+            // next step (episodes) would build from an empty url.
+            if (detailed.url.isBlank()) detailed.url = anime.url
+            detailed
+        }
 
     /**
      * Resolve an episode to playable videos. Walks hosters -> videos,

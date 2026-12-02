@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRowFocus
@@ -72,7 +75,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         modifier = Modifier
             .fillMaxHeight()
             .then(if (isTv) Modifier.fillMaxWidth(0.6f) else Modifier.fillMaxWidth())
-            .padding(horizontal = sidePad)
+            .padding(horizontal = sidePad),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Text("Settings", color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 32.sp else 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
@@ -281,12 +285,12 @@ private fun SettingGroup(title: String) {
         fontSize = 15.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.sp,
-        modifier = Modifier.padding(top = 24.dp, bottom = 8.dp)
+        modifier = Modifier.padding(top = 16.dp, bottom = 2.dp)
     )
 }
 
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     label: String,
     description: String,
     value: String,
@@ -294,24 +298,41 @@ private fun SettingRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    // Focus-clip repair (investigation #6, owner's 1.2.0 box photo
+    // "Settings so ugly"): the shipped row rode tvFocus, whose
+    // graphicsLayer scales the whole row 1.06 about its centre.
+    // The row had NO horizontal padding — its text sat flush on
+    // the layout edges — so the scale drew the text ±14.4dp past
+    // the row's bounds (480dp content width × 3% per side) and the
+    // LazyColumn's viewport clip — which sits exactly on the
+    // SafeMargins edge — cut the first glyph of every line
+    // ("…efault quality", "…uality used…") and the value's tail.
+    // The repair is the app's own full-width-row pattern (the
+    // Details source-strip chain): a SurfaceDark card, tvRowFocus
+    // (ring + tint, NO scale — drawn bounds can never exceed
+    // layout bounds), and the text inset 16dp inside the ring, so
+    // the value ends at a visible edge instead of a clipped one.
+    val rowShape = RoundedCornerShape(12.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .tvFocus(isTv, RoundedCornerShape(12.dp))
+            .clip(rowShape)
+            .background(SurfaceDark)
+            .tvRowFocus(isTv, rowShape)
             .clickable { onClick() }
-            .padding(vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
-            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+            Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 20.sp else 18.sp)
+            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = if (isTv) 16.sp else 15.sp)
         }
-        Text(value, color = MaterialTheme.colorScheme.onBackground, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(value, color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 16.sp else 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
-private fun SettingSwitch(
+internal fun SettingSwitch(
     label: String,
     description: String,
     checked: Boolean,
@@ -323,21 +344,31 @@ private fun SettingSwitch(
     // inside it — a focusable child inside a focused container,
     // the focus-trap family. The row now only RINGS (tvRowFocus)
     // while its Switch holds focus.
+    // Investigation #6: the row takes the same card chain as
+    // SettingRow (surface + ring + 16dp inset) so both row kinds
+    // share one left text edge and one composed look; the Switch
+    // loses its OWN tvFocus — it carried a second scale+ring on
+    // the page's smallest control, on top of the row's ring
+    // (tvRowFocus's KDoc: the row ring IS the cue when an inner
+    // control holds focus). Double chrome removed; the Switch
+    // itself stays the focus stop.
+    val rowShape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-            .padding(vertical = 12.dp),
+            .clip(rowShape)
+            .background(SurfaceDark)
+            .tvRowFocus(isTv, rowShape)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
-            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+            Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 20.sp else 18.sp)
+            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = if (isTv) 16.sp else 15.sp)
         }
         Switch(
             checked = checked,
             onCheckedChange = onChange,
-            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp)),
             colors = SwitchDefaults.colors(
                 checkedThumbColor = com.xanyme.app.ui.theme.AccentDarkText,
                 checkedTrackColor = Accent,

@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -86,9 +86,14 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 /**
- * Poster card for a source's own show (SAnime), mirroring the
- * PosterCard treatment in Common.kt: sized image request on TV,
- * accent ring + grow on focus, title at most 2 lines.
+ * Poster card for a source's own show (SAnime). One card language
+ * with Browse's PosterCard (investigation #4, 2026-12-02): the
+ * title sits BELOW the art on the same solid backed block
+ * (SurfaceVariantDark — a visible step over the page; the
+ * pre-fix card had NO block at all, its 17sp Medium title sat on
+ * the page background), same 14dp shape, same 19sp SemiBold
+ * title with the block's inset, sized image request on TV,
+ * accent ring + grow on focus.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -102,12 +107,25 @@ fun SourcePosterCard(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(14.dp)
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val cardScope = rememberCoroutineScope()
     Column(
         modifier = modifier
             .width(width)
+            .then(
+                // The backed block is the TV treatment, exactly
+                // like PosterCard's `backed` (phones keep the
+                // plain floating title).
+                if (isTv) {
+                    Modifier
+                        .clip(cardShape)
+                        .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
+                        .padding(bottom = 12.dp)
+                } else {
+                    Modifier
+                }
+            )
             .bringIntoViewRequester(bringIntoViewRequester)
             .onFocusChanged { state ->
                 val nowFocused = state.isFocused || state.hasFocus
@@ -180,10 +198,11 @@ fun SourcePosterCard(
         Text(
             text = anime.title,
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = if (isTv) 17.sp else 14.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = if (isTv) 19.sp else 14.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (isTv) Modifier.padding(horizontal = 10.dp) else Modifier
         )
     }
 }
@@ -302,6 +321,9 @@ fun SourceBrowseScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, source.name, source.id.toString(), "Episodes", t
+                )
                 actionNote = t.userReason()
             }
         }
@@ -363,6 +385,9 @@ fun SourceBrowseScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, source.name, source.id.toString(), "Add to Library", t
+                )
                 actionNote = t.userReason()
             }
         }
@@ -400,6 +425,9 @@ fun SourceBrowseScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            com.xanyme.app.data.Diagnostics.record(
+                db, source.name, source.id.toString(), "Source browse", t
+            )
             if (reset) {
                 loading = false
                 loadError = t.userReason()
@@ -539,10 +567,24 @@ fun SourceBrowseScreen(
                     isTv = isTv,
                     onClick = { tab = 1 }
                 )
+                Spacer(modifier = Modifier.weight(1f))
+                // The count + end state, always on screen
+                // (investigation #4): the grid's own end line
+                // sits below the last focusable card, where
+                // D-pad scrolling can never reveal it — the
+                // list just "stopped". Here the viewer can see
+                // how many there are and that the end is real.
+                Text(
+                    text = "${items.size} anime" +
+                        if (!hasNext && items.isNotEmpty() && !loading) "  ·  End of list" else "",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp
+                )
             }
         } else if (activeQuery.isNotBlank()) {
             Text(
-                "Results for '$activeQuery'",
+                "Results for '$activeQuery'  ·  ${items.size} anime" +
+                    if (!hasNext && items.isNotEmpty() && !loading) "  ·  End of list" else "",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(start = sidePad, top = 4.dp, bottom = 4.dp)
@@ -586,81 +628,31 @@ fun SourceBrowseScreen(
                 }
             }
             else -> {
-                LazyVerticalGrid(
+                SourceResultsGrid(
+                    items = items,
+                    gridState = gridState,
                     columns = if (isTv) GridCells.Fixed(tvColumns) else GridCells.Fixed(3),
-                    state = gridState,
-                    // TV safe margins on the sides (1.2.0): the
-                    // grid previously padded 16dp all round, which
-                    // put the outer columns under the TV's crop.
-                    contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    gridItems(items) { anime ->
-                        SourcePosterCard(
-                            anime = anime,
-                            width = cardW,
-                            height = cardH,
-                            isTv = isTv,
-                            onClick = {
-                                com.xanyme.app.ui.components.TvFocusMemory.lastFocusKey =
-                                    "srcbrowse:${anime.url}"
-                                onOpenShow(SourceShowStore.put(source, anime))
-                            },
-                            onLongClick = { actionAnime = anime },
-                            modifier = if (isTv) {
-                                Modifier.tvRestoreFocusKey("srcbrowse:${anime.url}")
-                            } else {
-                                Modifier
-                            }
-                        )
-                    }
-                    if (loadingMore) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = Accent)
-                            }
+                    cardW = cardW,
+                    cardH = cardH,
+                    sidePad = sidePad,
+                    isTv = isTv,
+                    loadingMore = loadingMore,
+                    moreError = moreError,
+                    hasNext = hasNext,
+                    sourceName = source.name,
+                    onOpenShow = { anime ->
+                        com.xanyme.app.ui.components.TvFocusMemory.lastFocusKey =
+                            "srcbrowse:${anime.url}"
+                        onOpenShow(SourceShowStore.put(source, anime))
+                    },
+                    onLongClick = { actionAnime = it },
+                    onRetryMore = { scope.launch { loadPage(page + 1, false) } },
+                    onEndReached = {
+                        if (hasNext && !loading && !loadingMore && loadError == null) {
+                            scope.launch { loadPage(page + 1, false) }
                         }
                     }
-                    if (moreError != null) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    moreError!!,
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontSize = 14.sp
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Button(onClick = { scope.launch { loadPage(page + 1, false) } }) {
-                                    Text("Retry")
-                                }
-                            }
-                        }
-                    }
-                    if (!hasNext && !loadingMore && moreError == null && items.isNotEmpty()) {
-                        // The end of the list, in plain words
-                        // (1.2.0, item 4) — Popular and Latest
-                        // both land here instead of just stopping.
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Text(
-                                "That's everything ${source.name} lists here.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 15.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 24.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                        }
-                    }
-                }
+                )
             }
         }
         // Long-press poster actions — only what this screen can
@@ -682,6 +674,121 @@ fun SourceBrowseScreen(
                 },
                 detailsLabel = "Details"
             )
+        }
+    }
+}
+
+/**
+ * The source-browse results grid, extracted verbatim from
+ * SourceBrowseScreen (investigation #4, 2026-12-02) so the proof
+ * tests compose the PRODUCTION grid — the real SourcePosterCard,
+ * the real column/card math's output, the real footer items —
+ * with source-shaped data, instead of a hand-built stand-in.
+ * [onEndReached] is the pagination fix's composed-side trigger
+ * hook: the screen passes its next-page load; the grid decides
+ * when the end is near.
+ */
+@Composable
+internal fun SourceResultsGrid(
+    items: List<SAnime>,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+    columns: GridCells,
+    cardW: Dp,
+    cardH: Dp,
+    sidePad: Dp,
+    isTv: Boolean,
+    loadingMore: Boolean,
+    moreError: String?,
+    hasNext: Boolean,
+    sourceName: String,
+    onOpenShow: (SAnime) -> Unit,
+    onLongClick: (SAnime) -> Unit,
+    onRetryMore: () -> Unit,
+    onEndReached: () -> Unit
+) {
+    LazyVerticalGrid(
+        columns = columns,
+        state = gridState,
+        // TV safe margins on the sides (1.2.0): the
+        // grid previously padded 16dp all round, which
+        // put the outer columns under the TV's crop.
+        contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+        modifier = Modifier.fillMaxSize().androidx.compose.ui.platform.testTag("source_grid")
+    ) {
+        gridItemsIndexed(items, key = { it.url }) { index, anime ->
+            // Pagination, composed-side trigger (investigation
+            // #4): when the LAST cell composes — which is what
+            // D-pad scrolling to the end of the list produces —
+            // ask for the next page. The screen's scroll trigger
+            // (snapshotFlow over visible items) stays as the
+            // second leg; this leg cannot be stalled by a layout
+            // flow that never re-emits, and it also fills a first
+            // page too short to scroll. The screen guards the
+            // call (hasNext / already loading), and the effect is
+            // keyed on the list size so an errored page does not
+            // retry in a loop.
+            if (index == items.lastIndex) {
+                LaunchedEffect(items.size) { onEndReached() }
+            }
+            SourcePosterCard(
+                anime = anime,
+                width = cardW,
+                height = cardH,
+                isTv = isTv,
+                onClick = { onOpenShow(anime) },
+                onLongClick = { onLongClick(anime) },
+                modifier = if (isTv) {
+                    Modifier.tvRestoreFocusKey("srcbrowse:${anime.url}")
+                } else {
+                    Modifier
+                }
+            )
+        }
+        if (loadingMore) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = Accent)
+                }
+            }
+        }
+        if (moreError != null) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        moreError!!,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(onClick = onRetryMore) {
+                        Text("Retry")
+                    }
+                }
+            }
+        }
+        if (!hasNext && !loadingMore && moreError == null && items.isNotEmpty()) {
+            // The end of the list, in plain words
+            // (1.2.0, item 4) — Popular and Latest
+            // both land here instead of just stopping.
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    "That's everything $sourceName lists here.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
         }
     }
 }

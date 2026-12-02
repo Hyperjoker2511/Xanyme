@@ -309,11 +309,17 @@ fun PosterCard(
                 // Backed (1.2.0, hygiene item 3 — Browse's portrait
                 // cards): the title and meta sit on a solid card
                 // block under the art instead of floating on
-                // whatever is behind the grid.
+                // whatever is behind the grid. The block is
+                // SurfaceVariantDark, NOT SurfaceDark (investigation
+                // #4, 2026-12-02): #101014 over the #050507 page is
+                // an 11/255 step — on the real panel the "solid"
+                // block was invisible, so titles still read as
+                // floating text. #1B1B22 is a 22/255 step, the same
+                // surface the app's chips sit on: visibly a card.
                 if (backed) {
                     Modifier
                         .clip(cardShape)
-                        .background(com.xanyme.app.ui.theme.SurfaceDark)
+                        .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
                         .padding(bottom = 12.dp)
                 } else {
                     Modifier

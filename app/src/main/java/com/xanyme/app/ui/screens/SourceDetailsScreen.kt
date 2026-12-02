@@ -49,6 +49,7 @@ import coil.compose.AsyncImage
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.Diagnostics
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.PlaybackRequest
@@ -136,6 +137,7 @@ fun SourceDetailsScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            Diagnostics.record(db, source.name, source.id.toString(), "Full details", t)
             detailsNote = "Full details couldn't load: ${t.userReason()}"
             anime
         }
@@ -167,6 +169,7 @@ fun SourceDetailsScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            Diagnostics.record(db, source.name, source.id.toString(), "Episodes", t)
             epsLoading = false
             epsError = t.userReason()
         }

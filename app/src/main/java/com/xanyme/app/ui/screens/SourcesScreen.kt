@@ -58,6 +58,8 @@ import com.xanyme.app.data.SourceInfo
 import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SourceUpdates
 import com.xanyme.app.data.V1_SHORTLIST
+import com.xanyme.app.data.catalogueAvailable
+import com.xanyme.app.data.sourceIdentityKey
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
@@ -252,6 +254,7 @@ fun SourcesScreen(
                     LoadedExtensions.clearLoadError(pkg)
                 }
             } catch (e: Exception) {
+                com.xanyme.app.data.Diagnostics.record(db, pkg, pkg, "Source update", e)
                 updateErrors = updateErrors + (pkg to e.userReason())
             } finally {
                 updatingPkg = null
@@ -313,8 +316,13 @@ fun SourcesScreen(
         if (highlightGuidance) runCatching { listState.scrollToItem(0) }
     }
 
-    val installedIds = installed.map { it.id }.toSet()
-    val availableShown = available.filter { it.id !in installedIds }
+    // Installed-state is keyed on source IDENTITY (package + name),
+    // never the repo index id — the id drifts per extension build,
+    // which is how a working AniDB came to be offered as "Install"
+    // again in 1.2.0 (investigation #7). `installed` is a Room Flow,
+    // so this recomputes the moment an install lands: the row
+    // refreshes in place, no page re-entry needed.
+    val availableShown = catalogueAvailable(available, installed)
 
     // Repo is the TOP-LEVEL split (owner, 1.1.1): the two repos never
     // merge into one list. Yuzono first, then Salman, then any other
@@ -742,6 +750,16 @@ fun SourcesScreen(
                                             val apkCode = withContext(Dispatchers.IO) {
                                                 ExtensionLoader.apkVersionCode(context, apk)
                                             }.takeIf { it > 0 } ?: src.versionCode
+                                            // Identity heal (#7): an older
+                                            // record for this SAME source
+                                            // under a drifted index id is
+                                            // replaced, not joined by a
+                                            // twin — one source, one row.
+                                            val myKey = sourceIdentityKey(src.pkg, src.name)
+                                            installed.filter {
+                                                it.id != src.id &&
+                                                    sourceIdentityKey(it.pkg, it.name) == myKey
+                                            }.forEach { db.source().delete(it.id) }
                                             db.source().upsert(
                                                 InstalledSource(
                                                     id = src.id,
@@ -766,6 +784,9 @@ fun SourcesScreen(
                                         }
                                     }
                                 } catch (e: Exception) {
+                                    com.xanyme.app.data.Diagnostics.record(
+                                        db, src.name, src.id, "Install", e
+                                    )
                                     installErrors = installErrors + (src.id to e.userReason())
                                 } finally {
                                     installing = null

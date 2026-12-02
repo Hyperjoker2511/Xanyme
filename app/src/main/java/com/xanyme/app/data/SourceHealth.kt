@@ -1,7 +1,6 @@
 package com.xanyme.app.data
 
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,13 +10,19 @@ import kotlinx.coroutines.flow.update
  * Short, plain reason for a failure — the app shows these on screen
  * instead of swallowing errors (plan Step 0: honest errors, always).
  * Cancellation is never converted into a "reason"; it propagates.
+ *
+ * This delegates to the PlainWords table ([plainUserReason]) since
+ * the 1.2.0 conviction: the old body built the string as
+ * `"$name: $msg"` — the exception's CLASS NAME prefixed onto its
+ * message — so every screen that reached for this helper leaked a
+ * raw class name to the TV (the owner's photo of the source-opened
+ * title page: "HttpException: HTTP error 500", character-exact this
+ * function's output for the host's HttpException). PlainWords is
+ * the one translation table; this helper remains so existing call
+ * sites keep compiling, and every one of them now speaks plainly.
+ * The full technical chain lives in [fullReason] / Diagnostics.
  */
-fun Throwable.userReason(): String {
-    if (this is CancellationException) throw this
-    val name = this::class.simpleName ?: "Error"
-    val msg = message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
-    return if (msg.isBlank() || msg == name) name else "$name: $msg".take(140)
-}
+fun Throwable.userReason(): String = plainUserReason()
 
 /**
  * The FULL cause chain, one line per cause — the player's error

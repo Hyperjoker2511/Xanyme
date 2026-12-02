@@ -125,7 +125,14 @@ class HeroBackdropProofTest {
                     data.contains("bannerW") -> AndroidColor.rgb(255, 255, 255)
                     // The focus proof's second title: magenta banner.
                     data.contains("bannerB") -> AndroidColor.rgb(220, 0, 220)
-                    data.contains("banner") -> AndroidColor.rgb(0, 220, 0)
+                    // Photographic-class brightness (post-1.2.0):
+                    // 150, not the old 220. A 220 source stays
+                    // "green family" through almost any scrim
+                    // stack, which is how 1.2.0 passed this gate
+                    // with corners at 10% survival — black on a
+                    // TV with real art. 150 is the brightness
+                    // class real AniList banners live in.
+                    data.contains("banner") -> AndroidColor.rgb(0, 150, 0)
                     else -> AndroidColor.rgb(0, 0, 220)
                 }
             )
@@ -428,6 +435,32 @@ class HeroBackdropProofTest {
             }
             if (!isGreenFamily(px)) {
                 fail("$name corner is not art-derived (backdrop green family): ${hex(px)}")
+            }
+        }
+
+        // The BRIGHTNESS-SURVIVAL gate (post-1.2.0 investigation —
+        // the owner's "Find full bleed" photo of the shipped
+        // 1.2.0): family presence is not coverage. 1.2.0 passed
+        // the family gate above with topLeft=#001700 and
+        // bottomLeft=#002200 against a 220 source — 10% and 15%
+        // survival — because the three scrim layers over the
+        // backdrop multiply (left 0.74 × top 0.18 × TopBar 0.55
+        // ≈ 0.10 at the top-left). On photographic art (edge
+        // regions at 40–120 brightness) 10–15% survival is 4–18:
+        // black. Every corner + the bottom centre must now keep
+        // at least 25% of the source art's dominant channel
+        // (150): the pre-fix stack measures ~10% / ~15% at the
+        // left corners and fails here, as it should have in CI.
+        val srcDominant = 150
+        for ((name, px) in corners) {
+            val kept = AndroidColor.green(px)
+            println("HEROPROOF production survival $name kept=$kept of $srcDominant")
+            if (kept * 4 < srcDominant) {
+                fail(
+                    "$name keeps only $kept/$srcDominant of the art's brightness " +
+                        "(${(kept * 100) / srcDominant}%) — the scrims multiply the art " +
+                        "to black there even though the family gate passes: ${hex(px)}"
+                )
             }
         }
 

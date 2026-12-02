@@ -1,0 +1,362 @@
+package com.xanyme.app
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import coil.Coil
+import coil.ImageLoader
+import coil.decode.DataSource
+import coil.decode.ImageSource
+import coil.fetch.FetchResult
+import coil.fetch.Fetcher
+import coil.fetch.SourceResult
+import coil.request.Options
+import com.xanyme.app.data.CoverImage
+import com.xanyme.app.data.Media
+import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.data.WatchProgress
+import com.xanyme.app.ui.components.HomeBackdropState
+import com.xanyme.app.ui.screens.ContinueWatchingRow
+import com.xanyme.app.ui.screens.FullBleedBackdrop
+import com.xanyme.app.ui.screens.FullBleedHero
+import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.theme.BackgroundDark
+import com.xanyme.app.ui.theme.XanymeTheme
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import okio.Buffer
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * PROBE (investigation, not a gate): renders Home through the REAL
+ * production composition — MainActivity's exact nesting (root Box,
+ * FullBleedBackdrop fed by HomeBackdropState, transparent Scaffold,
+ * real TopBar, padded content Box with NO background on the Home-TV
+ * branch, HomeScreen's Box + LazyColumn with the real hero, the real
+ * ContinueWatchingRow FIRST (the owner has progress), then the real
+ * HomeRows) — with REAL encoded images at REAL AniList dimensions
+ * served through a real Coil Fetcher so the production request
+ * (.size(1280,720)) and the real decoder run: a 1920x450 banner
+ * (AniList's banner class) painted in three horizontal bands
+ * (top RED / mid GREEN / bottom BLUE) so the Crop mapping is
+ * measurable, and 460x690 portrait covers in amber.
+ *
+ * Under ContentScale.Crop, a 1920x450 source filling 1920x1080
+ * scales by 2.4 and maps its FULL height onto the screen: screen
+ * top ~ RED band, middle ~ GREEN, bottom ~ BLUE (darkened by the
+ * capped scrims, but present). Any bound, opaque layer or disposal
+ * shows as canvas (#050507) or a truncated band map.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [30], qualifiers = "w960dp-h540dp-xhdpi")
+class HeroProductionProbeTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    // ---------- real encoded images ----------
+    private fun jpeg(width: Int, height: Int, bands: List<Int>): ByteArray {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint()
+        val bandH = height / bands.size
+        bands.forEachIndexed { i, c ->
+            paint.color = c
+            val top = i * bandH
+            val bottom = if (i == bands.lastIndex) height else (i + 1) * bandH
+            canvas.drawRect(0f, top.toFloat(), width.toFloat(), bottom.toFloat(), paint)
+        }
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        return out.toByteArray()
+    }
+
+    private val bannerJpeg by lazy {
+        jpeg(1920, 450, listOf(AndroidColor.rgb(205, 40, 40), AndroidColor.rgb(40, 205, 40), AndroidColor.rgb(40, 40, 205)))
+    }
+    private val coverJpeg by lazy {
+        jpeg(460, 690, listOf(AndroidColor.rgb(215, 175, 35), AndroidColor.rgb(215, 175, 35), AndroidColor.rgb(215, 175, 35)))
+    }
+    private val portraitBannerJpeg by lazy {
+        // The bannerImage == null fallback: the backdrop source IS
+        // the portrait cover (460x690), banded so its Crop slice is
+        // identifiable: top RED / mid GREEN / bottom BLUE.
+        jpeg(460, 690, listOf(AndroidColor.rgb(205, 40, 40), AndroidColor.rgb(40, 205, 40), AndroidColor.rgb(40, 40, 205)))
+    }
+
+    private class BytesFetcher(private val bytes: ByteArray) : Fetcher {
+        override suspend fun fetch(): FetchResult = SourceResult(
+            source = ImageSource(Buffer().write(bytes), RuntimeEnvironment.getApplication()),
+            mimeType = "image/jpeg",
+            dataSource = DataSource.NETWORK
+        )
+    }
+
+    private inner class RealFetcherFactory : Fetcher.Factory<String> {
+        override fun create(data: String, options: Options, imageLoader: ImageLoader): Fetcher? = when {
+            data.contains("portrait") -> BytesFetcher(portraitBannerJpeg)
+            data.contains("banner") -> BytesFetcher(bannerJpeg)
+            data.contains("cover") -> BytesFetcher(coverJpeg)
+            else -> null
+        }
+    }
+
+    @Before
+    fun realCoil() {
+        Coil.setImageLoader(
+            ImageLoader.Builder(RuntimeEnvironment.getApplication())
+                .components { add(RealFetcherFactory()) }
+                .build()
+        )
+    }
+
+    private fun media(id: Int, title: String, banner: String?) = Media(
+        id = id,
+        title = MediaTitle(english = title),
+        description = "A short synopsis.",
+        coverImage = CoverImage(large = "real://cover$id", extraLarge = "real://cover$id"),
+        bannerImage = banner,
+        averageScore = 74,
+        genres = listOf("Adventure", "Comedy", "Fantasy"),
+        episodes = 12,
+        status = "RELEASING",
+        format = "TV",
+        seasonYear = 2026
+    )
+
+    private val hero = media(1, "Cheat-Granting Mage", "real://banner")
+    private val heroNoBanner = media(1, "Cheat-Granting Mage", null).copy(
+        coverImage = CoverImage(large = "real://portraitcover", extraLarge = "real://portraitcover")
+    )
+    private val rowItems = listOf(
+        media(2, "Second Show", "real://banner"),
+        media(3, "Third Show", "real://banner"),
+        media(4, "Fourth Show", "real://banner")
+    )
+    private val cwItems = rowItems.map {
+        it to WatchProgress(key = "${it.id}:3", mediaId = it.id, episode = 3, positionMs = 300_000, durationMs = 1_440_000)
+    }
+
+    private val listStateRef = AtomicReference<LazyListState?>(null)
+    private val scopeRef = AtomicReference<CoroutineScope?>(null)
+
+    /** MainActivity's 1.2.0 nesting + HomeScreen's content structure, verbatim in shape. */
+    @androidx.compose.runtime.Composable
+    private fun ProductionHome(heroMedia: Media) {
+        // HomeScreen publishes the hero into HomeBackdropState.
+        LaunchedEffect(heroMedia) { HomeBackdropState.media = heroMedia }
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        listStateRef.set(listState)
+        scopeRef.set(scope)
+        Box(
+            modifier = Modifier.fillMaxSize().background(BackgroundDark)
+        ) {
+            // MainActivity: backdrop at the root, fed by the state.
+            FullBleedBackdrop(media = HomeBackdropState.media)
+            Scaffold(
+                containerColor = Color.Transparent,
+                topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
+            ) { padding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        // onHomeTv branch: NO background of its own.
+                        .padding(padding)
+                ) {
+                    // HomeScreen's root Box (key handler) + LazyColumn.
+                    Box(
+                        modifier = Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) { /* userMoved */ }
+                            false
+                        }
+                    ) {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                            item {
+                                FullBleedHero(
+                                    media = heroMedia,
+                                    inList = true,
+                                    claimInitialFocus = false,
+                                    onInitialFocusClaimed = {},
+                                    onPlay = {},
+                                    onMoreInfo = {},
+                                    onToggleList = {}
+                                )
+                            }
+                            item { Spacer(modifier = Modifier.height(32.dp)) }
+                            item {
+                                ContinueWatchingRow(
+                                    items = cwItems,
+                                    cardW = 180.dp, cardH = 270.dp, sidePad = 48.dp,
+                                    isTv = true,
+                                    onOpen = {}
+                                )
+                            }
+                            item { Spacer(modifier = Modifier.height(32.dp)) }
+                            item {
+                                HomeRow("Trending Now", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
+                            }
+                            item { Spacer(modifier = Modifier.height(32.dp)) }
+                            item {
+                                HomeRow("Top Airing", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
+                            }
+                            item { Spacer(modifier = Modifier.height(48.dp)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun settle() {
+        composeRule.waitForIdle()
+        repeat(3) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            composeRule.waitForIdle()
+        }
+    }
+
+    private fun capture(): Bitmap {
+        settle()
+        val root = composeRule.activity.window.decorView
+        if (root.width == 0 || root.height == 0) {
+            val w = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+            val h = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+            root.measure(w, h)
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        }
+        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bmp))
+        return bmp
+    }
+
+    private fun hex(c: Int): String = "#%06X".format(c and 0xFFFFFF)
+
+    private fun classify(c: Int): Char {
+        val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
+        return when {
+            r <= 12 && g <= 12 && b <= 14 -> '.' // canvas #050507
+            r > g + 25 && r > b + 25 -> 'R'
+            g > r + 20 && g > b + 20 -> 'G'
+            b > r + 20 && b > g + 20 -> 'B'
+            r >= 120 && g >= 90 && b < 110 && r > b + 50 -> 'Y' // amber covers
+            r > 200 && g > 200 && b > 200 -> 'W'
+            else -> '?'
+        }
+    }
+
+    private fun report(tag: String, bmp: Bitmap) {
+        val w = bmp.width; val h = bmp.height
+        println("PROBE $tag bitmap=${w}x$h")
+        println(
+            "PROBE $tag corners TL=${hex(bmp.getPixel(8, 8))} TR=${hex(bmp.getPixel(w - 8, 8))} " +
+                "BL=${hex(bmp.getPixel(8, h - 8))} BR=${hex(bmp.getPixel(w - 8, h - 8))} " +
+                "BC=${hex(bmp.getPixel(w / 2, h - 6))}"
+        )
+        val edge = (1..9).map { i -> hex(bmp.getPixel(w * i / 10, h - 6)) }
+        println("PROBE $tag bottomEdge y=${h - 6}: ${edge.joinToString(" ")}")
+        val cols = 48; val rows = 27
+        for (r in 0 until rows) {
+            val y = (r * h / rows).coerceIn(0, h - 1)
+            val sb = StringBuilder()
+            for (c in 0 until cols) {
+                val x = (c * w / cols).coerceIn(0, w - 1)
+                sb.append(classify(bmp.getPixel(x, y)))
+            }
+            println("PROBE $tag grid r$r y=$y $sb")
+        }
+        // Horizontal scans at fixed heights (the strip below rows).
+        for (y in listOf(h / 2, (h * 0.70).toInt(), (h * 0.80).toInt(), (h * 0.90).toInt(), h - 40)) {
+            val pts = (0..11).map { i -> hex(bmp.getPixel((w * i / 11).coerceIn(0, w - 1), y)) }
+            println("PROBE $tag scan y=$y: ${pts.joinToString(" ")}")
+        }
+    }
+
+    private fun assertBand(tag: String, bmp: Bitmap, x: Int, y: Int, want: Char) {
+        val px = bmp.getPixel(x, y)
+        val got = classify(px)
+        println("PROBE $tag assert ($x,$y)=${hex(px)} class=$got want=$want")
+        org.junit.Assert.assertTrue(
+            "$tag: pixel ($x,$y) is ${hex(px)} (class $got), expected band $want — " +
+                "the production backdrop does not visibly reach this point",
+            got == want
+        )
+    }
+
+    @Test
+    fun production_realBanner_restAndScrolled() {
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) { ProductionHome(hero) }
+        }
+        val rest = capture()
+        report("rest", rest)
+        val w = rest.width; val h = rest.height
+        // The band map under Crop: top of screen = banner's RED
+        // band, bottom = its BLUE band — VISIBLY, not just in
+        // family traces (the post-1.2.0 survival standard).
+        assertBand("rest", rest, 8, 8, 'R')
+        assertBand("rest", rest, w - 8, 8, 'R')
+        assertBand("rest", rest, 8, h - 8, 'B')
+        assertBand("rest", rest, w - 8, h - 8, 'B')
+        assertBand("rest", rest, w / 2, h - 6, 'B')
+        // Scroll the production LazyColumn: hero away, CW row up.
+        // The backdrop is the root layer: its corners must not move.
+        composeRule.runOnIdle {
+            scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(2) }
+        }
+        val scrolled = capture()
+        report("scrolled", scrolled)
+        assertBand("scrolled", scrolled, 8, scrolled.height - 8, 'B')
+        assertBand("scrolled", scrolled, scrolled.width - 8, scrolled.height - 8, 'B')
+        assertBand("scrolled", scrolled, 8, 8, 'R')
+    }
+
+    @Test
+    fun production_coverFallback_rest() {
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) { ProductionHome(heroNoBanner) }
+        }
+        val rest = capture()
+        report("fallback", rest)
+        // Portrait cover under Crop: scale 4.17, the visible
+        // window is the poster's centre slice (source y ≈ 215–474
+        // of 690): screen centre = the GREEN band, screen bottom
+        // = just inside the BLUE band. Coverage is what is being
+        // asserted — every edge is poster, never canvas.
+        assertBand("fallback", rest, rest.width / 2, rest.height / 2, 'G')
+        assertBand("fallback", rest, rest.width / 2, rest.height - 6, 'B')
+        assertBand("fallback", rest, 8, rest.height - 8, 'B')
+    }
+}

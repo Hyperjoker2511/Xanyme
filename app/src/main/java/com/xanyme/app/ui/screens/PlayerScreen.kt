@@ -4,15 +4,12 @@ import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -890,6 +887,11 @@ private fun PlayerCore(
     // Settings-panel focus discipline (1.2.0, hygiene item 1):
     // closing the panel returns focus to the gear that opened it.
     val gearFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    // The root anchor's requester (1.2.1 player-focus fix): the
+    // player root is always composed and focusable, and focus is
+    // parked on it whenever the controls hide, so the remote
+    // always has a live node to start from. See PlayerRootBox.
+    val controlsAnchorRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var settingsWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(settingsOpen) {
         if (!settingsOpen && settingsWasOpen && isTv) {
@@ -1675,41 +1677,20 @@ private fun PlayerCore(
         return
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            // Tap toggles the controls — via pointerInput, NOT
-            // clickable (1.2.0, hygiene item 1): a clickable root
-            // is a full-screen FOCUSABLE container, and once focus
-            // fell to it (its focused child having left
-            // composition), directional focus search could never
-            // move INTO its children — their bounds sit inside
-            // its own — which is half of the owner's "focus is
-            // gone, can't select anything". The root now takes no
-            // focus at all. The key preview keeps the TV contract:
-            // any key wakes the controls when they're hidden, OK
-            // also toggles play, and any keypress stops the
-            // next-episode countdown (R1).
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    if (nextCardVisible && !nextCardStopped) {
-                        nextCardStopped = true
-                    }
-                    if (!controlsVisible && !settingsOpen && resumePrompt == null && streamError == null) {
-                        controlsVisible = true
-                        if (event.key == Key.DirectionCenter || event.key == Key.Enter ||
-                            event.key == Key.NumPadEnter
-                        ) {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                        }
-                    }
-                }
-                false
+    PlayerRootBox(
+        anchorRequester = controlsAnchorRequester,
+        // Park focus on the anchor whenever nothing else should
+        // hold it: the controls are hidden (the 5 s auto-hide has
+        // disposed the focused seek bar) and no overlay is up.
+        anchorParked = !controlsVisible && !settingsOpen && !nextCardVisible &&
+            resumePrompt == null,
+        onToggleControls = { controlsVisible = !controlsVisible },
+        onAnyKeyDown = {
+            // Any keypress stops the next-episode countdown (R1).
+            if (nextCardVisible && !nextCardStopped) {
+                nextCardStopped = true
             }
-            .pointerInput(Unit) {
-                detectTapGestures { controlsVisible = !controlsVisible }
-            }
+        }
     ) {
         if (loading) {
             Column(
@@ -2235,13 +2216,14 @@ private fun PlayerSettingsPanel(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            // Scrim + panel body take taps via pointerInput, NOT
-            // clickable (1.2.0): a clickable here is a FOCUSABLE
-            // container whose bounds contain every row — once
-            // focus landed on it, directional search could never
-            // enter the rows (the focus trap behind the owner's
-            // "can't select anything").
-            .pointerInput(Unit) { detectTapGestures { onDismiss() } }
+            // Scrim dismiss is a plain clickable, as in 1.1.9
+            // (restored 1.2.1): the 1.2.0 pointerInput swap made
+            // the scrim inert for a remote and rested on the same
+            // unproven trap theory as the root change; the panel's
+            // rows take initial focus when it opens (the Audio
+            // summary row claims it), so a focusable scrim never
+            // starved them on the box.
+            .clickable { onDismiss() }
     ) {
         Column(
             modifier = Modifier
@@ -2249,7 +2231,10 @@ private fun PlayerSettingsPanel(
                 .fillMaxHeight()
                 .width(if (isTv) 500.dp else 340.dp)
                 .background(com.xanyme.app.ui.theme.SurfaceDark)
-                .pointerInput(Unit) { detectTapGestures { } }
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { }
                 .padding(horizontal = 24.dp, vertical = 20.dp)
         ) {
             Text(
@@ -2646,4 +2631,67 @@ private fun PlayerSettingsRow(
             Icon(Icons.Filled.Check, contentDescription = "Selected", tint = Accent)
         }
     }
+}
+
+/**
+ * The player's root container — extracted in the 1.2.1
+ * player-focus fix so the PRODUCTION scaffold itself is what
+ * the focus-delivery test composes. Its modifier chain IS the
+ * player's remote contract:
+ *
+ *  - It is always composed and FOCUSABLE (clickable): the focus
+ *    anchor. When the controls auto-hide after 5 s, the focused
+ *    seek bar leaves composition and focus dies with it; the
+ *    anchor is the node the remote's next D-pad focus search
+ *    finds, and OK on it toggles the controls (touch taps
+ *    toggle too, as they did pre-1.2.0).
+ *  - [anchorParked] parks focus on the anchor through its
+ *    requester whenever the viewer sits in the controls-hidden,
+ *    no-overlay state, so the landing does not depend on
+ *    search order.
+ *  - The preview key handler ONLY stops the next-episode
+ *    countdown (via [onAnyKeyDown]). A preview handler is
+ *    visited exactly when a descendant holds focus — which is
+ *    the card's state, since its Cancel button holds first
+ *    focus. It must never carry the wake-the-controls job: in
+ *    ui 1.7.6 (this app's Compose BOM 2024.12.01),
+ *    FocusOwnerImpl.dispatchKeyEvent builds the preview path
+ *    from the FOCUSED node's ancestors, and when no node holds
+ *    focus the ancestor walk starts at the root focus node
+ *    alone — an intermediate preview handler is unreachable in
+ *    precisely the state a wake handler exists for. That was
+ *    the 1.2.0 regression (owner: "can't pause or see
+ *    settings; tapped Back, it exited"): 1.2.0 removed this
+ *    anchor chasing a focus-trap theory the owner's 1.1.9 box
+ *    use had already disproven — with the clickable root in
+ *    place he reached the gear and made selections; focus died
+ *    only after a selection rebuilt the panel.
+ */
+@Composable
+internal fun PlayerRootBox(
+    anchorRequester: androidx.compose.ui.focus.FocusRequester,
+    anchorParked: Boolean,
+    onToggleControls: () -> Unit,
+    onAnyKeyDown: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) {
+    LaunchedEffect(anchorParked) {
+        if (anchorParked) {
+            runCatching { anchorRequester.requestFocus() }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    onAnyKeyDown()
+                }
+                false
+            }
+            .focusRequester(anchorRequester)
+            .clickable { onToggleControls() },
+        content = content
+    )
 }

@@ -105,7 +105,73 @@ object RepoIndex {
                 }
             }
         }
-        return out.distinctBy { it.id }.sortedBy { it.name }
+        return mergeCatalogueRows(out)
     }
+}
+
+// ---- Catalogue identity (investigation #7, 1.2.0 box proof) ----
+//
+// The repo index's per-source `id` is NOT a stable identity. It is
+// generated per extension build, and the SAME source carries
+// DIFFERENT ids across versions and across the two repos — proven
+// in the live indexes fetched 2026-12-02: MKissa (pkg
+// eu.kanade.tachiyomi.animeextension.en.mkissa) is id
+// 4709139914729853090 in yuzono (v16.77) and 4441692323870260139 in
+// salmanbappi (v16.67); Ani.pm (…en.anipm) is 3404118931365067168
+// ("AniPM", v16.9) vs 1863192237096735749 ("Ani.pm", v16.7).
+//
+// 1.2.0 keyed the catalogue's installed-state on that id (the
+// InstalledSource record stores the index id of install day), so
+// when a repo shipped a new extension build, the stored id no
+// longer matched the catalogue id and an installed, working source
+// was offered as "Install" again — the owner's AniDB report.
+// Installing it upserted a SECOND record for the same extension
+// (same pkg, drifted id): one APK file on disk, two AniDB rows.
+//
+// Stable identity = extension package + source name. The name is
+// compared with punctuation stripped, because the two repos spell
+// the same source differently ("AniPM" / "Ani.pm"). Distinct
+// sources of one multi-source extension keep distinct names, so
+// they keep distinct keys.
+
+/** Stable identity of one source: its extension package + name. */
+fun sourceIdentityKey(pkg: String, name: String): String =
+    pkg.trim().lowercase() + "|" + name.lowercase().filter { it.isLetterOrDigit() }
+
+/**
+ * Merge duplicate catalogue entries for the same source (the same
+ * source listed by both repos, or twice by one) into ONE row: the
+ * copy with the highest extension versionCode wins; ties keep the
+ * first row seen (yuzono is fetched first). The winning row keeps
+ * its own repoUrl, so it lists under its own repo's tab.
+ */
+fun mergeCatalogueRows(rows: List<SourceInfo>): List<SourceInfo> {
+    val best = LinkedHashMap<String, SourceInfo>()
+    for (row in rows) {
+        // A row with no package cannot be identity-matched safely;
+        // it keeps its index id as its key (pre-#7 behaviour).
+        val key = if (row.pkg.isBlank()) "id|" + row.id else sourceIdentityKey(row.pkg, row.name)
+        val cur = best[key]
+        if (cur == null || row.versionCode > cur.versionCode) best[key] = row
+    }
+    return best.values.sortedBy { it.name }
+}
+
+/**
+ * The catalogue rows that are NOT installed. A row counts as
+ * installed when ANY installed record shares its identity
+ * (package + name) — regardless of which repo or which index id
+ * either side carries.
+ */
+fun catalogueAvailable(rows: List<SourceInfo>, installed: List<InstalledSource>): List<SourceInfo> {
+    if (installed.isEmpty()) return rows
+    val keys = installed.map { sourceIdentityKey(it.pkg, it.name) }.toSet()
+    return rows.filter { sourceIdentityKey(it.pkg, it.name) !in keys }
+}
+
+/** The installed record matching this catalogue row's identity, if any. */
+fun SourceInfo.installedRecordIn(installed: List<InstalledSource>): InstalledSource? {
+    val key = sourceIdentityKey(pkg, name)
+    return installed.firstOrNull { sourceIdentityKey(it.pkg, it.name) == key }
 }
 

@@ -1,5 +1,8 @@
 package com.xanyme.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,13 +12,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xanyme.app.data.AniListApi
@@ -128,123 +135,295 @@ fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (In
     // callback is Details, so the dialog offers that one big action.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
     // Returning from Details: the remembered poster reclaims focus
-    // (tvRestoreFocus on the grid cards), so the first genre chip
+    // (tvRestoreFocus on the grid cards), so the Genre button
     // must not also claim initial focus on that visit.
     val returningToPoster = remember { TvFocusMemory.lastDetailsId != null }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = "Browse",
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = if (isTv) 32.sp else 24.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = sidePad, top = 16.dp, bottom = 4.dp)
-        )
-        // Genre chips
-        androidx.compose.foundation.lazy.LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            itemsIndexed(GENRES) { index, g ->
-                val selected = genre == g
-                // TvChip, not FilterChip (1.2.0): a 52dp D-pad
-                // target with a visible focus ring — the Material
-                // chip is pointer-sized with a near-invisible
-                // focus state at couch distance.
-                TvChip(
-                    label = g,
-                    selected = selected,
-                    isTv = isTv,
-                    onClick = { genre = if (selected) null else g },
-                    modifier = if (isTv && index == 0 && !returningToPoster) Modifier.tvInitialFocus() else Modifier
-                )
-            }
-            item {
-                TextButton(
-                    onClick = { genre = null; sort = "TRENDING_DESC" },
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                ) {
-                    Text("Clear filters", color = Accent)
-                }
-            }
-        }
-        // Sort chips
-        androidx.compose.foundation.lazy.LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(SORTS) { (value, label) ->
-                TvChip(
-                    label = label,
-                    selected = sort == value,
-                    isTv = isTv,
-                    onClick = { sort = value }
-                )
-            }
-        }
-        Text(
-            text = "${items.size} results",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 15.sp,
-            modifier = Modifier.padding(start = sidePad, top = 8.dp, bottom = 8.dp)
-        )
-        if (loading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Accent)
-            }
-            return@Column
-        }
-        if (error) {
-            ErrorView("Couldn't load anime. Check your connection.") { genre = genre }
-            return@Column
-        }
-        if (items.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+    BrowseBody(
+        isTv = isTv,
+        sidePad = sidePad,
+        genre = genre,
+        sort = sort,
+        items = items,
+        loading = loading,
+        loadingMore = loadingMore,
+        error = error,
+        hasNext = hasNext,
+        gridState = gridState,
+        columns = columns,
+        cardW = cardW,
+        cardH = cardH,
+        returningToPoster = returningToPoster,
+        actionMedia = actionMedia,
+        onGenreChange = { genre = it },
+        onSortChange = { sort = it },
+        onClearFilters = { genre = null; sort = "TRENDING_DESC" },
+        onRetry = { genre = genre },
+        onOpenDetails = onOpenDetails,
+        onActionMedia = { actionMedia = it },
+        onDismissAction = { actionMedia = null }
+    )
+}
+
+/**
+ * Everything BrowseScreen renders, with the state hoisted out
+ * (investigation #4, 2026-12-02): the screen itself fetches from
+ * AniList inside its effects, which no render harness can drive,
+ * so the production composition lives here where the proof tests
+ * compose THIS — the real header, the real grid math's output,
+ * the real PosterCard — with AniList-shaped data.
+ */
+@Composable
+internal fun BrowseBody(
+    isTv: Boolean,
+    sidePad: Dp,
+    genre: String?,
+    sort: String,
+    items: List<Media>,
+    loading: Boolean,
+    loadingMore: Boolean,
+    error: Boolean,
+    hasNext: Boolean,
+    gridState: LazyGridState,
+    columns: GridCells,
+    cardW: Dp,
+    cardH: Dp,
+    returningToPoster: Boolean,
+    actionMedia: Media?,
+    onGenreChange: (String?) -> Unit,
+    onSortChange: (String) -> Unit,
+    onClearFilters: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenDetails: (Int) -> Unit,
+    onActionMedia: (Media) -> Unit,
+    onDismissAction: () -> Unit
+) {
+    // Which picker is open, if any (owner's pattern, 2026-12-02):
+    // the header carries ONE Genre button and ONE Sort button;
+    // each opens its full list as a picker panel instead of the
+    // permanent chip rows that ate the top half of the screen.
+    var picker by remember { mutableStateOf<String?>(null) }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.testTag("browse_header")) {
+            // Title row: the screen title + the results count
+            // (with the end-of-list marker — on TV the grid's own
+            // end line sits below the last focusable card where
+            // D-pad scrolling can never reveal it, so the end
+            // state also lives here where it is always visible).
+            androidx.compose.foundation.layout.Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.Bottom
             ) {
-                Text("No anime match these filters", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
-                Text("Try a different genre or clear the filters", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
-                Spacer(modifier = Modifier.height(16.dp))
-                TextButton(onClick = { genre = null; sort = "TRENDING_DESC" }) { Text("Clear filters", color = Accent) }
-            }
-            return@Column
-        }
-        LazyVerticalGrid(
-            columns = columns,
-            state = gridState,
-            contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            gridItems(items, key = { it.id }) { m ->
-                PosterCard(
-                    media = m, width = cardW, height = cardH,
-                    onClick = { onOpenDetails(m.id) },
-                    onLongClick = { actionMedia = m },
-                    isTv = isTv,
-                    // Portrait card with its title on a solid
-                    // block under the art (1.2.0, item 3).
-                    backed = isTv,
-                    modifier = if (isTv) Modifier.tvRestoreFocus(m.id) else Modifier
+                Text(
+                    text = "Browse",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = if (isTv) 32.sp else 24.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = "${items.size} results" +
+                        if (!hasNext && items.isNotEmpty()) "  ·  End of list" else "",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp
                 )
             }
-            if (loadingMore) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Accent)
+            // Controls row: Genre button + Sort button (+ Clear
+            // while any filter is non-default). One row, 52dp —
+            // the results own the rest of the screen.
+            androidx.compose.foundation.layout.Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvChip(
+                    label = "Genre: ${genre ?: "All"}",
+                    selected = genre != null,
+                    isTv = isTv,
+                    onClick = { picker = "genre" },
+                    modifier = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
+                )
+                TvChip(
+                    label = "Sort: ${SORTS.firstOrNull { it.first == sort }?.second ?: "Trending"}",
+                    selected = sort != "TRENDING_DESC",
+                    isTv = isTv,
+                    onClick = { picker = "sort" }
+                )
+                if (genre != null || sort != "TRENDING_DESC") {
+                    TextButton(
+                        onClick = onClearFilters,
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                    ) {
+                        Text("Clear filters", color = Accent)
                     }
                 }
             }
+        }
+        when {
+            loading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Accent)
+                }
+            }
+            error -> {
+                ErrorView("Couldn't load anime. Check your connection.") { onRetry() }
+            }
+            items.isEmpty() -> {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text("No anime match these filters", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
+                    Text("Try a different genre or clear the filters", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
+                    TextButton(onClick = onClearFilters) { Text("Clear filters", color = Accent) }
+                }
+            }
+            else -> {
+                LazyVerticalGrid(
+                    columns = columns,
+                    state = gridState,
+                    contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+                    modifier = Modifier.fillMaxSize().testTag("browse_grid")
+                ) {
+                    gridItems(items, key = { it.id }) { m ->
+                        PosterCard(
+                            media = m, width = cardW, height = cardH,
+                            onClick = { onOpenDetails(m.id) },
+                            onLongClick = { onActionMedia(m) },
+                            isTv = isTv,
+                            // Portrait card with its title on a solid
+                            // block under the art (1.2.0, item 3).
+                            backed = isTv,
+                            modifier = if (isTv) Modifier.tvRestoreFocus(m.id) else Modifier
+                        )
+                    }
+                    if (loadingMore) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = Accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+        when (picker) {
+            "genre" -> BrowsePickerOverlay(
+                title = "Genre",
+                options = listOf("All genres") + GENRES,
+                selectedIndex = genre?.let { GENRES.indexOf(it) + 1 } ?: 0,
+                columns = 3,
+                isTv = isTv,
+                onPick = { idx ->
+                    onGenreChange(if (idx == 0) null else GENRES[idx - 1])
+                    picker = null
+                },
+                onDismiss = { picker = null }
+            )
+            "sort" -> BrowsePickerOverlay(
+                title = "Sort by",
+                options = SORTS.map { it.second },
+                selectedIndex = SORTS.indexOfFirst { it.first == sort }.coerceAtLeast(0),
+                columns = 2,
+                isTv = isTv,
+                onPick = { idx ->
+                    onSortChange(SORTS[idx].first)
+                    picker = null
+                },
+                onDismiss = { picker = null }
+            )
         }
         actionMedia?.let { am ->
             PosterActionsDialog(
                 title = am.titleText(),
                 isTv = isTv,
-                onDismiss = { actionMedia = null },
+                onDismiss = onDismissAction,
                 onDetails = { onOpenDetails(am.id) }
+            )
+        }
+    }
+}
+
+/**
+ * The Browse filter picker (owner's pattern, 2026-12-02): one
+ * button in the header opens the FULL list as a panel; a pick
+ * applies and closes; Back closes without leaving Browse (the
+ * BackHandler lives and dies with the panel). The current
+ * selection carries initial focus and the accent fill, so the
+ * viewer lands on where they are. Tapping the scrim dismisses.
+ */
+@Composable
+private fun BrowsePickerOverlay(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    columns: Int,
+    isTv: Boolean,
+    onPick: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    androidx.activity.compose.BackHandler(onBack = onDismiss)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f))
+            .clickable { onDismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 48.dp)
+                .widthIn(max = 680.dp)
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                .background(com.xanyme.app.ui.theme.SurfaceDark)
+                .border(
+                    1.dp,
+                    com.xanyme.app.ui.theme.SurfaceVariantDark,
+                    androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+                )
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) {}
+                .padding(24.dp)
+        ) {
+            Text(
+                title,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 16.dp)
+            )
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                gridItemsIndexed(options) { idx, label ->
+                    TvChip(
+                        label = label,
+                        selected = idx == selectedIndex,
+                        isTv = isTv,
+                        onClick = { onPick(idx) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (idx == selectedIndex) Modifier.tvInitialFocus() else Modifier)
+                    )
+                }
+            }
+            Text(
+                "Back closes this list",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 14.dp)
             )
         }
     }

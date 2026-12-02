@@ -41,9 +41,12 @@ fun plainReason(t: Throwable): String {
             name == "IllegalStateException" && msg.contains("scheme", ignoreCase = true) ->
                 return "The source sent a link the player can't use"
         }
-        // HTTP status carried in a message ("HTTP 403", "code=403",
-        // "Invalid response code: 403" from the media data source).
-        val http = Regex("""(?:HTTP|code[:=]?|response code:?)\s*(\d{3})""", RegexOption.IGNORE_CASE)
+        // HTTP status carried in a message ("HTTP 403", "HTTP
+        // error 500" — the host HttpException's message shape,
+        // which the plain regex missed until the 1.2.0 photo —
+        // "code=403", "Invalid response code: 403" from the media
+        // data source).
+        val http = Regex("""(?:HTTP(?: error)?|code[:=]?|response code:?)\s*(\d{3})""", RegexOption.IGNORE_CASE)
             .find(msg)?.groupValues?.get(1)
         if (http != null) {
             return when (http) {

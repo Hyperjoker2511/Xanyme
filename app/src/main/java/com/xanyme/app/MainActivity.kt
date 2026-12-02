@@ -499,11 +499,15 @@ fun TopBar(currentRoute: String, onNavigate: (String) -> Unit) {
             .fillMaxWidth()
             .height(72.dp)
             // Full Bleed: the nav floats quietly over the artwork —
-            // a soft top scrim, never an opaque bar.
+            // a soft top scrim, never an opaque bar. 0.35 (was 0.55):
+            // this gradient is the ONLY nav scrim, and it multiplies
+            // with the backdrop's left scrim at the top-left corner —
+            // at 0.55 the corner kept ~10% of the art (post-1.2.0
+            // investigation; see FullBleedBackdrop's survival note).
             .background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(
                     colors = listOf(
-                        androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f),
+                        androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f),
                         androidx.compose.ui.graphics.Color.Transparent
                     )
                 )

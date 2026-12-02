@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -284,14 +285,20 @@ fun DetailsScreen(
     // item 8) — pre-1.2.0 this mapping REPLACED any match with a
     // HealthFailed dead-end, which is what locked 123Anime out of
     // the picker in the owner's proof video.
-    val displayMatches = matches.map { match ->
-        if (match is SourceMatch.Has &&
-            healthStatuses[match.source.id] is SourceStatus.Failed &&
-            !match.checkFailed
-        ) {
-            match.copy(checkFailed = true)
-        } else {
-            match
+    // Remembered (investigation #3, lag): runMatching writes
+    // `matches` once per source and SourceHealth emits per phase,
+    // so this derivation — and the chunking/counting below — must
+    // not re-run on every unrelated recomposition of the body.
+    val displayMatches = remember(matches, healthStatuses) {
+        matches.map { match ->
+            if (match is SourceMatch.Has &&
+                healthStatuses[match.source.id] is SourceStatus.Failed &&
+                !match.checkFailed
+            ) {
+                match.copy(checkFailed = true)
+            } else {
+                match
+            }
         }
     }
     // The effective source — what the episode list shows and Play
@@ -369,11 +376,13 @@ fun DetailsScreen(
             )
         }
     val epChunks: List<List<com.xanyme.app.data.AnchoredEpisode>> =
-        anchoredEps.chunked(50)
+        remember(anchoredEps) { anchoredEps.chunked(50) }
     // How many of the anchored episodes the selected source
     // actually has — the coverage the strip and headers speak
     // ("9 of 12 episodes"). Extras don't count toward it.
-    val matchedCount = anchoredEps.count { it.sourceEpisode != null && !it.isExtra }
+    val matchedCount = remember(anchoredEps) {
+        anchoredEps.count { it.sourceEpisode != null && !it.isExtra }
+    }
     val autoChunkIdx = if (epChunks.isEmpty()) 0 else {
         val nextNum = watchedEp + 1
         epChunks.indexOfFirst { chunk -> chunk.any { it.number == nextNum } }
@@ -558,11 +567,18 @@ fun DetailsScreen(
         // Poster + titles — the poster sits over the backdrop wash,
         // large, corner 20, with a real shadow (DESIGN-V1 Details).
         item {
-            Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp)) {
+            Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 16.dp)) {
             Row {
                 Column {
                     AsyncImage(
-                        model = m.coverUrl(),
+                        // Sized request (investigation #3, lag):
+                        // the bare URL decoded AniList's full-size
+                        // cover (up to ~1000px wide) into a 156dp
+                        // slot on a 2 GB box. 2x the slot is
+                        // indistinguishable and far cheaper.
+                        model = coil.request.ImageRequest.Builder(
+                            androidx.compose.ui.platform.LocalContext.current
+                        ).data(m.coverUrl()).size(320, 480).crossfade(false).build(),
                         contentDescription = m.titleText(),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -643,6 +659,32 @@ fun DetailsScreen(
                     if (!romaji.isNullOrBlank() && romaji != m.titleText()) {
                         Text(romaji, color = TextSecondary, fontSize = if (isTv) 18.sp else 15.sp, modifier = Modifier.padding(top = 4.dp))
                     }
+                    // Synopsis excerpt in the header itself
+                    // (investigation #3, first-screen density): the
+                    // Crunchyroll shape carries the synopsis beside
+                    // the poster — pre-fix the text column ended a
+                    // third of the way down the poster and the rest
+                    // of the header was faint wash over emptiness,
+                    // with the full synopsis locked under Overview.
+                    // Same cleaned text the Overview tab shows in
+                    // full; this is its 3-line excerpt.
+                    val headerSynopsis = remember(m.description) {
+                        m.description
+                            ?.replace(Regex("<[^>]*>"), "")
+                            ?.replace(Regex("\\s+"), " ")
+                            ?.trim()
+                    }
+                    if (!headerSynopsis.isNullOrBlank()) {
+                        Text(
+                            headerSynopsis,
+                            color = TextSecondary,
+                            fontSize = if (isTv) 16.sp else 15.sp,
+                            lineHeight = if (isTv) 23.sp else 21.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                    }
                 }
             }
             // Stats row + next-episode countdown (1.1.5, Anilumos
@@ -656,8 +698,9 @@ fun DetailsScreen(
         // Actions
         item {
             val nextEp = (watchedEp + 1).coerceAtLeast(1)
+            var playFocused by remember { mutableStateOf(false) }
             Row(
-                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Button(
@@ -667,7 +710,24 @@ fun DetailsScreen(
                     modifier = Modifier
                         .height(56.dp)
                         .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
+                        .onFocusChanged { playFocused = it.isFocused || it.hasFocus }
                         .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                        // The focused primary's ring must NOT be
+                        // the fill's own colour (investigation #3):
+                        // tvFocus rings in Accent, and on an
+                        // Accent-filled button that ring is the
+                        // same colour as the pill it surrounds —
+                        // the app's most important button had the
+                        // weakest focus cue it gives (a 5% scale
+                        // alone). A white ring drawn over it reads
+                        // against the violet fill AND the dark page.
+                        .then(
+                            if (isTv && playFocused) {
+                                Modifier.border(3.dp, Color.White, RoundedCornerShape(28.dp))
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     // Resume-aware label (owner ruling, 1.1.8): a
                     // saved position on the episode this button
@@ -685,7 +745,12 @@ fun DetailsScreen(
                         watchedEp > 0 -> "Resume Episode $nextEp"
                         else -> "Play"
                     }
-                    Text(playLabel, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    // Label colour pinned explicitly (it rode
+                    // the Button's LocalContentColor before): the
+                    // focused primary's fill/label pair is now a
+                    // stated fact — violet fill, near-black label,
+                    // white ring — not an inheritance.
+                    Text(playLabel, color = AccentDarkText, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
@@ -730,7 +795,7 @@ fun DetailsScreen(
         // relations data came back.
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 26.dp)
+                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 16.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -1368,7 +1433,13 @@ fun DetailsScreen(
                                     ) {
                                         if (!aep.thumbnail.isNullOrBlank()) {
                                             AsyncImage(
-                                                model = aep.thumbnail,
+                                                // Sized request (investigation #3, lag): a bare URL
+                                                // here decoded the thumbnail full-size (AniList
+                                                // stills run 640px+) into a 150x84dp slot, per row,
+                                                // during D-pad scroll. 2x the slot is plenty.
+                                                model = coil.request.ImageRequest.Builder(
+                                                    androidx.compose.ui.platform.LocalContext.current
+                                                ).data(aep.thumbnail).size(300, 168).crossfade(false).build(),
                                                 contentDescription = null,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -1465,7 +1536,12 @@ fun DetailsScreen(
                                 ) {
                                     if (!thumb.isNullOrBlank()) {
                                         AsyncImage(
-                                            model = thumb,
+                                            // Sized request (investigation #3, lag): see the
+                                            // unavailable-row twin above — full-size decodes
+                                            // per row were the episodes pane's scroll cost.
+                                            model = coil.request.ImageRequest.Builder(
+                                                androidx.compose.ui.platform.LocalContext.current
+                                            ).data(thumb).size(300, 168).crossfade(false).build(),
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -1814,6 +1890,23 @@ private fun prettyFormat(f: String?): String = when (f?.uppercase()) {
 }
 
 /**
+ * The Episodes stat's value (investigation #3): AniList's total
+ * when it gives one. For a RELEASING title the total is usually
+ * null — the owner's Black Clover Season 2 showed "—" while the
+ * same screen's countdown already knew Episode 10 was next: the
+ * airing schedule IS fetched (AniListApi selects
+ * nextAiringEpisode { episode }), so episodes aired so far is
+ * that number minus one and is shown as "N so far" instead of a
+ * dash that claims nothing is known. Nothing aired yet and no
+ * total: the dash stays — it is the honest value.
+ */
+internal fun episodesStatText(total: Int?, nextAiringEpisode: Int?): String = when {
+    total != null -> total.toString()
+    nextAiringEpisode != null && nextAiringEpisode > 1 -> "${nextAiringEpisode - 1} so far"
+    else -> "—"
+}
+
+/**
  * The stats strip (1.1.5, Anilumos Details adoption): Status ·
  * Format · Year · Episodes (+ Duration when AniList gives one) as
  * labelled stats in one surface card under the header.
@@ -1830,7 +1923,7 @@ private fun StatsRow(m: Media) {
         else -> "—"
     }
     stats += "Year" to yearText
-    stats += "Episodes" to (m.episodes?.toString() ?: "—")
+    stats += "Episodes" to episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
     m.duration?.let { stats += "Duration" to "$it min" }
     Row(
         modifier = Modifier
@@ -1918,27 +2011,70 @@ private fun DetailsTag(text: String) {
 }
 
 /**
- * One segment of the Details tab bar (1.1.8): an equal-width,
- * full-height D-pad target inside the segmented container —
- * accent-filled when selected, plain when not, focus ring via
- * tvFocus. (Pre-1.1.8 these were two different button shapes —
- * a filled pill beside outline pills — sized by their labels.)
+ * One segment of the Details tab bar (1.1.8; focus behaviour
+ * rebuilt in investigation #3). An equal-width, full-height D-pad
+ * target inside the segmented container — accent-filled when
+ * selected, plain when not.
+ *
+ * Two shipped defects are fixed here, both convicted from this
+ * function's own modifier chain:
+ *  1. THE FOCUS VISUAL WAS DEAD. The chain ran
+ *     `.clickable{}.tvFocus(...)` — clickable is OUTER, so the
+ *     focus target it creates sits OUTSIDE (before) tvFocus's
+ *     onFocusChanged in the same modifier chain, and focus events
+ *     dispatch from a target outward through the elements that
+ *     WRAP it: an observer placed inside the target never fires.
+ *     tvFocus's own doc states the pairing it needs ("the focus
+ *     state is read from the focusable child"), and every working
+ *     call site honours it — TvChip puts tvFocus BEFORE clickable;
+ *     Material Buttons carry their focusable in a child node.
+ *     Only this Box inverted it, so the ring + scale never
+ *     rendered and the viewer could not see where he was.
+ *  2. SWITCHING WAS CLICK-ONLY. Nothing switched the tab on
+ *     focus (the file contained no onFocusChanged at all), so
+ *     D-padding across Overview/Episodes/Sources/Related changed
+ *     nothing until OK — against the TV convention the owner
+ *     navigates by (Crunchyroll/Aniyomi TV switch as you move).
+ *
+ * Now: tvFocus precedes clickable (the TvChip order); focus
+ * landing on a segment SELECTS it on TV (OK remains as a no-op
+ * confirmation); and the focused ring is white on the selected
+ * (accent-filled) segment, accent on an unselected one — so
+ * "I am resting here" and "this tab is open" are two different,
+ * both-visible facts.
  */
 @Composable
-private fun DetailsTabButton(
+internal fun DetailsTabButton(
     label: String,
     selected: Boolean,
     isTv: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val shape = RoundedCornerShape(22.dp)
+    var focused by remember { mutableStateOf(false) }
     Box(
         modifier = modifier
             .height(if (isTv) 52.dp else 44.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .tvFocus(isTv, shape, focusedScale = 1.04f)
+            .clip(shape)
             .background(if (selected) Accent else Color.Transparent)
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (isTv && state.isFocused) onClick()
+            }
             .clickable { onClick() }
-            .tvFocus(isTv, RoundedCornerShape(22.dp), focusedScale = 1.04f),
+            .then(
+                if (isTv && focused) {
+                    Modifier.border(
+                        3.dp,
+                        if (selected) Color.White else Accent,
+                        shape
+                    )
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(

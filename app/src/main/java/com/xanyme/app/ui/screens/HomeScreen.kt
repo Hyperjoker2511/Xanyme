@@ -473,50 +473,54 @@ fun FullBleedBackdrop(media: Media?) {
                 }
             }
         }
-        // Left scrim: the hero text lives low-left. Capped at
-        // 0.74 since 1.2.0 (item 9): this full-height scrim
-        // multiplies with the top and bottom scrims AND the top
-        // bar's own gradient — the corner gate measured the
-        // top-left corner at ~5% art survival (flat canvas) with
-        // the caps at 0.85/0.78. No scrim over the backdrop may
-        // approach full opacity; legibility comes from the cap
-        // plus the localised gradients behind the hero text
-        // itself.
+        // Left scrim: the hero text lives low-left. THE CAPS ARE
+        // SET BY SURVIVAL ARITHMETIC, not by eye (post-1.2.0
+        // investigation, owner's "Find full bleed" photo): scrims
+        // over one backdrop MULTIPLY. At the shipped 1.2.0 caps
+        // (left 0.74 × vertical-top 0.18 × TopBar 0.55) the
+        // top-left corner kept (0.26)(0.82)(0.45) ≈ 10% of the
+        // art's brightness and the bottom-left ≈ 15% — the hero
+        // gate's own CI render measured g=23 and g=34 of a 220
+        // source (10% / 15%), matching the product to the point.
+        // On a solid 220 test colour that still classifies as
+        // "art family"; on a real photographic banner, whose edge
+        // regions sit at 40–120 brightness, 10–15% survival lands
+        // at 4–18 — black on the TV. The layout was never the
+        // remaining fault; the art was being multiplied away.
+        // Caps now: left 0.45, so the worst corner (with the
+        // TopBar's 0.35) keeps ≈ (0.55)(0.65) ≈ 36% and the
+        // bottom-left ≈ (0.55)(0.75) ≈ 41% — photographic art
+        // stays VISIBLE at every edge, and the white hero type
+        // (48sp bold, over the scrim's strongest zone) keeps its
+        // legibility scrim where the text actually sits.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.74f),
-                            0.55f to Color.Black.copy(alpha = 0.34f),
+                            0f to Color.Black.copy(alpha = 0.45f),
+                            0.45f to Color.Black.copy(alpha = 0.16f),
                             1f to Color.Transparent
                         )
                     )
                 )
         )
-        // Top scrim (under the nav) + bottom scrim (behind the rows).
-        // The bottom scrim darkens for row readability but must NEVER
-        // reach the opaque canvas colour: the moment it did (it used to
-        // end at 1f to BackgroundDark), the artwork was erased well
-        // before the bottom edge and Home read as a hero band over a
-        // black void. Capped at 42% black, the art stays visible —
-        // darkened, but present — all the way to the bottom edge.
-        // The TOP stop is only 0.18: the top bar carries its own
-        // 0.55→0 gradient for nav legibility, and when this layer
-        // also ran 0.55 the two multiplied (with the left scrim) to
-        // a flat-canvas top-left corner — measured by the 1.2.0
-        // corner-sampling gate (g=12 of 220). One nav scrim, not two.
+        // Bottom scrim (behind the rows): darkens for row
+        // readability but capped at 0.25 (was 0.42 — see the
+        // survival note above). There is deliberately NO top stop
+        // here any more: the top bar carries the one nav scrim
+        // (0.35→0), and a second top gradient only multiplies
+        // the top corners toward black.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.18f),
-                            0.15f to Color.Transparent,
+                            0f to Color.Transparent,
                             0.55f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.42f)
+                            1f to Color.Black.copy(alpha = 0.25f)
                         )
                     )
                 )

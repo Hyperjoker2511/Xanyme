@@ -90,7 +90,20 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     // ---- Details ----
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        return client.newCall(animeDetailsRequest(anime)).awaitSuccess().use { animeDetailsParse(it) }
+        val parsed = client.newCall(animeDetailsRequest(anime)).awaitSuccess().use { animeDetailsParse(it) }
+        // A details parse builds a FRESH SAnime and fills the
+        // descriptive fields; many sources (123Anime among them)
+        // never set its url. The parsed show IS the show the caller
+        // asked about, so a blank url inherits the request's.
+        // Without this, the next call in the chain builds its
+        // request from an empty url: 123Anime's episode request
+        // became ".../ajax/film/sv?id=" and the site answered a
+        // real HTTP 500 — the only road that broke was the one
+        // that fetches episodes from the DETAILS result (the
+        // source-opened title page; traced 2026-12-02 from the
+        // published extension + a live replay of both requests).
+        if (parsed.url.isBlank()) parsed.url = anime.url
+        return parsed
     }
 
     open fun animeDetailsRequest(anime: SAnime): Request {
