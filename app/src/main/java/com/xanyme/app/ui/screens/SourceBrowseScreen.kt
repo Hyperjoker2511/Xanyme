@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -715,7 +716,7 @@ internal fun SourceResultsGrid(
         contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
-        modifier = Modifier.fillMaxSize().androidx.compose.ui.platform.testTag("source_grid")
+        modifier = Modifier.fillMaxSize().testTag("source_grid")
     ) {
         gridItemsIndexed(items, key = { it.url }) { index, anime ->
             // Pagination, composed-side trigger (investigation
