@@ -548,12 +548,20 @@ class HeroBackdropProofTest {
         // lazy-placement semantics quirk of this harness). They
         // appear in composition order = row order, so the second
         // card node is the second title's poster.
+        // 1.1.9 re-measurement (CI run 46811819983): the A10 hero
+        // spacer shrink (290dp -> 220dp) pulls the poster row INTO
+        // the viewport, so the cards now report clipped REAL bounds
+        // (360px wide = the 180dp card at density 2, short visible
+        // heights) instead of 0x0. The hero buttons stay <=226px
+        // wide, so card-width is the discriminator in this world;
+        // the empty-bounds rule covers the old one. Either way the
+        // nodes arrive in composition order = row order.
         val posterIdx = nodes.mapIndexed { i, n -> i to n.boundsInRoot }
-            .filter { (_, b) -> b.width == 0f && b.height == 0f }
+            .filter { (_, b) -> (b.width == 0f && b.height == 0f) || b.width >= 300f }
             .map { (i, _) -> i }
         println("HEROPROOF focus card-node indices=$posterIdx")
         assertTrue(
-            "expected at least 2 card nodes (empty-bounds clickables), got $posterIdx (nodes: ${described.joinToString(" ")})",
+            "expected at least 2 card nodes (card clickables), got $posterIdx (nodes: ${described.joinToString(" ")})",
             posterIdx.size >= 2
         )
         clickables[posterIdx[1]].performSemanticsAction(SemanticsActions.RequestFocus)
