@@ -11,14 +11,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHasClickAction
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.decode.DataSource
@@ -153,7 +150,25 @@ class PlayerHygieneContractTest {
             .assertIsDisplayed()
         composeRule.onNodeWithText("2026  •  12 episodes").assertIsDisplayed()
 
-        val bmp = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        // Draw the view hierarchy into a software canvas — the
+        // screenshot route HeroBackdropProofTest established for
+        // this harness (captureToImage's window-capture path waits
+        // for a redraw pass that never completes under
+        // Robolectric).
+        composeRule.waitForIdle()
+        repeat(3) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            composeRule.waitForIdle()
+        }
+        val root = composeRule.activity.window.decorView
+        if (root.width == 0 || root.height == 0) {
+            val w = android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+            val h = android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+            root.measure(w, h)
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        }
+        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(android.graphics.Canvas(bmp))
         fun hex(c: Int) = "#%06X".format(c and 0xFFFFFF)
         // Density 2: the card starts at (48,48) px, is 360 px wide,
         // its art 540 px tall.
