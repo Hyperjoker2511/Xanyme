@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -2552,7 +2553,7 @@ private fun PlayerSettingsSummaryRow(
             .height(60.dp)
             .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .androidx.compose.ui.focus.onFocusChanged { state ->
+            .onFocusChanged { state ->
                 if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
             }
             .tvFocus(isTv, shape, focusedScale = 1.02f)
@@ -2623,7 +2624,7 @@ private fun PlayerSettingsRow(
             .height(54.dp)
             .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .androidx.compose.ui.focus.onFocusChanged { state ->
+            .onFocusChanged { state ->
                 if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
             }
             .tvFocus(isTv, shape, focusedScale = 1.02f)

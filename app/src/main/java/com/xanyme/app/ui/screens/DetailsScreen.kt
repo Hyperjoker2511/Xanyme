@@ -39,7 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -1419,14 +1423,14 @@ fun DetailsScreen(
                                     // watched) — a button inside the
                                     // clickable row would recreate
                                     // the focus trap.
-                                    .androidx.compose.ui.input.key.onPreviewKeyEvent { event ->
-                                        val isMenu = event.key == androidx.compose.ui.input.key.Key.Menu &&
-                                            event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown
+                                    .onPreviewKeyEvent { event ->
+                                        val isMenu = event.key == Key.Menu &&
+                                            event.type == KeyEventType.KeyDown
                                         val isLongCenter =
-                                            event.type == androidx.compose.ui.input.key.KeyEventType.KeyUp &&
-                                                (event.key == androidx.compose.ui.input.key.Key.DirectionCenter ||
-                                                    event.key == androidx.compose.ui.input.key.Key.Enter ||
-                                                    event.key == androidx.compose.ui.input.key.Key.NumPadEnter) &&
+                                            event.type == KeyEventType.KeyUp &&
+                                                (event.key == Key.DirectionCenter ||
+                                                    event.key == Key.Enter ||
+                                                    event.key == Key.NumPadEnter) &&
                                                 event.nativeKeyEvent.isLongPress
                                         if (isMenu || isLongCenter) {
                                             epActionFor = epNum
