@@ -1,6 +1,9 @@
 package com.xanyme.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -394,7 +397,7 @@ fun SourcesScreen(
                 placeholder = { Text("Search sources…") },
                 leadingIcon = {
                     androidx.compose.material3.Icon(
-                        androidx.compose.material.icons.filled.Search,
+                        Icons.Filled.Search,
                         contentDescription = null
                     )
                 },
@@ -402,7 +405,7 @@ fun SourcesScreen(
                     if (query.isNotEmpty()) {
                         androidx.compose.material3.IconButton(onClick = { query = "" }) {
                             androidx.compose.material3.Icon(
-                                androidx.compose.material.icons.filled.Clear,
+                                Icons.Filled.Clear,
                                 contentDescription = "Clear search"
                             )
                         }
