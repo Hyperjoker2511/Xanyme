@@ -43,7 +43,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.drawText
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -996,12 +996,20 @@ internal fun Modifier.heroStickyTitle(
     enabled: Boolean,
     title: String
 ): Modifier {
-    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    val style = androidx.compose.ui.text.TextStyle(
-        color = Color.White,
-        fontSize = 22.sp,
-        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-    )
+    // Painted with the native canvas: this tree's Compose
+    // version (ui 1.7.6) carries no DrawScope.drawText, and a
+    // one-line draw-time title needs no text-layout machinery
+    // — a remembered Paint, ellipsized to the hero column's
+    // width, drawn at the band's top inset.
+    val paint = remember {
+        android.graphics.Paint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.WHITE
+            typeface = android.graphics.Typeface.create(
+                "sans-serif-medium", android.graphics.Typeface.NORMAL
+            )
+        }
+    }
     return drawWithContent {
         drawContent()
         if (enabled && title.isNotBlank()) {
@@ -1012,19 +1020,17 @@ internal fun Modifier.heroStickyTitle(
                 val exit = ((item0.size + item0.offset) / 96.dp.toPx()).coerceIn(0f, 1f)
                 val alpha = inRamp * exit
                 if (alpha > 0f) {
-                    val layout = measurer.measure(
-                        text = title,
-                        style = style,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        constraints = androidx.compose.ui.unit.Constraints(
-                            maxWidth = (size.width * 0.62f).toInt()
-                        )
-                    )
-                    drawText(
-                        textLayoutResult = layout,
-                        topLeft = androidx.compose.ui.geometry.Offset(48.dp.toPx(), 14.dp.toPx()),
-                        alpha = alpha
+                    paint.textSize = 22.sp.toPx()
+                    paint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+                    val ellipsized = android.text.TextUtils.ellipsize(
+                        title,
+                        android.text.TextPaint(paint),
+                        size.width * 0.62f,
+                        android.text.TextUtils.TruncateAt.END
+                    ).toString()
+                    val baseline = 14.dp.toPx() - paint.fontMetrics.top
+                    drawContext.canvas.nativeCanvas.drawText(
+                        ellipsized, 48.dp.toPx(), baseline, paint
                     )
                 }
             }
