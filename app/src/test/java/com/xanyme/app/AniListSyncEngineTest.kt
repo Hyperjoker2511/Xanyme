@@ -286,11 +286,12 @@ class AniListSyncEngineTest {
 
     @Test
     fun push_dirtyWatching_sendsStatusAndProgress_andAdoptsBaseline() = runBlocking {
+        // A purely local dirty entry (no AniList baseline at all)
+        // is NEW to AniList: its first push must carry the status —
+        // §5.2's omission rule applies only against a remembered
+        // remote status.
         db.library().upsert(localEntry(42, "WATCHING", ep = 4))
-        db.anilistSync().upsert(
-            AniListSyncState(42, anilistEntryId = 900, remoteStatus = "CURRENT",
-                remoteUpdatedAt = 100L, lastSyncedAt = 1L, dirty = true)
-        )
+        db.anilistSync().upsert(AniListSyncState(42, dirty = true))
         serveCollection(collectionBody(emptyList()))
         AniListSync.syncNow(context, full = false)
 
@@ -300,6 +301,32 @@ class AniListSyncEngineTest {
         assertEquals(4, vars.getInt("progress"))
         val state = db.anilistSync().get(42)!!
         assertFalse(state.dirty)
+        assertEquals(1_700_001_000L, state.remoteUpdatedAt)
+    }
+
+    @Test
+    fun push_existingCurrentBaseline_omitsStatus_perSection52Rule() = runBlocking {
+        // §5.2: a push sends the status field only if the local
+        // status differs from what the remembered remote status
+        // maps to. CURRENT maps to WATCHING, so a progress push on
+        // an unchanged WATCHING entry uses the progress-only
+        // variant (the same mechanism that preserves REPEATING).
+        db.library().upsert(localEntry(43, "WATCHING", ep = 5))
+        db.anilistSync().upsert(
+            AniListSyncState(43, anilistEntryId = 900, remoteStatus = "CURRENT",
+                remoteUpdatedAt = 100L, lastSyncedAt = 1L, dirty = true)
+        )
+        serveCollection(collectionBody(emptyList()))
+        AniListSync.syncNow(context, full = false)
+
+        assertEquals(1, fake.saves().size)
+        val vars = fake.saves()[0].getJSONObject("variables")
+        assertFalse("status must be omitted against a matching baseline",
+            vars.has("status"))
+        assertEquals(5, vars.getInt("progress"))
+        val state = db.anilistSync().get(43)!!
+        assertFalse(state.dirty)
+        assertEquals("CURRENT", state.remoteStatus)
         assertEquals(1_700_001_000L, state.remoteUpdatedAt)
     }
 

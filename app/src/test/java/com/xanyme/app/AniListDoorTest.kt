@@ -89,8 +89,10 @@ class AniListDoorTest {
         composeRule.onNodeWithText("Sync now").assertIsDisplayed()
         composeRule.onNodeWithText("Not synced yet").assertIsDisplayed()
         composeRule.onNodeWithText("Sync").assertIsDisplayed()
-        // "Sign out" is both the row's label and its value.
-        composeRule.onAllNodesWithText("Sign out").assertCountEquals(2)
+        // "Sign out" is both the row's label and its value; the
+        // row merges them into ONE semantics node (its text reads
+        // [Sign out, Stop syncing with AniList - ...]).
+        composeRule.onAllNodesWithText("Sign out").assertCountEquals(1)
     }
 
     @Test
@@ -102,7 +104,9 @@ class AniListDoorTest {
         // Sync now is replaced in the expired state, and Sign
         // out remains available.
         composeRule.onNodeWithText("Sync now").assertDoesNotExist()
-        // "Sign out" is both the row's label and its value.
-        composeRule.onAllNodesWithText("Sign out").assertCountEquals(2)
+        // "Sign out" is both the row's label and its value; the
+        // row merges them into ONE semantics node (its text reads
+        // [Sign out, Stop syncing with AniList - ...]).
+        composeRule.onAllNodesWithText("Sign out").assertCountEquals(1)
     }
 }
