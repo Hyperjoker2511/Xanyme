@@ -554,20 +554,30 @@ fun HomeScreen(
         return first.index <= firstRowIndex && first.offset >= -thresholdPx
     }
     // The Down crossing's direct move (1.9.0, A1): request focus
-    // on the first card's registered requester. If the card is
-    // not composed yet, scroll the column to the first-row item
-    // and request again on the following frame — deterministic,
-    // still exactly one press. A landing that still fails is
-    // written to Diagnostics in plain words (never swallowed).
+    // on the first card's registered requester. ORDER MATTERS
+    // (gate evidence, first 1.9.0 CI run): the handler flips
+    // stageDismissed FIRST, so the seat snap and the stage's
+    // canFocus flip land in the press's own frame; the request
+    // is issued on the FOLLOWING frame, against the frozen
+    // post-snap geometry (A3's invariant — the snap is part of
+    // the press, never of the travel window). Requesting first
+    // and snapping second dropped the landed focus in the
+    // harness when the snap relayout disposed the card's node.
+    // If the card is not composed yet, scroll the column to the
+    // first-row item and request again on the following frame —
+    // deterministic, still exactly one press. A landing that
+    // still fails is written to Diagnostics in plain words
+    // (never swallowed).
     fun moveFocusToFirstCard() {
-        val delivered = try {
-            firstCardRequester.requestFocus()
-            true
-        } catch (e: Exception) {
-            false
-        }
-        if (!delivered) {
-            scope.launch {
+        scope.launch {
+            withFrameNanos { }
+            val delivered = try {
+                firstCardRequester.requestFocus()
+                true
+            } catch (e: Exception) {
+                false
+            }
+            if (!delivered) {
                 listState.scrollToItem(firstRowIndex)
                 withFrameNanos { }
                 val landed = try {
@@ -604,8 +614,11 @@ fun HomeScreen(
                 // Next / My List / More Info alike — the guard is
                 // the stage subtree's hasFocus, not the button.
                 if (event.key == Key.DirectionDown && !stageDismissed && stageHasFocus) {
-                    moveFocusToFirstCard()
+                    // Flip FIRST (the seat snaps in this press's
+                    // own frame), then issue the direct move —
+                    // see moveFocusToFirstCard's ordering note.
                     stageDismissed = true
+                    moveFocusToFirstCard()
                     return@onPreviewKeyEvent true
                 }
                 // UP CROSSING (1.9.0, A1/A2): focus in the rows

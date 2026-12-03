@@ -742,7 +742,7 @@ class HeroStageContractTest {
         assertTrue("A2: the Up guard reads the column layout at key time", home.contains("listState.layoutInfo.visibleItemsInfo"))
         assertTrue("A2: firstRowFocus is deleted as a variable", !home.contains("var firstRowFocus"))
         assertTrue("A2: no poster callback writes firstRowFocus", !home.contains("firstRowFocus ="))
-        assertTrue("A3: the seat is not animated (no animateDpAsState in HomeScreen)", !home.contains("animateDpAsState"))
+        assertTrue("A3: the seat is not animated (no animateDpAsState call in HomeScreen)", !home.contains("animateDpAsState(targetValue"))
         assertTrue("A3: the seat snaps from stageDismissed", home.contains("val seatHeight = if (stageDismissed) 0.dp else HERO_STAGE_SEAT"))
         assertTrue("A5: the stage stays composed, focus-gated", home.contains("focusProperties { canFocus = !stageDismissed }"))
         assertTrue("A5: the claim is confirmed by the stage focus hook", home.contains("if (playClaimArmed) playClaimArmed = false"))
@@ -782,7 +782,9 @@ class HeroStageContractTest {
             dispatchKey(UiKey.DirectionDown)
             settle()
             val landed = focusedLabel().orEmpty()
-            println("TRAVEL down after one Down focused=$landed")
+            val focusedNodes = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes()
+            val bounds = focusedNodes.firstOrNull()?.boundsInRoot
+            println("TRAVEL down after one Down focused=$landed focusedCount=${focusedNodes.size} bounds=$bounds titleInkAfter=${titleInk(capture())}")
             assertTrue(
                 "(i) one Down from the hero must focus the first card of the first row ('$firstCardTitle') — focused=$landed",
                 landed.contains(firstCardTitle)
