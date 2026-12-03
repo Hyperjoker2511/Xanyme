@@ -23,7 +23,6 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.input.key.Key as UiKey
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performSemanticsAction
@@ -723,6 +722,7 @@ class HeroStageContractTest {
         return parts.joinToString(" ").trim().ifEmpty { null }
     }
 
+    @androidx.compose.ui.test.ExperimentalTestApi
     private fun dispatchKey(key: UiKey) {
         composeRule.onRoot().performKeyInput { pressKey(key) }
     }
@@ -756,6 +756,7 @@ class HeroStageContractTest {
     }
 
     @Test
+    @androidx.compose.ui.test.ExperimentalTestApi
     fun travel_downFromPlay_onePress_firstCardFocused() {
         // Diagnosis §5.7 (i) + (iv), attempted with REAL key
         // dispatch; the KDoc addendum states which branch proves
@@ -840,6 +841,7 @@ class HeroStageContractTest {
     }
 
     @Test
+    @androidx.compose.ui.test.ExperimentalTestApi
     fun travel_downFromNext_landsOnSameFirstCard() {
         // Diagnosis §5.7 (ii): the crossing is a property of the
         // stage subtree, not of Play — Down from Next (reached by
@@ -881,6 +883,7 @@ class HeroStageContractTest {
     }
 
     @Test
+    @androidx.compose.ui.test.ExperimentalTestApi
     fun travel_cadence_pressesWithoutIdle_stillAdvance() {
         // Diagnosis §5.7 (iii), as far as the harness allows:
         // Down presses are dispatched WITHOUT waitForIdle

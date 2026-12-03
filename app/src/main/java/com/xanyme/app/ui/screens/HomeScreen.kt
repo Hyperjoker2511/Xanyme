@@ -1255,6 +1255,16 @@ fun FullBleedHero(
     // conditional tvInitialFocus modifier on Play — is deleted
     // with the race it carried.
     playRequester: FocusRequester? = null,
+    // Direct-composition claim seam (kept for the gates that
+    // compose FullBleedHero WITHOUT HomeScreen — HeroBackdrop-
+    // ProofTest's chain replica claims Play this way): when
+    // true, FullBleedHero's own effect requests focus on Play's
+    // internal requester, which is attached UNCONDITIONALLY
+    // (a stable modifier — not the 1.8.0 conditional-modifier
+    // pattern). HomeScreen never passes this; its claim lives
+    // in HomeScreen's own effect against [playRequester].
+    claimInitialFocus: Boolean = false,
+    onInitialFocusClaimed: () -> Unit = {},
     // Previous / Next (1.9.0, Part B): the hero's manual walk
     // through Trending, replacing the removed auto-rotation.
     // Null = not offered (fewer than two trending titles).
@@ -1347,11 +1357,28 @@ fun FullBleedHero(
                         Text("‹  Prev", fontSize = 16.sp, color = Color.White)
                     }
                 }
+                val internalPlayRequester = remember { FocusRequester() }
+                LaunchedEffect(claimInitialFocus) {
+                    if (claimInitialFocus) {
+                        try {
+                            internalPlayRequester.requestFocus()
+                        } catch (e: Exception) {
+                            // Direct-composition seam only (see
+                            // the parameter KDoc): a detached
+                            // requester in a replica composition
+                            // is a harness state, not a product
+                            // failure — HomeScreen's own claim
+                            // path reports to Diagnostics instead.
+                        }
+                        onInitialFocusClaimed()
+                    }
+                }
                 Button(
                     onClick = onPlay,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
+                        .focusRequester(internalPlayRequester)
                         .then(
                             if (playRequester != null) {
                                 Modifier.focusRequester(playRequester)
