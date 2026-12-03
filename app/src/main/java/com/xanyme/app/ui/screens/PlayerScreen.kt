@@ -1,5 +1,9 @@
 package com.xanyme.app.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
@@ -42,6 +46,8 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -75,9 +81,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -903,6 +912,16 @@ private fun PlayerErrorView(
     }
 }
 
+/** Unwraps a [Context] to its host [Activity], or null when the
+ *  context chain has none (1.12.0: the phone player's full
+ *  screen button needs the activity for orientation + system
+ *  bars; no other screen in the app asks for it yet). */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 /**
  * The one shared player core. [loader] resolves the playable videos
  * (best-first) or throws a [StageException]. Handles resume,
@@ -958,6 +977,12 @@ private fun PlayerCore(
     // (1.5.0): "audio" / "subs" from the bottom bar's quick
     // doors; null from the gear (the panel's resting shape).
     var settingsSection by remember { mutableStateOf<String?>(null) }
+    // Full screen (1.12.0, phone only): the bottom bar's button
+    // flips this; the effect below it drives the activity's
+    // orientation and the system bars. There was no fullscreen
+    // mechanism before — rotating the phone by hand was the
+    // only way, and the owner called that "very bad".
+    var fullScreen by remember { mutableStateOf(false) }
     // Player settings + tracks (1.1.6): the stream's real track
     // list, refreshed on every onTracksChanged; the separate-file
     // audio pick (-1 = the video's own audio, >= 0 = an index into
@@ -1051,6 +1076,48 @@ private fun PlayerCore(
     var startAtMs by remember { mutableStateOf<Long?>(null) }
     val isTv = remember { context.isTv() }
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+    // Full screen mechanism (1.12.0, phone only — TV never sees
+    // the button and this effect never fires there): entering
+    // asks the activity for sensor landscape and hides the
+    // system bars (a swipe brings them back briefly); exiting
+    // restores UNSPECIFIED orientation — NOT a portrait lock —
+    // so portrait viewing stays possible, and shows the bars
+    // again. The button is the mechanism (owner's word):
+    // rotation alone was "very bad".
+    val view = LocalView.current
+    LaunchedEffect(fullScreen) {
+        if (isTv) return@LaunchedEffect
+        val activity = context.findActivity() ?: return@LaunchedEffect
+        activity.requestedOrientation = if (fullScreen) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        val controller = WindowInsetsControllerCompat(activity.window, view)
+        if (fullScreen) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    // Leaving the player must never strand the phone sideways
+    // (1.12.0): if the core goes away with full screen on, the
+    // orientation and the bars are restored on dispose.
+    DisposableEffect(Unit) {
+        onDispose {
+            if (fullScreen && !isTv) {
+                val activity = context.findActivity()
+                if (activity != null) {
+                    activity.requestedOrientation =
+                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    WindowInsetsControllerCompat(activity.window, view)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
     // Settings-panel focus discipline (1.2.0, hygiene item 1):
     // closing the panel returns focus to the gear that opened it.
     val gearFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -2517,6 +2584,23 @@ private fun PlayerCore(
                     modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(Icons.Filled.Subtitles, contentDescription = "Subtitles", tint = Color.White)
+                }
+                // Full screen (1.12.0, phone only): the button
+                // beside Subtitles in the bottom bar — see the
+                // fullScreen effect at the core's head for what
+                // it drives. TV never composes it (a TV is
+                // already the whole screen).
+                if (!isTv) {
+                    IconButton(
+                        onClick = { fullScreen = !fullScreen },
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                    ) {
+                        Icon(
+                            if (fullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                            contentDescription = if (fullScreen) "Exit full screen" else "Full screen",
+                            tint = Color.White
+                        )
+                    }
                 }
             }
             // Centre cluster (1.5.0, Material 3 player): the

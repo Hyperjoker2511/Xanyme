@@ -85,6 +85,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** The TV hero item's height (1.11.0): the hero is item 0 of
@@ -93,11 +94,24 @@ import kotlinx.coroutines.withContext
  *  keeps the seat's proven height, so the first row's heading
  *  (item + the 32dp spacer item that follows it) peeks whole
  *  at the viewport's bottom edge at rest — 406 + 32 + ≈28 ≈
- *  466 of the 468dp TV content viewport. FullBleedHero's
- *  content (~281dp: title 112 + meta ≈31 + synopsis ≈62 +
- *  buttons 76) is bottom-anchored inside the item, so it
- *  stands in the same place the stage put it. */
+ *  466 of the 468dp TV content viewport. 1.12.0: the item
+ *  keeps this height (the peek is unchanged), but the content
+ *  is no longer bottom-anchored inside it — it flows down
+ *  from [HERO_STAGE_TOP_SPACER] again, as the stage had it,
+ *  so the title's top stands fixed at 132dp for every show. */
 private val HERO_STAGE_SEAT = 406.dp
+
+/** The hero stage's top spacer (1.9.0, restored 1.12.0):
+ *  FullBleedHero's content flows DOWN from this spacer, so
+ *  the title's top stands fixed at 132dp for every show —
+ *  clear of the TopBar and below the column's 96dp dissolve
+ *  band at rest. 1.11.0 dropped it to 0 and bottom-anchored
+ *  the block instead, which let the title's top float with
+ *  the content's height and drift up into the dissolve
+ *  band's reach — the owner's box photo showed the title's
+ *  top melted. The spacer is the fix: a fixed top, not a
+ *  floating one. */
+private val HERO_STAGE_TOP_SPACER = 132.dp
 
 @Composable
 fun HomeScreen(
@@ -421,9 +435,13 @@ fun HomeScreen(
         ) {
         // The hero (1.11.0): item 0 of the SAME column as the
         // rows. On TV the FullBleedHero block stands
-        // HERO_STAGE_SEAT tall in its item box, content
-        // bottom-anchored, so the first row's heading peeks
-        // below it at rest (a layout constraint, not a machine).
+        // HERO_STAGE_SEAT tall in its item box, so the first
+        // row's heading peeks below it at rest (a layout
+        // constraint, not a machine). 1.12.0: the TV content
+        // again flows down from HERO_STAGE_TOP_SPACER (132dp)
+        // instead of being bottom-anchored, so the title's top
+        // is fixed at 132dp for every show — clear of the
+        // TopBar and below the 96dp dissolve band at rest.
         // On phone the boxed HeroBanner, exactly as shipped.
         // The hero item's focus hook does ONE job: it confirms
         // the opening Play claim when focus arrives inside the
@@ -442,11 +460,10 @@ fun HomeScreen(
                                 }
                             }
                     ) {
-                        Box(modifier = Modifier.align(Alignment.BottomStart)) {
                             FullBleedHero(
                                 media = h,
                                 inList = heroInList,
-                                topSpacer = 0.dp,
+                                topSpacer = HERO_STAGE_TOP_SPACER,
                                 playRequester = playRequester,
                                 onPlay = { onPlay(h.id, 1) },
                                 onMoreInfo = { onOpenDetails(h.id) },
@@ -498,19 +515,53 @@ fun HomeScreen(
                                     }
                                 }
                             )
-                        }
                     }
                 }
             }
         } else {
-            featured?.let { f ->
+            // The phone hero MOVES (1.12.0, owner's word): the
+            // same featured set as TV — the whole trending
+            // list — in a swipeable pager, advancing by itself
+            // on a 7-second timer. Before 1.12.0 the phone hero
+            // sat static on trending[0] while only the TV hero
+            // changed. The pager writes NO heroMedia: the root
+            // backdrop stays with the focus-follow state, and
+            // each page's buttons act on that page's own show.
+            if (trending.isNotEmpty()) {
                 item {
-                    HeroBanner(
-                        media = f,
-                        isTv = tv,
-                        onPlay = { onPlay(f.id, 1) },
-                        onMoreInfo = { onOpenDetails(f.id) }
+                    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+                        pageCount = { trending.size }
                     )
+                    // Auto-advance (1.12.0): keyed on the current
+                    // page AND on whether a swipe is in progress,
+                    // so a manual swipe restarts the countdown
+                    // (the key changes) and a swipe in flight is
+                    // never overridden — the effect only advances
+                    // once the pager has settled.
+                    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
+                        if (trending.size > 1 && !pagerState.isScrollInProgress) {
+                            delay(7_000)
+                            if (!pagerState.isScrollInProgress) {
+                                pagerState.animateScrollToPage(
+                                    (pagerState.currentPage + 1) % trending.size
+                                )
+                            }
+                        }
+                    }
+                    androidx.compose.foundation.pager.HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { page ->
+                        val pageMedia = trending[page]
+                        HeroBanner(
+                            media = pageMedia,
+                            isTv = tv,
+                            onPlay = { onPlay(pageMedia.id, 1) },
+                            onMoreInfo = { onOpenDetails(pageMedia.id) },
+                            pageCount = trending.size,
+                            currentPage = pagerState.currentPage
+                        )
+                    }
                 }
             }
         }
@@ -1006,14 +1057,17 @@ fun FullBleedHero(
     // The top spacer's height. The shipped default (220dp, was
     // 290 — the first row's title must PEEK at the bottom of the
     // screen on the TV, Crunchyroll study A10, 1.1.9) is the
-    // in-column geometry the gates compose. Home (1.11.0)
-    // passes 0: its hero item is a fixed-height box and
-    // FullBleedHero's content is bottom-anchored inside it, so
-    // the block stands in the stage's old place without a
-    // spacer. The title is IN-FLOW and fully opaque in both —
-    // 1.7.0's transparent-title wiring is gone with the sibling
-    // overlay it served (HERO-TITLE-RESEARCH §5.4: no
-    // sibling/overlay title in any form).
+    // in-column geometry the gates compose. Home (1.12.0)
+    // passes HERO_STAGE_TOP_SPACER (132dp): the hero item keeps
+    // the seat's 406dp height, and the content flows down from
+    // the stage's 132dp spacer again, so the title's top is
+    // fixed at 132dp for every show. (1.11.0 passed 0 and
+    // bottom-anchored the block, which let the title's top
+    // float into the dissolve band.) The title is IN-FLOW and
+    // fully opaque in both — 1.7.0's transparent-title wiring
+    // is gone with the sibling overlay it served
+    // (HERO-TITLE-RESEARCH §5.4: no sibling/overlay title in
+    // any form).
     topSpacer: androidx.compose.ui.unit.Dp = 220.dp
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1440,7 +1494,17 @@ private fun mediaMetaLine(media: Media): String = listOfNotNull(
 ).joinToString("  •  ")
 
 @Composable
-fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -> Unit) {
+fun HeroBanner(
+    media: Media,
+    isTv: Boolean,
+    onPlay: () -> Unit,
+    onMoreInfo: () -> Unit,
+    // Pager position (1.12.0): when pageCount > 1 the button
+    // row carries the page dots (see below). Defaults keep a
+    // lone banner dot-free.
+    pageCount: Int = 1,
+    currentPage: Int = 0
+) {
     // The PHONE hero (1.11.0, mobile beauty pass): composed FOR
     // portrait instead of carrying the TV banner's shape at a
     // smaller size (the owner's "for mobile it's ugly" was this
@@ -1452,8 +1516,13 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
     // (Play filled, More Info outline). The top of the art
     // carries a light scrim for the phone top bar (MainActivity
     // overlays the wordmark + Settings gear on the hero).
-    // HeroBanner's only caller is Home's phone branch; the TV
-    // hero is FullBleedHero, untouched.
+    // 1.12.0: Home's phone branch pages this banner over the
+    // whole trending list — swipe to change it by hand, or it
+    // advances by itself every 7 seconds — and the button row
+    // trails the page dots (mobile-pass design) so the reader
+    // can see where they are in the set. HeroBanner's only
+    // caller is Home's phone branch; the TV hero is
+    // FullBleedHero, untouched.
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1520,7 +1589,11 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
-            Row(modifier = Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.padding(top = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Button(
                     onClick = onPlay,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
@@ -1535,6 +1608,37 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
                     modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
                 ) {
                     Text("More Info", fontSize = 15.sp, color = Color.White)
+                }
+                // Page dots (1.12.0, mobile-pass design): they
+                // trail the button row, pushed to the row's end
+                // — the current page is a wide white pill, the
+                // rest small dim circles. Only when the pager
+                // actually has somewhere to go.
+                if (pageCount > 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        repeat(pageCount) { index ->
+                            if (index == currentPage) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(16.dp)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(Color.White)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(Color.White.copy(alpha = 0.4f))
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

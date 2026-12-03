@@ -1267,11 +1267,15 @@ fun DetailsScreen(
                         .padding(start = sidePad, end = sidePad, top = 24.dp)
                 ) {
                     DetailsSectionTitle("Watch from", isTv)
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item {
+                    // The strip's cards (1.12.0): built ONCE as
+                    // composable lambdas, because the TV and
+                    // phone branches below render the exact same
+                    // cards in different containers. TV keeps its
+                    // LazyRow as shipped. On phone the fixed-
+                    // width cards in a LazyRow ran the second
+                    // card off the screen's right edge, so the
+                    // phone stacks them full-width in a Column.
+                    val autoCard: @Composable () -> Unit = {
                             val autoResolved = autoResolvedMatch
                             SourceStripCard(
                                 name = "Auto",
@@ -1290,8 +1294,8 @@ fun DetailsScreen(
                                     }
                                 }
                             )
-                        }
-                        items(displayMatches, key = { it.source.id }) { match ->
+                    }
+                    val matchCard: @Composable (SourceMatch) -> Unit = { match ->
                             val cardSelected = pickChoice == match.source.id.toString() ||
                                 (pickChoice == "auto" && selected?.source?.id == match.source.id)
                             when (match) {
@@ -1364,6 +1368,24 @@ fun DetailsScreen(
                                     onClick = null
                                 )
                             }
+                    }
+                    if (isTv) {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item { autoCard() }
+                            items(displayMatches, key = { it.source.id }) { match ->
+                                matchCard(match)
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            autoCard()
+                            displayMatches.forEach { match -> matchCard(match) }
                         }
                     }
                 }
@@ -1962,12 +1984,17 @@ private fun StatsRow(m: Media, isTv: Boolean) {
 }
 
 /**
- * The phone stats strip (1.11.0): the same four/five stats as
- * [StatsRow]'s TV card, in a compact weighted strip that fits a
- * phone's width without wrapping a value mid-phrase. Weighted
- * columns give Episodes room for "9 so far" on one line; hairline
- * dividers separate the columns. Total height is at most 72dp.
+ * The phone stats strip (1.11.0; wrap-to-fit since 1.12.0): the
+ * same four/five stats as [StatsRow]'s TV card, in the same card.
+ * 1.11.0 laid them out as weighted columns, and a long value in a
+ * narrow column truncated — the owner's phone showed the season
+ * as "Fall 2…". 1.12.0: each stat is intrinsic-width and the
+ * strip is a FlowRow — a value always renders WHOLE (one line,
+ * no ellipsis), and when the values need more room than the
+ * phone's width the strip wraps to a second row instead of
+ * cutting a value off.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneStatsStrip(m: Media) {
     val yearText = when {
@@ -1976,32 +2003,24 @@ internal fun PhoneStatsStrip(m: Media) {
         m.seasonYear != null -> m.seasonYear.toString()
         else -> "—"
     }
-    val stats = mutableListOf<Triple<String, String, Float>>()
-    stats += Triple("Status", prettyStatus(m.status), 1.25f)
-    stats += Triple("Format", prettyFormat(m.format), 0.62f)
-    stats += Triple("Year", yearText, 1.05f)
-    stats += Triple("Episodes", episodesStatText(m.episodes, m.nextAiringEpisode?.episode), 0.95f)
-    m.duration?.let { stats += Triple("Duration", "$it min", 0.9f) }
-    Row(
+    val stats = mutableListOf<Pair<String, String>>()
+    stats += "Status" to prettyStatus(m.status)
+    stats += "Format" to prettyFormat(m.format)
+    stats += "Year" to yearText
+    stats += "Episodes" to episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
+    m.duration?.let { stats += "Duration" to "$it min" }
+    androidx.compose.foundation.layout.FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(SurfaceVariantDark)
             .testTag("detailsStatsStrip")
             .padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(22.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        stats.forEachIndexed { index, (label, value, weight) ->
-            if (index > 0) {
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(28.dp)
-                        .background(Color.White.copy(alpha = 0.08f))
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-            }
-            Column(modifier = Modifier.weight(weight)) {
+        for ((label, value) in stats) {
+            Column {
                 Text(
                     label.uppercase(),
                     color = TextSecondary,
@@ -2016,12 +2035,9 @@ internal fun PhoneStatsStrip(m: Media) {
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
                     modifier = Modifier.padding(top = 3.dp)
                 )
-            }
-            if (index < stats.lastIndex) {
-                Spacer(modifier = Modifier.width(10.dp))
             }
         }
     }
@@ -2206,7 +2222,17 @@ private fun DetailsTag(text: String) {
             .background(Color.White)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
-        Text(text, color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        // One line, never wrapped (1.12.0): a state pill is a
+        // pill — "NEXT UP" splitting across two lines broke
+        // the shape on narrow phone rows.
+        Text(
+            text,
+            color = MaterialTheme.colorScheme.onPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -2220,10 +2246,17 @@ private fun DetailsTag(text: String) {
  * row's two sibling stops are unchanged by its presence.
  */
 @Composable
-private fun DetailsFillerTag() {
+private fun DetailsFillerTag(insetStart: Boolean = true) {
+    // The 6dp start inset (1.12.0: now optional) was designed
+    // for the tag's place in the episode row's outer Row, where
+    // it separates the pill from the title column. The phone
+    // tag row inside the title column (1.12.0) spaces its tags
+    // itself, so it passes insetStart = false — with the inset
+    // kept, a Filler-first row would sit 6dp off the title's
+    // left edge.
     Box(
         modifier = Modifier
-            .padding(start = 6.dp)
+            .padding(start = if (insetStart) 6.dp else 0.dp)
             .clip(RoundedCornerShape(50))
             .background(SurfaceVariantDark)
             .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -2650,8 +2683,33 @@ internal fun DetailsEpisodeRow(
                 )
             }
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        // Narrower gap on phone (1.12.0): the title column
+        // needs the room more than the gap does.
+        Spacer(modifier = Modifier.width(if (isTv) 16.dp else 12.dp))
         Column(modifier = Modifier.weight(1f)) {
+            // Phone tags (1.12.0): on the phone the EXTRA /
+            // NEXT UP / Filler pills live HERE, in a small row
+            // directly above the title — in the outer Row they
+            // squeezed the title column until real titles
+            // truncated to a few letters. On TV they stay in
+            // the outer Row exactly as shipped (below).
+            if (!isTv && (aep.isExtra || isNext || isFiller)) {
+                Row(
+                    modifier = Modifier.padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (aep.isExtra) {
+                        DetailsTag("EXTRA")
+                    }
+                    if (isNext) {
+                        DetailsTag("NEXT UP")
+                    }
+                    if (isFiller) {
+                        DetailsFillerTag(insetStart = false)
+                    }
+                }
+            }
             // Bold "E# - Title" (study spec): the real title is
             // AniList's first, then the source's own episode
             // name; a title-less episode reads "Episode n".
@@ -2664,7 +2722,10 @@ internal fun DetailsEpisodeRow(
                 color = Color.White,
                 fontSize = if (isTv) 17.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                // Two lines on phone (1.12.0): with the tags
+                // moved above, a long title wraps instead of
+                // truncating. TV keeps its single line.
+                maxLines = if (isTv) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
             // Two-line grey synopsis — only when the SOURCE
@@ -2692,14 +2753,19 @@ internal fun DetailsEpisodeRow(
                 )
             }
         }
-        if (aep.isExtra) {
-            DetailsTag("EXTRA")
-        }
-        if (isNext) {
-            DetailsTag("NEXT UP")
-        }
-        if (isFiller) {
-            DetailsFillerTag()
+        // TV tags (1.12.0): the pills stay in the outer Row on
+        // TV, exactly as shipped; on phone they moved into the
+        // title column above (see the column's tag row).
+        if (isTv) {
+            if (aep.isExtra) {
+                DetailsTag("EXTRA")
+            }
+            if (isNext) {
+                DetailsTag("NEXT UP")
+            }
+            if (isFiller) {
+                DetailsFillerTag()
+            }
         }
       }
       DetailsWatchedToggle(
@@ -2734,6 +2800,18 @@ internal fun DetailsWatchedToggle(
     isTv: Boolean,
     onToggle: () -> Unit
 ) {
+    // Compact on phone (1.12.0): 38dp tall, a 16dp glyph, a
+    // 13sp label and tighter side padding — the full TV pill
+    // (44/18/14) ate the phone row's width and starved the
+    // title beside it. TV keeps its shipped size untouched.
+    val toggleHeight = if (isTv) 44.dp else 38.dp
+    val toggleIcon = if (isTv) 18.dp else 16.dp
+    val toggleLabel = if (isTv) 14.sp else 13.sp
+    val togglePadding = if (isTv) {
+        ButtonDefaults.ContentPadding
+    } else {
+        androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp)
+    }
     if (isWatched) {
         Button(
             onClick = onToggle,
@@ -2742,18 +2820,19 @@ internal fun DetailsWatchedToggle(
                 contentColor = MaterialTheme.colorScheme.onPrimary
             ),
             shape = RoundedCornerShape(24.dp),
+            contentPadding = togglePadding,
             modifier = Modifier
                 .padding(start = 12.dp)
-                .height(44.dp)
+                .height(toggleHeight)
                 .tvFocus(isTv, RoundedCornerShape(24.dp))
         ) {
             Icon(
                 Icons.Filled.Check,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(toggleIcon)
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Mark unwatched", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("Mark unwatched", fontSize = toggleLabel, fontWeight = FontWeight.Bold)
         }
     } else {
         OutlinedButton(
@@ -2763,18 +2842,19 @@ internal fun DetailsWatchedToggle(
                 contentColor = Color.White
             ),
             shape = RoundedCornerShape(24.dp),
+            contentPadding = togglePadding,
             modifier = Modifier
                 .padding(start = 12.dp)
-                .height(44.dp)
+                .height(toggleHeight)
                 .tvFocus(isTv, RoundedCornerShape(24.dp))
         ) {
             Icon(
                 Icons.Filled.Visibility,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(toggleIcon)
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Mark watched", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("Mark watched", fontSize = toggleLabel, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -2803,7 +2883,13 @@ private fun SourceStripCard(
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
-            .width(if (isTv) 250.dp else 210.dp)
+            // Width (1.12.0): TV keeps its fixed 250dp in the
+            // strip's LazyRow. On phone the strip is now a
+            // full-width stacked Column, so the card fills the
+            // width its container gives it instead of the old
+            // fixed 210dp that left the row half-empty. (This
+            // strip is the card's only caller.)
+            .then(if (isTv) Modifier.width(250.dp) else Modifier.fillMaxWidth())
             .clip(shape)
             .background(SurfaceVariantDark)
             .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
