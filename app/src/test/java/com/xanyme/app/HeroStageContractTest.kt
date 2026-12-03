@@ -750,6 +750,58 @@ class HeroStageContractTest {
     }
 
     @Test
+    @androidx.compose.ui.test.ExperimentalTestApi
+    fun focusDeliveryDiagnostic_TEMP() {
+        // TEMPORARY BISECT PROBE (1.11.0 gate work): prints only,
+        // never asserts. Direct FullBleedHero vs ProductionHomeReal:
+        // where does focus placement die?
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .background(BackgroundDark)
+                ) {
+                    FullBleedHero(
+                        media = trendingFixture[0],
+                        inList = false,
+                        onPlay = {},
+                        onMoreInfo = {},
+                        onToggleList = {},
+                        onPrevious = {},
+                        onNext = {},
+                        topSpacer = 0.dp
+                    )
+                }
+            }
+        }
+        settle()
+        composeRule.onNodeWithText("▶  Play", useUnmergedTree = true)
+            .onParent()
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+        settle()
+        val directFocused = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().size
+        println("DIAG direct FullBleedHero: focusedNodes=$directFocused label=${focusedLabel()}")
+        // Production composition.
+        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
+        awaitLoaded()
+        val focusables = composeRule.onAllNodes(
+            androidx.compose.ui.test.hasProperty(
+                androidx.compose.ui.semantics.SemanticsProperties.IsFocusable
+            )
+        ).fetchSemanticsNodes()
+        println("DIAG production: focusableNodes=${focusables.size}")
+        composeRule.onNodeWithText("▶  Play", useUnmergedTree = true)
+            .onParent()
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+        settle()
+        println("DIAG production after RequestFocus on Play pill: focused=${focusedLabel()}")
+        dispatchKey(UiKey.Tab)
+        settle()
+        println("DIAG production after Tab: focused=${focusedLabel()}")
+    }
+
+    @Test
     fun homeScreenSource_boundaryDeleted_unrepresentabilityPins() {
         // The structural pins (source-scan precedent:
         // AccentSettingsContractTest): the deleted boundary
