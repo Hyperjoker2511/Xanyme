@@ -357,14 +357,21 @@ fun HomeScreen(
     // The opening Play claim (1.11.0 shape): claim-until-
     // confirmed, armed once per visit (never on a Details
     // return - TvFocusMemory carries that), stood down by the
-    // hero item's own focus hook when focus arrives. There is
-    // NO travel claim any more: Up/Down travel is the list's
-    // own, and no component requests focus for a crossing,
-    // because there is no crossing.
+    // hero item's own focus hook when focus arrives. The
+    // effect is ALSO keyed on the hero's presence: at screen
+    // entry the hero has not loaded, Play is not composed, and
+    // a claim that burns its 90 frames before the hero lands
+    // would leave Home focusless on a slow connection - the
+    // keying re-runs the claim the moment the hero appears,
+    // while the stand-down (focus inside the hero item disarms
+    // it) means a hero CHANGE under a focused user can never
+    // re-fire it. There is NO travel claim any more: Up/Down
+    // travel is the list's own, and no component requests
+    // focus for a crossing, because there is no crossing.
     var playClaimArmed by remember {
         mutableStateOf(TvFocusMemory.lastDetailsId == null)
     }
-    LaunchedEffect(playClaimArmed) {
+    LaunchedEffect(playClaimArmed, hero != null) {
         if (tv && playClaimArmed) {
             var delivered = false
             var attempts = 0

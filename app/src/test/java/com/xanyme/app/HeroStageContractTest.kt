@@ -565,10 +565,17 @@ class HeroStageContractTest {
         awaitLoaded()
         scrollColumnBy(568f)
         val bmp = capture()
-        val title = titleInk(bmp)
-        println("STAGE landing titleInk=$title")
+        // The title-gone check reads the rest zone's RIGHT half
+        // only (x 700–1100): at this scroll the first row's own
+        // heading ("Continue Watching", white, left-aligned)
+        // legitimately occupies the zone's left half — the hero
+        // title's two long lines reached x 700+ at rest, the
+        // heading never does.
+        val title = inkRows(bmp, 400, 500, x0 = 700, x1 = 1100) +
+            inkRows(bmp, 520, 630, x0 = 700, x1 = 1100)
+        println("STAGE landing titleInk(right zone)=$title")
         assertTrue(
-            "landing: the in-flow hero title must have scrolled out of its rest zone — ink rows = $title",
+            "landing: the in-flow hero title must have scrolled out of its rest zone — ink rows (right zone) = $title",
             title <= 1
         )
         val sticky = stickyInk(bmp)
@@ -599,7 +606,10 @@ class HeroStageContractTest {
                 composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty()
             }
         } catch (e: Throwable) {
-            println("FOCUSPIN: the harness did not deliver the claim's focus — the survival assertion below cannot run")
+            println("FOCUSPIN: the harness did not deliver the claim's focus — falling back to a semantics RequestFocus on Play")
+            composeRule.onNodeWithText("▶  Play")
+                .performSemanticsAction(SemanticsActions.RequestFocus)
+            settle()
         }
         if (focusedLabel()?.contains("Next") != true) {
             dispatchKey(UiKey.DirectionRight)

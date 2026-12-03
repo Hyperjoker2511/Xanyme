@@ -24,8 +24,11 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import okhttp3.Request
 import okhttp3.Response
+import androidx.test.core.app.ApplicationProvider
+import eu.kanade.tachiyomi.network.NetworkHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,6 +62,13 @@ class PhoneDetailsContractTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Before
+    fun setUp() {
+        // AnimeHttpSource's constructor touches NetworkHelper
+        // (the SourceDetailsContractTest precedent).
+        NetworkHelper.init(ApplicationProvider.getApplicationContext())
+    }
 
     /** A source instance for [SourceMatch.Has] fixtures; the
      *  empty state never calls it. */
@@ -177,7 +187,7 @@ class PhoneDetailsContractTest {
         }
         composeRule.onNodeWithText("No source picked yet").assertIsDisplayed()
         composeRule.onNodeWithText(
-            "Episodes will appear here once a source is picked for this anime — the installed sources are listed in the Sources tab above."
+            "Episodes will appear here once a source is picked for this anime — sources live in the Sources tab."
         ).assertIsDisplayed()
         assertTrue(
             "with no source that has this anime there must be no tappable pick rows",

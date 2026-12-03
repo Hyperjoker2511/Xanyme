@@ -73,9 +73,11 @@ class PhoneSettingsDoorContractTest {
     // ---- The nav model (pure) ----
 
     @Test
-    fun phoneBarRoutes_areExactlyTheFiveTabRoutes() {
+    fun phoneBarRoutes_areExactlyTheTabRoutes() {
+        // The five bottom-nav tabs; the Sources tab's route base
+        // is "installed", and "sources" is kept beside it.
         assertEquals(
-            setOf("home", "browse", "search", "library", "sources"),
+            setOf("home", "browse", "search", "library", "sources", "installed"),
             PHONE_BAR_ROUTES
         )
     }
