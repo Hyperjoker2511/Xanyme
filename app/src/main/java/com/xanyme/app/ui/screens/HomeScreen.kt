@@ -1,7 +1,6 @@
 package com.xanyme.app.ui.screens
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +52,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -59,6 +63,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,7 +82,6 @@ import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
-import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.theme.BackgroundDark
 import kotlinx.coroutines.CancellationException
@@ -162,17 +166,13 @@ fun HomeScreen(
     // on Home (userMoved, set by the root key handler), which stops
     // rotation permanently for this visit — after that, focus rules.
     var heroMedia by remember { mutableStateOf<Media?>(null) }
-    var userMoved by remember { mutableStateOf(false) }
-    LaunchedEffect(userMoved, trending) {
-        if (!userMoved && trending.size > 1) {
-            var idx = 0
-            while (true) {
-                kotlinx.coroutines.delay(8000)
-                idx = (idx + 1) % minOf(5, trending.size)
-                heroMedia = trending[idx]
-            }
-        }
-    }
+    // 1.9.0 (Part B): the ~8 s auto-rotation through Trending is
+    // REMOVED, whole — no rotation effect, no rotation dots. The
+    // hero changes only when the viewer acts: focus-follow from
+    // the rows (as shipped), or the hero's own Previous / Next
+    // buttons, which walk the Trending list with WRAP-AROUND
+    // (Next on the last title goes to the first, Previous on the
+    // first goes to the last — the buttons never disable).
     // Long-press / Menu-key poster actions target.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
     // Whether the long-pressed poster came from the Continue
@@ -209,7 +209,7 @@ fun HomeScreen(
                 topRated = r.await()
             }
             featured = trending.firstOrNull()
-            if (heroMedia == null || !userMoved) heroMedia = featured
+            if (heroMedia == null) heroMedia = featured
             error = trending.isEmpty() && topAiring.isEmpty() && popularSeason.isEmpty() && topRated.isEmpty()
         } catch (e: CancellationException) {
             throw e
@@ -315,9 +315,6 @@ fun HomeScreen(
     LaunchedEffect(hero?.id) {
         heroInList = hero?.let { db.library().get(it.id) != null } ?: false
     }
-    // Play takes first focus on open — once per Home visit, and never
-    // when focus is being restored to a poster returning from Details.
-    var initialFocusClaimed by remember { mutableStateOf(false) }
 
     // Top fading edge (post-1.2.1 investigation, owner's "Cheat
     // grant is cutted from above"): the content viewport's top IS
@@ -417,16 +414,25 @@ fun HomeScreen(
     //    sticky is enabled only once the stage's alpha has
     //    fully settled at 0 (stageDownSettled) — exclusion by
     //    state, never by ramp arithmetic (§5.4).
-    //  - RESTORE: deterministic and symmetric. Focus is in the
-    //    FIRST content row (Continue Watching when present,
-    //    else Trending — tracked as firstRowFocus by the rows'
-    //    own focus callbacks) and the viewer presses D-pad Up:
-    //    the root key handler restores the stage and pulses
-    //    restoreClaim so the recomposed stage's Play takes
-    //    focus, exactly as the opening claim does. Focus
-    //    landing back inside the stage (its own onFocusChanged)
-    //    also settles the machine up. No other input restores
-    //    it; no scroll position restores or dismisses it.
+    //  - RESTORE: deterministic and symmetric. The column is
+    //    at its top region (read from listState.layoutInfo at
+    //    key time — 1.9.0, A2; the 1.8.0 shape tracked this as
+    //    firstRowFocus, a Boolean written by poster focus
+    //    callbacks, and that bookkeeping is DELETED) and the
+    //    viewer presses D-pad Up: the root key handler restores
+    //    the stage and re-arms the Play claim (1.9.0, A5:
+    //    claim-until-confirmed against Play's stable
+    //    requester; the stage subtree stays composed while
+    //    dismissed, focus-disabled). Focus landing back inside
+    //    the stage (its own onFocusChanged) also settles the
+    //    machine up. No other input restores it; no scroll
+    //    position restores or dismisses it.
+    //  - DOWN (1.9.0, A1): focus inside the stage + D-pad Down
+    //    is ONE explicit direct move to the first card of the
+    //    first content row via its registered FocusRequester,
+    //    issued by the same root handler, consumed, with the
+    //    machine flipped on the same press and the seat
+    //    SNAPPED (A3's frozen-geometry invariant).
     // The initial focus claim is unchanged (Play, once per
     // visit, never on a Details return) — but it no longer
     // scrolls anything: Play is in the stage, not the column,
@@ -446,18 +452,73 @@ fun HomeScreen(
     // addendum above). stageDismissed is the state; stageAlpha
     // is its one uniform transition (200 ms, whole stage).
     var stageDismissed by remember { mutableStateOf(false) }
-    var firstRowFocus by remember { mutableStateOf(false) }
-    var restoreClaim by remember { mutableStateOf(false) }
     val stageAlpha by animateFloatAsState(
         targetValue = if (stageDismissed) 0f else 1f,
         animationSpec = tween(durationMillis = 200),
         label = "heroStage"
     )
-    val seatHeight by animateDpAsState(
-        targetValue = if (stageDismissed) 0.dp else HERO_STAGE_SEAT,
-        animationSpec = tween(durationMillis = 200),
-        label = "heroSeat"
-    )
+    // INVARIANT (1.9.0, STAGE-DOWN-DIAGNOSIS §5.3 / Part A3):
+    // GEOMETRY IS FROZEN BETWEEN A KEY PRESS AND THE FOCUS
+    // LANDING IT CAUSED. The seat therefore SNAPS — 406 -> 0 in
+    // the same frame as the focus move, no animateDpAsState —
+    // and the ONLY thing that animates during a crossing is the
+    // stage overlay's alpha (a sibling overlay: its fade moves
+    // nothing in the column). The 1.8.0 animated seat collapse
+    // ran a full-column relayout concurrently with the focus
+    // system's bring-into-view scroll, and every D-pad press
+    // issued inside that window was computed against moving,
+    // partially uncomposed geometry and died silently.
+    val seatHeight = if (stageDismissed) 0.dp else HERO_STAGE_SEAT
+    // 1.9.0 (Part A1/A5): the crossings are EXPLICIT direct focus
+    // moves through registered requesters — never directional
+    // search across the stage boundary. Play's requester is
+    // stable for the whole visit (the stage subtree now stays
+    // composed while dismissed, A5), and the first card of the
+    // first content row registers its requester upward through
+    // the row composables.
+    val playRequester = remember { FocusRequester() }
+    val firstCardRequester = remember { FocusRequester() }
+    // Where focus actually is, tracked from the subtrees' own
+    // focus hooks — the key handler's guards read THESE plus the
+    // column's layoutInfo, never poster-callback bookkeeping
+    // (firstRowFocus is DELETED, A2: its last-writer-wins writes
+    // were the fragile link convicted in the diagnosis §3.1).
+    var stageHasFocus by remember { mutableStateOf(false) }
+    var columnHasFocus by remember { mutableStateOf(false) }
+    // The Play claim (1.9.0, A5): claim-until-confirmed. Armed
+    // for the opening claim (never on a Details return) and
+    // re-armed by the Up-restore; it stays armed until the
+    // stage's own onFocusChanged confirms focus arrived. The
+    // effect below issues the request; there is NO silent
+    // runCatching anywhere on this path — a claim that cannot
+    // be delivered after a bounded retry writes to Diagnostics
+    // in plain words.
+    var playClaimArmed by remember {
+        mutableStateOf(TvFocusMemory.lastDetailsId == null)
+    }
+    LaunchedEffect(playClaimArmed, stageDismissed) {
+        if (tv && playClaimArmed && !stageDismissed) {
+            var delivered = false
+            var attempts = 0
+            while (!delivered && attempts < 90) {
+                delivered = try {
+                    playRequester.requestFocus()
+                    true
+                } catch (e: Exception) {
+                    attempts++
+                    withFrameNanos { }
+                    false
+                }
+            }
+            if (!delivered) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "Home hero", "home", "Focus claim",
+                    "Play could not take focus when the hero appeared.",
+                    "The Play button's focus requester was still not attached after 90 frames."
+                )
+            }
+        }
+    }
     // Settled stage-down: the ONLY state in which the sticky
     // title may paint — state exclusion with the hero title.
     val stageDownSettled = stageDismissed && stageAlpha == 0f
@@ -469,28 +530,106 @@ fun HomeScreen(
         (if (allSourcesDown) 1 else 0) +
         (if (updateAvailable != null) 1 else 0) + 1
 
+    // Which row is the FIRST content row (the Down crossing's
+    // target): Continue Watching when present, else the first
+    // non-empty AniList row in shipped order. -1 = no rows.
+    val firstRowKind = when {
+        continueItems.isNotEmpty() -> 0
+        trending.isNotEmpty() -> 1
+        topAiring.isNotEmpty() -> 2
+        popularSeason.isNotEmpty() -> 3
+        topRated.isNotEmpty() -> 4
+        else -> -1
+    }
+    val density = LocalDensity.current
+    // The Up guard's top region (1.9.0, A2), read from the
+    // column's OWN layout at key time: the first visible item is
+    // the seat/banner/notice/spacer/first-row region (index at
+    // or before the first row's) and its offset is within a
+    // small threshold of the top. Nothing else qualifies — in
+    // particular no poster callback is consulted.
+    fun columnAtTopRegion(): Boolean {
+        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull() ?: return false
+        val thresholdPx = with(density) { 64.dp.roundToPx() }
+        return first.index <= firstRowIndex && first.offset >= -thresholdPx
+    }
+    // The Down crossing's direct move (1.9.0, A1): request focus
+    // on the first card's registered requester. If the card is
+    // not composed yet, scroll the column to the first-row item
+    // and request again on the following frame — deterministic,
+    // still exactly one press. A landing that still fails is
+    // written to Diagnostics in plain words (never swallowed).
+    fun moveFocusToFirstCard() {
+        val delivered = try {
+            firstCardRequester.requestFocus()
+            true
+        } catch (e: Exception) {
+            false
+        }
+        if (!delivered) {
+            scope.launch {
+                listState.scrollToItem(firstRowIndex)
+                withFrameNanos { }
+                val landed = try {
+                    firstCardRequester.requestFocus()
+                    true
+                } catch (e: Exception) {
+                    false
+                }
+                if (!landed) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, "Home", "home", "Focus travel",
+                        "Pressing Down on the hero could not move focus to the first show in the rows.",
+                        "The first card's focus requester was not attached even after the column scrolled the first row into view."
+                    )
+                }
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
-                // The first real D-pad move ends hero auto-advance.
-                if (event.type == KeyEventType.KeyDown) {
-                    userMoved = true
-                    // Stage restore (1.8.0 — the two-state
-                    // machine in the addendum at listState):
-                    // D-pad Up with focus in the FIRST content
-                    // row brings the stage back as one piece and
-                    // pulses the focus claim so Play takes focus
-                    // in the recomposed stage. Consumed, so the
-                    // press cannot also carry focus to the nav.
-                    if (tv && stageDismissed && firstRowFocus &&
-                        event.key == Key.DirectionUp
-                    ) {
-                        restoreClaim = true
-                        stageDismissed = false
-                        return@onPreviewKeyEvent true
-                    }
+                if (event.type != KeyEventType.KeyDown || !tv) return@onPreviewKeyEvent false
+                // DOWN CROSSING (1.9.0, A1): focus inside the
+                // stage + Down = ONE direct move to the first
+                // card of the first content row, through its
+                // registered requester. The stage machine flips
+                // on the SAME press (its seat snaps — see the
+                // invariant at seatHeight) and the event is
+                // consumed, so the press cannot also run a
+                // directional search across the boundary. This
+                // holds from EVERY hero button, Play / Previous /
+                // Next / My List / More Info alike — the guard is
+                // the stage subtree's hasFocus, not the button.
+                if (event.key == Key.DirectionDown && !stageDismissed && stageHasFocus) {
+                    moveFocusToFirstCard()
+                    stageDismissed = true
+                    return@onPreviewKeyEvent true
                 }
+                // UP CROSSING (1.9.0, A1/A2): focus in the rows
+                // column AND the column at its top region (read
+                // from listState.layoutInfo at key time) + Up =
+                // restore the stage and re-arm the Play claim,
+                // which the claim effect issues against Play's
+                // stable requester until the stage's focus hook
+                // confirms arrival. Consumed, so the press can
+                // never fall through to raw search and leap to
+                // the TopBar. Any other Up passes through to
+                // ordinary row-to-row search.
+                if (event.key == Key.DirectionUp && stageDismissed &&
+                    columnHasFocus && columnAtTopRegion()
+                ) {
+                    stageDismissed = false
+                    playClaimArmed = true
+                    return@onPreviewKeyEvent true
+                }
+                // UP FROM THE HERO (A6): no handler — the press
+                // falls through to raw search, whose only
+                // candidates above the stage are the TopBar's,
+                // exactly as shipped. That crossing was never
+                // broken and stays raw search by design.
                 false
             }
     ) {
@@ -506,7 +645,10 @@ fun HomeScreen(
                 // gaining focus as a group means a row control
                 // took it. (Focus LEAVING, e.g. for the poster
                 // dialog, changes nothing.)
-                .onFocusChanged { if (tv && it.hasFocus) stageDismissed = true }
+                .onFocusChanged {
+                    columnHasFocus = it.hasFocus
+                    if (tv && it.hasFocus) stageDismissed = true
+                }
                 .heroStickyTitle(listState, tv && stageDownSettled, hero?.titleText().orEmpty(), firstRowIndex)
                 .heroTopDissolve(listState, tv)
         ) {
@@ -626,7 +768,8 @@ fun HomeScreen(
                     onOpen = onOpenDetails,
                     // Continue Watching is the first content row
                     // whenever it exists (1.8.0 stage machine).
-                    onPosterFocused = { heroMedia = it; firstRowFocus = true },
+                    onPosterFocused = { heroMedia = it },
+                    firstCardRequester = if (firstRowKind == 0) firstCardRequester else null,
                     onPosterLongClick = { actionMedia = it; actionFromCw = true }
                 )
             }
@@ -634,19 +777,19 @@ fun HomeScreen(
         }
         // Rows
         if (trending.isNotEmpty()) {
-            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it; firstRowFocus = continueItems.isEmpty() }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
+            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }, firstCardRequester = if (firstRowKind == 1) firstCardRequester else null) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (topAiring.isNotEmpty()) {
-            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it; firstRowFocus = false }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
+            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }, firstCardRequester = if (firstRowKind == 2) firstCardRequester else null) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (popularSeason.isNotEmpty()) {
-            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it; firstRowFocus = false }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
+            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }, firstCardRequester = if (firstRowKind == 3) firstCardRequester else null) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (topRated.isNotEmpty()) {
-            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it; firstRowFocus = false }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
+            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }, firstCardRequester = if (firstRowKind == 4) firstCardRequester else null) }
             item { Spacer(modifier = Modifier.height(48.dp)) }
         }
         }
@@ -661,13 +804,23 @@ fun HomeScreen(
         // uniform 200 ms leave/return (alpha + a 24dp rise,
         // applied to the whole stage at once). Its content still
         // follows the single heroMedia state with the block's
-        // own 400 ms Crossfade, and the 8 s rotation still runs
-        // until the first key press (userMoved). While focus is
-        // in the hero, the first row peeks below the seat (the
-        // column's first item); the moment focus enters the
-        // rows the stage is dismissed (the column's focus hook
-        // above) and uncomposed once its alpha settles at 0.
-        if (tv && stageAlpha > 0f) {
+        // own 400 ms Crossfade. While focus is in the hero, the
+        // first row peeks below the seat (the column's first
+        // item); the moment focus enters the rows the stage is
+        // dismissed (the column's focus hook above).
+        //
+        // 1.9.0 (A5): the stage subtree STAYS COMPOSED while
+        // dismissed — it is never uncomposed at alpha 0 — with
+        // focus disabled via focusProperties { canFocus =
+        // !stageDismissed }. Play's FocusRequester therefore
+        // never detaches, restore is a flag flip, and the 1.8.0
+        // claim race (a LaunchedEffect inside a conditional
+        // modifier, self-disarming before its request landed,
+        // failure swallowed by runCatching) ceases to exist:
+        // the claim is issued by the HomeScreen-level effect at
+        // playClaimArmed and confirmed by this subtree's focus
+        // hook below.
+        if (tv) {
             hero?.let { h ->
                 Box(
                     modifier = Modifier
@@ -677,10 +830,15 @@ fun HomeScreen(
                             alpha = stageAlpha
                             translationY = -(1f - stageAlpha) * 24.dp.toPx()
                         }
+                        .focusProperties { canFocus = !stageDismissed }
                         .onFocusChanged {
+                            stageHasFocus = it.hasFocus
                             if (it.hasFocus) {
                                 stageDismissed = false
-                                firstRowFocus = false
+                                // Claim CONFIRMED (A5): focus
+                                // arrived inside the stage, so
+                                // the armed claim is stood down.
+                                if (playClaimArmed) playClaimArmed = false
                             }
                         }
                 ) {
@@ -688,28 +846,33 @@ fun HomeScreen(
                         media = h,
                         inList = heroInList,
                         topSpacer = HERO_STAGE_TOP_SPACER,
-                        claimInitialFocus = restoreClaim ||
-                            (!initialFocusClaimed && TvFocusMemory.lastDetailsId == null),
-                        onInitialFocusClaimed = {
-                            initialFocusClaimed = true
-                            restoreClaim = false
-                        },
+                        playRequester = playRequester,
                         onPlay = { onPlay(h.id, 1) },
                         onMoreInfo = { onOpenDetails(h.id) },
-                        // Rotation lives in the effect above (8 s
-                        // cycle through the first five trending
-                        // titles, stopping permanently at the first
-                        // key press — the 1.1.1 rule). The dots
-                        // mirror it while it runs.
-                        rotationCount = if (!userMoved && trending.size > 1) {
-                            minOf(5, trending.size)
+                        // Previous / Next (1.9.0, Part B): the
+                        // hero's manual walk through Trending,
+                        // WRAP-AROUND at both ends (the buttons
+                        // never disable). They move the hero
+                        // only — heroMedia is the same single
+                        // state focus-follow writes. Present
+                        // only when there is somewhere to walk.
+                        onPrevious = if (trending.size > 1) {
+                            {
+                                val idx = trending.indexOfFirst { it.id == h.id }
+                                    .coerceAtLeast(0)
+                                heroMedia = trending[(idx - 1 + trending.size) % trending.size]
+                            }
                         } else {
-                            0
+                            null
                         },
-                        rotationIndex = if (!userMoved && trending.size > 1) {
-                            trending.indexOf(h).coerceAtLeast(0)
+                        onNext = if (trending.size > 1) {
+                            {
+                                val idx = trending.indexOfFirst { it.id == h.id }
+                                    .coerceAtLeast(0)
+                                heroMedia = trending[(idx + 1) % trending.size]
+                            }
                         } else {
-                            -1
+                            null
                         },
                         onToggleList = {
                             scope.launch {
@@ -1081,16 +1244,22 @@ internal fun blurredDarkenedBitmap(source: android.graphics.Bitmap): android.gra
 fun FullBleedHero(
     media: Media,
     inList: Boolean,
-    claimInitialFocus: Boolean,
-    onInitialFocusClaimed: () -> Unit,
     onPlay: () -> Unit,
     onMoreInfo: () -> Unit,
     onToggleList: () -> Unit,
-    // Rotation indicator (1.1.6): while the featured hero is still
-    // auto-rotating (before the viewer's first key press), the dots
-    // show which of the rotating titles is up. -1 / 0 = not rotating.
-    rotationIndex: Int = -1,
-    rotationCount: Int = 0,
+    // Play's FocusRequester (1.9.0, A5): held by HomeScreen so
+    // the opening claim and the Up-restore claim are issued
+    // against a requester that never detaches (the stage stays
+    // composed while dismissed). The 1.8.0 claim wiring — a
+    // claimInitialFocus flag driving a LaunchedEffect inside a
+    // conditional tvInitialFocus modifier on Play — is deleted
+    // with the race it carried.
+    playRequester: FocusRequester? = null,
+    // Previous / Next (1.9.0, Part B): the hero's manual walk
+    // through Trending, replacing the removed auto-rotation.
+    // Null = not offered (fewer than two trending titles).
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
     // The top spacer's height. The shipped default (220dp, was
     // 290 — the first row's title must PEEK at the bottom of the
     // screen on the TV, Crunchyroll study A10, 1.1.9) is the
@@ -1153,19 +1322,61 @@ fun FullBleedHero(
             // instead of three separate buttons competing with
             // the art.
             Row(modifier = Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                val playModifier = if (claimInitialFocus) {
-                    LaunchedEffect(Unit) { onInitialFocusClaimed() }
-                    Modifier.tvInitialFocus()
-                } else {
-                    Modifier
+                // Previous / Next flank Play in the row's focus
+                // order (Previous, Play, Next, then the My List /
+                // More Info pill) — plain dark pills with the
+                // same icon+label treatment and 56dp TV height
+                // as the secondary pill, so they read at TV
+                // distance and steer like everything else in the
+                // row. Down from ANY of them is the root
+                // handler's direct move to the first card (A1):
+                // the guard is the stage subtree's hasFocus, so
+                // these buttons inherit the crossing for free.
+                if (onPrevious != null) {
+                    Box(
+                        modifier = Modifier
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                            .tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .clickable { onPrevious() }
+                            .padding(horizontal = 22.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("‹  Prev", fontSize = 16.sp, color = Color.White)
+                    }
                 }
                 Button(
                     onClick = onPlay,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                     shape = RoundedCornerShape(28.dp),
-                    modifier = playModifier.height(56.dp).tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                    modifier = Modifier
+                        .then(
+                            if (playRequester != null) {
+                                Modifier.focusRequester(playRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .height(56.dp).tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
                     Text("▶  Play", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+                if (onNext != null) {
+                    Box(
+                        modifier = Modifier
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
+                            .tvFocus(true, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .clickable { onNext() }
+                            .padding(horizontal = 22.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Next  ›", fontSize = 16.sp, color = Color.White)
+                    }
                 }
                 Row(
                     modifier = Modifier
@@ -1209,27 +1420,10 @@ fun FullBleedHero(
             // art. Genres still live on the Details Overview and in
             // Browse; only the hero row is gone (which also retires
             // the 1.1.6 chip-readability problem on this surface).
-            // Rotation dots (1.1.6): while the hero auto-rotates,
-            // one dot per rotating title, the current one lit.
-            if (rotationCount > 1) {
-                Row(
-                    modifier = Modifier.padding(top = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    repeat(rotationCount) { i ->
-                        Box(
-                            modifier = Modifier
-                                .size(if (i == rotationIndex) 10.dp else 8.dp)
-                                .clip(androidx.compose.foundation.shape.CircleShape)
-                                .background(
-                                    if (i == rotationIndex) Color.White
-                                    else Color.White.copy(alpha = 0.35f)
-                                )
-                        )
-                    }
-                }
-            }
+            // Rotation dots: REMOVED with the auto-rotation
+            // itself (1.9.0, Part B). The hero's position in
+            // Trending is now walked by the Prev / Next buttons
+            // in the action row above — no dots, no timer.
         }
         }
     }
@@ -1536,7 +1730,10 @@ fun ContinueWatchingRow(
     isTv: Boolean,
     onOpen: (Int) -> Unit,
     onPosterFocused: (Media) -> Unit = {},
-    onPosterLongClick: (Media) -> Unit = {}
+    onPosterLongClick: (Media) -> Unit = {},
+    // 1.9.0 (A1): when this is the FIRST content row, its first
+    // card carries the Down crossing's requester.
+    firstCardRequester: FocusRequester? = null
 ) {
     Column {
         SectionTitle(
@@ -1550,12 +1747,17 @@ fun ContinueWatchingRow(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
         ) {
-            items(items, key = { it.first.id }) { (m, p) ->
+            itemsIndexed(items, key = { _, it -> it.first.id }) { index, (m, p) ->
                 PosterCard(
                     media = m,
                     width = cardW,
                     height = cardH,
                     onClick = { onOpen(m.id) },
+                    // Home's rows: the focus system's own
+                    // bring-into-view is the only scroll driver
+                    // (1.9.0, A4).
+                    bringIntoViewOnFocus = false,
+                    focusRequester = if (index == 0) firstCardRequester else null,
                     progress = if (p.durationMs > 0) (p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f) else null,
                     // "Episode N • 12 min left" (1.3.0, C1): the
                     // bar already said "somewhere in the middle";
@@ -1603,7 +1805,7 @@ internal fun partialFailureCount(failing: Int, withVerdicts: Int): Int =
     if (withVerdicts > 0 && failing in 1 until withVerdicts) failing else 0
 
 @Composable
-fun HomeRow(title: String, items: List<Media>, cardW: androidx.compose.ui.unit.Dp, cardH: androidx.compose.ui.unit.Dp, sidePad: androidx.compose.ui.unit.Dp, isTv: Boolean, onOpenDetails: (Int) -> Unit, onPosterFocused: (Media) -> Unit = {}, onPosterLongClick: (Media) -> Unit = {}) {
+fun HomeRow(title: String, items: List<Media>, cardW: androidx.compose.ui.unit.Dp, cardH: androidx.compose.ui.unit.Dp, sidePad: androidx.compose.ui.unit.Dp, isTv: Boolean, onOpenDetails: (Int) -> Unit, onPosterFocused: (Media) -> Unit = {}, onPosterLongClick: (Media) -> Unit = {}, firstCardRequester: FocusRequester? = null) {
     Column {
         SectionTitle(
             text = title,
@@ -1616,12 +1818,17 @@ fun HomeRow(title: String, items: List<Media>, cardW: androidx.compose.ui.unit.D
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
         ) {
-            items(items, key = { it.id }) { m ->
+            itemsIndexed(items, key = { _, it -> it.id }) { index, m ->
                 PosterCard(
                     media = m,
                     width = cardW,
                     height = cardH,
                     onClick = { onOpenDetails(m.id) },
+                    // Home's rows: the focus system's own
+                    // bring-into-view is the only scroll driver
+                    // (1.9.0, A4).
+                    bringIntoViewOnFocus = false,
+                    focusRequester = if (index == 0) firstCardRequester else null,
                     isTv = isTv,
                     onFocused = { onPosterFocused(m) },
                     onLongClick = { onPosterLongClick(m) },

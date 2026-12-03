@@ -352,7 +352,19 @@ fun PosterCard(
     onFocused: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    backed: Boolean = false
+    backed: Boolean = false,
+    // 1.9.0 (STAGE-DOWN-DIAGNOSIS §5.4 / Part A4): ONE scroll
+    // driver per landing. The explicit bring-into-view coroutine
+    // below races the focus system's own bring-into-view on every
+    // focus gain; Home's rows opt OUT of it (the focus system is
+    // their only scroll driver). Every other screen keeps the
+    // shipped behaviour — the parameter defaults to ON and only
+    // Home passes false.
+    bringIntoViewOnFocus: Boolean = true,
+    // 1.9.0 (Part A1): an externally held FocusRequester for this
+    // card, so a caller can move focus to it DIRECTLY (Home's
+    // first card of the first row). Null everywhere else.
+    focusRequester: FocusRequester? = null
 ) {
     var focused by remember { mutableStateOf(false) }
     val cardShape = RoundedCornerShape(14.dp)
@@ -363,6 +375,9 @@ fun PosterCard(
     val cardScope = androidx.compose.runtime.rememberCoroutineScope()
     Column(
         modifier = modifier
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
+            )
             .width(width)
             .then(
                 // Backed (1.2.0, hygiene item 3 — Browse's portrait
@@ -389,7 +404,7 @@ fun PosterCard(
                 val nowFocused = state.isFocused || state.hasFocus
                 if (nowFocused && !focused) {
                     onFocused?.invoke()
-                    if (isTv) {
+                    if (isTv && bringIntoViewOnFocus) {
                         cardScope.launch { runCatching { bringIntoViewRequester.bringIntoView() } }
                     }
                 }
