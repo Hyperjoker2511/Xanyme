@@ -772,7 +772,7 @@ class HeroStageContractTest {
         assertTrue("HomeScreen must not contain transparent-title wiring", !home.contains("titlePaintedExternally"))
         assertTrue("the hero still composes FullBleedHero", home.contains("FullBleedHero("))
         assertTrue("the opening claim still requests Play's requester", home.contains("playRequester.requestFocus()"))
-        assertTrue("the hero item keeps the proven seat height", home.contains(".height(HERO_STAGE_SEAT)"))
+        assertTrue("the hero item sizes to its content (1.12.3: the fixed seat height is deleted on the owner's box evidence)", !home.contains(".height(HERO_STAGE_SEAT)"))
         assertTrue("Previous button is in the hero row", home.contains("‹  Prev"))
         assertTrue("Next button is in the hero row", home.contains("Next  ›"))
         assertTrue("the 8 s rotation stays deleted", !home.contains("delay(8000)"))

@@ -119,7 +119,28 @@ import kotlinx.coroutines.withContext
  *  ≈28 ≈ 508 > the 468dp viewport) — the hero fills the
  *  viewport at rest, the stage-era face. Nothing below the
  *  hero moved: the items, their order and the 32dp spacer
- *  are exactly as shipped; they simply start 42dp lower. */
+ *  are exactly as shipped; they simply start 42dp lower.
+ *
+ *  1.12.3: THE SEAT IS GONE from the hero item — and that
+ *  1.12.2 reasoning above is recorded as a REFUTED theory:
+ *  the owner's 1.12.2 box photo of the Witch hero is
+ *  identical to 1.12.1's (first line gone, second line's
+ *  tops sheared), so neither the column layer (deleted in
+ *  1.12.2) nor the seat's height (406 → 448 in 1.12.2) was
+ *  the mechanism. The hero item now carries NO fixed height
+ *  at all: it sizes to its content, which flows down from
+ *  [HERO_STAGE_TOP_SPACER] in the stage era's own order
+ *  (spacer, title, meta, synopsis, action row — see
+ *  FullBleedHero, whose inner arrangement never changed).
+ *  No fixed-height constraint remains anywhere in the
+ *  hero's composition chain, so nothing can clip the
+ *  title against a container shorter than itself. This
+ *  constant survives for ONE remaining use: the melt dead
+ *  zone in rowTopDissolve is still computed from it
+ *  (448 − 96 = 352dp of scroll). That stays sound — the
+ *  content-sized hero's fullest height (≈411dp) is BELOW
+ *  448, so the dead zone still outlasts the real hero's
+ *  travel through the band; the rows' melt is unchanged. */
 private val HERO_STAGE_SEAT = 448.dp
 
 /** The hero stage's top spacer (1.9.0, restored 1.12.0):
@@ -396,6 +417,15 @@ fun HomeScreen(
     // the identical title Text stood whole. The heading peek
     // named above belonged to the 406 seat and is gone with
     // it - the hero fills the viewport at rest.
+    //
+    // 1.12.3 ADDENDUM - the 448 seat did NOT restore the
+    // title on the box (the owner's 1.12.2 Witch photo is
+    // 1.12.1's frame again), so the seat is deleted outright:
+    // the hero item sizes to its content and the heading
+    // peek returns by arithmetic (content ≈411 + 32 + ≈28 ≈
+    // 471 ≈ the 468dp viewport). The "HERO_STAGE_SEAT tall"
+    // sentence in the 1.11.0 note above is history, not the
+    // current shape.
     val listState = rememberLazyListState()
     // The column's own layout coordinates (1.12.2): the rows'
     // per-item dissolve (rowTopDissolve) positions its band
@@ -491,6 +521,13 @@ fun HomeScreen(
         // seat is back at the stage's 448dp (see
         // HERO_STAGE_SEAT), so the fullest hero content fits
         // its box whole.
+        // 1.12.3: the seat itself is DELETED — the item has
+        // no height modifier and sizes to its content (see
+        // HERO_STAGE_SEAT's 1.12.3 note: the 448 seat did not
+        // save the title on the box either). The hero's flow
+        // — spacer, title, meta, synopsis, action row, all
+        // hanging from the item's top edge — is the stage
+        // era's arrangement, in a content-sized item.
         // On phone the boxed HeroBanner, exactly as shipped.
         // The hero item's focus hook does ONE job: it confirms
         // the opening Play claim when focus arrives inside the
@@ -502,7 +539,6 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(HERO_STAGE_SEAT)
                             .onFocusChanged {
                                 if (it.hasFocus && playClaimArmed) {
                                     playClaimArmed = false
@@ -1114,10 +1150,11 @@ fun FullBleedHero(
     // 290 — the first row's title must PEEK at the bottom of the
     // screen on the TV, Crunchyroll study A10, 1.1.9) is the
     // in-column geometry the gates compose. Home (1.12.0)
-    // passes HERO_STAGE_TOP_SPACER (132dp): the hero item keeps
-    // the seat's height (406dp through 1.12.1; the stage's
-    // 448dp again in 1.12.2), and the content flows down from
-    // the stage's 132dp spacer again, so the title's top is
+    // passes HERO_STAGE_TOP_SPACER (132dp): the hero item kept
+    // a fixed seat's height through 1.12.2 (406dp, then the
+    // stage's 448dp) and sizes to its content from 1.12.3 —
+    // the content flows down from the stage's 132dp spacer in
+    // every case, so the title's top is
     // fixed at 132dp for every show. (1.11.0 passed 0 and
     // bottom-anchored the block, which let the title's top
     // float into the dissolve band.) The title is IN-FLOW and
@@ -1471,6 +1508,11 @@ internal fun Modifier.rowTopDissolve(
             // has been clear of the band for ~200dp of
             // scroll), then the shipped 56dp ramp runs
             // exactly as before for the rows that follow.
+            // (1.12.3: the hero item is content-sized now —
+            // its fullest height ≈411dp is below the 448
+            // nominal this dead zone is computed from, so
+            // the zone still outlasts the hero's travel;
+            // the melt's behaviour is unchanged.)
             // Rows' melt behaviour is unchanged: once the hero
             // item has left (index > 0) strength is 1, as
             // shipped.
