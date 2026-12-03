@@ -1534,6 +1534,7 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ContinueWatchingRow(
     items: List<Pair<Media, WatchProgress>>,
