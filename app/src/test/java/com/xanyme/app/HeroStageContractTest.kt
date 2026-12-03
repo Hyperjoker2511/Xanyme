@@ -786,9 +786,7 @@ class HeroStageContractTest {
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
         awaitLoaded()
         val focusables = composeRule.onAllNodes(
-            androidx.compose.ui.test.hasProperty(
-                androidx.compose.ui.semantics.SemanticsProperties.IsFocusable
-            )
+            androidx.compose.ui.test.isFocusable()
         ).fetchSemanticsNodes()
         println("DIAG production: focusableNodes=${focusables.size}")
         composeRule.onNodeWithText("▶  Play", useUnmergedTree = true)
