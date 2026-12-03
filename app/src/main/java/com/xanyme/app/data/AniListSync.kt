@@ -1,0 +1,760 @@
+package com.xanyme.app.data
+
+import android.content.Context
+import androidx.room.withTransaction
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * The AniList sync facade + engine (1.10.0, Packages B/C —
+ * spec 190 §5). The facade signatures are the contract the
+ * Settings door and the sign-in panel are built against and
+ * do not change:
+ *
+ *  - [uiState] is what the Settings door renders while a run
+ *    is in flight.
+ *  - [syncNow] runs a sync and returns its plain-words summary.
+ *    full=false is a push-flush only; full=true is the full
+ *    pull → reconcile → push of §5.4.
+ *  - [onAppOpen] is the app-open trigger (§5.5): push-flush
+ *    always, full pull throttled to 6 h, plus the debounced
+ *    dirty-watch for the process's life.
+ *
+ * All library / sync-state writes the engine makes live in
+ * THIS file (the choke-point grep gate allowlists it beside
+ * LibraryStore.kt).
+ */
+sealed class SyncUiState {
+    object Idle : SyncUiState()
+    data class Running(val text: String) : SyncUiState()
+    data class Done(val summary: String) : SyncUiState()
+}
+
+// ---- §7.3 save documents (S5): two variants, chosen per call.
+// A null status variable is NEVER emitted; the progress-only
+// variant's document contains no status token at all.
+const val SAVE_WITH_STATUS = """
+mutation (${'$'}id: Int, ${'$'}mediaId: Int, ${'$'}status: MediaListStatus, ${'$'}progress: Int) {
+  SaveMediaListEntry(id: ${'$'}id, mediaId: ${'$'}mediaId, status: ${'$'}status, progress: ${'$'}progress) {
+    id
+    mediaId
+    status
+    progress
+    updatedAt
+  }
+}
+"""
+
+const val SAVE_PROGRESS_ONLY = """
+mutation (${'$'}id: Int, ${'$'}mediaId: Int, ${'$'}progress: Int) {
+  SaveMediaListEntry(id: ${'$'}id, mediaId: ${'$'}mediaId, progress: ${'$'}progress) {
+    id
+    mediaId
+    progress
+    updatedAt
+  }
+}
+"""
+
+const val COLLECTION_MAX_CHUNKS = 25
+private const val ABSENCE_CAP_ENTRIES = 11_000
+private const val SKEW_LIMIT_MS = 120_000L
+private const val FULL_PULL_THROTTLE_MS = 6L * 60L * 60L * 1000L
+private const val PUSH_DEBOUNCE_MS = 10_000L
+
+/** Remote → local status (§5.2). REPEATING maps to WATCHING;
+ *  the raw remote status is preserved in sync-state. */
+fun mapRemoteStatusToLocal(remote: String): String? = when (remote) {
+    "CURRENT" -> "WATCHING"
+    "PLANNING" -> "PLANNING"
+    "COMPLETED" -> "COMPLETED"
+    "PAUSED" -> "ON_HOLD"
+    "DROPPED" -> "DROPPED"
+    "REPEATING" -> "WATCHING"
+    else -> null
+}
+
+/** Local → remote status (§5.2). */
+fun mapLocalStatusToRemote(local: String): String? = when (local) {
+    "WATCHING" -> "CURRENT"
+    "PLANNING" -> "PLANNING"
+    "COMPLETED" -> "COMPLETED"
+    "ON_HOLD" -> "PAUSED"
+    "DROPPED" -> "DROPPED"
+    else -> null
+}
+
+const val SYNC_EXPIRED_LINE = "Your AniList sign-in has expired — sign in again to keep syncing"
+const val SYNC_RATE_LIMIT_LINE = "AniList is busy right now — sync paused and will try again later"
+const val SYNC_NO_CONNECTION_LINE =
+    "Couldn't reach AniList — your changes are saved on this TV and will sync later"
+const val SYNC_TOO_LARGE_LINE = "Your AniList list is too large to sync in one go — sync paused"
+const val SYNC_PARTIAL_PUSH_LINE =
+    "Some shows couldn't be updated on AniList — they're saved here and will be tried again"
+
+/** The sync plain-words mapping (§5.6, S11) — GraphQL error
+ *  maps + HTTP statuses, NOT Throwables (plainReason keeps
+ *  serving the Throwable paths, unchanged). */
+fun syncPlainReason(httpStatus: Int?, errors: List<Map<String, Any>>?): String = when {
+    httpStatus == 401 -> SYNC_EXPIRED_LINE
+    httpStatus == 429 -> SYNC_RATE_LIMIT_LINE
+    httpStatus == 500 || httpStatus == 502 || httpStatus == 503 ->
+        "AniList itself had a problem — sync will try again later"
+    errors?.any { it["message"]?.toString() == "Not Found." } == true ->
+        "AniList doesn't have that show on your list any more"
+    !errors.isNullOrEmpty() -> "AniList refused that change"
+    httpStatus != null -> "AniList refused that change"
+    else -> SYNC_NO_CONNECTION_LINE
+}
+
+object AniListSync {
+
+    private val _uiState = MutableStateFlow<SyncUiState>(SyncUiState.Idle)
+    val uiState: StateFlow<SyncUiState> = _uiState
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val runMutex = Mutex()
+    private val supervisorStarted = AtomicBoolean(false)
+
+    @Volatile private var followUpFull: Boolean? = null
+
+    // ---- Test seams (production: always null / real clock) ----
+    internal var dbOverride: AppDatabase? = null
+    internal var authClientOverride: AniListAuthClient? = null
+    internal var nowMs: () -> Long = { System.currentTimeMillis() }
+
+    private fun db(context: Context): AppDatabase =
+        dbOverride ?: AppDatabase.get(context.applicationContext)
+
+    private fun client(context: Context): AniListAuthClient =
+        authClientOverride ?: AniListAuthClient(
+            tokenProvider = { AniListAuth.token(context.applicationContext) }
+        )
+
+    suspend fun syncNow(context: Context, full: Boolean): String {
+        val appContext = context.applicationContext
+        if (!AniListAuth.isSignedIn(appContext)) {
+            return "Not signed in to AniList"
+        }
+        if (!runMutex.tryLock()) {
+            // Coalesce triggers during a run into at most one
+            // follow-up run (§5.1 rule 3).
+            val prev = followUpFull
+            followUpFull = (prev == true) || full
+            return (_uiState.value as? SyncUiState.Running)?.text ?: "Sync already running"
+        }
+        try {
+            return runSync(appContext, full)
+        } finally {
+            runMutex.unlock()
+            val follow = followUpFull
+            followUpFull = null
+            if (follow != null) {
+                appScope.launch { runCatching { syncNow(appContext, follow) } }
+            }
+        }
+    }
+
+    fun onAppOpen(context: Context) {
+        val appContext = context.applicationContext
+        if (!AniListAuth.isSignedIn(appContext)) return
+        if (!supervisorStarted.compareAndSet(false, true)) return
+        appScope.launch {
+            // App open (§5.5): push-flush always; full pull
+            // only if >= 6 h since the last successful sync.
+            val since = nowMs() - AniListAuth.lastSyncAt(appContext)
+            runCatching { syncNow(appContext, full = since >= FULL_PULL_THROTTLE_MS) }
+            // Debounced push watch (§5.5): while the process
+            // lives, when dirty rows exist whose latest change
+            // is >= 10 s old and no run is active, push-flush.
+            while (true) {
+                delay(5_000L)
+                if (!AniListAuth.isSignedIn(appContext)) continue
+                if (_uiState.value is SyncUiState.Running) continue
+                runCatching {
+                    val database = db(appContext)
+                    val states = database.anilistSync().all()
+                        .filter { it.dirty || it.deletedLocally }
+                    val ready = states.any { state ->
+                        val stamp = if (state.deletedLocally) {
+                            state.deletedAt ?: 0L
+                        } else {
+                            database.library().get(state.mediaId)?.updatedAt ?: 0L
+                        }
+                        stamp > 0L && stamp <= nowMs() - PUSH_DEBOUNCE_MS
+                    }
+                    if (ready) syncNow(appContext, full = false)
+                }
+            }
+        }
+    }
+
+    // ================= Engine =================
+
+    private class RunAbort(val summary: String) : Exception()
+
+    private suspend fun runSync(context: Context, full: Boolean): String {
+        val database = db(context)
+        val authClient = client(context)
+        val now = nowMs()
+        _uiState.value = SyncUiState.Running(if (full) "Syncing with AniList…" else "Sending your changes to AniList…")
+
+        if (AniListAuth.isExpired(context)) {
+            return failRun(context, database, "Sync push", SYNC_EXPIRED_LINE,
+                "Stored token expiry has passed (JWT exp backstop)")
+        }
+
+        var updated = 0
+        var added = 0
+        var conflicts = 0
+        var restored = 0
+        var stamp0Merged = 0
+        var skewConservative = false
+        var skewOffsetMs = 0L
+        var isFirstSync = false
+
+        try {
+            // ---------- Full sync: pull + reconcile ----------
+            if (full) {
+                var userId = AniListAuth.userId(context)
+                if (userId == null) {
+                    val viewer = authClient.viewer()
+                    checkAbort(context, database, viewer, "Sync import")
+                    userId = viewer.body?.data?.Viewer?.id
+                        ?: return failRun(context, database, "Sync import",
+                            syncPlainReason(viewer.httpStatus, viewer.errors),
+                            detailOf(viewer))
+                }
+
+                // Complete pull (§5.1 rule 1): ALL chunks, or
+                // reconcile NOTHING.
+                val groups = mutableListOf<ListGroupDto>()
+                var chunk = 1
+                var firstDateMs: Long? = null
+                var totalEntries = 0
+                while (true) {
+                    if (chunk > COLLECTION_MAX_CHUNKS) {
+                        return failRun(context, database, "Sync import",
+                            SYNC_TOO_LARGE_LINE,
+                            "Collection still had a next chunk after $COLLECTION_MAX_CHUNKS chunks")
+                    }
+                    val result = authClient.collection(userId, chunk)
+                    if (firstDateMs == null) firstDateMs = result.dateMs
+                    checkAbort(context, database, result, "Sync import")
+                    if (!result.isSuccess) {
+                        return failRun(context, database, "Sync import",
+                            syncPlainReason(result.httpStatus, result.errors),
+                            detailOf(result))
+                    }
+                    val collection = result.body?.data?.MediaListCollection
+                        ?: return failRun(context, database, "Sync import",
+                            syncPlainReason(result.httpStatus, result.errors),
+                            detailOf(result))
+                    val lists = collection.lists.orEmpty()
+                    groups += lists
+                    totalEntries += lists.sumOf { it.entries?.size ?: 0 }
+                    if (collection.hasNextChunk == true) chunk++ else break
+                }
+
+                // Skew guard (§5.4 clock model): device vs the
+                // first response's Date header.
+                if (firstDateMs != null) {
+                    skewOffsetMs = nowMs() - firstDateMs
+                    if (kotlin.math.abs(skewOffsetMs) > SKEW_LIMIT_MS) {
+                        skewConservative = true
+                        Diagnostics.record(database, "AniList", "anilist", "Sync import",
+                            "This TV's clock looks off — sync used the careful conflict rules",
+                            "Clock offset vs AniList Date header: ${skewOffsetMs}ms")
+                    }
+                }
+
+                val absenceDisabled = totalEntries >= ABSENCE_CAP_ENTRIES
+
+                // present over ALL groups; importable from
+                // status groups only, status group wins.
+                val allEntries = LinkedHashMap<Int, ListEntryDto>()
+                val importable = LinkedHashMap<Int, ListEntryDto>()
+                for (group in groups) {
+                    for (entry in group.entries.orEmpty()) {
+                        val mediaId = entry.mediaId ?: entry.media?.id ?: continue
+                        if (mediaId <= 0) continue
+                        allEntries.putIfAbsent(mediaId, entry)
+                        if (group.isCustomList == false) {
+                            importable.putIfAbsent(mediaId, entry)
+                        }
+                    }
+                }
+                val present = allEntries.keys
+
+                val statesSnapshot = database.anilistSync().all().associateBy { it.mediaId }
+                isFirstSync = statesSnapshot.values.none { it.lastSyncedAt != 0L }
+
+                // ----- Tombstones (rule 6, local deletes) -----
+                val tombstoneIds = statesSnapshot.values
+                    .filter { it.deletedLocally && it.mediaId > 0 }.map { it.mediaId }.toSet()
+                for (mediaId in tombstoneIds) {
+                    val state = database.anilistSync().get(mediaId) ?: continue
+                    if (!state.deletedLocally) continue
+                    val remote = allEntries[mediaId] ?: continue // absent: push phase deletes
+                    val remoteStampMs = (remote.updatedAt ?: 0L) * 1000L
+                    val deletedAt = state.deletedAt ?: 0L
+                    val correctedDeletedMs = deletedAt - skewOffsetMs
+                    val remoteNewer = if (skewConservative) {
+                        remoteStampMs >= correctedDeletedMs
+                    } else {
+                        remoteStampMs > correctedDeletedMs
+                    }
+                    if (remoteNewer) {
+                        // The delete loses: restore locally.
+                        val mapped = remote.status?.let { mapRemoteStatusToLocal(it) }
+                        if (mapped == null) {
+                            Diagnostics.record(database, "AniList", "anilist", "Sync import",
+                                "AniList sent a status Xanyme doesn't know — that show was skipped",
+                                "mediaId=$mediaId remote status=${remote.status}")
+                            continue
+                        }
+                        database.withTransaction {
+                            val current = database.anilistSync().get(mediaId)
+                            if (current?.deletedLocally == true) {
+                                database.library().upsert(remoteToLibrary(remote, mediaId, mapped, existing = null))
+                                database.anilistSync().upsert(
+                                    AniListSyncState(
+                                        mediaId = mediaId,
+                                        anilistEntryId = remote.id,
+                                        remoteStatus = remote.status,
+                                        remoteUpdatedAt = remote.updatedAt ?: 0L,
+                                        lastSyncedAt = nowMs(),
+                                        dirty = false
+                                    )
+                                )
+                            }
+                        }
+                        restored++
+                    }
+                    // else: delete wins — the push phase sends it.
+                }
+
+                // ----- Per-entry reconcile (rules 0–5) -----
+                for ((mediaId, remote) in importable) {
+                    if (mediaId in tombstoneIds) continue
+                    val remoteStatus = remote.status
+                    val mapped = remoteStatus?.let { mapRemoteStatusToLocal(it) }
+                    if (remoteStatus == null || mapped == null) {
+                        Diagnostics.record(database, "AniList", "anilist", "Sync import",
+                            "AniList sent a status Xanyme doesn't know — that show was skipped",
+                            "mediaId=$mediaId remote status=$remoteStatus")
+                        continue
+                    }
+                    val remoteStamp = remote.updatedAt ?: 0L
+                    val snapshotState = statesSnapshot[mediaId]
+                    val local = database.library().get(mediaId)
+
+                    if (local == null) {
+                        // Only remote → import (§5.4 field table).
+                        database.withTransaction {
+                            val currentState = database.anilistSync().get(mediaId)
+                            if (currentState?.deletedLocally != true &&
+                                database.library().get(mediaId) == null
+                            ) {
+                                database.library().upsert(
+                                    remoteToLibrary(remote, mediaId, mapped, existing = null)
+                                )
+                                database.anilistSync().upsert(
+                                    AniListSyncState(
+                                        mediaId = mediaId,
+                                        anilistEntryId = remote.id,
+                                        remoteStatus = remoteStatus,
+                                        remoteUpdatedAt = remoteStamp,
+                                        lastSyncedAt = nowMs(),
+                                        dirty = false
+                                    )
+                                )
+                            }
+                        }
+                        added++
+                        continue
+                    }
+
+                    val hasBaseline = snapshotState != null && snapshotState.lastSyncedAt != 0L
+                    val localDirty = snapshotState?.dirty == true
+                    val remoteChanged = !hasBaseline || remoteStamp != (snapshotState?.remoteUpdatedAt ?: 0L)
+
+                    if (hasBaseline && !remoteChanged && !localDirty) continue // rule 1
+
+                    if (hasBaseline && remoteChanged && !localDirty) {
+                        // Rule 2: pull wins, with the §5.1
+                        // rule-3 dirty re-check inside the txn.
+                        var applied = false
+                        database.withTransaction {
+                            val currentState = database.anilistSync().get(mediaId)
+                            val currentLocal = database.library().get(mediaId)
+                            if (currentLocal != null && currentState?.dirty != true &&
+                                currentState?.deletedLocally != true
+                            ) {
+                                database.library().upsert(
+                                    remoteToLibrary(remote, mediaId, mapped, existing = currentLocal)
+                                )
+                                database.anilistSync().upsert(
+                                    (currentState ?: AniListSyncState(mediaId = mediaId)).copy(
+                                        anilistEntryId = remote.id ?: currentState?.anilistEntryId,
+                                        remoteStatus = remoteStatus,
+                                        remoteUpdatedAt = remoteStamp,
+                                        lastSyncedAt = nowMs(),
+                                        dirty = false,
+                                        deletedLocally = false,
+                                        deletedAt = null
+                                    )
+                                )
+                                applied = true
+                            }
+                        }
+                        if (applied) updated++
+                        continue
+                    }
+
+                    if (hasBaseline && !remoteChanged && localDirty) {
+                        continue // rule 3: push phase
+                    }
+
+                    // Rules 4 & 5: both changed, or first sync
+                    // with both present. remoteStatus is
+                    // recorded BEFORE any decision (rule 5/S8)
+                    // — every state write below carries it.
+                    val baselineMapped = if (hasBaseline) {
+                        snapshotState?.remoteStatus?.let { mapRemoteStatusToLocal(it) } ?: mapped
+                    } else {
+                        mapped // rule 5: remote status IS the baseline
+                    }
+                    if (!hasBaseline && local.updatedAt == 0L) stamp0Merged++
+                    val localStatusChanged = local.status != baselineMapped
+                    val remoteStatusChanged = hasBaseline && mapped != baselineMapped
+                    val resultProgress = maxOf(local.watchedEpisode, remote.progress ?: 0)
+                    val resultStatus = when {
+                        localStatusChanged && remoteStatusChanged && local.status != mapped -> {
+                            conflicts++
+                            mapped // both changed differently: remote wins
+                        }
+                        localStatusChanged -> local.status
+                        else -> mapped
+                    }
+                    val differsFromRemote = resultStatus != mapped ||
+                        resultProgress != (remote.progress ?: 0)
+                    val differsFromLocal = resultStatus != local.status ||
+                        resultProgress != local.watchedEpisode
+                    database.withTransaction {
+                        val currentState = database.anilistSync().get(mediaId)
+                        val currentLocal = database.library().get(mediaId) ?: return@withTransaction
+                        // Apply the merged result locally (title/
+                        // cover/total refresh per the field table;
+                        // lastWatched + score never touched).
+                        val merged = currentLocal.copy(
+                            status = resultStatus,
+                            watchedEpisode = resultProgress,
+                            totalEpisodes = remote.media?.episodes ?: currentLocal.totalEpisodes,
+                            title = remoteTitle(remote) ?: currentLocal.title,
+                            coverUrl = remoteCover(remote) ?: currentLocal.coverUrl,
+                            updatedAt = if (differsFromLocal) currentLocal.updatedAt else remoteStamp * 1000L
+                        )
+                        if (differsFromLocal) database.library().upsert(merged)
+                        database.anilistSync().upsert(
+                            (currentState ?: AniListSyncState(mediaId = mediaId)).copy(
+                                anilistEntryId = remote.id ?: currentState?.anilistEntryId,
+                                remoteStatus = remoteStatus,
+                                remoteUpdatedAt = remoteStamp,
+                                lastSyncedAt = if (differsFromRemote) {
+                                    currentState?.lastSyncedAt ?: 0L
+                                } else {
+                                    nowMs()
+                                },
+                                dirty = differsFromRemote,
+                                deletedLocally = false,
+                                deletedAt = null
+                            )
+                        )
+                    }
+                    if (differsFromLocal) updated++
+                }
+
+                // ----- Remote absence (rule 6) -----
+                if (!absenceDisabled && !isFirstSync) {
+                    for (state in statesSnapshot.values) {
+                        if (state.mediaId <= 0 || state.deletedLocally) continue
+                        if (state.lastSyncedAt == 0L) continue
+                        if (state.mediaId in present) continue
+                        val local = database.library().get(state.mediaId) ?: continue
+                        if (!state.dirty) {
+                            database.withTransaction {
+                                val current = database.anilistSync().get(state.mediaId)
+                                if (current?.dirty != true && current?.deletedLocally != true) {
+                                    database.library().delete(state.mediaId)
+                                    database.anilistSync().delete(state.mediaId)
+                                }
+                            }
+                        } else {
+                            // Locally dirty: keep it and re-push
+                            // as a NEW entry (no entry id).
+                            database.anilistSync().upsert(
+                                state.copy(anilistEntryId = null)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ---------- Push phase (rules 3/6; the whole of a
+            // push-flush run) ----------
+            val pushResult = pushPhase(context, database, authClient, isFirstSync)
+            updated += pushResult.updated
+            if (pushResult.failed > 0) {
+                return failRun(context, database, "Sync push", SYNC_PARTIAL_PUSH_LINE,
+                    "${pushResult.failed} entr${if (pushResult.failed == 1) "y" else "ies"} failed to push and stayed dirty")
+            }
+
+            val summary = buildSuccessSummary(now, updated, added, conflicts, restored, stamp0Merged)
+            AniListAuth.recordSync(context, summary, nowMs())
+            _uiState.value = SyncUiState.Done(summary)
+            return summary
+        } catch (abort: RunAbort) {
+            _uiState.value = SyncUiState.Done(abort.summary)
+            return abort.summary
+        }
+    }
+
+    private data class PushOutcome(val updated: Int, val failed: Int)
+
+    private suspend fun pushPhase(
+        context: Context,
+        database: AppDatabase,
+        authClient: AniListAuthClient,
+        isFirstSync: Boolean
+    ): PushOutcome {
+        var pushed = 0
+        var failed = 0
+
+        // Dirty entries, most-recently-changed first (§5.5).
+        val states = database.anilistSync().all()
+        val dirtyEntries = states.filter { it.dirty && !it.deletedLocally && it.mediaId > 0 }
+            .mapNotNull { state -> database.library().get(state.mediaId)?.let { state to it } }
+            .sortedByDescending { it.second.updatedAt }
+        val total = dirtyEntries.size
+        var done = 0
+        for ((state, local) in dirtyEntries) {
+            val remoteStatusForLocal = mapLocalStatusToRemote(local.status)
+            if (remoteStatusForLocal == null) {
+                failed++
+                done++
+                continue
+            }
+            // REPEATING preservation (§5.2/§7.3): send status
+            // only if the local status differs from what the
+            // remembered remote status maps to.
+            val baselineMapped = state.remoteStatus?.let { mapRemoteStatusToLocal(it) }
+            val sendStatus = baselineMapped == null || baselineMapped != local.status
+            val result = authClient.saveEntry(
+                entryId = state.anilistEntryId,
+                mediaId = state.mediaId,
+                status = if (sendStatus) remoteStatusForLocal else null,
+                progress = local.watchedEpisode
+            )
+            checkAbort(context, database, result, "Sync push")
+            if (result.httpStatus == 429) {
+                throw RunAbort(
+                    failRun(context, database, "Sync push", SYNC_RATE_LIMIT_LINE, detailOf(result))
+                )
+            }
+            val saved = result.body?.data?.SaveMediaListEntry
+            if (!result.isSuccess || saved == null) {
+                Diagnostics.record(database, "AniList", "anilist", "Sync push",
+                    syncPlainReason(result.httpStatus, result.errors), detailOf(result))
+                failed++
+            } else {
+                database.withTransaction {
+                    val current = database.anilistSync().get(state.mediaId)
+                    if (current != null) {
+                        database.anilistSync().upsert(
+                            current.copy(
+                                anilistEntryId = saved.id ?: current.anilistEntryId,
+                                remoteStatus = saved.status ?: current.remoteStatus,
+                                remoteUpdatedAt = saved.updatedAt ?: current.remoteUpdatedAt,
+                                lastSyncedAt = nowMs(),
+                                dirty = false
+                            )
+                        )
+                    }
+                }
+                pushed++
+            }
+            done++
+            if (total > 0) {
+                _uiState.value = SyncUiState.Running(
+                    if (isFirstSync) "First sync — $done of $total shows…"
+                    else "Syncing — $done of $total shows…"
+                )
+            }
+        }
+
+        // Tombstones (rule 6): delete remotely by entry id, or
+        // just drop the sync-state row when there is nothing
+        // on AniList to delete / the delete is confirmed.
+        val tombstones = database.anilistSync().all()
+            .filter { it.deletedLocally && it.mediaId > 0 }
+        for (state in tombstones) {
+            val entryId = state.anilistEntryId
+            if (entryId == null) {
+                database.anilistSync().delete(state.mediaId)
+                continue
+            }
+            val result = authClient.deleteEntry(entryId)
+            checkAbort(context, database, result, "Sync push")
+            if (result.httpStatus == 429) {
+                throw RunAbort(
+                    failRun(context, database, "Sync push", SYNC_RATE_LIMIT_LINE, detailOf(result))
+                )
+            }
+            val notFound = result.errors?.any { it["message"]?.toString() == "Not Found." } == true
+            if (result.isSuccess || notFound) {
+                database.anilistSync().delete(state.mediaId)
+            } else {
+                Diagnostics.record(database, "AniList", "anilist", "Sync push",
+                    syncPlainReason(result.httpStatus, result.errors), detailOf(result))
+                failed++
+            }
+        }
+        return PushOutcome(pushed, failed)
+    }
+
+    /** 401 from ANY authenticated call → the expired path
+     *  (§5.6): stop the run, flip the auth store to the expired
+     *  state the door renders, record the line, library
+     *  untouched. 429 is handled by callers that can abort the
+     *  whole run with its stage; here it also aborts via
+     *  [RunAbort] for viewer/collection calls. */
+    private suspend fun checkAbort(
+        context: Context,
+        database: AppDatabase,
+        result: AuthCallResult<*>,
+        stage: String
+    ) {
+        if (result.httpStatus == 401) {
+            AniListAuth.markExpired(context)
+            throw RunAbort(failRun(context, database, stage, SYNC_EXPIRED_LINE, detailOf(result)))
+        }
+        if (result.httpStatus == 429) {
+            throw RunAbort(failRun(context, database, stage, SYNC_RATE_LIMIT_LINE, detailOf(result)))
+        }
+    }
+
+    private suspend fun failRun(
+        context: Context,
+        database: AppDatabase,
+        stage: String,
+        summary: String,
+        detail: String
+    ): String {
+        Diagnostics.record(database, "AniList", "anilist", stage, summary, detail)
+        // The door shows the failure line, but the 6 h pull
+        // throttle keys off the last SUCCESS — preserve it.
+        AniListAuth.recordSync(context, summary, AniListAuth.lastSyncAt(context))
+        _uiState.value = SyncUiState.Done(summary)
+        return summary
+    }
+
+    private fun detailOf(result: AuthCallResult<*>): String = buildString {
+        append("HTTP status: ").append(result.httpStatus?.toString() ?: "none (transport)")
+        result.errors?.let { append(" · GraphQL errors: ").append(it.toString()) }
+        result.transportError?.let { append(" · Transport: ").append(it) }
+    }
+
+    private fun remoteTitle(remote: ListEntryDto): String? {
+        val title = remote.media?.title ?: return null
+        val picked = title.romaji ?: title.english ?: title.native
+        return picked?.takeIf { it.isNotBlank() }
+    }
+
+    private fun remoteCover(remote: ListEntryDto): String? =
+        remote.media?.coverImage?.extraLarge ?: remote.media?.coverImage?.large
+
+    /** Build a library row from a pulled entry per the §5.4
+     *  field table. [existing] null = import (lastWatched =
+     *  remote stamp × 1000, score null); non-null = pull-apply
+     *  to an existing row (lastWatched and score NEVER touched,
+     *  title/cover refreshed only when non-blank/non-null,
+     *  totalEpisodes only when non-null, updatedAt = remote
+     *  stamp × 1000). */
+    private fun remoteToLibrary(
+        remote: ListEntryDto,
+        mediaId: Int,
+        mappedStatus: String,
+        existing: LibraryEntry?
+    ): LibraryEntry {
+        val remoteStampMs = (remote.updatedAt ?: 0L) * 1000L
+        return if (existing == null) {
+            LibraryEntry(
+                mediaId = mediaId,
+                title = remoteTitle(remote) ?: "Unknown",
+                coverUrl = remoteCover(remote),
+                status = mappedStatus,
+                watchedEpisode = remote.progress ?: 0,
+                totalEpisodes = remote.media?.episodes,
+                score = null,
+                lastWatched = remoteStampMs,
+                updatedAt = remoteStampMs
+            )
+        } else {
+            existing.copy(
+                status = mappedStatus,
+                watchedEpisode = remote.progress ?: 0,
+                totalEpisodes = remote.media?.episodes ?: existing.totalEpisodes,
+                title = remoteTitle(remote) ?: existing.title,
+                coverUrl = remoteCover(remote) ?: existing.coverUrl,
+                updatedAt = remoteStampMs
+            )
+        }
+    }
+
+    private fun buildSuccessSummary(
+        atMs: Long,
+        updated: Int,
+        added: Int,
+        conflicts: Int,
+        restored: Int,
+        stamp0Merged: Int
+    ): String {
+        val date = Date(atMs)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date) ==
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs()))
+        val whenText = if (today) {
+            "today at " + SimpleDateFormat("HH:mm", Locale.US).format(date)
+        } else {
+            "on " + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date) +
+                " at " + SimpleDateFormat("HH:mm", Locale.US).format(date)
+        }
+        return buildString {
+            append("Last synced ").append(whenText)
+            append(" — ").append(updated).append(" shows updated, ")
+            append(added).append(" added")
+            if (conflicts > 0) {
+                append(" — ").append(conflicts)
+                    .append(" show's status was set on AniList and here — AniList's was kept")
+            }
+            if (restored > 0) {
+                append(" — ").append(restored)
+                    .append(" show you removed here was changed on AniList afterwards — it's back in your library")
+            }
+            if (stamp0Merged > 0) {
+                append(" — ").append(stamp0Merged)
+                    .append(" shows with no local stamp were merged by progress")
+            }
+        }
+    }
+}

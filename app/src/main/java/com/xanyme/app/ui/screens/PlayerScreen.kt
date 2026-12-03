@@ -100,6 +100,7 @@ import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.HistoryEntry
 import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.VideoLink
@@ -1332,7 +1333,7 @@ private fun PlayerCore(
         val status = if (totalEpisodes != null && episodeNumber >= totalEpisodes) "COMPLETED" else "WATCHING"
         val existing = db.library().get(mid)
         if (existing != null) {
-            db.library().upsert(
+            LibraryStore(db).upsert(
                 existing.copy(
                     watchedEpisode = maxOf(existing.watchedEpisode, episodeNumber),
                     status = status,
@@ -1340,7 +1341,7 @@ private fun PlayerCore(
                 )
             )
         } else {
-            db.library().upsert(
+            LibraryStore(db).upsert(
                 LibraryEntry(
                     mediaId = mid,
                     title = title,
@@ -1372,7 +1373,7 @@ private fun PlayerCore(
                 HistoryEntry(mediaId = mid, title = title, coverUrl = coverUrl, episode = episodeNumber)
             )
             if (db.library().get(mid) == null) {
-                db.library().upsert(
+                LibraryStore(db).upsert(
                     LibraryEntry(
                         mediaId = mid,
                         title = title,

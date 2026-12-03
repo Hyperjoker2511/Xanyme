@@ -1,0 +1,448 @@
+package com.xanyme.app.ui.screens
+
+import android.annotation.SuppressLint
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.components.tvInitialFocusIf
+import com.xanyme.app.data.AniListAuth
+import com.xanyme.app.data.AniListSync
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.Diagnostics
+import com.xanyme.app.data.extractTokenFromPinPageText
+import com.xanyme.app.data.looksLikeJwt
+import com.xanyme.app.data.plainReason
+import com.xanyme.app.data.tokenFromRedirectUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * The AniList sign-in panel (1.10.0, Package B — spec 190 §3.4 /
+ * §4 as amended by the owner's implicit-flow ruling).
+ *
+ * SIGN-IN HAPPENS ON ANILIST'S OWN PAGE: the panel presents
+ * AniList's sign-in/approval page in an in-app WebView; the
+ * viewer logs in with their own account there and the app never
+ * sees the password. After approval the WebView lands on the
+ * PIN page, which displays the access token in the page body;
+ * the panel captures it AUTOMATICALLY from the page text (and
+ * from the redirect fragment, if AniList ever returns it that
+ * way) — there is nothing to type. A typed/pasted token field
+ * is ONLY the fallback, shown when automatic capture or the
+ * token proof fails.
+ *
+ * A captured token is never stored on faith: it is proven with
+ * the Viewer query first (see [fetchAniListViewer]). On success
+ * the session is saved, any sync-state left over from a
+ * DIFFERENT AniList account is discarded (identity binding,
+ * spec §5.3 gap 1 — library rows are untouched), the panel
+ * closes, and the first full sync is triggered in the app
+ * scope, non-blocking.
+ *
+ * The token itself is never logged and never written to
+ * Diagnostics detail — failures record only the HTTP status /
+ * AniList's error text / the transport reason.
+ */
+
+/** The Viewer proof's outcome. [Rejected.detail] is safe for
+ *  Diagnostics: it carries a status or an error message, never
+ *  token material. */
+sealed interface AniListViewerResult {
+    data class Ok(val userId: Int, val username: String) : AniListViewerResult
+    data class Rejected(val detail: String) : AniListViewerResult
+}
+
+private val viewerClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(20, TimeUnit.SECONDS)
+    .build()
+
+/**
+ * The standalone Viewer proof call (Package B): POSTs
+ * `query { Viewer { id name } }` with the Bearer header to the
+ * AniList GraphQL endpoint, using OkHttp directly. Deliberately
+ * standalone — Package C builds the full authenticated Retrofit
+ * service separately; this one call only has to prove a token
+ * at sign-in time.
+ */
+suspend fun fetchAniListViewer(token: String): AniListViewerResult =
+    withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject()
+                .put("query", "query { Viewer { id name } }")
+                .toString()
+                .toRequestBody("application/json".toMediaType())
+            val request = Request.Builder()
+                .url("https://graphql.anilist.co/")
+                .header("Authorization", "Bearer $token")
+                .post(body)
+                .build()
+            viewerClient.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext AniListViewerResult.Rejected(
+                        "AniList answered HTTP ${response.code}"
+                    )
+                }
+                val root = JSONObject(text)
+                val viewer = root.optJSONObject("data")?.optJSONObject("Viewer")
+                val id = viewer?.optInt("id", 0) ?: 0
+                val name = viewer?.optString("name").orEmpty()
+                if (id > 0 && name.isNotBlank()) {
+                    AniListViewerResult.Ok(id, name)
+                } else {
+                    val errors = root.optJSONArray("errors")?.toString()
+                    AniListViewerResult.Rejected(
+                        "AniList returned no viewer" +
+                            (errors?.let { ": $it" } ?: "")
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            AniListViewerResult.Rejected(plainReason(t))
+        }
+    }
+
+/** Unquote the JSON string literal evaluateJavascript returns
+ *  (the page text arrives JSON-escaped, quotes included). */
+private fun unquoteJsString(raw: String?): String {
+    if (raw.isNullOrBlank() || raw == "null") return ""
+    return runCatching {
+        org.json.JSONTokener(raw).nextValue()?.toString() ?: ""
+    }.getOrDefault(raw)
+}
+
+@Composable
+fun AniListSignInPanel(
+    isTv: Boolean,
+    onDismiss: () -> Unit,
+    onSignedIn: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val db = remember(context) { AppDatabase.get(context) }
+
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var showWebView by remember { mutableStateOf(false) }
+    var webViewFailed by remember { mutableStateOf(false) }
+    var fallbackVisible by remember { mutableStateOf(false) }
+    var statusLine by remember { mutableStateOf<String?>(null) }
+    var tokenField by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var captureHandled by remember { mutableStateOf(false) }
+
+    BackHandler { onDismiss() }
+
+    fun recordFailure(summary: String, detail: String) {
+        scope.launch {
+            Diagnostics.record(db, "AniList", "anilist", "Sign in", summary, detail)
+        }
+    }
+
+    /** Prove a captured/typed token, then finish sign-in.
+     *  [rejectedLine] is the plain-words line for THIS attempt's
+     *  origin (automatic capture vs the typed fallback). */
+    fun proveAndFinish(token: String, rejectedLine: String) {
+        if (busy || captureHandled) return
+        busy = true
+        scope.launch {
+            when (val result = fetchAniListViewer(token)) {
+                is AniListViewerResult.Ok -> {
+                    captureHandled = true
+                    // Identity binding (spec §5.3 gap 1): sync
+                    // state belongs to the account that made it.
+                    // A different account signing in — or any
+                    // account signing in over orphaned sync-state
+                    // rows (e.g. after a device transfer) — starts
+                    // from a clean slate. Library rows untouched.
+                    val previousUserId = AniListAuth.userId(context)
+                    val hasSyncRows = withContext(Dispatchers.IO) {
+                        runCatching { db.anilistSync().all().isNotEmpty() }
+                            .getOrDefault(false)
+                    }
+                    if ((previousUserId != null && previousUserId != result.userId) ||
+                        (previousUserId == null && hasSyncRows)
+                    ) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { db.anilistSync().clear() }
+                        }
+                    }
+                    AniListAuth.saveSession(context, token, result.userId, result.username)
+                    busy = false
+                    onSignedIn()
+                    // The first full sync runs in the app scope,
+                    // non-blocking (spec §3.3 step 5 as amended):
+                    // the panel has already returned to Settings.
+                    CoroutineScope(Dispatchers.IO).launch {
+                        runCatching { AniListSync.syncNow(context, full = true) }
+                    }
+                }
+                is AniListViewerResult.Rejected -> {
+                    busy = false
+                    statusLine = rejectedLine
+                    fallbackVisible = true
+                    recordFailure(rejectedLine, result.detail)
+                }
+            }
+        }
+    }
+
+    fun onCapturedToken(token: String) {
+        proveAndFinish(
+            token,
+            rejectedLine = "AniList didn't accept that token — try signing in again"
+        )
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun openWebView() {
+        if (webView != null) {
+            showWebView = true
+            return
+        }
+        try {
+            val created = WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val url = request?.url?.toString() ?: return false
+                        tokenFromRedirectUrl(url)?.let { onCapturedToken(it) }
+                        return false
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        url: String?
+                    ): Boolean {
+                        if (url != null) {
+                            tokenFromRedirectUrl(url)?.let { onCapturedToken(it) }
+                        }
+                        return false
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (url == null) return
+                        tokenFromRedirectUrl(url)?.let {
+                            onCapturedToken(it)
+                            return
+                        }
+                        // The PIN page carries the token in its
+                        // visible body text — read it and capture
+                        // automatically; nothing is typed.
+                        if (url.contains("/oauth/pin")) {
+                            view?.evaluateJavascript(
+                                "(function(){return document.body ? document.body.innerText : '';})()"
+                            ) { raw ->
+                                val text = unquoteJsString(raw)
+                                val found = extractTokenFromPinPageText(text)
+                                if (found != null) {
+                                    onCapturedToken(found)
+                                } else if (!captureHandled) {
+                                    statusLine =
+                                        "AniList didn't show a token on that page — " +
+                                            "try again, or paste the token below"
+                                    fallbackVisible = true
+                                    recordFailure(
+                                        "AniList didn't show a token on that page",
+                                        "PIN page finished loading with no token-shaped text"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                loadUrl(AniListAuth.AUTHORIZE_URL)
+            }
+            webView = created
+            showWebView = true
+        } catch (t: Throwable) {
+            // No web engine on this box: plain words on the
+            // panel, the evidence in Diagnostics, and the
+            // fallback field offered instead.
+            webViewFailed = true
+            fallbackVisible = true
+            statusLine = "This TV can't show the AniList sign-in page"
+            recordFailure(
+                "This TV can't show the AniList sign-in page",
+                plainReason(t)
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        if (showWebView && webView != null) {
+            AndroidView(
+                factory = { webView!! },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (isTv) 64.dp else 24.dp, vertical = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    "Sign in to AniList",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = if (isTv) 28.sp else 24.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+                Text(
+                    "1. Tap Sign in with AniList. 2. Log in to AniList and tap Approve. " +
+                        "3. Xanyme finishes on its own — there's nothing to type.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = if (isTv) 18.sp else 16.sp
+                    )
+                )
+                if (webViewFailed) {
+                    Text(
+                        "This TV can't show the AniList sign-in page",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+                if (statusLine != null) {
+                    Text(
+                        statusLine!!,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = if (isTv) 17.sp else 15.sp
+                        )
+                    )
+                }
+                Button(
+                    onClick = { openWebView() },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        .then(if (isTv) Modifier.tvInitialFocusIf(true) else Modifier)
+                ) {
+                    Text(
+                        if (busy) "Checking with AniList…" else "Sign in with AniList",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (fallbackVisible) {
+                    Text(
+                        "Or paste the token AniList showed:",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    OutlinedTextField(
+                        value = tokenField,
+                        onValueChange = { tokenField = it },
+                        singleLine = true,
+                        label = { Text("Token from AniList") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            val candidate = tokenField.trim()
+                            // The field is cleared after EVERY
+                            // attempt, success or failure.
+                            tokenField = ""
+                            if (!looksLikeJwt(candidate)) {
+                                statusLine =
+                                    "That doesn't look like a complete token — " +
+                                        "copy the whole thing AniList showed and try again"
+                                recordFailure(
+                                    "That doesn't look like a complete token",
+                                    "Typed token failed the local shape check"
+                                )
+                            } else {
+                                proveAndFinish(
+                                    candidate,
+                                    rejectedLine =
+                                        "AniList didn't accept that token — try signing in again"
+                                )
+                            }
+                        },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .height(52.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Connect", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                ) {
+                    Text(
+                        "Cancel",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        }
+    }
+}

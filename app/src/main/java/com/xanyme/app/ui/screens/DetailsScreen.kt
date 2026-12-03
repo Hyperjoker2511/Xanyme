@@ -67,6 +67,7 @@ import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.FillerGuide
 import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.PlaybackRequest
@@ -517,7 +518,7 @@ fun DetailsScreen(
                     totalEpisodes = total,
                     lastWatched = System.currentTimeMillis()
                 )
-                db.library().upsert(
+                LibraryStore(db).upsert(
                     base.copy(
                         watchedEpisode = newWatched,
                         status = if (total != null && total > 0 && newWatched >= total) {
@@ -536,7 +537,7 @@ fun DetailsScreen(
                 if (n <= watchedEp) {
                     val newWatched = n - 1
                     if (entry != null) {
-                        db.library().upsert(
+                        LibraryStore(db).upsert(
                             entry.copy(
                                 watchedEpisode = newWatched,
                                 status = if (entry.status == "COMPLETED") "WATCHING" else entry.status,
@@ -838,10 +839,10 @@ fun DetailsScreen(
                     onClick = {
                         scope.launch {
                             if (inLibrary) {
-                                db.library().delete(mediaId)
+                                LibraryStore(db).delete(mediaId)
                                 inLibrary = false
                             } else {
-                                db.library().upsert(
+                                LibraryStore(db).upsert(
                                     LibraryEntry(
                                         mediaId = mediaId,
                                         title = m.titleText(),
@@ -1726,10 +1727,10 @@ fun DetailsScreen(
             onToggleLibrary = {
                 scope.launch {
                     if (inLibrary) {
-                        db.library().delete(mediaId)
+                        LibraryStore(db).delete(mediaId)
                         inLibrary = false
                     } else {
-                        db.library().upsert(
+                        LibraryStore(db).upsert(
                             LibraryEntry(
                                 mediaId = mediaId,
                                 title = m.titleText(),

@@ -1,0 +1,101 @@
+package com.xanyme.app.data
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * The ONE shared AniList rate gate (1.10.0 Package C, spec 190
+ * §6): every request to graphql.anilist.co — catalogue reads
+ * through AniListApi AND authenticated sync traffic through
+ * AniListAuthApi — acquires this gate first.
+ *
+ * Discipline (spec §6 as amended, B6):
+ *  - HARD CAP 30 requests/minute REGARDLESS of headers: a
+ *    request may start only >= [MIN_SPACING_MS] after the
+ *    previous start, with a single initial token (the first
+ *    acquire is immediate). Headers may only ever LOWER the
+ *    pace, never raise it above the cap.
+ *  - Implemented as a suspending acquire (delay-based) in
+ *    front of each call, NOT a sleeping interceptor holding
+ *    OkHttp dispatcher threads.
+ *  - [noteResponse]: if X-RateLimit-Remaining falls to within
+ *    5 of the number of requests this gate itself issued in
+ *    the current minute window, pause until X-RateLimit-Reset.
+ *  - [noteRateLimited]: a 429 sets a not-before instant from
+ *    Retry-After (fallback: the reset time; fallback: 60 s).
+ *
+ * Clock and delay are injectable (internal constructor params
+ * with real defaults) so unit tests can drive a fake clock.
+ */
+class AniListRateGate internal constructor(
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val delayMs: suspend (Long) -> Unit = { delay(it) }
+) {
+    constructor() : this({ System.currentTimeMillis() }, { delay(it) })
+
+    private val mutex = Mutex()
+    private var lastStartMs: Long? = null
+    private var notBeforeMs: Long = 0L
+    private val windowStartsMs = ArrayDeque<Long>()
+
+    suspend fun acquire() {
+        mutex.withLock {
+            while (true) {
+                val now = nowMs()
+                pruneWindow(now)
+                val spacingReady = lastStartMs?.let { it + MIN_SPACING_MS } ?: now
+                val ready = maxOf(spacingReady, notBeforeMs)
+                if (ready <= now) {
+                    lastStartMs = now
+                    windowStartsMs.addLast(now)
+                    return
+                }
+                delayMs(ready - now)
+            }
+        }
+    }
+
+    /** Header discipline: headers may only LOWER pace. When
+     *  [remaining] falls to within 5 of the requests this gate
+     *  issued in the current minute window, pause until
+     *  [resetEpochSec]. A generous [remaining] changes nothing:
+     *  the 2.1 s spacing stands. */
+    fun noteResponse(remaining: Int?, resetEpochSec: Long?) {
+        if (remaining == null || resetEpochSec == null) return
+        val now = nowMs()
+        pruneWindow(now)
+        val issued = windowStartsMs.size
+        if (remaining <= issued + 5) {
+            val resetMs = resetEpochSec * 1000L
+            if (resetMs > notBeforeMs) notBeforeMs = resetMs
+        }
+    }
+
+    /** A 429 was seen: no request starts before now +
+     *  Retry-After (fallback: the reset instant; fallback:
+     *  60 s). */
+    fun noteRateLimited(retryAfterSec: Long?, resetEpochSec: Long?) {
+        val now = nowMs()
+        val until = when {
+            retryAfterSec != null && retryAfterSec > 0 -> now + retryAfterSec * 1000L
+            resetEpochSec != null -> resetEpochSec * 1000L
+            else -> now + 60_000L
+        }
+        if (until > notBeforeMs) notBeforeMs = until
+    }
+
+    private fun pruneWindow(now: Long) {
+        while (windowStartsMs.isNotEmpty() && windowStartsMs.first() <= now - WINDOW_MS) {
+            windowStartsMs.removeFirst()
+        }
+    }
+
+    companion object {
+        const val MIN_SPACING_MS = 2_100L
+        private const val WINDOW_MS = 60_000L
+
+        /** The single shared instance both clients use. */
+        val shared: AniListRateGate = AniListRateGate()
+    }
+}

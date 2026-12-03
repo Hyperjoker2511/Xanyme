@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
@@ -108,6 +109,13 @@ fun LibraryScreen(
     val watchlist = library.filter { it.status == "PLANNING" }
     val watching = library.filter { it.status == "WATCHING" }
     val completed = library.filter { it.status == "COMPLETED" }
+    // On hold / Dropped rows (1.10.0, AniList sync spec §5.3
+    // gap 4): these two statuses had no row anywhere, so an
+    // entry in either — e.g. one imported from AniList's
+    // PAUSED / DROPPED lists — was invisible. Same sections,
+    // same row component as Watching / Completed below.
+    val onHold = library.filter { it.status == "ON_HOLD" }
+    val dropped = library.filter { it.status == "DROPPED" }
 
     // TV focus claim, LATCHED (1.6.0, workstream L). Pre-fix, the
     // first card of the first row carried tvRestoreFocus /
@@ -137,7 +145,7 @@ fun LibraryScreen(
     //    card is actually composed (its requester is an effect
     //    key, so registration re-runs the effect).
     val rememberedFocusKey = remember { TvFocusMemory.lastDetailsId }
-    val cardKeysInOrder = (continueWatching + watchlist + watching + completed)
+    val cardKeysInOrder = (continueWatching + watchlist + watching + completed + onHold + dropped)
         .map { it.mediaId }
     var focusClaimed by remember { mutableStateOf(false) }
     val cardFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
@@ -270,6 +278,18 @@ fun LibraryScreen(
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
+        if (onHold.isNotEmpty()) {
+            item {
+                LibraryRow("On hold", onHold, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+            }
+            item { Spacer(modifier = Modifier.height(32.dp)) }
+        }
+        if (dropped.isNotEmpty()) {
+            item {
+                LibraryRow("Dropped", dropped, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+            }
+            item { Spacer(modifier = Modifier.height(32.dp)) }
+        }
         if (history.isNotEmpty()) {
             item {
                 SectionTitle("History", isTv, modifier = Modifier.padding(start = sidePad, bottom = 16.dp))
@@ -295,7 +315,7 @@ fun LibraryScreen(
                 onDismiss = { actionEntry = null },
                 libraryLabel = "Remove from Library",
                 onToggleLibrary = {
-                    scope.launch { db.library().delete(ae.mediaId) }
+                    scope.launch { LibraryStore(db).delete(ae.mediaId) }
                 },
                 onDetails = { openEntry(ae) },
                 detailsLabel = "Open"

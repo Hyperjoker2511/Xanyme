@@ -285,7 +285,13 @@ object BackupStore {
             return ImportResult.Corrupt
         }
         val parsed = parse(text) ?: return ImportResult.Corrupt
-        for (e in parsed.library) db.library().upsert(e)
+        // Library writes route through LibraryStore like every
+        // other write (1.10.0, sync spec §5.3 gap 3): restored
+        // entries are stamped updatedAt = import time and marked
+        // dirty — a restore is a local change AniList has not
+        // seen. Sync-state itself is NOT in the backup file
+        // (schema stays version 1, gap 5).
+        for (e in parsed.library) LibraryStore(db).upsert(e)
         for (p in parsed.progress) db.progress().upsert(p)
         for (p in parsed.picks) db.source().setPick(p)
         for (r in parsed.refs) db.sourceShow().upsert(r)

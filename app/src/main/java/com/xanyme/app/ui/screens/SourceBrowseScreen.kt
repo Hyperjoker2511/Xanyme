@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceShowStore
@@ -357,7 +358,7 @@ fun SourceBrowseScreen(
                 } ?: results.firstOrNull()
                 if (best != null) {
                     val existing = db.library().get(best.id)
-                    db.library().upsert(
+                    LibraryStore(db).upsert(
                         com.xanyme.app.data.LibraryEntry(
                             mediaId = best.id,
                             title = best.titleText(),
@@ -377,7 +378,7 @@ fun SourceBrowseScreen(
                     )
                 } else {
                     val synthetic = -1 - ((source.id.toString() + "|" + anime.url).hashCode() and 0x3FFFFFFF)
-                    db.library().upsert(
+                    LibraryStore(db).upsert(
                         com.xanyme.app.data.LibraryEntry(
                             mediaId = synthetic,
                             title = anime.title,

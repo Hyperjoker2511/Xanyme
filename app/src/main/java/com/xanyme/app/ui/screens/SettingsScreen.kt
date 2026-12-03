@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xanyme.app.data.AniListAuth
+import com.xanyme.app.data.AniListSync
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.SyncUiState
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -136,6 +141,15 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // theme is built from the same state in MainActivity).
     var accentOpen by remember { mutableStateOf(false) }
     BackHandler(enabled = accentOpen) { accentOpen = false }
+    // AniList door (1.10.0, Package B): the sign-in panel is a
+    // full-screen overlay in this screen's existing overlay
+    // idiom (like the screen-edges overlay below). aniListAuthTick
+    // is bumped whenever the stored session changes (sign-in
+    // completes, sign-out confirms) so the door re-reads
+    // AniListAuth and re-renders in its new state.
+    var aniListPanelOpen by remember { mutableStateOf(false) }
+    var aniListAuthTick by remember { mutableStateOf(0) }
+    BackHandler(enabled = aniListPanelOpen) { aniListPanelOpen = false }
     // Backup & restore (1.3.0): one versioned file in the app's
     // external folder; the status line under the doors says what
     // happened, in plain words.
@@ -349,6 +363,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
+        item {
+            AniListDoor(
+                isTv = isTv,
+                authTick = aniListAuthTick,
+                onOpenSignIn = { aniListPanelOpen = true },
+                onAuthChanged = { aniListAuthTick++ }
+            )
+        }
         item { SettingGroup("About") }
         item {
             // Display-only: the version is information, not an
@@ -493,6 +515,27 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         }
     }
+    AnimatedVisibility(
+        visible = aniListPanelOpen,
+        enter = fadeIn(tween(durationMillis = 300, easing = SettingsEmphasizedDecelerate)),
+        exit = fadeOut(tween(durationMillis = 200, easing = SettingsEmphasizedAccelerate))
+    ) {
+        // The AniList sign-in panel (1.10.0, Package B): a
+        // full-screen overlay in the same idiom as the edges
+        // overlay above — the WebView sign-in page and its
+        // steps do not fit an AlertDialog on a TV. Back
+        // dismisses at any point (the panel carries its own
+        // BackHandler, and this screen's handler above covers
+        // the same state).
+        AniListSignInPanel(
+            isTv = isTv,
+            onDismiss = { aniListPanelOpen = false },
+            onSignedIn = {
+                aniListPanelOpen = false
+                aniListAuthTick++
+            }
+        )
+    }
     }
 }
 
@@ -589,6 +632,168 @@ private fun AccentPickerDialog(
             }
         }
     )
+}
+
+/**
+ * The AniList door (1.10.0, Package B — spec 190 §4): a new
+ * group between "Your data" and "About", built only from the
+ * existing SettingGroup / SettingRow / SettingInfoRow
+ * components. Three states, all read live from [AniListAuth]
+ * (the dedicated token store) plus [AniListSync.uiState]:
+ *
+ *  - Signed out: one row, "Sign in" → the sign-in panel.
+ *  - Signed in: the account as a display-only info row (the
+ *    Version-row pattern), "Sync now" (its description is the
+ *    last-sync summary, or the running text while a run is in
+ *    flight — activating it then starts no second run), and
+ *    "Sign out" behind a confirm dialog.
+ *  - Expired: the account row's value becomes "Sign-in
+ *    expired" and Sync now is replaced by "Sign in again";
+ *    Sign out remains.
+ *
+ * [authTick] is the caller's re-read counter: it changes when
+ * the panel completes a sign-in or a sign-out confirms, and
+ * reading it here makes those changes recompose the door.
+ * Tests seed the real [AniListAuth] store under Robolectric
+ * and compose this door directly.
+ */
+@Composable
+internal fun AniListDoor(
+    isTv: Boolean,
+    authTick: Int = 0,
+    onOpenSignIn: () -> Unit,
+    onAuthChanged: () -> Unit
+) {
+    val context = LocalContext.current
+    val doorScope = rememberCoroutineScope()
+    val syncUiState by AniListSync.uiState.collectAsState()
+    var signOutConfirmOpen by remember { mutableStateOf(false) }
+    var localTick by remember { mutableStateOf(0) }
+    // Read on every recomposition; authTick / localTick /
+    // syncUiState changing is what re-reads them.
+    val stateTick = authTick + localTick
+    val signedIn = stateTick.let { AniListAuth.isSignedIn(context) }
+    val expired = signedIn && AniListAuth.isExpired(context)
+    val username = AniListAuth.username(context).orEmpty()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SettingGroup("AniList")
+        when {
+            !signedIn -> {
+                SettingRow(
+                    "AniList",
+                    "Sync your library with your AniList list",
+                    "Sign in",
+                    isTv = isTv
+                ) { onOpenSignIn() }
+            }
+            expired -> {
+                SettingInfoRow(
+                    "AniList account",
+                    "Signed in to AniList",
+                    "Sign-in expired",
+                    isTv = isTv
+                )
+                SettingRow(
+                    "Sign in again",
+                    "Your AniList sign-in has expired",
+                    "Sign in",
+                    isTv = isTv
+                ) { onOpenSignIn() }
+                SettingRow(
+                    "Sign out",
+                    "Stop syncing with AniList — your library stays on this TV",
+                    "Sign out",
+                    isTv = isTv
+                ) { signOutConfirmOpen = true }
+            }
+            else -> {
+                SettingInfoRow(
+                    "AniList account",
+                    "Signed in to AniList",
+                    username,
+                    isTv = isTv
+                )
+                val running = syncUiState as? SyncUiState.Running
+                SettingRow(
+                    "Sync now",
+                    running?.text
+                        ?: AniListAuth.lastSyncSummary(context)
+                        ?: "Not synced yet",
+                    "Sync",
+                    isTv = isTv
+                ) {
+                    // A run already in flight is not re-entered:
+                    // the facade's uiState is the guard.
+                    if (syncUiState !is SyncUiState.Running) {
+                        doorScope.launch {
+                            AniListSync.syncNow(context, full = true)
+                            localTick++
+                        }
+                    }
+                }
+                SettingRow(
+                    "Sign out",
+                    "Stop syncing with AniList — your library stays on this TV",
+                    "Sign out",
+                    isTv = isTv
+                ) { signOutConfirmOpen = true }
+            }
+        }
+    }
+    if (signOutConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { signOutConfirmOpen = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "Sign out of AniList",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = if (isTv) 24.sp else 20.sp
+                    )
+                )
+            },
+            text = {
+                Text(
+                    "Your library stays on this TV. Xanyme will stop reading and updating your AniList list.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        signOutConfirmOpen = false
+                        doorScope.launch {
+                            AniListAuth.signOut(context)
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    AppDatabase.get(context).anilistSync().clear()
+                                }
+                            }
+                            localTick++
+                            onAuthChanged()
+                        }
+                    }
+                ) {
+                    Text(
+                        "Sign out",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { signOutConfirmOpen = false }) {
+                    Text(
+                        "Cancel",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        )
+    }
 }
 
 @Composable

@@ -161,6 +161,10 @@ class MainActivity : ComponentActivity() {
         // before composition; setContent below reads the store's
         // snapshot state, so a Settings pick recomposes the whole
         // app in the new accent live.
+        // AniList sync app-open trigger (1.10.0, Package C,
+        // spec §5.5): a no-op when signed out, and it only
+        // launches the supervisor — startup is never delayed.
+        com.xanyme.app.data.AniListSync.onAppOpen(this)
         com.xanyme.app.ui.theme.AccentStore.init(this)
         setContent {
             XanymeTheme(

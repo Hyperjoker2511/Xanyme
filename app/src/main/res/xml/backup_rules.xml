@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Auto-backup exclusions, API < 31 (wired via
+  android:fullBackupContent). The anilist_auth store holds the
+  encrypted AniList token and its identity compartment: it must
+  never ride a backup (spec 190 §3.4). The key that decrypts
+  the token lives in the Android Keystore and never leaves the
+  device, so a restored ciphertext would be useless anyway —
+  the exclusion keeps the token material off the device in the
+  first place.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="anilist_auth.xml" />
+</full-backup-content>

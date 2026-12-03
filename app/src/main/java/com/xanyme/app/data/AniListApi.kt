@@ -104,18 +104,21 @@ object AniListApi {
 
     suspend fun trending(page: Int = 1, perPage: Int = 12): List<Media> =
         runCatching {
+            AniListRateGate.shared.acquire()
             service.query(GraphQlRequest(pageQuery("TRENDING_DESC"), mapOf("page" to page, "perPage" to perPage)))
                 .data?.Page?.media.orEmpty()
         }.getOrDefault(emptyList())
 
     suspend fun topAiring(page: Int = 1, perPage: Int = 12): List<Media> =
         runCatching {
+            AniListRateGate.shared.acquire()
             service.query(GraphQlRequest(pageQuery("SCORE_DESC", "status: RELEASING"), mapOf("page" to page, "perPage" to perPage)))
                 .data?.Page?.media.orEmpty()
         }.getOrDefault(emptyList())
 
     suspend fun topRated(page: Int = 1, perPage: Int = 12): List<Media> =
         runCatching {
+            AniListRateGate.shared.acquire()
             service.query(GraphQlRequest(pageQuery("SCORE_DESC"), mapOf("page" to page, "perPage" to perPage)))
                 .data?.Page?.media.orEmpty()
         }.getOrDefault(emptyList())
@@ -123,6 +126,7 @@ object AniListApi {
     suspend fun popularThisSeason(page: Int = 1, perPage: Int = 12): List<Media> {
         val (season, year) = currentSeason()
         return runCatching {
+            AniListRateGate.shared.acquire()
             service.query(
                 GraphQlRequest(
                     pageQuery("POPULARITY_DESC", "season: $season, seasonYear: $year"),
@@ -150,6 +154,7 @@ object AniListApi {
             if (seasonYear != null) append("seasonYear: $seasonYear, ")
         }
         return runCatching {
+            AniListRateGate.shared.acquire()
             val res = service.query(
                 GraphQlRequest(pageQuery(sort, extra, perPage), mapOf("page" to page, "perPage" to perPage))
             )
@@ -166,6 +171,7 @@ object AniListApi {
             }
         }"""
         return runCatching {
+            AniListRateGate.shared.acquire()
             val res = service.query(
                 GraphQlRequest(q, mapOf("page" to page, "perPage" to perPage, "search" to query))
             )
@@ -195,6 +201,7 @@ object AniListApi {
                 }
             }"""
             val res = runCatching {
+                AniListRateGate.shared.acquire()
                 service.query(
                     GraphQlRequest(q, mapOf("page" to 1, "perPage" to 50, "ids" to chunk))
                 )
@@ -253,6 +260,7 @@ object AniListApi {
         var page = 1
         while (page <= AIRING_MAX_PAGES) {
             val res = runCatching {
+                AniListRateGate.shared.acquire()
                 service.airing(
                     GraphQlRequest(
                         AIRING_QUERY,
@@ -278,6 +286,7 @@ object AniListApi {
             Media(id: ${'$'}id, type: ANIME) { $DETAILS_FIELDS }
         }"""
         return runCatching {
+            AniListRateGate.shared.acquire()
             service.media(GraphQlRequest(q, mapOf("id" to id))).data?.Media
         }.getOrNull()
     }

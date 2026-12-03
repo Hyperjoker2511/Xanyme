@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Data-extraction exclusions, API 31+ (wired via
+  android:dataExtractionRules). Same rule as backup_rules.xml,
+  for both channels this file governs: the anilist_auth store
+  (the encrypted AniList token + identity) rides neither a
+  cloud backup nor a device-to-device transfer (spec 190 §3.4).
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="anilist_auth.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="anilist_auth.xml" />
+    </device-transfer>
+</data-extraction-rules>

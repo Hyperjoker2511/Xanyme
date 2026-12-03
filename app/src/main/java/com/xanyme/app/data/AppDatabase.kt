@@ -1,6 +1,7 @@
 package com.xanyme.app.data
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -22,7 +23,49 @@ data class LibraryEntry(
     val watchedEpisode: Int = 0,
     val totalEpisodes: Int? = null,
     val score: Int? = null,
-    val lastWatched: Long = 0L
+    val lastWatched: Long = 0L,
+    // Real last-modified stamp (1.10.0, AniList sync spec §5.3
+    // gap 2): set by LibraryStore on EVERY library mutation,
+    // distinct from lastWatched (the Continue Watching /
+    // library ordering key, whose meaning must not change).
+    // Epoch ms. The ColumnInfo default matches migration 4→5's
+    // ADD COLUMN … DEFAULT 0 exactly, so Room's schema check
+    // accepts the migrated table.
+    @ColumnInfo(defaultValue = "0")
+    val updatedAt: Long = 0L
+)
+
+/**
+ * Per-entry AniList sync bookkeeping (1.10.0, spec §5.3 gap 1),
+ * one row per sync-eligible library entry (mediaId > 0 only —
+ * synthetic negative source-road ids never get a row). Holds the
+ * remote baseline a sync run compares against, the dirty flag
+ * that marks a local change AniList has not seen, and the
+ * timestamped tombstone a local delete leaves behind.
+ */
+@Entity(tableName = "anilist_sync_state")
+data class AniListSyncState(
+    @PrimaryKey val mediaId: Int,
+    /** AniList's own list-entry id (distinct from the media id). */
+    val anilistEntryId: Int? = null,
+    /** Last known remote MediaListStatus, raw (e.g. "CURRENT",
+     *  "REPEATING") — the REPEATING preservation rule (§5.2)
+     *  reads this, never the mapped local status. */
+    val remoteStatus: String? = null,
+    /** The remote entry's updatedAt baseline, epoch SECONDS as
+     *  AniList sends it — the only stamp comparable to a fresh
+     *  pull's stamps (same clock, same unit; §5.4 clock model). */
+    val remoteUpdatedAt: Long = 0L,
+    /** When this entry last synced successfully, epoch ms. */
+    val lastSyncedAt: Long = 0L,
+    /** A local change exists that AniList has not seen. */
+    val dirty: Boolean = false,
+    /** Tombstone: the library row was deleted locally and the
+     *  delete has not been pushed yet. */
+    val deletedLocally: Boolean = false,
+    /** When the local delete happened, epoch ms (the tombstone's
+     *  timestamp, §5.4 rule 6). Null unless [deletedLocally]. */
+    val deletedAt: Long? = null
 )
 
 @Entity(tableName = "progress")
@@ -183,6 +226,24 @@ interface LibraryDao {
 
     @Query("SELECT * FROM library WHERE status = :status ORDER BY lastWatched DESC")
     fun byStatus(status: String): Flow<List<LibraryEntry>>
+}
+
+@Dao
+interface AniListSyncDao {
+    @Query("SELECT * FROM anilist_sync_state WHERE mediaId = :id")
+    suspend fun get(id: Int): AniListSyncState?
+
+    @Query("SELECT * FROM anilist_sync_state")
+    suspend fun all(): List<AniListSyncState>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(state: AniListSyncState)
+
+    @Query("DELETE FROM anilist_sync_state WHERE mediaId = :id")
+    suspend fun delete(id: Int)
+
+    @Query("DELETE FROM anilist_sync_state")
+    suspend fun clear()
 }
 
 @Dao
@@ -349,12 +410,14 @@ interface SourceTestDao {
 @Database(
     entities = [LibraryEntry::class, WatchProgress::class, HistoryEntry::class,
         RecentSearch::class, InstalledSource::class, AnimeSourcePick::class,
-        SourceShowRef::class, DiagnosticEntry::class, SourceTestResult::class],
-    version = 4,
+        SourceShowRef::class, DiagnosticEntry::class, SourceTestResult::class,
+        AniListSyncState::class],
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
+    abstract fun anilistSync(): AniListSyncDao
     abstract fun progress(): ProgressDao
     abstract fun history(): HistoryDao
     abstract fun search(): SearchDao
@@ -416,13 +479,45 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 4 → 5 (1.10.0, AniList sync spec §5.3 gaps 1–2): the
+         *  library gains its real last-modified stamp and the
+         *  sync-state table appears. SQLite cannot default a new
+         *  column FROM another column, so the backfill is an
+         *  explicit UPDATE copying lastWatched — rows whose add
+         *  path never set lastWatched honestly land on epoch 0
+         *  (spec §5.3 gap 2 / §5.4 rule 5 give stamp-0 rows their
+         *  own first-sync treatment). internal (not private like
+         *  the older migrations) so the migration contract test
+         *  can run this exact object against a manufactured v4
+         *  database. */
+        internal val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE library ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL("UPDATE library SET updatedAt = lastWatched")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS anilist_sync_state (" +
+                        "mediaId INTEGER NOT NULL, " +
+                        "anilistEntryId INTEGER, " +
+                        "remoteStatus TEXT, " +
+                        "remoteUpdatedAt INTEGER NOT NULL, " +
+                        "lastSyncedAt INTEGER NOT NULL, " +
+                        "dirty INTEGER NOT NULL, " +
+                        "deletedLocally INTEGER NOT NULL, " +
+                        "deletedAt INTEGER, " +
+                        "PRIMARY KEY(mediaId))"
+                )
+            }
+        }
+
         @Volatile private var INSTANCE: AppDatabase? = null
         fun get(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java, "xanyme.db"
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration().build().also { INSTANCE = it }
             }
     }

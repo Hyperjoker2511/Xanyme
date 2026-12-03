@@ -59,6 +59,7 @@ import com.xanyme.app.data.Diagnostics
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.FillerGuide
 import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.PlaybackRequest
 import com.xanyme.app.data.PlaybackStore
@@ -253,7 +254,7 @@ fun SourceDetailsScreen(
                     // Remove only the library entry; the SourceShowRef
                     // row stays (harmless, and keeps the link if the
                     // show is re-added later).
-                    db.library().delete(resolvedId!!)
+                    LibraryStore(db).delete(resolvedId!!)
                     inLibrary = false
                     watchedEp = 0
                 } else {
@@ -265,7 +266,7 @@ fun SourceDetailsScreen(
                     if (id != null) {
                         // Already linked to a library id before: re-add
                         // with the source's own data.
-                        db.library().upsert(
+                        LibraryStore(db).upsert(
                             LibraryEntry(
                                 mediaId = id,
                                 title = fullAnime.title,
@@ -282,7 +283,7 @@ fun SourceDetailsScreen(
                         } ?: results.firstOrNull()
                         if (best != null) {
                             val existing = db.library().get(best.id)
-                            db.library().upsert(
+                            LibraryStore(db).upsert(
                                 LibraryEntry(
                                     mediaId = best.id,
                                     title = best.titleText(),
@@ -308,7 +309,7 @@ fun SourceDetailsScreen(
                             watchedEp = existing?.watchedEpisode ?: 0
                         } else {
                             val synthetic = syntheticMediaId(source.id, anime.url)
-                            db.library().upsert(
+                            LibraryStore(db).upsert(
                                 LibraryEntry(
                                     mediaId = synthetic,
                                     title = anime.title,
@@ -360,7 +361,7 @@ fun SourceDetailsScreen(
                     totalEpisodes = total,
                     lastWatched = System.currentTimeMillis()
                 )
-                db.library().upsert(
+                LibraryStore(db).upsert(
                     base.copy(
                         watchedEpisode = newWatched,
                         status = if (total != null && newWatched >= total) {
@@ -379,7 +380,7 @@ fun SourceDetailsScreen(
                 if (epNum <= watchedEp) {
                     val newWatched = epNum - 1
                     if (entry != null) {
-                        db.library().upsert(
+                        LibraryStore(db).upsert(
                             entry.copy(
                                 watchedEpisode = newWatched,
                                 status = if (entry.status == "COMPLETED") "WATCHING" else entry.status,

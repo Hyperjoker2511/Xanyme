@@ -73,6 +73,7 @@ import coil.request.ImageRequest
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.ErrorView
@@ -890,10 +891,10 @@ fun HomeScreen(
                         onToggleList = {
                             scope.launch {
                                 if (heroInList) {
-                                    db.library().delete(h.id)
+                                    LibraryStore(db).delete(h.id)
                                     heroInList = false
                                 } else {
-                                    db.library().upsert(
+                                    LibraryStore(db).upsert(
                                         LibraryEntry(
                                             mediaId = h.id,
                                             title = h.titleText(),
@@ -927,10 +928,10 @@ fun HomeScreen(
                 onToggleLibrary = {
                     scope.launch {
                         if (actionInList) {
-                            db.library().delete(am.id)
+                            LibraryStore(db).delete(am.id)
                             actionInList = false
                         } else {
-                            db.library().upsert(
+                            LibraryStore(db).upsert(
                                 LibraryEntry(
                                     mediaId = am.id,
                                     title = am.titleText(),

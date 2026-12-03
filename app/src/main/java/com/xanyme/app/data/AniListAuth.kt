@@ -1,0 +1,290 @@
+package com.xanyme.app.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
+
+/**
+ * AniList sign-in token store (1.10.0, Package B — spec 190
+ * §3.4 as amended by the owner's implicit-flow ruling).
+ *
+ * Flow: IMPLICIT only. The authorize URL carries
+ * `response_type=token` and the PIN redirect; AniList hands the
+ * access token itself to the sign-in panel, which proves it with
+ * a Viewer call and stores it here. There is no token-exchange
+ * call and no app credential beyond the public client id below
+ * (a client id is not a secret — it appears in the authorize
+ * URL anyone can see). Implicit tokens live ~1 year and there
+ * is NO refresh: expiry is decoded from the JWT's own `exp`
+ * claim, and the 401 path in the sync engine is the backstop.
+ *
+ * Storage discipline (§3.4):
+ *  - A dedicated store named [STORE_NAME], used for nothing
+ *    else. It is NEVER the default preferences store (the
+ *    backup export round-trips that store wholesale), and it
+ *    is excluded from Android auto-backup by the rule files in
+ *    res/xml (backup_rules / data_extraction_rules).
+ *  - The token is encrypted AES-256-GCM; the key is generated
+ *    inside the Android Keystore, non-exportable; only
+ *    Base64(IV + ciphertext) is persisted.
+ *  - The non-secret compartment in the same store holds ONLY:
+ *    AniList userId, username, tokenExpiresAt (ms), lastSyncAt
+ *    (ms), lastSyncSummary. Nothing else.
+ *  - The token is never written to logs or Diagnostics detail.
+ */
+
+/** Supplies the AES key the token is encrypted under. Behind an
+ *  interface so tests can inject a software key when the
+ *  Robolectric Keystore misbehaves; production uses the real
+ *  AndroidKeyStore provider below. */
+interface AniListKeyProvider {
+    fun getOrCreateKey(): SecretKey
+}
+
+/** The production provider: the key is generated inside the
+ *  Android Keystore (non-exportable, never leaves the device's
+ *  key hardware where present). */
+object AndroidKeyStoreKeyProvider : AniListKeyProvider {
+    private const val ALIAS = "xanyme_anilist_auth_key"
+
+    override fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)
+            ?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore"
+        )
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return generator.generateKey()
+    }
+}
+
+/** A plain software AES-256 key, for tests only. */
+class SoftwareAniListKeyProvider(
+    private val key: SecretKey = KeyGenerator.getInstance("AES")
+        .apply { init(256) }.generateKey()
+) : AniListKeyProvider {
+    override fun getOrCreateKey(): SecretKey = key
+}
+
+object AniListAuth {
+
+    const val STORE_NAME = "anilist_auth"
+
+    /** The registered AniList client id — public, not a secret
+     *  (it appears in the authorize URL). */
+    const val CLIENT_ID = 58835
+
+    /** The implicit-flow authorize URL (owner amendment): the
+     *  panel opens AniList's own sign-in/approval page at this
+     *  URL in an in-app WebView; after approval AniList lands
+     *  on the PIN page, which displays the access token. */
+    const val AUTHORIZE_URL =
+        "https://anilist.co/api/v2/oauth/authorize?client_id=58835" +
+            "&redirect_uri=https://anilist.co/api/v2/oauth/pin&response_type=token"
+
+    const val PIN_PAGE_URL = "https://anilist.co/api/v2/oauth/pin"
+
+    private const val KEY_TOKEN_CIPHER = "token_cipher"
+    private const val KEY_USER_ID = "user_id"
+    private const val KEY_USERNAME = "username"
+    private const val KEY_EXPIRES_AT = "token_expires_at"
+    private const val KEY_LAST_SYNC_AT = "last_sync_at"
+    private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"
+
+    private const val GCM_IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+
+    /** The key provider in use. Tests may swap in
+     *  [SoftwareAniListKeyProvider]; production never does. */
+    var keyProvider: AniListKeyProvider = AndroidKeyStoreKeyProvider
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
+
+    // ---- Session ----
+
+    /** Store a proven token and its identity. The expiry is
+     *  decoded from the JWT itself (see [decodeJwtExpiresAtMs]);
+     *  a token whose payload cannot be decoded stores expiry 0
+     *  (unknown — the 401 backstop governs), never a crash. */
+    fun saveSession(context: Context, token: String, userId: Int, username: String) {
+        val cipherText = encrypt(token)
+        prefs(context).edit()
+            .putString(KEY_TOKEN_CIPHER, cipherText)
+            .putInt(KEY_USER_ID, userId)
+            .putString(KEY_USERNAME, username)
+            .putLong(KEY_EXPIRES_AT, decodeJwtExpiresAtMs(token))
+            .apply()
+    }
+
+    /** The decrypted token, or null when absent or
+     *  undecryptable (a key change / corrupted store reads as
+     *  signed out, never as a crash). */
+    fun token(context: Context): String? {
+        val stored = prefs(context).getString(KEY_TOKEN_CIPHER, null) ?: return null
+        return runCatching { decrypt(stored) }.getOrNull()
+    }
+
+    fun userId(context: Context): Int? {
+        val prefs = prefs(context)
+        return if (prefs.contains(KEY_USER_ID)) prefs.getInt(KEY_USER_ID, 0) else null
+    }
+
+    fun username(context: Context): String? =
+        prefs(context).getString(KEY_USERNAME, null)
+
+    /** Token expiry, epoch ms; 0 = unknown. */
+    fun expiresAt(context: Context): Long =
+        prefs(context).getLong(KEY_EXPIRES_AT, 0L)
+
+    fun isSignedIn(context: Context): Boolean = token(context) != null
+
+    /** Signed in, but the decoded expiry has passed. An unknown
+     *  expiry (0) is NOT expired — the 401 backstop governs it. */
+    fun isExpired(context: Context): Boolean {
+        if (!isSignedIn(context)) return false
+        val exp = expiresAt(context)
+        return exp > 0L && exp <= System.currentTimeMillis()
+    }
+
+    /** The 401 backstop (Package C): AniList rejected a token
+     *  the JWT-exp check still thought live. Flip the store to
+     *  the expired state the Settings door renders — signed in
+     *  AND [isExpired] — by forcing the stored expiry into the
+     *  past, WITHOUT deleting the session: the door's expired
+     *  state (account row "Sign-in expired", "Sign in again",
+     *  Sign out still offered) is exactly `isSignedIn &&
+     *  isExpired`, so no door change is needed. The dead token
+     *  stays encrypted in place until the owner signs in again
+     *  (overwrites it) or signs out (wipes it); the sync engine
+     *  treats an expired store as unusable and never sends it. */
+    fun markExpired(context: Context) {
+        if (!isSignedIn(context)) return
+        prefs(context).edit().putLong(KEY_EXPIRES_AT, 1L).apply()
+    }
+
+    /** Wipe the whole store: token ciphertext, identity, expiry
+     *  and the last-sync compartment all go. The local library
+     *  is not this store and is never touched here. */
+    fun signOut(context: Context) {
+        prefs(context).edit().clear().apply()
+    }
+
+    // ---- Last-sync compartment (non-secret) ----
+
+    fun recordSync(context: Context, summary: String, atMs: Long) {
+        prefs(context).edit()
+            .putString(KEY_LAST_SYNC_SUMMARY, summary)
+            .putLong(KEY_LAST_SYNC_AT, atMs)
+            .apply()
+    }
+
+    fun lastSyncSummary(context: Context): String? =
+        prefs(context).getString(KEY_LAST_SYNC_SUMMARY, null)
+
+    fun lastSyncAt(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_SYNC_AT, 0L)
+
+    // ---- Crypto ----
+
+    private fun encrypt(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateKey())
+        val iv = cipher.iv
+        val body = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(iv + body, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(stored: String): String {
+        val all = Base64.decode(stored, Base64.NO_WRAP)
+        require(all.size > GCM_IV_BYTES) { "stored token too short" }
+        val iv = all.copyOfRange(0, GCM_IV_BYTES)
+        val body = all.copyOfRange(GCM_IV_BYTES, all.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            keyProvider.getOrCreateKey(),
+            GCMParameterSpec(GCM_TAG_BITS, iv)
+        )
+        return String(cipher.doFinal(body), Charsets.UTF_8)
+    }
+}
+
+/**
+ * Decode the expiry of a JWT from its own `exp` claim (epoch
+ * seconds → ms). Any failure — wrong shape, undecodable
+ * payload, missing claim — yields 0 (unknown), never a throw:
+ * the caller stores 0 and the 401 backstop governs.
+ */
+fun decodeJwtExpiresAtMs(token: String): Long {
+    return try {
+        val parts = token.split(".")
+        if (parts.size != 3) return 0L
+        var payload = parts[1].replace('-', '+').replace('_', '/')
+        while (payload.length % 4 != 0) payload += "="
+        val json = String(Base64.decode(payload, Base64.NO_WRAP), Charsets.UTF_8)
+        val expSeconds = JSONObject(json).optLong("exp", 0L)
+        if (expSeconds > 0L) expSeconds * 1000L else 0L
+    } catch (t: Throwable) {
+        0L
+    }
+}
+
+/** True when [token] has the JWT shape: three non-empty
+ *  Base64url segments joined by dots. Shape only — AniList's
+ *  Viewer call is the proof. */
+fun looksLikeJwt(token: String): Boolean {
+    val parts = token.trim().split(".")
+    if (parts.size != 3) return false
+    val alphabet = Regex("^[A-Za-z0-9_-]+$")
+    return parts.all { it.isNotEmpty() && alphabet.matches(it) }
+}
+
+private val JWT_SHAPE = Regex("""[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+""")
+
+/**
+ * Find a JWT-shaped token in the PIN page's visible text
+ * (Package B capture path): three Base64url segments joined by
+ * dots, total length over 100 (a real AniList token is several
+ * hundred characters; the length floor keeps short dotted
+ * strings on the page from matching). Null when absent.
+ */
+fun extractTokenFromPinPageText(text: String): String? =
+    JWT_SHAPE.findAll(text).map { it.value }.firstOrNull { it.length > 100 }
+
+/**
+ * The standard implicit-flow return: an access token carried in
+ * a redirect URL's fragment (`#access_token=...`). Returns the
+ * token, or null when the URL carries none.
+ */
+fun tokenFromRedirectUrl(url: String): String? {
+    val hash = url.indexOf('#')
+    if (hash < 0) return null
+    val fragment = url.substring(hash + 1)
+    for (part in fragment.split('&')) {
+        if (part.startsWith("access_token=")) {
+            val value = part.removePrefix("access_token=").trim()
+            return value.ifEmpty { null }
+        }
+    }
+    return null
+}
