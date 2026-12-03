@@ -110,7 +110,10 @@ private val HERO_STAGE_SEAT = 406.dp
  *  the content's height and drift up into the dissolve
  *  band's reach — the owner's box photo showed the title's
  *  top melted. The spacer is the fix: a fixed top, not a
- *  floating one. */
+ *  floating one. (1.12.1: the spacer alone was NOT the whole
+ *  fix — it set the offset-0 position, but the dissolve's
+ *  ramp still reached the title after 36dp of scroll. The
+ *  other half is the dead zone in heroTopDissolve.) */
 private val HERO_STAGE_TOP_SPACER = 132.dp
 
 @Composable
@@ -1296,7 +1299,20 @@ fun FullBleedHero(
  * invalidation (the property the 1.3.0 sibling shape lost on
  * the box). At strength 0 (at rest) the mask is the identity
  * and nothing is masked — the at-rest screen is pixel-identical
- * to the build the owner proofed. Readability in the band is
+ * to the build the owner proofed.
+ *
+ * 1.12.1 ADDENDUM — that at-rest truth was not the whole
+ * truth: the ramp reached full strength after 56dp of scroll,
+ * so the hero title (top at 132dp in its item) entered the
+ * band after 36dp of scroll and melted while the hero was
+ * still substantially on screen — the owner's box photo, twice
+ * (1.11.0, and 1.12.0 whose spacer had fixed only offset 0).
+ * The strength now carries a DEAD ZONE (see the code): no
+ * melt at all until the hero item's bottom edge has passed
+ * the band, so the hero is untouchable by the melt through
+ * its whole travel, as it was in the stage era when it never
+ * lived in this layer. The rows' melt is unchanged.
+ * Readability in the band is
  * carried by the systems that already guard it — the backdrop's
  * veil and scrims and the TopBar's gradient, all untouched, as
  * are the hero gate's survival numbers (this mask touches only
@@ -1315,13 +1331,39 @@ internal fun Modifier.heroTopDissolve(state: LazyListState, enabled: Boolean): M
         drawContent()
         if (enabled) {
             val fadeRangePx = 56.dp.toPx()
+            val fadeHeightPx = 96.dp.toPx()
+            // 1.12.1 DEAD ZONE (the owner's 1.11.0/1.12.0 box
+            // photo — "Hero tv, same this, like nothing
+            // changed"): the shipped ramp reached full strength
+            // after only 56dp of scroll, but the hero TITLE's
+            // top stands at 132dp in the hero item, so after
+            // just 36dp of scroll the title entered the 96dp
+            // band and by ~90dp of scroll — the hero still
+            // substantially on screen, the state the photo
+            // shows — its top sat ~42dp deep in the band at
+            // strength 1 and melted into the art. The 132dp
+            // spacer (1.12.0) fixed only the offset-0 position;
+            // the melt reached the title on ANY scroll. In the
+            // stage era the title was immune because it was
+            // never inside this layer at all. The dead zone
+            // restores that immunity for the hero's own travel:
+            // strength stays 0 until the hero item's BOTTOM
+            // edge has passed the band (scroll offset >= hero
+            // height − band height = 406 − 96 = 310dp — by
+            // then the title, whose bottom is at ~244dp in the
+            // fullest hero, has been clear of the band for
+            // ~160dp of scroll), then the shipped 56dp ramp
+            // runs exactly as before for the rows that follow.
+            // Rows' melt behaviour is unchanged: once the hero
+            // item has left (index > 0) strength is 1, as
+            // shipped.
+            val deadZonePx = (HERO_STAGE_SEAT - 96.dp).toPx()
             val strength = when {
                 state.firstVisibleItemIndex > 0 -> 1f
-                else -> (state.firstVisibleItemScrollOffset / fadeRangePx)
+                else -> ((state.firstVisibleItemScrollOffset - deadZonePx) / fadeRangePx)
                     .coerceIn(0f, 1f)
             }
             if (strength > 0f) {
-                val fadeHeightPx = 96.dp.toPx()
                 // DstIn: the destination's alpha is multiplied
                 // by the brush's alpha — (1 − strength) at the
                 // top edge rising to 1 at the band's bottom — so
