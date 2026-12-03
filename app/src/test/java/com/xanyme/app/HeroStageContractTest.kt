@@ -101,27 +101,33 @@ import org.robolectric.annotation.GraphicsMode
  *     at the computed first-row focus landing (~284dp of
  *     scroll) the in-flow title has left its rest zone and the
  *     sticky names the hero show in the band.
- *  5. FOCUS SURVIVAL (nextPress_*): the diagnosis §3
- *     conviction's direct negation. Focus rests on Next; Next
- *     is activated; the hero changes (verified through
- *     HomeBackdropState, the production publish path); after
- *     the content fade fully settles, focus STILL rests on
- *     Next — the node was not disposed, because it no longer
- *     lives inside the Crossfade. Same for Prev on the way back.
- *     Focus PLACEMENT note (measured 1.11.0): the harness
- *     delivered the production opening claim into the stage
- *     through 1.10.0 (claimFocused=true in that run's log)
- *     but does not land ANY focus placement into the lazy
- *     hero item — the same recorded blind spot that has
- *     covered the lazy rows since 1.3.0, now covering the
- *     hero because the hero is a lazy item. The survival
- *     property itself lives in FullBleedHero, so the gate
- *     composes it directly and places focus through its own
- *     claim seam. The production claim's code is the proven
- *     loop, re-keyed only to re-run when the hero lands; its
- *     delivery on real hardware is part of the box verdict
- *     (focus resting on Play when Home opens), as it has been
- *     since 1.2.x.
+ *  5. NODE SURVIVAL (nextPress_*): the diagnosis §3
+ *     conviction's direct negation. The convicted mechanism
+ *     was disposal — the focused button's node died inside
+ *     the hero Crossfade on every show change. The gate
+ *     proves the mechanism gone by NODE IDENTITY in the
+ *     production composition: all five hero buttons' semantics
+ *     ids are read, Next is pressed (the hero's advance
+ *     verified through HomeBackdropState, the production
+ *     publish path), the fade settles, and every id must be
+ *     unchanged; same on the way back with Prev. A disposed
+ *     node cannot keep its id, so identity IS the survival
+ *     proof — and unlike focus placement it is fully
+ *     harness-provable. Focus PLACEMENT note (measured
+ *     1.11.0): the harness delivered the production opening
+ *     claim into the stage through 1.10.0 (claimFocused=true
+ *     in that run's log) but lands NO focus placement into
+ *     any lazy item — the blind spot recorded since 1.3.0
+ *     for the rows, covering the hero since it became item
+ *     0; single-shot placements into a direct hero
+ *     composition failed too, and key dispatch into it
+ *     crashes the harness's key path ("Invalid rect"). When
+ *     the harness does deliver focus, the test asserts the
+ *     focused node survives as well; the claim's delivery on
+ *     real hardware (focus resting on Play when Home opens)
+ *     is part of the box verdict, as it has been since 1.2.x.
+ *     The claim's code is the proven loop, re-keyed only to
+ *     re-run when the hero lands.
  *  6. WIDTH BUDGET (heroActionRow_widthBudget_*): at 960x540
  *     and 854x480 the five stops stand displayed at natural
  *     width — More Info's text node at ≥130px (xhdpi), its
@@ -605,99 +611,83 @@ class HeroStageContractTest {
 
     @Test
     @androidx.compose.ui.test.ExperimentalTestApi
-    fun nextPress_focusSurvivesHeroChange_directHeroComposition() {
-        // Diagnosis §3's conviction, negated: the focused hero
-        // button must NOT be disposed when the show changes
-        // under it. The property lives in FullBleedHero (the
-        // controls stand outside the hero Crossfade), so it is
-        // gated in a DIRECT FullBleedHero composition whose
-        // media is a test-held state — the press writes the
-        // state, the Crossfade swaps the content, and focus
-        // must still rest on the focused button afterwards.
-        // (The full Home composition cannot host this gate:
-        // the harness does not deliver focus into ANY lazy
-        // item — the rows since 1.3.0, the hero since it became
-        // item 0 — measured across this build's runs; the
-        // production claim's delivery is box-verdict material,
-        // see the class KDoc.)
-        val heroState = androidx.compose.runtime.mutableStateOf(trendingFixture[0])
-        val testRequester = androidx.compose.ui.focus.FocusRequester()
-        composeRule.setContent {
-            XanymeTheme(darkTheme = true) {
-                Box(
-                    modifier = Modifier
-                        .size(960.dp, 540.dp)
-                        .background(BackgroundDark)
-                ) {
-                    FullBleedHero(
-                        media = heroState.value,
-                        inList = false,
-                        onPlay = {},
-                        onMoreInfo = {},
-                        onToggleList = {},
-                        onPrevious = { heroState.value = trendingFixture[0] },
-                        onNext = { heroState.value = trendingFixture[1] },
-                        playRequester = testRequester,
-                        topSpacer = 0.dp
-                    )
-                }
-            }
-        }
-        settle()
-        // Focus placement mirrors the production claim's shape
-        // exactly (the shape that delivered in this harness
-        // through 1.10.0): the held FocusRequester, retried
-        // across frames until the focus owner takes it. Single-
-        // shot placements (the internal claim seam, semantics
-        // RequestFocus, Tab dispatch) all failed to land in
-        // this harness during this build's runs — Tab dispatch
-        // even crashes the key-input path with "Invalid rect" —
-        // so the gate uses the one proven delivery shape.
-        var landed = false
-        var attempts = 0
-        while (!landed && attempts < 90) {
-            try {
-                composeRule.runOnUiThread { testRequester.requestFocus() }
-            } catch (e: Exception) {
-                // requester not attached yet — retry next frame
-            }
-            settle()
-            landed = focusedLabel() != null
-            attempts++
-        }
-        println("FOCUSPIN claim landed=$landed after $attempts attempts focused=${focusedLabel()}")
-        assertTrue(
-            "the production-shaped claim must land focus on a hero button — focused=${focusedLabel()}",
-            landed && focusedLabel()?.contains("Play") == true
-        )
-        // Press Next (its pill's own click): the hero advances.
+    fun nextPress_heroButtonNodesSurviveHeroChange() {
+        // Diagnosis §3's conviction, negated. The convicted
+        // mechanism was DISPOSAL: the focused button's node
+        // died inside the hero Crossfade on every show change,
+        // and focus fell to the TopBar. The direct proof that
+        // the mechanism is gone is NODE IDENTITY: a semantics
+        // node that is disposed and recreated gets a fresh id;
+        // a node that survives keeps its id. So: read the five
+        // hero buttons' node ids in the PRODUCTION composition,
+        // press Next (the hero advances — verified through
+        // HomeBackdropState, HomeScreen's own publish path, so
+        // a press that never fired cannot pass silently), let
+        // the content fade fully settle, and require every
+        // button's id to be UNCHANGED. In the 1.9.0 shape this
+        // fails by construction (the incoming show's buttons
+        // are new nodes); here the row stands outside the
+        // Crossfade, so the nodes cannot die.
+        // Focus itself is asserted opportunistically: if the
+        // harness has delivered the opening claim (it did into
+        // the stage through 1.10.0; it does not into any lazy
+        // item — the hero included since it became item 0,
+        // measured across this build's runs), the focused
+        // node's survival is asserted as well; the claim's
+        // delivery on real hardware is box-verdict material
+        // either way (see the class KDoc).
+        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
+        awaitLoaded()
+        assertEquals("hero must start on the first trending show", trendingFixture[0].id, HomeBackdropState.media?.id)
+        fun pillNodeId(label: String): Int =
+            composeRule.onNodeWithText(label, useUnmergedTree = true)
+                .onParent()
+                .fetchSemanticsNode().id
+        val labels = listOf("‹  Prev", "▶  Play", "Next  ›", "+  My List", "More Info")
+        val idsBefore = labels.associateWith { pillNodeId(it) }
+        val focusedBefore = focusedLabel()
+        println("NODEPIN ids before=$idsBefore focused=$focusedBefore")
+        // Press Next: the hero advances to the second show.
         composeRule.onNodeWithText("Next  ›", useUnmergedTree = true)
             .onParent()
             .performClick()
-        composeRule.waitUntil(10_000) { heroState.value.id == trendingFixture[1].id }
+        composeRule.waitUntil(10_000) {
+            HomeBackdropState.media?.id == trendingFixture[1].id
+        }
         // Let the 400 ms content Crossfade fully settle — a
         // disposal, if one existed, lands at fade end.
         Thread.sleep(700)
         settle()
-        val focusedAfter = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes()
-        val after = focusedLabel()
-        println("FOCUSPIN after Next press: focusedCount=${focusedAfter.size} focused=$after")
-        assertTrue(
-            "focus must SURVIVE the hero change — the focused hero button must not be disposed by the show change (focused count = ${focusedAfter.size})",
-            focusedAfter.isNotEmpty()
+        val idsAfterNext = labels.associateWith { pillNodeId(it) }
+        println("NODEPIN ids after Next=$idsAfterNext")
+        assertEquals(
+            "every hero button's node must SURVIVE the hero change (a disposed+recreated node gets a fresh id) — before=$idsBefore after=$idsAfterNext",
+            idsBefore, idsAfterNext
         )
-        assertTrue("focus must still rest on Play after the hero change — focused=$after", after?.contains("Play") == true)
-        // And back: press Prev, the hero returns to the first
-        // show, focus survives again.
+        if (focusedBefore != null) {
+            assertEquals(
+                "the harness delivered focus before the press ($focusedBefore); the SAME node must still hold it after the change",
+                focusedBefore, focusedLabel()
+            )
+        } else {
+            println("NODEPIN: the harness delivered no focus into the hero (recorded limit) — node identity carries the survival proof; the focused case is the box's")
+        }
+        // Back again: press Prev, the hero returns, the ids
+        // must STILL be the originals.
         composeRule.onNodeWithText("‹  Prev", useUnmergedTree = true)
             .onParent()
             .performClick()
-        composeRule.waitUntil(10_000) { heroState.value.id == trendingFixture[0].id }
+        composeRule.waitUntil(10_000) {
+            HomeBackdropState.media?.id == trendingFixture[0].id
+        }
         Thread.sleep(700)
         settle()
-        val afterPrev = focusedLabel()
-        println("FOCUSPIN after Prev press: focused=$afterPrev")
-        assertTrue("focus must survive the Prev hero change too, still on Play — focused=$afterPrev", afterPrev?.contains("Play") == true)
+        val idsAfterPrev = labels.associateWith { pillNodeId(it) }
+        println("NODEPIN ids after Prev=$idsAfterPrev")
+        assertEquals(
+            "every hero button's node must survive the return change too — before=$idsBefore after=$idsAfterPrev",
+            idsBefore, idsAfterPrev
+        )
     }
 
     private fun composeHeroRow(stageW: Int, stageH: Int) {
