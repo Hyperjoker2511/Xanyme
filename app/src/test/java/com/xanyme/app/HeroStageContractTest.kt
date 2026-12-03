@@ -110,13 +110,18 @@ import org.robolectric.annotation.GraphicsMode
  *     lives inside the Crossfade. Same for Prev on the way back.
  *     Focus PLACEMENT note (measured 1.11.0): the harness
  *     delivered the production opening claim into the stage
- *     through 1.10.0 (claimFocused=true in that run's log) but
- *     does not land it into the lazy hero item; the test then
- *     places focus by a semantics RequestFocus on the pill
- *     node. The claim's own code is the proven loop, re-keyed
- *     only to re-run when the hero lands; its delivery on real
- *     hardware is part of the box verdict (focus resting on
- *     Play when Home opens), as it has been since 1.2.x.
+ *     through 1.10.0 (claimFocused=true in that run's log)
+ *     but does not land ANY focus placement into the lazy
+ *     hero item — the same recorded blind spot that has
+ *     covered the lazy rows since 1.3.0, now covering the
+ *     hero because the hero is a lazy item. The survival
+ *     property itself lives in FullBleedHero, so the gate
+ *     composes it directly and places focus through its own
+ *     claim seam. The production claim's code is the proven
+ *     loop, re-keyed only to re-run when the hero lands; its
+ *     delivery on real hardware is part of the box verdict
+ *     (focus resting on Play when Home opens), as it has been
+ *     since 1.2.x.
  *  6. WIDTH BUDGET (heroActionRow_widthBudget_*): at 960x540
  *     and 854x480 the five stops stand displayed at natural
  *     width — More Info's text node at ≥130px (xhdpi), its
@@ -600,39 +605,67 @@ class HeroStageContractTest {
 
     @Test
     @androidx.compose.ui.test.ExperimentalTestApi
-    fun nextPress_focusSurvivesHeroChange() {
+    fun nextPress_focusSurvivesHeroChange_directHeroComposition() {
         // Diagnosis §3's conviction, negated: the focused hero
         // button must NOT be disposed when the show changes
-        // under it. Focus is put on Next by real key travel
-        // (the claim lands on Play; Right moves to Next — both
-        // measured deliverable in this harness since 1.9.0).
-        // Next is then activated by a real key (DirectionCenter)
-        // and the hero's advance is verified through
-        // HomeBackdropState — HomeScreen's own publish path —
-        // so a press that never fired cannot pass silently.
-        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
-        awaitLoaded()
-        // Focus delivery: the production claim is tried first
-        // (it delivered in this harness through 1.10.0; with
-        // the hero inside the lazy column the harness no longer
-        // lands it — recorded in the class KDoc — so focus is
-        // then placed by a semantics RequestFocus on the PILL
-        // node itself: the label Text's parent in the unmerged
-        // tree, which carries the focusable/clickable semantics).
+        // under it. The property lives in FullBleedHero (the
+        // controls stand outside the hero Crossfade), so it is
+        // gated in a DIRECT FullBleedHero composition whose
+        // media is a test-held state — the press writes the
+        // state, the Crossfade swaps the content, and focus
+        // must still rest on the pressed button afterwards.
+        // (The full Home composition cannot host this gate:
+        // the harness does not deliver focus into ANY lazy
+        // item — the rows since 1.3.0, the hero since it became
+        // item 0 — measured across this build's runs; the
+        // production claim's delivery is box-verdict material,
+        // see the class KDoc.) Focus is placed by
+        // FullBleedHero's own claim seam (claimInitialFocus —
+        // the FocusRequester path, the seam HeroBackdropProof-
+        // Test's chain replica has used in this harness),
+        // falling back to Tab travel if the claim does not land.
+        val heroState = androidx.compose.runtime.mutableStateOf(trendingFixture[0])
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .background(BackgroundDark)
+                ) {
+                    FullBleedHero(
+                        media = heroState.value,
+                        inList = false,
+                        onPlay = {},
+                        onMoreInfo = {},
+                        onToggleList = {},
+                        onPrevious = { heroState.value = trendingFixture[0] },
+                        onNext = { heroState.value = trendingFixture[1] },
+                        claimInitialFocus = true,
+                        topSpacer = 0.dp
+                    )
+                }
+            }
+        }
+        settle()
         var claimDelivered = false
         try {
-            composeRule.waitUntil(5_000) {
-                composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty()
-            }
+            composeRule.waitUntil(5_000) { focusedLabel() != null }
             claimDelivered = true
         } catch (e: Throwable) {
-            println("FOCUSPIN: the harness did not deliver the claim's focus — placing focus by semantics RequestFocus on the Play pill")
-            composeRule.onNodeWithText("▶  Play", useUnmergedTree = true)
-                .onParent()
-                .performSemanticsAction(SemanticsActions.RequestFocus)
-            settle()
+            println("FOCUSPIN: the direct claim did not land — walking Tab to a hero button")
+            var tabs = 0
+            while (focusedLabel() == null && tabs < 8) {
+                dispatchKey(UiKey.Tab)
+                settle()
+                tabs++
+            }
+            println("FOCUSPIN: after $tabs Tabs focused=${focusedLabel()}")
         }
         println("FOCUSPIN claimDelivered=$claimDelivered focused=${focusedLabel()}")
+        if (focusedLabel()?.contains("Next") != true) {
+            dispatchKey(UiKey.DirectionRight)
+            settle()
+        }
         if (focusedLabel()?.contains("Next") != true) {
             dispatchKey(UiKey.DirectionRight)
             settle()
@@ -640,17 +673,10 @@ class HeroStageContractTest {
         val before = focusedLabel()
         println("FOCUSPIN before Next press: focused=$before")
         assertTrue("focus must rest on the Next button before the press — focused=$before", before?.contains("Next") == true)
-        assertEquals("hero must start on the first trending show", trendingFixture[0].id, HomeBackdropState.media?.id)
-        // Activate Next through its pill's own click semantics.
         composeRule.onNodeWithText("Next  ›", useUnmergedTree = true)
             .onParent()
             .performClick()
-        // The hero's advance is the production state change:
-        // heroMedia writes trending[1] and HomeScreen publishes
-        // it to the root backdrop.
-        composeRule.waitUntil(10_000) {
-            HomeBackdropState.media?.id == trendingFixture[1].id
-        }
+        composeRule.waitUntil(10_000) { heroState.value.id == trendingFixture[1].id }
         // Let the 400 ms content Crossfade fully settle — a
         // disposal, if one existed, lands at fade end.
         Thread.sleep(700)
@@ -676,9 +702,7 @@ class HeroStageContractTest {
         composeRule.onNodeWithText("‹  Prev", useUnmergedTree = true)
             .onParent()
             .performClick()
-        composeRule.waitUntil(10_000) {
-            HomeBackdropState.media?.id == trendingFixture[0].id
-        }
+        composeRule.waitUntil(10_000) { heroState.value.id == trendingFixture[0].id }
         Thread.sleep(700)
         settle()
         val afterPrev = focusedLabel()
@@ -747,56 +771,6 @@ class HeroStageContractTest {
     fun heroActionRow_widthBudget_854x480() {
         composeHeroRow(854, 480)
         assertRowBudget(854)
-    }
-
-    @Test
-    @androidx.compose.ui.test.ExperimentalTestApi
-    fun focusDeliveryDiagnostic_TEMP() {
-        // TEMPORARY BISECT PROBE (1.11.0 gate work): prints only,
-        // never asserts. Direct FullBleedHero vs ProductionHomeReal:
-        // where does focus placement die?
-        composeRule.setContent {
-            XanymeTheme(darkTheme = true) {
-                Box(
-                    modifier = Modifier
-                        .size(960.dp, 540.dp)
-                        .background(BackgroundDark)
-                ) {
-                    FullBleedHero(
-                        media = trendingFixture[0],
-                        inList = false,
-                        onPlay = {},
-                        onMoreInfo = {},
-                        onToggleList = {},
-                        onPrevious = {},
-                        onNext = {},
-                        topSpacer = 0.dp
-                    )
-                }
-            }
-        }
-        settle()
-        composeRule.onNodeWithText("▶  Play", useUnmergedTree = true)
-            .onParent()
-            .performSemanticsAction(SemanticsActions.RequestFocus)
-        settle()
-        val directFocused = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().size
-        println("DIAG direct FullBleedHero: focusedNodes=$directFocused label=${focusedLabel()}")
-        // Production composition.
-        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
-        awaitLoaded()
-        val focusables = composeRule.onAllNodes(
-            androidx.compose.ui.test.isFocusable()
-        ).fetchSemanticsNodes()
-        println("DIAG production: focusableNodes=${focusables.size}")
-        composeRule.onNodeWithText("▶  Play", useUnmergedTree = true)
-            .onParent()
-            .performSemanticsAction(SemanticsActions.RequestFocus)
-        settle()
-        println("DIAG production after RequestFocus on Play pill: focused=${focusedLabel()}")
-        dispatchKey(UiKey.Tab)
-        settle()
-        println("DIAG production after Tab: focused=${focusedLabel()}")
     }
 
     @Test
