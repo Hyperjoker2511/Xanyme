@@ -57,6 +57,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -98,8 +100,26 @@ import kotlinx.coroutines.withContext
  *  keeps this height (the peek is unchanged), but the content
  *  is no longer bottom-anchored inside it — it flows down
  *  from [HERO_STAGE_TOP_SPACER] again, as the stage had it,
- *  so the title's top stands fixed at 132dp for every show. */
-private val HERO_STAGE_SEAT = 406.dp
+ *  so the title's top stands fixed at 132dp for every show.
+ *
+ *  1.12.2: the seat is restored to the STAGE's height —
+ *  448dp. The 406 seat was ~5dp SHORTER than the hero's own
+ *  fullest content (132 spacer + two 48sp title lines + meta
+ *  + two synopsis lines + the action row ≈ 411dp), so the
+ *  content overflowed its item box and the overflow was
+ *  clipped at the item's boundary inside the column's
+ *  offscreen layer: a two-line title lost its ENTIRE first
+ *  line and the second line's glyph tops were sheared (the
+ *  owner's "The World's Strongest Witch" photo — line 1 gone,
+ *  the dot of line 2's "i" cut in half). At 448 the content
+ *  stands whole inside its container, as it did in the stage
+ *  era's 448dp sibling box. The trade, stated plainly: the
+ *  first row's heading no longer peeks at rest (448 + 32 +
+ *  ≈28 ≈ 508 > the 468dp viewport) — the hero fills the
+ *  viewport at rest, the stage-era face. Nothing below the
+ *  hero moved: the items, their order and the 32dp spacer
+ *  are exactly as shipped; they simply start 42dp lower. */
+private val HERO_STAGE_SEAT = 448.dp
 
 /** The hero stage's top spacer (1.9.0, restored 1.12.0):
  *  FullBleedHero's content flows DOWN from this spacer, so
@@ -113,7 +133,7 @@ private val HERO_STAGE_SEAT = 406.dp
  *  floating one. (1.12.1: the spacer alone was NOT the whole
  *  fix — it set the offset-0 position, but the dissolve's
  *  ramp still reached the title after 36dp of scroll. The
- *  other half is the dead zone in heroTopDissolve.) */
+ *  other half is the dead zone in rowTopDissolve.) */
 private val HERO_STAGE_TOP_SPACER = 132.dp
 
 @Composable
@@ -364,7 +384,26 @@ fun HomeScreen(
     // since 1.3.0) - so the gates pin the failure class's
     // UNREPRESENTABILITY (HeroStageContractTest) and the
     // owner's remote is the landing's verdict.
+    //
+    // 1.12.2 ADDENDUM - the DRAW containment is repaired; the
+    // focus shape above is untouched word for word. The hero
+    // item no longer draws inside a column-wide offscreen
+    // dissolve layer (that layer is deleted; the dissolve is
+    // per-item on the rows only - see rowTopDissolve), and
+    // its seat is the stage's 448dp again (see
+    // HERO_STAGE_SEAT): the stage-era conditions under which
+    // the identical title Text stood whole. The heading peek
+    // named above belonged to the 406 seat and is gone with
+    // it - the hero fills the viewport at rest.
     val listState = rememberLazyListState()
+    // The column's own layout coordinates (1.12.2): the rows'
+    // per-item dissolve (rowTopDissolve) positions its band
+    // mask from each item's position relative to the column,
+    // read at draw time from these coordinates — the same
+    // snapshot the items' own onGloballyPositioned writes.
+    var columnCoordinates by remember {
+        mutableStateOf<LayoutCoordinates?>(null)
+    }
     // Play's FocusRequester (kept from 1.9.0): held here so the
     // opening claim is issued against a requester attached to a
     // stable node - Play lives OUTSIDE the hero Crossfade now
@@ -433,18 +472,24 @@ fun HomeScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
+                .onGloballyPositioned { columnCoordinates = it }
                 .heroStickyTitle(listState, tv, hero?.titleText().orEmpty(), firstRowIndex)
-                .heroTopDissolve(listState, tv)
         ) {
         // The hero (1.11.0): item 0 of the SAME column as the
         // rows. On TV the FullBleedHero block stands
-        // HERO_STAGE_SEAT tall in its item box, so the first
-        // row's heading peeks below it at rest (a layout
+        // HERO_STAGE_SEAT tall in its item box (a layout
         // constraint, not a machine). 1.12.0: the TV content
         // again flows down from HERO_STAGE_TOP_SPACER (132dp)
         // instead of being bottom-anchored, so the title's top
         // is fixed at 132dp for every show — clear of the
         // TopBar and below the 96dp dissolve band at rest.
+        // 1.12.2: the hero item carries NO layer and NO
+        // dissolve — it draws plainly in the column, exactly
+        // as the stage-era sibling did; the dissolve lives on
+        // the row items below it (see rowTopDissolve). The
+        // seat is back at the stage's 448dp (see
+        // HERO_STAGE_SEAT), so the fullest hero content fits
+        // its box whole.
         // On phone the boxed HeroBanner, exactly as shipped.
         // The hero item's focus hook does ONE job: it confirms
         // the opening Play claim when focus arrives inside the
@@ -574,6 +619,7 @@ fun HomeScreen(
         // quietly failing one tap at a time.
         if (allSourcesDown) {
             item {
+                RowDissolve(listState, tv, { columnCoordinates }) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -609,6 +655,7 @@ fun HomeScreen(
                         Text("See Diagnostics", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+                }
             }
         }
         // (The some-sources-down slim line that once sat in this
@@ -619,6 +666,7 @@ fun HomeScreen(
         // release still gets its line.
         if (updateAvailable != null) {
             item {
+                RowDissolve(listState, tv, { columnCoordinates }) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -645,15 +693,17 @@ fun HomeScreen(
                         Text("Dismiss", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+                }
             }
         }
-        item { Spacer(modifier = Modifier.height(32.dp)) }
+        item { RowDissolve(listState, tv, { columnCoordinates }) { Spacer(modifier = Modifier.height(32.dp)) } }
         // Continue Watching (first row, when there is progress).
         // A tap opens the show's Details page (owner ruling,
         // 1.1.9) — never direct play; playback continues from the
         // Details resume-aware button.
         if (continueItems.isNotEmpty()) {
             item {
+                RowDissolve(listState, tv, { columnCoordinates }) {
                 ContinueWatchingRow(
                     items = continueItems,
                     cardW = cardW,
@@ -664,32 +714,34 @@ fun HomeScreen(
                     onPosterFocused = { heroMedia = it },
                     onPosterLongClick = { actionMedia = it; actionFromCw = true }
                 )
+                }
             }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { Spacer(modifier = Modifier.height(32.dp)) } }
         }
         // Rows
         if (trending.isNotEmpty()) {
-            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) } }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { Spacer(modifier = Modifier.height(32.dp)) } }
         }
         if (topAiring.isNotEmpty()) {
-            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) } }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { Spacer(modifier = Modifier.height(32.dp)) } }
         }
         if (popularSeason.isNotEmpty()) {
-            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) } }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { Spacer(modifier = Modifier.height(32.dp)) } }
         }
         if (topRated.isNotEmpty()) {
-            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
-            item { Spacer(modifier = Modifier.height(48.dp)) }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) } }
+            item { RowDissolve(listState, tv, { columnCoordinates }) { Spacer(modifier = Modifier.height(48.dp)) } }
         }
         }
         // The top dissolving edge is NOT a sibling any more — since
-        // the 1.3.0 box addendum above it rides the LazyColumn's
-        // own draw pass via Modifier.heroTopDissolve (see its KDoc),
-        // so no separate composable's recomposition stands
-        // between the scroll and the dissolve.
+        // the 1.3.0 box addendum above it rides the items' own
+        // draw passes via Modifier.rowTopDissolve (see its KDoc;
+        // per-item since 1.12.2, the hero item excluded), so no
+        // separate composable's recomposition stands between
+        // the scroll and the dissolve.
         // Long-press poster actions (Play / My List / Details).
         actionMedia?.let { am ->
             PosterActionsDialog(
@@ -1062,7 +1114,8 @@ fun FullBleedHero(
     // screen on the TV, Crunchyroll study A10, 1.1.9) is the
     // in-column geometry the gates compose. Home (1.12.0)
     // passes HERO_STAGE_TOP_SPACER (132dp): the hero item keeps
-    // the seat's 406dp height, and the content flows down from
+    // the seat's height (406dp through 1.12.1; the stage's
+    // 448dp again in 1.12.2), and the content flows down from
     // the stage's 132dp spacer again, so the title's top is
     // fixed at 132dp for every show. (1.11.0 passed 0 and
     // bottom-anchored the block, which let the title's top
@@ -1319,17 +1372,79 @@ fun FullBleedHero(
  * the column's own layer, never the backdrop's pixels). A draw
  * modifier intercepts no input: D-pad travel and touches pass
  * straight through.
+ *
+ * 1.12.2 ADDENDUM — the layer changes ADDRESS. The column-
+ * wide layer described above is deleted: the hero (item 0)
+ * sat inside it, and that containment was convicted for the
+ * sheared title (see HERO_STAGE_SEAT) — the identical title
+ * Text stood whole in every stage-era build, where the hero
+ * drew in an unlayered sibling and this dissolve wrapped a
+ * rows-only column. The dissolve is now PER-ITEM: every
+ * item below the hero renders into its OWN offscreen layer
+ * and applies this same mask, positioned by the item's own
+ * offset in the column, so the band's slice lands on exactly
+ * the pixels the column-wide mask used to reach — while
+ * item 0 carries no layer and no mask and draws plainly, as
+ * the stage-era hero did. The mask math, the 96dp band and
+ * the strength function (1.12.1's dead zone included) are
+ * unchanged, and the sticky title still paints over the
+ * melted rows from the column's own draw pass. On phone the
+ * wrapper is a passthrough: the phone column is exactly as
+ * shipped.
  */
-internal fun Modifier.heroTopDissolve(state: LazyListState, enabled: Boolean): Modifier =
-    graphicsLayer {
-        // The layer isolates the column's drawing so the DstIn
-        // mask below modulates ONLY the content's alpha — on the
-        // shared canvas it would eat the backdrop's alpha too
-        // and open a black window exactly where the strip was.
-        compositingStrategy = CompositingStrategy.Offscreen
-    }.drawWithContent {
-        drawContent()
-        if (enabled) {
+
+/**
+ * One Home item under the top dissolve (1.12.2): wraps the
+ * item's content in the box that carries [rowTopDissolve].
+ * When the dissolve is disabled (the phone column) the
+ * content composes bare — no wrapper node at all. The hero
+ * item is never wrapped: it is the one item the dissolve
+ * must not touch.
+ */
+@Composable
+internal fun RowDissolve(
+    state: LazyListState,
+    enabled: Boolean,
+    columnCoordinates: () -> LayoutCoordinates?,
+    content: @Composable () -> Unit
+) {
+    if (!enabled) {
+        content()
+    } else {
+        Box(modifier = Modifier.rowTopDissolve(state, columnCoordinates)) {
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.rowTopDissolve(
+    state: LazyListState,
+    columnCoordinates: () -> LayoutCoordinates?
+): Modifier {
+    // This item's own layout coordinates, written by
+    // onGloballyPositioned at every placement and read at
+    // draw time below: the mask's position comes from the
+    // same layout pass that placed the item, so it cannot
+    // lag the scroll. Null only before the first layout —
+    // a frame in which the mask cannot be positioned yet
+    // and, the scroll being at rest then, does not need to
+    // be (strength is 0 until the hero has scrolled away).
+    var itemCoordinates by remember {
+        mutableStateOf<LayoutCoordinates?>(null)
+    }
+    return this
+        .onGloballyPositioned { itemCoordinates = it }
+        .graphicsLayer {
+            // The layer isolates THIS ITEM's drawing so the
+            // DstIn mask below modulates ONLY the item's own
+            // alpha — on the shared canvas it would eat the
+            // backdrop's alpha too and open a black window
+            // exactly where the strip was.
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
+        .drawWithContent {
+            drawContent()
             val fadeRangePx = 56.dp.toPx()
             val fadeHeightPx = 96.dp.toPx()
             // 1.12.1 DEAD ZONE (the owner's 1.11.0/1.12.0 box
@@ -1349,11 +1464,12 @@ internal fun Modifier.heroTopDissolve(state: LazyListState, enabled: Boolean): M
             // restores that immunity for the hero's own travel:
             // strength stays 0 until the hero item's BOTTOM
             // edge has passed the band (scroll offset >= hero
-            // height − band height = 406 − 96 = 310dp — by
-            // then the title, whose bottom is at ~244dp in the
-            // fullest hero, has been clear of the band for
-            // ~160dp of scroll), then the shipped 56dp ramp
-            // runs exactly as before for the rows that follow.
+            // height − band height = 448 − 96 = 352dp since
+            // the 1.12.2 seat restoration — by then the title,
+            // whose bottom is at ~244dp in the fullest hero,
+            // has been clear of the band for ~200dp of
+            // scroll), then the shipped 56dp ramp runs
+            // exactly as before for the rows that follow.
             // Rows' melt behaviour is unchanged: once the hero
             // item has left (index > 0) strength is 1, as
             // shipped.
@@ -1363,30 +1479,45 @@ internal fun Modifier.heroTopDissolve(state: LazyListState, enabled: Boolean): M
                 else -> ((state.firstVisibleItemScrollOffset - deadZonePx) / fadeRangePx)
                     .coerceIn(0f, 1f)
             }
-            if (strength > 0f) {
-                // DstIn: the destination's alpha is multiplied
-                // by the brush's alpha — (1 − strength) at the
-                // top edge rising to 1 at the band's bottom — so
-                // the content's top melts away and the backdrop
-                // art behind the (transparent) column shows
-                // through the melted zone. Only the band rect is
-                // touched; below 96dp the layer is the content,
-                // unmodified.
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 1f - strength),
-                            Color.White.copy(alpha = 1f)
+            // 1.12.2: the mask is drawn in THIS ITEM's layer,
+            // positioned by the item's own offset in the
+            // column: the gradient is shifted so the slice of
+            // the 96dp band that overlaps this item lands on
+            // exactly the pixels the column-wide mask used to
+            // reach. DstIn: the destination's alpha is
+            // multiplied by the brush's alpha — (1 − strength)
+            // at the band's top edge rising to 1 at its
+            // bottom — so the item's top melts away and the
+            // backdrop art behind the (transparent) column
+            // shows through the melted zone. Below the band
+            // the gradient clamps to alpha 1: the item is
+            // itself, unmodified. Items wholly below the
+            // band, or scrolled wholly above the viewport,
+            // draw no mask at all.
+            val column = columnCoordinates()
+            val item = itemCoordinates
+            if (strength > 0f && column != null && item != null) {
+                val itemTopPx = item.positionInRoot().y -
+                    column.positionInRoot().y
+                if (itemTopPx < fadeHeightPx &&
+                    itemTopPx + size.height > 0f
+                ) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 1f - strength),
+                                Color.White.copy(alpha = 1f)
+                            ),
+                            startY = -itemTopPx,
+                            endY = fadeHeightPx - itemTopPx
                         ),
-                        startY = 0f,
-                        endY = fadeHeightPx
-                    ),
-                    size = Size(size.width, fadeHeightPx),
-                    blendMode = BlendMode.DstIn
-                )
+                        size = size,
+                        blendMode = BlendMode.DstIn
+                    )
+                }
             }
         }
-    }
+}
 
 /**
  * The sticky hero title (1.5.0 — the owner's item from the
@@ -1427,11 +1558,17 @@ internal fun Modifier.heroTopDissolve(state: LazyListState, enabled: Boolean): M
  * At rest the alpha is 0 and nothing is painted — the
  * at-rest screen is pixel-identical to the proofed build.
  *
- * CHAIN ORDER MATTERS: this modifier goes OUTSIDE (before)
- * heroTopDissolve in the chain, so its drawContent() runs the
- * dissolve first and the title paints OVER the melted zone —
- * inside the chain its own ink would be masked away by the
- * very dissolve it rides.
+ * CHAIN ORDER MATTERS (through 1.12.1): this modifier went
+ * OUTSIDE (before) heroTopDissolve in the chain, so its
+ * drawContent() ran the dissolve first and the title painted
+ * OVER the melted zone — inside the chain its own ink would
+ * have been masked away by the very dissolve it rode.
+ * 1.12.2: the dissolve is per-item now (rowTopDissolve) and
+ * no longer rides the column's chain at all — the row items
+ * mask themselves inside their own layers before the column
+ * composites them, so this title, painted in the column's
+ * draw pass after its content, still lands over the melted
+ * zone, by construction.
  *
  * 1.8.0 ADDENDUM — the hand-over was by STATE (the settled
  * stage-down state), because the hero was then the fixed stage
@@ -1453,6 +1590,15 @@ internal fun Modifier.heroTopDissolve(state: LazyListState, enabled: Boolean): M
  * as is the exit's shape: the sticky yields once the first
  * content row has scrolled past the top (the first visible
  * item's index passing [firstRowIndex]).
+ *
+ * 1.12.2 NOTE — the hero no longer dissolves through the
+ * band (it is out of the layer entirely; see rowTopDissolve),
+ * so the hand-over's premise simplifies: until the landmark,
+ * the band carries the hero's own unmasked tail; from the
+ * landmark, this title. The binary read, the landmark and
+ * the exit are untouched — only the seat beneath them grew
+ * (406 → 448dp), so the landmark's scroll moved with it
+ * (234 → 276dp).
  */
 @Composable
 internal fun Modifier.heroStickyTitle(
@@ -1504,9 +1650,11 @@ internal fun Modifier.heroStickyTitle(
             // naming remains in the readable zone, and the
             // title — bottom-anchored above them — has left it
             // earlier still. (The focus system's computed
-            // landing for the first row's first card, ~284dp of
-            // scroll, sits past this landmark, so the settled
-            // scrolled state is always named.)
+            // landing for the first row's first card — ~284dp
+            // of scroll at the 406 seat, ~326dp at the 448
+            // seat restored in 1.12.2, this landmark moving
+            // to 276dp with it — sits past this landmark, so
+            // the settled scrolled state is always named.)
             val heroOutOfBand = heroItem == null ||
                 heroItem.offset + heroItem.size <= (96 + 76).dp.toPx()
             val firstVisible = visible.firstOrNull()
