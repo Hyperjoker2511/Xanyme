@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,13 +55,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -92,26 +87,17 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The hero stage's height (1.8.0): the stage Box over the
- *  468dp TV content viewport. The hero block inside it —
- *  [HERO_STAGE_TOP_SPACER] + title 112 + meta ≈31 + synopsis
- *  ≈62 + buttons 76 + rotation dots ≈26 ≈ 439dp — fits whole,
- *  standing still, with the bottom sliver to spare. */
-private val HERO_STAGE_HEIGHT = 448.dp
-
-/** The rows column's seat while the stage is up (1.8.0): the
- *  first item's height, so the first row's heading (seat + the
- *  32dp spacer item that follows it) peeks whole at the
- *  viewport's bottom edge — 406 + 32 + ≈28 ≈ 466 of 468dp. */
+/** The TV hero item's height (1.11.0): the hero is item 0 of
+ *  the rows column (STAGE-NAV-DIAGNOSIS-2 recommendation (i) —
+ *  the fixed stage and its seat are deleted), and the item
+ *  keeps the seat's proven height, so the first row's heading
+ *  (item + the 32dp spacer item that follows it) peeks whole
+ *  at the viewport's bottom edge at rest — 406 + 32 + ≈28 ≈
+ *  466 of the 468dp TV content viewport. FullBleedHero's
+ *  content (~281dp: title 112 + meta ≈31 + synopsis ≈62 +
+ *  buttons 76) is bottom-anchored inside the item, so it
+ *  stands in the same place the stage put it. */
 private val HERO_STAGE_SEAT = 406.dp
-
-/** FullBleedHero's top spacer on the stage (1.8.0): 132dp in
- *  place of the in-column 220dp, so the block fits the fixed
- *  stage without the ~20dp of claim scroll the column used to
- *  supply. The title still sits low-left (content y 132–244dp);
- *  it is simply never scrolled, so it never needs the room the
- *  scroll used to borrow. */
-private val HERO_STAGE_TOP_SPACER = 132.dp
 
 @Composable
 fun HomeScreen(
@@ -280,7 +266,7 @@ fun HomeScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = sidePad)
         ) {
-            Box(modifier = Modifier.fillMaxWidth().height(if (tv) 460.dp else 220.dp).clip(RoundedCornerShape(12.dp)).background(com.xanyme.app.ui.theme.SurfaceFill))
+            Box(modifier = Modifier.fillMaxWidth().height(if (tv) 460.dp else 340.dp).clip(RoundedCornerShape(12.dp)).background(com.xanyme.app.ui.theme.SurfaceFill))
             Spacer(modifier = Modifier.height(32.dp))
             LoadingRow(cardW, cardH)
         }
@@ -317,188 +303,69 @@ fun HomeScreen(
         heroInList = hero?.let { db.library().get(it.id) != null } ?: false
     }
 
-    // Top fading edge (post-1.2.1 investigation, owner's "Cheat
-    // grant is cutted from above"): the content viewport's top IS
-    // the transparent nav's bottom edge (the Scaffold's top padding
-    // puts it there), so when D-pad navigation scrolls the hero
-    // item up, the two-line title is SLICED at that edge — its
-    // first line ("The Laid-Off") exits the viewport while the
-    // ellipsized second line ("Cheat-Granting Mage …") stays
-    // visible hard under the nav, over bright art, reading as a
-    // title cut from above. At rest nothing is clipped (the block
-    // is auto-height, no clip ancestor, no inherited line height —
-    // all verified against the shipped dex and the pinned library
-    // sources); the slice exists only in the scrolled states,
-    // for scroll offsets of roughly one to two title lines. The
-    // repair is a fading edge, not a scrim change: the backdrop
-    // scrims and the TopBar gradient are untouched, and at rest
-    // the fade's alpha is 0, so the proven at-rest screen is
-    // pixel-identical. The fade reaches full strength over the
-    // first 56dp of scroll (one title line), well before any glyph
-    // can reach the clip edge.
+    // Title history, condensed (the full record lives in
+    // HERO-TITLE-RESEARCH-2026-12-02 and STAGE-NAV-DIAGNOSIS-2):
+    // 1.2.1-1.7.0 made the hero title's visibility a function of
+    // the scroll offset (sibling overlays, alpha ramps, a
+    // draw-pass dissolve + sticky hand-over) and the box
+    // convicted every variant - sliced, banded, doubled, melted,
+    // absent. 1.8.0/1.9.0 answered with a FIXED STAGE over the
+    // backdrop plus a hand-built focus crossing at its edge
+    // (search in 1.8.0, explicit requesters in 1.9.0); the box
+    // convicted both crossings - focus kept landing on the
+    // TopBar's Library pill, and the diagnosis (round 2) found
+    // why: the crossing press evicted its own focus before
+    // creating the new one, the hero buttons lived inside a
+    // Crossfade keyed on the show (every Next/Prev press
+    // disposed the focused node), and success was judged by
+    // request exception, never by outcome. Once focus was
+    // ownerless, every guard was false and the next press was a
+    // from-nowhere search whose default landing is the
+    // screen-centre pill: Library.
     //
-    // 1.3.0 BOX ADDENDUM (owner's first 1.3.0 photo): the build
-    // shipped the fade as a derivedStateOf read by a sibling
-    // overlay (HeroScrollFade). The code and the shipped dex were
-    // verified verbatim-correct (one listState, the derived lambda
-    // at these very lines, the overlay called as the column's
-    // sibling), and the harness gate passed — yet on the box the
-    // photographed scrolled frame (offset ≈300dp, Continue
-    // Watching visible) shows NO fade band: the band below the
-    // nav measures bright art (blue channel 230–252), where a
-    // live fade reads near-black. Mid-animation cannot explain
-    // it: the fade's alpha is a pure function of the same frame's
-    // offset, and at any offset where Continue Watching is
-    // visible (>147dp) alpha is already 1 — a settled photo
-    // cannot catch it at 0. The failure therefore lives in the
-    // derived-state → sibling-recomposition link under the box's
-    // FOCUS-DRIVEN scroll — the one scroll driver the harness
-    // cannot exercise (it scrolls the state programmatically;
-    // Robolectric focus delivery into lazy rows is dead). The
-    // mechanism is now one that cannot lose that link: the fade
-    // is painted by the fade modifier (heroTopFade; renamed
-    // heroTopDissolve in the 1.5.0 repair below) INSIDE the
-    // LazyColumn's own draw pass, computed at draw time from
-    // the same offset values
-    // that place the items in that very pass. If the items moved,
-    // the fade in the same frame is right — by construction, not
-    // by invalidation.
-    //
-    // 1.5.0 BOX ADDENDUM (owner's two photos, Death Note and
-    // Overgeared): the draw-pass mechanism DID fire on the box —
-    // and convicted its own target. The fade painted the page
-    // colour at 0.98 alpha over the column's top 96dp; over the
-    // fixed backdrop that is a black strip under the nav at
-    // every scrolled position, and the title dissolved into
-    // that black, reading as sliced at the strip's edge. The
-    // sticky title's ramp (in over scroll 200→260dp) also ran
-    // while the hero title's second line was still mid-band, so
-    // the top carried TWO titles, doubled. The repair keeps the
-    // draw-pass placement (the part that finally worked) and
-    // replaces the target and the hand-over: heroTopDissolve
-    // masks the content's alpha so content melts into the art
-    // itself, and the sticky's ramp starts only once the hero
-    // title's bottom edge (332dp into the item) has passed the
-    // top. The standard, in the owner's terms: at every scroll
-    // position the top reads as ART + exactly ONE whole title —
-    // never a black band, never two titles, never sliced glyphs.
-    //
-    // 1.8.0 ADDENDUM — THE STAGE (owner's commissioned research,
-    // HERO-TITLE-RESEARCH-2026-12-02, §5.1; the 1.7.0 box verdict
-    // was "No tutle"): the overlay of 1.7.0 worked exactly as
-    // coded, and the code made the title absent — alpha exactly
-    // 0 from 200dp of scroll — across the 200–332dp window where
-    // the box's focus-driven navigation routinely settles while
-    // the hero is still the screen's subject (the sticky did not
-    // begin until 332dp). The research's verdict, adopted whole:
-    // every one of the five failures made the title's visibility
-    // a continuous function of the scroll offset, computed or
-    // painted somewhere other than inside the hero block itself.
-    // There is now NO scroll-coupled title function at all. The
-    // hero is a FIXED STAGE over the root backdrop (composed
-    // below, after the column), its title IN-FLOW and fully
-    // opaque inside FullBleedHero — the sibling title overlay,
-    // the scroll-coupled title alpha, the scroll reader and the
-    // transparent-title wiring are all deleted, per §5.4's
-    // dead ends. The rows live in the LazyColumn below the
-    // stage's seat (a spacer item of HERO_STAGE_SEAT height);
-    // the stage does not scroll, melt, fade with scroll, or
-    // move. What moves it is FOCUS, as a two-state machine:
-    //  - DISMISS: the moment focus first enters the rows column
-    //    (its onFocusChanged reports hasFocus — the same signal
-    //    family as userMoved / TvFocusMemory), the stage leaves
-    //    as ONE discrete piece: one uniform 200 ms alpha + 24dp
-    //    rise of the whole stage while the seat spacer animates
-    //    to 0, and the column takes the full screen. In that
-    //    state the draw-pass sticky (below) names the hero show
-    //    in the band. The two titles can never coexist: the
-    //    sticky is enabled only once the stage's alpha has
-    //    fully settled at 0 (stageDownSettled) — exclusion by
-    //    state, never by ramp arithmetic (§5.4).
-    //  - RESTORE: deterministic and symmetric. The column is
-    //    at its top region (read from listState.layoutInfo at
-    //    key time — 1.9.0, A2; the 1.8.0 shape tracked this as
-    //    firstRowFocus, a Boolean written by poster focus
-    //    callbacks, and that bookkeeping is DELETED) and the
-    //    viewer presses D-pad Up: the root key handler restores
-    //    the stage and re-arms the Play claim (1.9.0, A5:
-    //    claim-until-confirmed against Play's stable
-    //    requester; the stage subtree stays composed while
-    //    dismissed, focus-disabled). Focus landing back inside
-    //    the stage (its own onFocusChanged) also settles the
-    //    machine up. No other input restores it; no scroll
-    //    position restores or dismisses it.
-    //  - DOWN (1.9.0, A1): focus inside the stage + D-pad Down
-    //    is ONE explicit direct move to the first card of the
-    //    first content row via its registered FocusRequester,
-    //    issued by the same root handler, consumed, with the
-    //    machine flipped on the same press and the seat
-    //    SNAPPED (A3's frozen-geometry invariant).
-    // The initial focus claim is unchanged (Play, once per
-    // visit, never on a Details return) — but it no longer
-    // scrolls anything: Play is in the stage, not the column,
-    // so the claim cannot pull the column into a fade window.
-    // There is no fade window. Geometry: the stage is
-    // HERO_STAGE_HEIGHT tall over the 468dp content viewport;
-    // FullBleedHero's top spacer drops from 220dp to
-    // HERO_STAGE_TOP_SPACER so the whole block — title, meta,
-    // synopsis, buttons, rotation dots, ≈439dp — fits the
-    // viewport standing still (in the column it never had to:
-    // the claim scrolled ~20dp to fit its 488dp bottom edge).
-    // The seat is HERO_STAGE_SEAT: at stage-up rest the first
-    // row's heading (seat + the 32dp spacer item) peeks whole
-    // at the viewport's bottom edge, Crunchyroll A10's shape.
+    // 1.11.0 - THE BOUNDARY IS DELETED (diagnosis round 2,
+    // recommendation (i), the references' shape: Crunchyroll
+    // and Zangetsu both keep ONE focus world per screen). The
+    // hero is item 0 of the SAME LazyColumn as the rows. There
+    // is no stage, no seat, no canFocus machine, no root key
+    // handler, no crossing requesters: Down from Play and Up
+    // from the first row are ordinary intra-list travel - the
+    // only focus machinery in this app with a box-proven record
+    // (Details, Library, Browse, Search travel this way daily).
+    // The title stays IN-FLOW, opaque and whole inside
+    // FullBleedHero; the draw-pass sticky below names the show
+    // once the hero item has scrolled out of the top band, and
+    // the draw-pass dissolve still melts content crossing that
+    // band into the art. The hero block is HERO_STAGE_SEAT tall
+    // so the first row's heading peeks at rest (Crunchyroll A10
+    // shape - a layout constraint, not a machine). The opening
+    // Play claim is unchanged in shape (once per visit, never
+    // on a Details return, confirmed by the hero item's own
+    // focus hook, failures written to Diagnostics in plain
+    // words). Travel itself is provable only on the box - the
+    // harness cannot deliver focus into lazy rows (recorded
+    // since 1.3.0) - so the gates pin the failure class's
+    // UNREPRESENTABILITY (HeroStageContractTest) and the
+    // owner's remote is the landing's verdict.
     val listState = rememberLazyListState()
-    // The hero stage's two-state machine (1.8.0 — see the
-    // addendum above). stageDismissed is the state; stageAlpha
-    // is its one uniform transition (200 ms, whole stage).
-    var stageDismissed by remember { mutableStateOf(false) }
-    val stageAlpha by animateFloatAsState(
-        targetValue = if (stageDismissed) 0f else 1f,
-        animationSpec = tween(durationMillis = 200),
-        label = "heroStage"
-    )
-    // INVARIANT (1.9.0, STAGE-DOWN-DIAGNOSIS §5.3 / Part A3):
-    // GEOMETRY IS FROZEN BETWEEN A KEY PRESS AND THE FOCUS
-    // LANDING IT CAUSED. The seat therefore SNAPS — 406 -> 0 in
-    // the same frame as the focus move, no animateDpAsState —
-    // and the ONLY thing that animates during a crossing is the
-    // stage overlay's alpha (a sibling overlay: its fade moves
-    // nothing in the column). The 1.8.0 animated seat collapse
-    // ran a full-column relayout concurrently with the focus
-    // system's bring-into-view scroll, and every D-pad press
-    // issued inside that window was computed against moving,
-    // partially uncomposed geometry and died silently.
-    val seatHeight = if (stageDismissed) 0.dp else HERO_STAGE_SEAT
-    // 1.9.0 (Part A1/A5): the crossings are EXPLICIT direct focus
-    // moves through registered requesters — never directional
-    // search across the stage boundary. Play's requester is
-    // stable for the whole visit (the stage subtree now stays
-    // composed while dismissed, A5), and the first card of the
-    // first content row registers its requester upward through
-    // the row composables.
+    // Play's FocusRequester (kept from 1.9.0): held here so the
+    // opening claim is issued against a requester attached to a
+    // stable node - Play lives OUTSIDE the hero Crossfade now
+    // (see FullBleedHero), so the requester never detaches
+    // across a show change.
     val playRequester = remember { FocusRequester() }
-    val firstCardRequester = remember { FocusRequester() }
-    // Where focus actually is, tracked from the subtrees' own
-    // focus hooks — the key handler's guards read THESE plus the
-    // column's layoutInfo, never poster-callback bookkeeping
-    // (firstRowFocus is DELETED, A2: its last-writer-wins writes
-    // were the fragile link convicted in the diagnosis §3.1).
-    var stageHasFocus by remember { mutableStateOf(false) }
-    var columnHasFocus by remember { mutableStateOf(false) }
-    // The Play claim (1.9.0, A5): claim-until-confirmed. Armed
-    // for the opening claim (never on a Details return) and
-    // re-armed by the Up-restore; it stays armed until the
-    // stage's own onFocusChanged confirms focus arrived. The
-    // effect below issues the request; there is NO silent
-    // runCatching anywhere on this path — a claim that cannot
-    // be delivered after a bounded retry writes to Diagnostics
-    // in plain words.
+    // The opening Play claim (1.11.0 shape): claim-until-
+    // confirmed, armed once per visit (never on a Details
+    // return - TvFocusMemory carries that), stood down by the
+    // hero item's own focus hook when focus arrives. There is
+    // NO travel claim any more: Up/Down travel is the list's
+    // own, and no component requests focus for a crossing,
+    // because there is no crossing.
     var playClaimArmed by remember {
         mutableStateOf(TvFocusMemory.lastDetailsId == null)
     }
-    LaunchedEffect(playClaimArmed, stageDismissed) {
-        if (tv && playClaimArmed && !stageDismissed) {
+    LaunchedEffect(playClaimArmed) {
+        if (tv && playClaimArmed) {
             var delivered = false
             var attempts = 0
             while (!delivered && attempts < 90) {
@@ -520,161 +387,114 @@ fun HomeScreen(
             }
         }
     }
-    // Settled stage-down: the ONLY state in which the sticky
-    // title may paint — state exclusion with the hero title.
-    val stageDownSettled = stageDismissed && stageAlpha == 0f
-    // The first content row's item index in the column (seat +
-    // optional banner + optional notice + the 32dp spacer):
-    // the sticky's exit landmark — it paints only while that
-    // row is still the column's top region.
+    // The first content row's item index in the column (hero
+    // item + optional banner + optional notice + the 32dp
+    // spacer): the sticky title's exit landmark - it paints
+    // only while that row is still the column's top region.
     val firstRowIndex = 1 +
         (if (allSourcesDown) 1 else 0) +
         (if (updateAvailable != null) 1 else 0) + 1
 
-    // Which row is the FIRST content row (the Down crossing's
-    // target): Continue Watching when present, else the first
-    // non-empty AniList row in shipped order. -1 = no rows.
-    val firstRowKind = when {
-        continueItems.isNotEmpty() -> 0
-        trending.isNotEmpty() -> 1
-        topAiring.isNotEmpty() -> 2
-        popularSeason.isNotEmpty() -> 3
-        topRated.isNotEmpty() -> 4
-        else -> -1
-    }
-    val density = LocalDensity.current
-    // The Up guard's top region (1.9.0, A2), read from the
-    // column's OWN layout at key time: the first visible item is
-    // the seat/banner/notice/spacer/first-row region (index at
-    // or before the first row's) and its offset is within a
-    // small threshold of the top. Nothing else qualifies — in
-    // particular no poster callback is consulted.
-    fun columnAtTopRegion(): Boolean {
-        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull() ?: return false
-        val thresholdPx = with(density) { 64.dp.roundToPx() }
-        return first.index <= firstRowIndex && first.offset >= -thresholdPx
-    }
-    // The Down crossing's direct move (1.9.0, A1): request focus
-    // on the first card's registered requester. ORDER MATTERS
-    // (gate evidence, first 1.9.0 CI run): the handler flips
-    // stageDismissed FIRST, so the seat snap and the stage's
-    // canFocus flip land in the press's own frame; the request
-    // is issued on the FOLLOWING frame, against the frozen
-    // post-snap geometry (A3's invariant — the snap is part of
-    // the press, never of the travel window). Requesting first
-    // and snapping second dropped the landed focus in the
-    // harness when the snap relayout disposed the card's node.
-    // If the card is not composed yet, scroll the column to the
-    // first-row item and request again on the following frame —
-    // deterministic, still exactly one press. A landing that
-    // still fails is written to Diagnostics in plain words
-    // (never swallowed).
-    fun moveFocusToFirstCard() {
-        scope.launch {
-            withFrameNanos { }
-            val delivered = try {
-                firstCardRequester.requestFocus()
-                true
-            } catch (e: Exception) {
-                false
-            }
-            if (!delivered) {
-                listState.scrollToItem(firstRowIndex)
-                withFrameNanos { }
-                val landed = try {
-                    firstCardRequester.requestFocus()
-                    true
-                } catch (e: Exception) {
-                    false
-                }
-                if (!landed) {
-                    com.xanyme.app.data.Diagnostics.record(
-                        db, "Home", "home", "Focus travel",
-                        "Pressing Down on the hero could not move focus to the first show in the rows.",
-                        "The first card's focus requester was not attached even after the column scrolled the first row into view."
-                    )
-                }
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || !tv) return@onPreviewKeyEvent false
-                // DOWN CROSSING (1.9.0, A1): focus inside the
-                // stage + Down = ONE direct move to the first
-                // card of the first content row, through its
-                // registered requester. The stage machine flips
-                // on the SAME press (its seat snaps — see the
-                // invariant at seatHeight) and the event is
-                // consumed, so the press cannot also run a
-                // directional search across the boundary. This
-                // holds from EVERY hero button, Play / Previous /
-                // Next / My List / More Info alike — the guard is
-                // the stage subtree's hasFocus, not the button.
-                if (event.key == Key.DirectionDown && !stageDismissed && stageHasFocus) {
-                    // Flip FIRST (the seat snaps in this press's
-                    // own frame), then issue the direct move —
-                    // see moveFocusToFirstCard's ordering note.
-                    stageDismissed = true
-                    moveFocusToFirstCard()
-                    return@onPreviewKeyEvent true
-                }
-                // UP CROSSING (1.9.0, A1/A2): focus in the rows
-                // column AND the column at its top region (read
-                // from listState.layoutInfo at key time) + Up =
-                // restore the stage and re-arm the Play claim,
-                // which the claim effect issues against Play's
-                // stable requester until the stage's focus hook
-                // confirms arrival. Consumed, so the press can
-                // never fall through to raw search and leap to
-                // the TopBar. Any other Up passes through to
-                // ordinary row-to-row search.
-                if (event.key == Key.DirectionUp && stageDismissed &&
-                    columnHasFocus && columnAtTopRegion()
-                ) {
-                    stageDismissed = false
-                    playClaimArmed = true
-                    return@onPreviewKeyEvent true
-                }
-                // UP FROM THE HERO (A6): no handler — the press
-                // falls through to raw search, whose only
-                // candidates above the stage are the TopBar's,
-                // exactly as shipped. That crossing was never
-                // broken and stays raw search by design.
-                false
-            }
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         // No backdrop here since 1.2.0 — it lives at the app root
         // (MainActivity) so it can fill the whole screen; this
         // screen only publishes the hero (above) and lays its
         // content over the root layer.
+        // 1.11.0: NO root key handler. The 1.8.0/1.9.0 handler
+        // that intercepted Up/Down at the stage boundary is
+        // deleted with the boundary — every press on Home is
+        // ordinary focus travel inside one list, plus the
+        // TopBar's own raw search above the hero, exactly as
+        // shipped for that crossing.
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
-                // Stage dismiss (1.8.0): focus entering the rows
-                // is the machine's dismiss signal — the column
-                // gaining focus as a group means a row control
-                // took it. (Focus LEAVING, e.g. for the poster
-                // dialog, changes nothing.)
-                .onFocusChanged {
-                    columnHasFocus = it.hasFocus
-                    if (tv && it.hasFocus) stageDismissed = true
-                }
-                .heroStickyTitle(listState, tv && stageDownSettled, hero?.titleText().orEmpty(), firstRowIndex)
+                .heroStickyTitle(listState, tv, hero?.titleText().orEmpty(), firstRowIndex)
                 .heroTopDissolve(listState, tv)
         ) {
-        // The hero's seat (1.8.0): on TV the hero itself is the
-        // fixed stage composed after this column — the column's
-        // first item is only the space it sits over, HERO_STAGE_
-        // SEAT tall while the stage is up (the first row peeks
-        // below it) and 0 once the stage has been dismissed, so
-        // the rows take the full screen. On phone the hero is
-        // still the column's first item, exactly as shipped.
+        // The hero (1.11.0): item 0 of the SAME column as the
+        // rows. On TV the FullBleedHero block stands
+        // HERO_STAGE_SEAT tall in its item box, content
+        // bottom-anchored, so the first row's heading peeks
+        // below it at rest (a layout constraint, not a machine).
+        // On phone the boxed HeroBanner, exactly as shipped.
+        // The hero item's focus hook does ONE job: it confirms
+        // the opening Play claim when focus arrives inside the
+        // hero (see playClaimArmed above). It keeps no other
+        // focus state — there is no travel machine to feed.
         if (tv) {
-            item { Spacer(modifier = Modifier.height(seatHeight)) }
+            item {
+                hero?.let { h ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(HERO_STAGE_SEAT)
+                            .onFocusChanged {
+                                if (it.hasFocus && playClaimArmed) {
+                                    playClaimArmed = false
+                                }
+                            }
+                    ) {
+                        Box(modifier = Modifier.align(Alignment.BottomStart)) {
+                            FullBleedHero(
+                                media = h,
+                                inList = heroInList,
+                                topSpacer = 0.dp,
+                                playRequester = playRequester,
+                                onPlay = { onPlay(h.id, 1) },
+                                onMoreInfo = { onOpenDetails(h.id) },
+                                // Previous / Next (1.9.0, Part B):
+                                // the hero's manual walk through
+                                // Trending, WRAP-AROUND at both
+                                // ends (the buttons never disable).
+                                // They move the hero only —
+                                // heroMedia is the same single
+                                // state focus-follow writes. Present
+                                // only when there is somewhere to
+                                // walk.
+                                onPrevious = if (trending.size > 1) {
+                                    {
+                                        val idx = trending.indexOfFirst { it.id == h.id }
+                                            .coerceAtLeast(0)
+                                        heroMedia = trending[(idx - 1 + trending.size) % trending.size]
+                                    }
+                                } else {
+                                    null
+                                },
+                                onNext = if (trending.size > 1) {
+                                    {
+                                        val idx = trending.indexOfFirst { it.id == h.id }
+                                            .coerceAtLeast(0)
+                                        heroMedia = trending[(idx + 1) % trending.size]
+                                    }
+                                } else {
+                                    null
+                                },
+                                onToggleList = {
+                                    scope.launch {
+                                        if (heroInList) {
+                                            LibraryStore(db).delete(h.id)
+                                            heroInList = false
+                                        } else {
+                                            LibraryStore(db).upsert(
+                                                LibraryEntry(
+                                                    mediaId = h.id,
+                                                    title = h.titleText(),
+                                                    coverUrl = h.coverUrl(),
+                                                    status = "PLANNING",
+                                                    totalEpisodes = h.episodes,
+                                                    lastWatched = System.currentTimeMillis()
+                                                )
+                                            )
+                                            heroInList = true
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         } else {
             featured?.let { f ->
                 item {
@@ -780,10 +600,7 @@ fun HomeScreen(
                     sidePad = sidePad,
                     isTv = tv,
                     onOpen = onOpenDetails,
-                    // Continue Watching is the first content row
-                    // whenever it exists (1.8.0 stage machine).
                     onPosterFocused = { heroMedia = it },
-                    firstCardRequester = if (firstRowKind == 0) firstCardRequester else null,
                     onPosterLongClick = { actionMedia = it; actionFromCw = true }
                 )
             }
@@ -791,126 +608,21 @@ fun HomeScreen(
         }
         // Rows
         if (trending.isNotEmpty()) {
-            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }, firstCardRequester = if (firstRowKind == 1) firstCardRequester else null) }
+            item { HomeRow("Trending Now", trending, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (topAiring.isNotEmpty()) {
-            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }, firstCardRequester = if (firstRowKind == 2) firstCardRequester else null) }
+            item { HomeRow("Top Airing", topAiring, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (popularSeason.isNotEmpty()) {
-            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }, firstCardRequester = if (firstRowKind == 3) firstCardRequester else null) }
+            item { HomeRow("Popular This Season", popularSeason, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (topRated.isNotEmpty()) {
-            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }, firstCardRequester = if (firstRowKind == 4) firstCardRequester else null) }
+            item { HomeRow("Top Rated", topRated, cardW, cardH, sidePad, tv, onOpenDetails, onPosterFocused = { heroMedia = it }, onPosterLongClick = { actionMedia = it; actionFromCw = false }) }
             item { Spacer(modifier = Modifier.height(48.dp)) }
         }
-        }
-        // The hero STAGE (1.8.0 — replaces the 1.7.0 title
-        // overlay, deleted with its alpha function; see the
-        // addendum at listState and HERO-TITLE-RESEARCH §5.1):
-        // FullBleedHero composed as a FIXED stage over the root
-        // backdrop, a sibling ABOVE the rows column, its title
-        // in-flow and fully opaque inside the block. It does not
-        // scroll, melt, or move with the column at all; the only
-        // motion it ever makes is the two-state machine's one
-        // uniform 200 ms leave/return (alpha + a 24dp rise,
-        // applied to the whole stage at once). Its content still
-        // follows the single heroMedia state with the block's
-        // own 400 ms Crossfade. While focus is in the hero, the
-        // first row peeks below the seat (the column's first
-        // item); the moment focus enters the rows the stage is
-        // dismissed (the column's focus hook above).
-        //
-        // 1.9.0 (A5): the stage subtree STAYS COMPOSED while
-        // dismissed — it is never uncomposed at alpha 0 — with
-        // focus disabled via focusProperties { canFocus =
-        // !stageDismissed }. Play's FocusRequester therefore
-        // never detaches, restore is a flag flip, and the 1.8.0
-        // claim race (a LaunchedEffect inside a conditional
-        // modifier, self-disarming before its request landed,
-        // failure swallowed by runCatching) ceases to exist:
-        // the claim is issued by the HomeScreen-level effect at
-        // playClaimArmed and confirmed by this subtree's focus
-        // hook below.
-        if (tv) {
-            hero?.let { h ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(HERO_STAGE_HEIGHT)
-                        .graphicsLayer {
-                            alpha = stageAlpha
-                            translationY = -(1f - stageAlpha) * 24.dp.toPx()
-                        }
-                        .focusProperties { canFocus = !stageDismissed }
-                        .onFocusChanged {
-                            stageHasFocus = it.hasFocus
-                            if (it.hasFocus) {
-                                stageDismissed = false
-                                // Claim CONFIRMED (A5): focus
-                                // arrived inside the stage, so
-                                // the armed claim is stood down.
-                                if (playClaimArmed) playClaimArmed = false
-                            }
-                        }
-                ) {
-                    FullBleedHero(
-                        media = h,
-                        inList = heroInList,
-                        topSpacer = HERO_STAGE_TOP_SPACER,
-                        playRequester = playRequester,
-                        onPlay = { onPlay(h.id, 1) },
-                        onMoreInfo = { onOpenDetails(h.id) },
-                        // Previous / Next (1.9.0, Part B): the
-                        // hero's manual walk through Trending,
-                        // WRAP-AROUND at both ends (the buttons
-                        // never disable). They move the hero
-                        // only — heroMedia is the same single
-                        // state focus-follow writes. Present
-                        // only when there is somewhere to walk.
-                        onPrevious = if (trending.size > 1) {
-                            {
-                                val idx = trending.indexOfFirst { it.id == h.id }
-                                    .coerceAtLeast(0)
-                                heroMedia = trending[(idx - 1 + trending.size) % trending.size]
-                            }
-                        } else {
-                            null
-                        },
-                        onNext = if (trending.size > 1) {
-                            {
-                                val idx = trending.indexOfFirst { it.id == h.id }
-                                    .coerceAtLeast(0)
-                                heroMedia = trending[(idx + 1) % trending.size]
-                            }
-                        } else {
-                            null
-                        },
-                        onToggleList = {
-                            scope.launch {
-                                if (heroInList) {
-                                    LibraryStore(db).delete(h.id)
-                                    heroInList = false
-                                } else {
-                                    LibraryStore(db).upsert(
-                                        LibraryEntry(
-                                            mediaId = h.id,
-                                            title = h.titleText(),
-                                            coverUrl = h.coverUrl(),
-                                            status = "PLANNING",
-                                            totalEpisodes = h.episodes,
-                                            lastWatched = System.currentTimeMillis()
-                                        )
-                                    )
-                                    heroInList = true
-                                }
-                            }
-                        }
-                    )
-                }
-            }
         }
         // The top dissolving edge is NOT a sibling any more — since
         // the 1.3.0 box addendum above it rides the LazyColumn's
@@ -1287,14 +999,14 @@ fun FullBleedHero(
     // The top spacer's height. The shipped default (220dp, was
     // 290 — the first row's title must PEEK at the bottom of the
     // screen on the TV, Crunchyroll study A10, 1.1.9) is the
-    // in-column geometry the gates compose. Home's 1.8.0 stage
-    // passes HERO_STAGE_TOP_SPACER (132dp): the fixed stage has
-    // no claim scroll to borrow room from, so the block stands
-    // shorter and fits the viewport whole. The title is IN-FLOW
-    // and fully opaque in both — 1.7.0's transparent-title wiring
-    // is gone with the sibling overlay it served
-    // (HERO-TITLE-RESEARCH §5.4: no sibling/overlay title in any
-    // form).
+    // in-column geometry the gates compose. Home (1.11.0)
+    // passes 0: its hero item is a fixed-height box and
+    // FullBleedHero's content is bottom-anchored inside it, so
+    // the block stands in the stage's old place without a
+    // spacer. The title is IN-FLOW and fully opaque in both —
+    // 1.7.0's transparent-title wiring is gone with the sibling
+    // overlay it served (HERO-TITLE-RESEARCH §5.4: no
+    // sibling/overlay title in any form).
     topSpacer: androidx.compose.ui.unit.Dp = 220.dp
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1339,23 +1051,49 @@ fun FullBleedHero(
                     modifier = Modifier.padding(top = 10.dp)
                 )
             }
-            // The two-pill action cluster (AniLight reference,
-            // adopted 1.1.9): ONE primary pill (Play), and ONE
-            // combined secondary pill holding My List and More
-            // Info as two focus stops inside a single dark pill —
-            // instead of three separate buttons competing with
-            // the art.
-            Row(modifier = Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        }
+        }
+        // The action row (1.11.0 — STAGE-NAV-DIAGNOSIS-2 §3/§4):
+        // composed OUTSIDE the Crossfade above and OUTSIDE the
+        // 62% text column. Controls never live inside content
+        // keyed on the show they display: the 1.9.0 shape put
+        // all five buttons inside Crossfade(targetState =
+        // media), so every Next/Prev press disposed the focused
+        // button's node mid-fade and focus fell to the TopBar
+        // (the owner's "It advance plus it goes to library nav
+        // bar"). Here the row is a stable subtree — a show
+        // change recomposes the text and the art around focus
+        // nodes that never die. The row also takes the stage's
+        // full width minus the 48dp start inset: the 62% column
+        // is a TEXT readability width, and inside it the five
+        // stops' ~613dp of intrinsic width were rationed to
+        // ~531dp, the deficit landing on the last label (More
+        // Info, squashed on the box). At full width every stop
+        // stands at its intrinsic size.
+        // The two-pill action cluster (AniLight reference,
+        // adopted 1.1.9): ONE primary pill (Play), and ONE
+        // combined secondary pill holding My List and More
+        // Info as two focus stops inside a single dark pill —
+        // instead of three separate buttons competing with
+        // the art. Previous / Next (1.9.0) flank Play.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 48.dp, end = 16.dp, top = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
                 // Previous / Next flank Play in the row's focus
                 // order (Previous, Play, Next, then the My List /
                 // More Info pill) — plain dark pills with the
                 // same icon+label treatment and 56dp TV height
                 // as the secondary pill, so they read at TV
                 // distance and steer like everything else in the
-                // row. Down from ANY of them is the root
-                // handler's direct move to the first card (A1):
-                // the guard is the stage subtree's hasFocus, so
-                // these buttons inherit the crossing for free.
+                // row. Down from ANY of them is ordinary
+                // intra-list travel (1.11.0): the hero is item 0
+                // of the same LazyColumn as the rows, so the
+                // focus system's own search walks from these
+                // buttons to the first row's cards — there is no
+                // crossing handler any more.
                 if (onPrevious != null) {
                     Box(
                         modifier = Modifier
@@ -1464,9 +1202,7 @@ fun FullBleedHero(
             // Rotation dots: REMOVED with the auto-rotation
             // itself (1.9.0, Part B). The hero's position in
             // Trending is now walked by the Prev / Next buttons
-            // in the action row above — no dots, no timer.
-        }
-        }
+        // in the action row above — no dots, no timer.
     }
 }
 
@@ -1594,31 +1330,33 @@ internal fun Modifier.heroTopDissolve(state: LazyListState, enabled: Boolean): M
  * inside the chain its own ink would be masked away by the
  * very dissolve it rides.
  *
- * 1.8.0 ADDENDUM — the hand-over is by STATE now, not by ramp
- * arithmetic. The 332→364dp in-ramp above was geometry of the
- * hero ITEM (its title's bottom edge at 332dp); the hero is no
- * longer an item — it is the fixed stage (see the addendum at
- * HomeScreen's listState) — so the landmark the ramp read no
- * longer exists. What replaces it is stricter than the ramp
- * ever was: the caller enables this modifier ONLY in the
- * settled stage-down state (stageDismissed && the stage's
- * alpha fully 0), a state in which the hero title is not
- * painted anywhere, at any scroll position, by construction —
- * the §5.4 rule (hand-over by state exclusion, never by ramp
- * arithmetic alone) applied literally. The paint itself —
- * draw-pass, native canvas, same typeface/size/inset/ellipsize
- * — is unchanged, as is the exit's shape: the sticky yields
- * once the first content row has scrolled past the top, now
- * read as the first visible item's index passing
- * [firstRowIndex] instead of the hero item's bottom edge
- * crossing the band.
+ * 1.8.0 ADDENDUM — the hand-over was by STATE (the settled
+ * stage-down state), because the hero was then the fixed stage
+ * and its title's geometry no longer existed in the column.
+ *
+ * 1.11.0 ADDENDUM — the hero is an item of the column again
+ * (item 0), so the hand-over is by LAYOUT once more, read at
+ * draw time from the same layoutInfo that places the items:
+ * the sticky paints only once the hero item's bottom edge has
+ * passed the 96dp band plus the 76dp action block (the item
+ * not visible, or its bottom at or above that line). Until then the real
+ * title is in the band — dissolving through it via
+ * heroTopDissolve — and the sticky carries no ink, so at no
+ * scroll position do both titles paint. This is not the
+ * 1.5.0 ramp: there is no alpha function of the offset here,
+ * only a binary read of where the hero item IS, in the same
+ * pass that placed it. The paint itself — draw-pass, native
+ * canvas, same typeface/size/inset/ellipsize — is unchanged,
+ * as is the exit's shape: the sticky yields once the first
+ * content row has scrolled past the top (the first visible
+ * item's index passing [firstRowIndex]).
  */
 @Composable
 internal fun Modifier.heroStickyTitle(
     state: LazyListState,
     enabled: Boolean,
     title: String,
-    // 1.8.0: the first content row's item index — the sticky's
+    // The first content row's item index — the sticky's
     // exit landmark (see the KDoc addendum). Defaults to
     // "no exit" for direct compositions.
     firstRowIndex: Int = Int.MAX_VALUE
@@ -1640,18 +1378,36 @@ internal fun Modifier.heroStickyTitle(
     return drawWithContent {
         drawContent()
         if (enabled && title.isNotBlank()) {
-            // 1.8.0 (the stage — see the KDoc addendum above):
-            // [enabled] now carries the whole hand-over. It is
-            // true only in the settled stage-down state, where
-            // the hero title no longer exists anywhere — so the
-            // alpha is simply 1, with no in-ramp to overlap
-            // anything. The EXIT keeps its shape: once the first
-            // content row has scrolled past the top (the first
-            // visible item is below it), the band belongs to the
-            // rows and the sticky stops painting; scroll back
-            // and it returns, deterministically.
-            val firstVisible = state.layoutInfo.visibleItemsInfo.firstOrNull()
-            if (firstVisible != null && firstVisible.index <= firstRowIndex) {
+            // 1.11.0 (the hero is item 0 again — see the KDoc
+            // addendum above): the hand-over is a binary read of
+            // the hero item's place in THIS pass's layout. The
+            // sticky paints only once the hero item's bottom
+            // edge has left the 96dp band — before that, the
+            // real in-flow title is what the band carries
+            // (dissolving as it crosses), and the sticky must
+            // not add a second title over it. The EXIT keeps
+            // its shape: once the first content row has scrolled
+            // past the top (the first visible item is below it),
+            // the band belongs to the rows and the sticky stops
+            // painting; scroll back and it returns,
+            // deterministically.
+            val visible = state.layoutInfo.visibleItemsInfo
+            val heroItem = visible.firstOrNull { it.index == 0 }
+            // The landmark is the hero item's bottom edge
+            // passing the band PLUS the action block (76dp:
+            // the buttons' 56 + their 20 top padding). The
+            // buttons are the hero's last element: once they
+            // have crossed the band, nothing of the hero's own
+            // naming remains in the readable zone, and the
+            // title — bottom-anchored above them — has left it
+            // earlier still. (The focus system's computed
+            // landing for the first row's first card, ~284dp of
+            // scroll, sits past this landmark, so the settled
+            // scrolled state is always named.)
+            val heroOutOfBand = heroItem == null ||
+                heroItem.offset + heroItem.size <= (96 + 76).dp.toPx()
+            val firstVisible = visible.firstOrNull()
+            if (heroOutOfBand && firstVisible != null && firstVisible.index <= firstRowIndex) {
                 paint.textSize = 22.sp.toPx()
                 paint.alpha = 255
                 val ellipsized = android.text.TextUtils.ellipsize(
@@ -1678,12 +1434,23 @@ private fun mediaMetaLine(media: Media): String = listOfNotNull(
 
 @Composable
 fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -> Unit) {
-    val heroH = if (isTv) 460.dp else 220.dp
-    val sidePad = if (isTv) 64.dp else 16.dp
+    // The PHONE hero (1.11.0, mobile beauty pass): composed FOR
+    // portrait instead of carrying the TV banner's shape at a
+    // smaller size (the owner's "for mobile it's ugly" was this
+    // block: a 220dp TV banner with TV type, squeezed into a
+    // phone). Now: a tall art block (340dp) melting into the
+    // page background, content bottom-anchored on the 16dp text
+    // line — FEATURED eyebrow, the title at phone scale, one
+    // meta line, a two-line synopsis, and the two settled pills
+    // (Play filled, More Info outline). The top of the art
+    // carries a light scrim for the phone top bar (MainActivity
+    // overlays the wordmark + Settings gear on the hero).
+    // HeroBanner's only caller is Home's phone branch; the TV
+    // hero is FullBleedHero, untouched.
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(heroH)
+            .height(340.dp)
             .background(BackgroundDark)
     ) {
         AsyncImage(
@@ -1697,36 +1464,40 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, MaterialTheme.colorScheme.background),
-                        startY = 0f,
-                        endY = Float.POSITIVE_INFINITY
+                        colorStops = arrayOf(
+                            0f to Color.Black.copy(alpha = 0.38f),
+                            0.3f to Color.Transparent,
+                            0.62f to Color.Transparent,
+                            1f to MaterialTheme.colorScheme.background
+                        )
                     )
                 )
         )
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = sidePad, bottom = if (isTv) 48.dp else 16.dp, end = sidePad)
+                .padding(start = 16.dp, end = 16.dp, bottom = 18.dp)
         ) {
             Text(
                 text = "FEATURED",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp
+                letterSpacing = 3.sp
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(7.dp))
             Text(
                 text = media.titleText(),
                 color = Color.White,
-                fontSize = if (isTv) 48.sp else 24.sp,
+                fontSize = 30.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                lineHeight = 34.sp,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             val info = mediaMetaLine(media)
             if (info.isNotEmpty()) {
-                Text(text = info, color = Color(0xFFCCCCCC), fontSize = if (isTv) 14.sp else 12.sp, modifier = Modifier.padding(top = 6.dp))
+                Text(text = info, color = Color(0xFFD7D7DE), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
             val synopsis = media.description
                 ?.replace(Regex("<[^>]*>"), "")
@@ -1734,28 +1505,29 @@ fun HeroBanner(media: Media, isTv: Boolean, onPlay: () -> Unit, onMoreInfo: () -
             if (!synopsis.isNullOrBlank()) {
                 Text(
                     text = synopsis,
-                    color = Color(0xFFCCCCCC),
-                    fontSize = if (isTv) 15.sp else 13.sp,
+                    color = Color(0xFFC9C9D1),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
-            Row(modifier = Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(modifier = Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onPlay,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.height(if (isTv) 56.dp else 44.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
                 ) {
-                    Text("▶  Play", fontSize = if (isTv) 16.sp else 14.sp, fontWeight = FontWeight.Bold)
+                    Text("▶  Play", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     onClick = onMoreInfo,
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.height(if (isTv) 56.dp else 44.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
                 ) {
-                    Text("More Info", fontSize = if (isTv) 16.sp else 14.sp, color = Color.White)
+                    Text("More Info", fontSize = 15.sp, color = Color.White)
                 }
             }
         }
@@ -1783,6 +1555,7 @@ fun ContinueWatchingRow(
             modifier = Modifier.padding(start = sidePad, bottom = 16.dp)
         )
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        if (isTv) {
         LazyRow(
             state = rowState,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1812,6 +1585,79 @@ fun ContinueWatchingRow(
                     onLongClick = { onPosterLongClick(m) },
                     modifier = if (isTv) Modifier.tvRestoreFocus(m.id) else Modifier
                 )
+            }
+        }
+        } else {
+            // PHONE (1.11.0, mobile beauty pass): Continue
+            // Watching cards are LANDSCAPE on the phone — a
+            // 172x97 art card with the progress bar pinned to
+            // the art's bottom edge and the words under it (the
+            // show's name, then "Episode N • time left"). The
+            // TV rail above keeps its poster cards exactly as
+            // shipped. A tap opens Details and a long press
+            // opens the same actions dialog as the poster
+            // cards — the doors are the same; only the card
+            // shape is the phone's.
+            LazyRow(
+                state = rowState,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
+            ) {
+                itemsIndexed(items, key = { _, it -> it.first.id }) { _, (m, p) ->
+                    Column(modifier = Modifier.width(172.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(172.dp)
+                                .height(97.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(com.xanyme.app.ui.theme.SurfaceFill)
+                                .combinedClickable(
+                                    onClick = { onOpen(m.id) },
+                                    onLongClick = { onPosterLongClick(m) }
+                                )
+                        ) {
+                            AsyncImage(
+                                model = m.bannerImage ?: m.coverUrl(),
+                                contentDescription = m.titleText(),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (p.durationMs > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .background(Color.White.copy(alpha = 0.25f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth((p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f))
+                                            .height(4.dp)
+                                            .background(Color.White)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            m.titleText(),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                        Text(
+                            "Episode ${p.episode}" +
+                                (timeLeftText(p.positionMs, p.durationMs)?.let { "  •  $it" } ?: ""),
+                            color = com.xanyme.app.ui.theme.TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
             }
         }
     }

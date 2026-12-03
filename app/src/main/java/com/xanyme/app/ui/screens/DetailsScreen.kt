@@ -54,6 +54,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -773,7 +774,7 @@ fun DetailsScreen(
             // Details adoption): Status · Format · Year · Episodes
             // (+ Duration) as labelled stats under the header, and a
             // live countdown for releasing titles.
-            StatsRow(m)
+            StatsRow(m, isTv)
             CountdownLine(m, nowSec)
             }
         }
@@ -1666,13 +1667,30 @@ fun DetailsScreen(
                 }
             }
         } else {
-            item {
-                Text(
-                    "Episodes appear here once a source is picked for this anime — pick one in the strip above.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 15.sp,
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
-                )
+            if (isTv) {
+                item {
+                    Text(
+                        "Episodes appear here once a source is picked for this anime — pick one in the strip above.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 15.sp,
+                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
+                    )
+                }
+            } else {
+                item {
+                    PhoneEpisodesEmptyState(
+                        displayMatches = displayMatches,
+                        autoResolvedMatch = autoResolvedMatch,
+                        pickChoice = pickChoice,
+                        onPick = { choice ->
+                            pickChoice = choice
+                            scope.launch {
+                                db.source().setPick(AnimeSourcePick(mediaId, choice))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
+                    )
+                }
             }
         }
         }
@@ -1907,7 +1925,13 @@ internal fun episodesStatText(total: Int?, nextAiringEpisode: Int?): String = wh
  * labelled stats in one surface card under the header.
  */
 @Composable
-private fun StatsRow(m: Media) {
+private fun StatsRow(m: Media, isTv: Boolean) {
+    if (!isTv) {
+        Box(modifier = Modifier.padding(top = 22.dp)) {
+            PhoneStatsStrip(m)
+        }
+        return
+    }
     val stats = mutableListOf<Pair<String, String>>()
     stats += "Status" to prettyStatus(m.status)
     stats += "Format" to prettyFormat(m.format)
@@ -1934,6 +1958,187 @@ private fun StatsRow(m: Media) {
                 Text(value, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp))
             }
         }
+    }
+}
+
+/**
+ * The phone stats strip (1.11.0): the same four/five stats as
+ * [StatsRow]'s TV card, in a compact weighted strip that fits a
+ * phone's width without wrapping a value mid-phrase. Weighted
+ * columns give Episodes room for "9 so far" on one line; hairline
+ * dividers separate the columns. Total height is at most 72dp.
+ */
+@Composable
+internal fun PhoneStatsStrip(m: Media) {
+    val yearText = when {
+        m.seasonYear != null && !m.season.isNullOrBlank() ->
+            "${m.season.lowercase().replaceFirstChar { it.uppercase() }} ${m.seasonYear}"
+        m.seasonYear != null -> m.seasonYear.toString()
+        else -> "—"
+    }
+    val stats = mutableListOf<Triple<String, String, Float>>()
+    stats += Triple("Status", prettyStatus(m.status), 1.25f)
+    stats += Triple("Format", prettyFormat(m.format), 0.62f)
+    stats += Triple("Year", yearText, 1.05f)
+    stats += Triple("Episodes", episodesStatText(m.episodes, m.nextAiringEpisode?.episode), 0.95f)
+    m.duration?.let { stats += Triple("Duration", "$it min", 0.9f) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(SurfaceVariantDark)
+            .testTag("detailsStatsStrip")
+            .padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        stats.forEachIndexed { index, (label, value, weight) ->
+            if (index > 0) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(28.dp)
+                        .background(Color.White.copy(alpha = 0.08f))
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+            }
+            Column(modifier = Modifier.weight(weight)) {
+                Text(
+                    label.uppercase(),
+                    color = TextSecondary,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp,
+                    maxLines = 1
+                )
+                Text(
+                    value,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+            if (index < stats.lastIndex) {
+                Spacer(modifier = Modifier.width(10.dp))
+            }
+        }
+    }
+}
+
+/**
+ * The phone Episodes empty state (1.11.0): when no source is
+ * picked yet, the phone layout has no source strip above the
+ * episodes, so this state carries the picker itself — an Auto
+ * row and one row per source that has this anime, in the Sources
+ * tab's card shape. Picking a row performs the same write the
+ * Sources tab performs, via [onPick] ("auto" for Auto, otherwise
+ * the source's id as a string). When no installed source has
+ * this anime, only the heading and the body are shown.
+ */
+@Composable
+internal fun PhoneEpisodesEmptyState(
+    displayMatches: List<SourceMatch>,
+    autoResolvedMatch: SourceMatch.Has?,
+    pickChoice: String?,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hasMatches = displayMatches.filterIsInstance<SourceMatch.Has>()
+    val showRows = hasMatches.isNotEmpty() || autoResolvedMatch != null
+    Column(modifier = modifier) {
+        Text(
+            "No source picked yet",
+            color = Color.White,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            if (showRows) {
+                "Pick a source for this anime and its episodes will appear here."
+            } else {
+                "Episodes will appear here once a source is picked for this anime — sources live in the Sources tab."
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+        if (showRows) {
+            Spacer(modifier = Modifier.height(14.dp))
+            PhonePickRow(
+                title = "Auto",
+                sub = if (autoResolvedMatch != null) {
+                    "Plays from ${autoResolvedMatch.source.name} — the first source that has this anime"
+                } else {
+                    "The first source that has this anime"
+                },
+                selected = pickChoice == "auto",
+                onClick = { onPick("auto") }
+            )
+            for (match in hasMatches) {
+                Spacer(modifier = Modifier.height(10.dp))
+                PhonePickRow(
+                    title = match.source.name,
+                    sub = "Installed source",
+                    selected = pickChoice == match.source.id.toString(),
+                    onClick = { onPick(match.source.id.toString()) }
+                )
+            }
+            Text(
+                "You can change the source for this anime any time in the Sources tab.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                modifier = Modifier.padding(top = 12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhonePickRow(
+    title: String,
+    sub: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SurfaceVariantDark)
+            .then(
+                if (selected) {
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier
+                }
+            )
+            .clickable { onClick() }
+            .padding(18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Text(
+                sub,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 15.sp,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        Text(
+            if (selected) "Selected" else "Pick",
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 

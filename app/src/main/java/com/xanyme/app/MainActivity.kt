@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,6 +86,28 @@ val BOTTOM_NAV = listOf(
     NavItem("installed", "Sources", Icons.Filled.Source)
 )
 val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountCircle)
+
+/**
+ * The route bases the phone top bar covers (1.11.0): the
+ * phone's tab screens. Before 1.11.0 the phone had NO way to
+ * open Settings at all — the settings destination existed but
+ * only the TV TopBar navigated to it. The bar below carries
+ * the Settings gear, so it shows on exactly these routes and
+ * nowhere else: Settings itself, Diagnostics, Schedule, the
+ * source pages, the player and the details screens keep their
+ * own chrome.
+ */
+internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "sources", "installed")
+
+/**
+ * The phone top bar's visibility rule (1.11.0), kept pure so
+ * the contract test can pin it without composing the app:
+ * a covered tab route, and never over the player or a details
+ * screen. The call sites additionally gate on !isTv — TV keeps
+ * its TopBar and never composes this bar.
+ */
+internal fun phoneBarVisible(routeBase: String, isPlayer: Boolean, isDetails: Boolean): Boolean =
+    !isPlayer && !isDetails && routeBase in PHONE_BAR_ROUTES
 
 class MainActivity : ComponentActivity() {
 
@@ -295,6 +319,23 @@ fun XanymeApp(db: AppDatabase) {
                         }
                     )
                     .padding(padding)
+                    // The phone top bar's content inset (1.11.0):
+                    // on the phone tab screens OTHER than Home,
+                    // the first content clears the 56dp overlay
+                    // bar. Home takes NO inset — its hero art runs
+                    // under the bar by design. TV never reaches
+                    // this branch: the gate is !isTv first, and
+                    // phoneBarVisible is false off the tab routes
+                    // anyway.
+                    .then(
+                        if (!isTv && phoneBarVisible(currentRouteBase, isPlayer, isDetails) &&
+                            currentRouteBase != "home"
+                        ) {
+                            Modifier.padding(top = 56.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
             NavHost(navController = navController, startDestination = "home") {
                 composable("home") {
@@ -526,6 +567,66 @@ fun XanymeApp(db: AppDatabase) {
                 }
             }
             }
+        }
+        // The phone top bar (1.11.0): an overlay INSIDE the root
+        // Box, composed AFTER the Scaffold so it draws above the
+        // content — the phone's Settings door (see PhoneTopBar).
+        // Phone-only by construction: the gate is !isTv plus the
+        // pure phoneBarVisible rule, so TV composition is
+        // byte-identical to before.
+        if (!isTv && phoneBarVisible(currentRouteBase, isPlayer, isDetails)) {
+            PhoneTopBar(
+                onOpenSettings = {
+                    navController.navigate("settings") { launchSingleTop = true }
+                }
+            )
+        }
+    }
+}
+
+/**
+ * The phone top bar (1.11.0, mobile-pass DESIGN.md M1): 56dp,
+ * full width, floating over the content under a black scrim
+ * gradient (0.55 → 0) so it reads over Home's hero art and the
+ * plain tab screens alike. The wordmark sits at the left; the
+ * gear at the right is the phone's Settings door — one tap to
+ * the settings destination that, before 1.11.0, nothing on the
+ * phone navigated to.
+ */
+@Composable
+private fun PhoneTopBar(onOpenSettings: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(
+                        androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f),
+                        androidx.compose.ui.graphics.Color.Transparent
+                    )
+                )
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "XANYME",
+            color = androidx.compose.ui.graphics.Color.White,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 2.5.sp,
+            modifier = Modifier.padding(start = 16.dp)
+        )
+        Box(modifier = Modifier.weight(1f))
+        IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(
+                Icons.Filled.Settings,
+                contentDescription = "Settings",
+                tint = androidx.compose.ui.graphics.Color.White
+            )
         }
     }
 }
