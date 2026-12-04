@@ -285,16 +285,23 @@ import org.robolectric.annotation.GraphicsMode
  *    window's lower band under the fade — the sampler
  *    and its >= 2 threshold are unchanged.
  *  - The title line-1 sampler moves to a NAV-FREE
- *    x-window (1020..1280px): since 1.13.2 the TopBar
- *    floats over the title zone's band, and its labels'
- *    ink shares that band's left/centre — sampling the
- *    old x-range would let nav ink impersonate title
- *    ink. The fixture titles' first lines reach the
- *    sampled window (they span the text column), the
- *    nav's items end left of it and its icons stand
- *    right of it, and the reserved-maximums one-line
+ *    x-window: since 1.13.2 the TopBar floats over the
+ *    title zone's band — sampling the old x-range would
+ *    let the bar's white wordmark and selected label
+ *    impersonate title ink. The window settled at
+ *    480..1280px: right of the bar's white ink (wordmark
+ *    and the selected Home label end by ~390px), left of
+ *    its white icon buttons (~1728px+), over only its
+ *    grey unselected labels, which the near-white ink
+ *    threshold rejects (the first 1.13.2 run proved that
+ *    empirically — a window over two grey labels read
+ *    exactly 0; that same run showed the fixture titles'
+ *    first lines do not reach 1020px, which is why the
+ *    window starts at 480, not further right). The
+ *    assertion itself is unchanged (line 1 must carry
+ *    real title ink), and the reserved-maximums one-line
  *    assertion (upper band EMPTY) stays exact: a
- *    one-line title's ink never reaches that window
+ *    one-line title's ink never reaches that band
  *    either. Line 2's band is below the bar's content
  *    and its sampler is unchanged but for the re-base.
  *  - sweep_*: the travel ranges re-base to the new
@@ -546,19 +553,23 @@ class HeroStageContractTest {
     // bands at [0, 112] and [112, 224]; sampled inside the
     // bands, clear of their edges.
     // LINE 1's sampler reads a NAV-FREE x-window: the bar
-    // floats over this band and its wordmark/labels carry
-    // white ink across the band's left and centre, which
-    // the old x-range (120..1000) would count as title
-    // ink. The bar's items end left of x=1020px and its
-    // two icon buttons stand at the screen's far right
-    // (~1700px+), so x [1020, 1280] holds only the title
-    // (the fixture titles' first lines span the 62% text
-    // column into this window) over the backdrop art
-    // (whose bands are not white). Line 2's band
-    // [112, 224]px lies below the bar's content (its ink
-    // ends ~120px; its gradient is black and adds no
-    // white), so line 2 keeps the full x-range.
-    private fun titleLine1Ink(bmp: Bitmap): Int = inkRows(bmp, 16, 96, x0 = 1020, x1 = 1280)
+    // floats over this band, and its white ink — the
+    // wordmark (x ~48..188px) and the selected Home label
+    // (accent-coloured, x ~320..390px) — stands left of
+    // x=480px; its two white icon buttons stand at the
+    // far right (~1728px+). Between them the bar carries
+    // only unselected labels in onSurfaceVariant grey,
+    // which the ink counter's near-white threshold
+    // rejects — proven on the first 1.13.2 run, where a
+    // window over two grey labels read exactly 0. So
+    // x [480, 1280] holds only the title (every fixture
+    // title's first line spans from x=96px well past
+    // 480px) over the backdrop art (whose bands are not
+    // white). Line 2's band [112, 224]px lies below the
+    // bar's content (its ink ends ~120px; its gradient is
+    // black and adds no white), so line 2 keeps the full
+    // x-range.
+    private fun titleLine1Ink(bmp: Bitmap): Int = inkRows(bmp, 16, 96, x0 = 480, x1 = 1280)
     private fun titleLine2Ink(bmp: Bitmap): Int = inkRows(bmp, 128, 208)
     private fun titleInk(bmp: Bitmap): Int = titleLine1Ink(bmp) + titleLine2Ink(bmp)
 
