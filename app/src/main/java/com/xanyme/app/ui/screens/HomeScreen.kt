@@ -1481,7 +1481,7 @@ fun FullBleedHero(
                 maxLines = 2,
                 overflow = TextOverflow.Clip,
                 onTextLayout = { result ->
-                    if (result.didOverflowVertical) {
+                    if (result.multiParagraph.didExceedMaxLines) {
                         val next = HERO_TITLE_STEPS
                             .firstOrNull { it < titleStep }
                         if (next != null) titleStep = next
