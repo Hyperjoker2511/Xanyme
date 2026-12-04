@@ -423,16 +423,27 @@ class HeroBackdropProofTest {
                             // mirrors the fixed-stage structure —
                             // the rows windowed below the stage,
                             // the hero composed directly as the
-                            // stage (280dp / 8dp are HomeScreen's
-                            // private stage constants, hardcoded
-                            // here as before).
+                            // stage (hardcoded HomeScreen stage
+                            // constants, as before).
+                            // 1.13.1 LEDGER: the padding is now
+                            // the stage TOTAL (302dp — the
+                            // compressed 246dp hero + the 56dp
+                            // heading band), the hero's top
+                            // inset is 0dp, and the row renders
+                            // without its heading, as in
+                            // production, where the stage
+                            // carries the first row's heading
+                            // (this replica does not draw the
+                            // stage's heading — the offset
+                            // accounts for its band).
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize().padding(top = 280.dp)
+                                modifier = Modifier.fillMaxSize().padding(top = 302.dp)
                             ) {
                                 item {
                                     HomeRow(
                                         "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
-                                        onOpenDetails = {}
+                                        onOpenDetails = {},
+                                        showHeading = false
                                     )
                                 }
                             }
@@ -444,7 +455,7 @@ class HeroBackdropProofTest {
                                 onPlay = {},
                                 onMoreInfo = {},
                                 onToggleList = {},
-                                topSpacer = 8.dp
+                                topSpacer = 0.dp
                             )
                         }
                     }

@@ -221,22 +221,31 @@ class HeroProductionProbeTest {
                     // item 0 inside a key-handler root Box). The
                     // fixed-stage structure it now mirrors: the
                     // rows in their own LazyColumn windowed
-                    // below the stage by the 280dp top padding,
-                    // the hero composed directly as the stage.
-                    // (280dp / 8dp are HomeScreen's private
-                    // HERO_STAGE_HEIGHT / HERO_STAGE_TOP_INSET,
-                    // hardcoded here as this replica hardcoded
-                    // the old geometry.)
+                    // below the stage by the top padding, the
+                    // hero composed directly as the stage.
+                    // 1.13.1 LEDGER: the padding is now the
+                    // stage TOTAL (302dp — the compressed
+                    // 246dp hero + the 56dp heading band) and
+                    // the hero's top inset is 0dp (HomeScreen's
+                    // private HERO_STAGE_TOTAL /
+                    // HERO_STAGE_TOP_INSET, hardcoded here as
+                    // this replica hardcoded the old geometry);
+                    // the CW row renders without its heading,
+                    // as in production, where the stage carries
+                    // it (this replica does not draw the
+                    // stage's heading — the offset accounts
+                    // for its band).
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize().padding(top = 280.dp)
+                        modifier = Modifier.fillMaxSize().padding(top = 302.dp)
                     ) {
                         item {
                             ContinueWatchingRow(
                                 items = cwItems,
                                 cardW = 180.dp, cardH = 270.dp, sidePad = 48.dp,
                                 isTv = true,
-                                onOpen = {}
+                                onOpen = {},
+                                showHeading = false
                             )
                         }
                         item { Spacer(modifier = Modifier.height(32.dp)) }
@@ -257,7 +266,7 @@ class HeroProductionProbeTest {
                         onPlay = {},
                         onMoreInfo = {},
                         onToggleList = {},
-                        topSpacer = 8.dp
+                        topSpacer = 0.dp
                     )
                 }
             }

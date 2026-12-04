@@ -78,6 +78,32 @@ import org.robolectric.annotation.GraphicsMode
  * 20dp, synopsis 44dp, buttons 56dp — 280dp of stage over
  * a 188dp rows window in the 468dp TV content box.
  *
+ * 1.13.1 — THE GEOMETRY CORRECTION (the owner's box
+ * verdict on 1.13.0: the first row's posters stood half
+ * cut — the 188dp window was shorter than one 270dp
+ * poster, and the heading inside it ate 48dp more, so
+ * 140dp of art showed at rest). The stage is compressed
+ * by 34dp (inset deleted, gaps tightened, synopsis
+ * reserve 40dp at a 20sp line height — the title zone
+ * keeps its full 112dp) and the FIRST row's heading
+ * moves into the stage's fixed bottom edge (a 56dp
+ * band), so the window's first item is the poster rail
+ * itself. The full account, pinned in production below:
+ * 246dp hero + 56dp heading band + 166dp window = the
+ * 468dp content box. Stated plainly in the ledger
+ * because the arithmetic is the design: a 270dp window
+ * would need the stage at 198dp, and the keeps alone —
+ * title zone 112 + meta 20 + buttons 56 + the heading
+ * band's 56 — already exceed that before a single gap
+ * or synopsis line; the window therefore takes
+ * everything the keeps leave, the art's visible height
+ * at rest rises 140dp -> 166dp, and a 24dp bottom fade
+ * (present only while the window can scroll forward)
+ * makes the art's continuation below the window's edge
+ * read as depth. The window's measured height and top
+ * are pinned EXACTLY (test 2), so any future geometry
+ * change must re-derive the account deliberately.
+ *
  * WHY: four builds (1.12.1–1.12.4) failed to move the hero
  * title's missing first line, and research round 4 —
  * reading the shipped Compose 1.7.6 artifacts — cleared the
@@ -100,9 +126,14 @@ import org.robolectric.annotation.GraphicsMode
  *     the claim, the buttons, one scroll driver per row).
  *  2. PRODUCTION REST (productionRest_*): at rest the hero
  *     title is WHOLE in the fixed title zone (both line
- *     bands carry ink), Play stands displayed, and the
- *     first row's heading stands inside the rows window
- *     below the stage.
+ *     bands carry ink), Play stands displayed, the first
+ *     row's heading stands in the stage's fixed bottom
+ *     edge (1.13.1 — no longer inside the rows window),
+ *     the rows window's measured top and height match
+ *     the geometry account exactly (302dp / 166dp), and
+ *     the first row's poster art reaches the window's
+ *     bottom edge (it is cut by the window and its fade,
+ *     never by an internal gap).
  *  3. THE FIXED-STAGE PIN (productionRest_*): scrolling
  *     the rows window does NOT move Play (its semantics
  *     bounds are unchanged) and the title's ink stays in
@@ -167,6 +198,42 @@ import org.robolectric.annotation.GraphicsMode
  *    §5.4 dead-end assertions carry over verbatim).
  *  - nextPress_* and heroActionRow_widthBudget_* carry
  *    over (the button row is the shipped stops verbatim).
+ *
+ * CHANGED IN 1.13.1 (ledger — no silent weakening):
+ *  - The zone samplers move with the compressed stage
+ *    (title zone now content 0..112dp, the action row at
+ *    content 190..246dp, the stage heading at content
+ *    254..286dp, the window at content 302..468dp).
+ *  - productionRest_fixedStage_*: the heading assertion
+ *    INVERTS its layer — the first row's heading must
+ *    stand in the STAGE (above the window's top edge),
+ *    where 1.13.0 required it inside the window; the
+ *    scroll-travel proof moves from that heading (now
+ *    fixed — the test asserts it does NOT move, a
+ *    stronger form of the stage pin) to the Trending
+ *    heading arriving in the window, and the test gains
+ *    the window-account pin (measured top/height) and
+ *    the art-to-the-window's-edge pin. The test is
+ *    renamed ...firstRowHeadingInStage... for the move.
+ *  - sweep_*: the CW heading's travel assertion becomes
+ *    a fixedness assertion (it stands in the stage now);
+ *    the travel proof is the Trending heading's end
+ *    position, its range re-based to the new window top.
+ *  - rowsWindowColumnId: the window column is now found
+ *    as the OUTERMOST scrollable ancestor of the first
+ *    CW poster (the CW heading, its old anchor, no longer
+ *    lives in the window), and the id is cached after
+ *    the first derivation — the column node itself is
+ *    never disposed, while the poster it was derived
+ *    from scrolls out of composition during the sweep.
+ *  - extremeTitle_*: Play's expected offset drops with
+ *    the compressed gaps/synopsis (380px, was ~464px);
+ *    the zone-ink assertion is unchanged.
+ *  - Pin 1 gains the 1.13.1 load-bearing pieces (the
+ *    heading band, the stage total, the stage heading,
+ *    the window fade); the window-offset pin follows the
+ *    new source shape (windowTop, not the inline
+ *    HERO_STAGE_HEIGHT expression).
  *
  * CI WIRING: hero-proof.yml enumerates its test classes
  * explicitly — this class replaces its previous form there.
@@ -380,23 +447,51 @@ class HeroStageContractTest {
     }
 
     // The fixed stage's zones (xhdpi: 1dp = 2px; the content
-    // box starts at screen y = 72dp = 144px for the TopBar):
-    // title zone = content 8..120dp -> screen [160, 384]px,
-    // its two 56dp line bands at [160, 272] and [272, 384];
-    // sampled inside the bands, clear of their edges.
-    private fun titleLine1Ink(bmp: Bitmap): Int = inkRows(bmp, 176, 256)
-    private fun titleLine2Ink(bmp: Bitmap): Int = inkRows(bmp, 288, 368)
+    // box starts at screen y = 72dp = 144px for the TopBar).
+    // 1.13.1 geometry: title zone = content 0..112dp ->
+    // screen [144, 368]px, its two 56dp line bands at
+    // [144, 256] and [256, 368]; sampled inside the bands,
+    // clear of their edges.
+    private fun titleLine1Ink(bmp: Bitmap): Int = inkRows(bmp, 160, 240)
+    private fun titleLine2Ink(bmp: Bitmap): Int = inkRows(bmp, 272, 352)
     private fun titleInk(bmp: Bitmap): Int = titleLine1Ink(bmp) + titleLine2Ink(bmp)
 
     /** Play-pill ink (the white filled pill) in the action
-     *  row's zone: content 224..280dp -> screen [592, 704]px;
+     *  row's zone: content 190..246dp -> screen [524, 636]px;
      *  Play stands after Prev, at roughly x [336, 582]px. */
-    private fun buttonsInk(bmp: Bitmap): Int = inkRows(bmp, 610, 690, x0 = 340, x1 = 580)
+    private fun buttonsInk(bmp: Bitmap): Int = inkRows(bmp, 540, 620, x0 = 340, x1 = 580)
 
-    /** The first row's heading ink inside the rows window:
-     *  the window starts at content 280dp -> screen 704px;
-     *  the heading text stands at its top. */
-    private fun headingInk(bmp: Bitmap): Int = inkRows(bmp, 706, 744, x0 = 96, x1 = 700)
+    /** The first row's heading ink — since 1.13.1 it stands
+     *  in the STAGE's fixed bottom edge: content 254..286dp
+     *  -> screen [652, 716]px, above the window's top edge
+     *  (748px). */
+    private fun headingInk(bmp: Bitmap): Int = inkRows(bmp, 658, 706, x0 = 96, x1 = 700)
+
+    /** Poster-art rows in the window's lower band: the
+     *  fixture's cover colour (215,175,35), allowed to be
+     *  darkened by the window's bottom fade (its last 24dp
+     *  = screen [1032, 1080]px). The window spans screen
+     *  [748, 1080]px; the band sampled here is its last
+     *  ~40dp. The banner art's bands (red/green/blue) are
+     *  excluded by the matcher, so only card art counts:
+     *  the first row's art must REACH this band — it is cut
+     *  by the window's edge and the fade, never by an
+     *  internal gap. */
+    private fun windowArtRows(bmp: Bitmap): Int {
+        var rows = 0
+        for (y in 1000..1060 step 4) {
+            var hits = 0
+            for (x in 120..1000 step 8) {
+                val c = bmp.getPixel(x, y)
+                val r = AndroidColor.red(c)
+                val g = AndroidColor.green(c)
+                val b = AndroidColor.blue(c)
+                if (r in 100..245 && g in 65..215 && b <= 95 && r - b >= 55) hits++
+            }
+            if (hits >= 4) rows++
+        }
+        return rows
+    }
 
     private fun assertStagePresent(bmp: Bitmap, where: String) {
         val title = titleInk(bmp)
@@ -408,19 +503,38 @@ class HeroStageContractTest {
         )
     }
 
+    private var cachedWindowColumnId: Int? = null
+
     /** The rows window's column node id, identified
-     *  structurally: the scrollable ANCESTOR of the first
-     *  row's heading. */
+     *  structurally: the OUTERMOST scrollable ancestor of
+     *  the first Continue Watching poster (its cover image
+     *  carries the show's title as its content description;
+     *  the inner scrollable ancestor is the row's own
+     *  LazyRow, the outer one is the window). Since 1.13.1
+     *  the CW heading — this derivation's 1.13.0 anchor —
+     *  stands in the stage, not in the window, so the
+     *  poster anchors it instead. The id is CACHED after
+     *  the first derivation (at rest): the column node
+     *  itself is never disposed, while the poster it was
+     *  derived from scrolls out of composition during the
+     *  sweep. */
     private fun rowsWindowColumnId(): Int? {
-        val heading = composeRule.onAllNodesWithText("Continue Watching")
+        cachedWindowColumnId?.let { return it }
+        val poster = composeRule
+            .onAllNodesWithContentDescription(
+                "Reincarnated as a Sword Another Wish to Live a Carefree Life"
+            )
             .fetchSemanticsNodes().firstOrNull() ?: return null
-        var node = heading.parent
-        while (node != null &&
-            runCatching { node.config[SemanticsActions.ScrollBy] }.isFailure
-        ) {
+        var node = poster.parent
+        var outermost: Int? = null
+        while (node != null) {
+            if (runCatching { node.config[SemanticsActions.ScrollBy] }.isSuccess) {
+                outermost = node.id
+            }
             node = node.parent
         }
-        return node?.id
+        cachedWindowColumnId = outermost
+        return outermost
     }
 
     /** Scroll the rows window so item [index] stands at its
@@ -462,8 +576,16 @@ class HeroStageContractTest {
         return parts.joinToString(" ").trim().ifEmpty { null }
     }
 
+    /** The rows window column's bounds in root (px), via
+     *  the cached structural derivation. */
+    private fun windowColumnBounds(): androidx.compose.ui.geometry.Rect? {
+        val columnId = rowsWindowColumnId() ?: return null
+        val matcher = androidx.compose.ui.test.SemanticsMatcher("rows window column") { it.id == columnId }
+        return composeRule.onNode(matcher).fetchSemanticsNode().boundsInRoot
+    }
+
     @Test
-    fun productionRest_fixedStage_titleWhole_firstRowHeadingInWindow_stageDoesNotMove() {
+    fun productionRest_fixedStage_titleWhole_firstRowHeadingInStage_stageDoesNotMove() {
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
         awaitLoaded()
         composeRule.onNodeWithText("▶  Play").assertIsDisplayed()
@@ -475,11 +597,47 @@ class HeroStageContractTest {
         println("STAGE rest title line1=$line1 line2=$line2")
         assertTrue("rest: hero title line 1 must render whole in the fixed zone — ink rows = $line1", line1 >= 2)
         assertTrue("rest: hero title line 2 must render whole in the fixed zone — ink rows = $line2", line2 >= 2)
-        // The first row's heading stands inside the rows
-        // window, below the stage.
+        // The first row's heading stands in the STAGE's
+        // fixed bottom edge (1.13.1): ink in the stage's
+        // heading band, and its semantics node stands ABOVE
+        // the rows window's top edge (748px) — it is drawn
+        // by the stage layer, not by the window.
         val heading = headingInk(bmp)
         println("STAGE rest headingInk=$heading")
-        assertTrue("rest: the first row's heading must stand in the rows window — ink rows = $heading", heading >= 1)
+        assertTrue("rest: the first row's heading must stand in the stage's bottom edge — ink rows = $heading", heading >= 1)
+        val cwHeadingTop0 = composeRule.onAllNodesWithText("Continue Watching")
+            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
+        println("STAGE rest CW heading top=$cwHeadingTop0 (window top = 748px)")
+        assertTrue(
+            "rest: the first row's heading node must stand in the stage, above the window's top edge — top = $cwHeadingTop0",
+            cwHeadingTop0 != null && cwHeadingTop0 < 748f
+        )
+        // THE WINDOW ACCOUNT (1.13.1 — the property that
+        // failed on the box in 1.13.0, pinned exactly): the
+        // rows window's measured top and height in the
+        // production composition. 246dp hero + 56dp heading
+        // band puts the window's top at content 302dp
+        // (screen 748px) and leaves it 166dp (332px) of the
+        // 468dp content box — every dp accounted, so any
+        // future geometry change must re-derive it here
+        // deliberately rather than drift into another
+        // half-cut row.
+        val window = windowColumnBounds()
+        println("STAGE rest window bounds=$window")
+        assertTrue(
+            "the rows window must start at the stage's total height (content 302dp = screen 748px) — bounds = $window",
+            window != null && kotlin.math.abs(window.top - 748f) <= 3f
+        )
+        assertTrue(
+            "the rows window must be 166dp tall (332px) — the full remainder of the 468dp content box — bounds = $window",
+            window != null && kotlin.math.abs(window.height - 332f) <= 3f
+        )
+        // The first row's poster art reaches the window's
+        // bottom edge: it is cut by the window (and softened
+        // by its fade), never by an internal gap.
+        val art = windowArtRows(bmp)
+        println("STAGE rest windowArtRows=$art")
+        assertTrue("rest: the first row's poster art must reach the window's bottom edge — art rows in the lower band = $art", art >= 2)
         assertStagePresent(bmp, "rest")
         // THE FIXED-STAGE PIN (the 1.11.0 composition pin,
         // inverted): Play is NOT an item of the rows column,
@@ -491,19 +649,28 @@ class HeroStageContractTest {
         // and false of every in-column build.)
         val playTop0 = composeRule.onNodeWithText("▶  Play")
             .fetchSemanticsNode().boundsInRoot.top
-        val headingTop0 = composeRule.onAllNodesWithText("Continue Watching")
-            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
         scrollWindowToIndex(2)
-        // The scroll must be REAL for the pin below to mean
-        // anything: the first row's heading has moved up out
-        // of its rest place (disposed past the window top, or
-        // standing at least 100px higher).
-        val headingTop1 = composeRule.onAllNodesWithText("Continue Watching")
+        // The scroll must be REAL for the pins below to mean
+        // anything: the Trending heading — an in-window
+        // heading — has travelled into the window and stands
+        // inside it.
+        val trendingTop1 = composeRule.onAllNodesWithText("Trending Now")
             .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        println("STAGE pin travel: heading $headingTop0 -> $headingTop1")
+        println("STAGE pin travel: Trending heading top after scroll = $trendingTop1")
         assertTrue(
-            "the rows window must actually scroll for this pin — heading $headingTop0 -> $headingTop1",
-            headingTop0 != null && (headingTop1 == null || headingTop0 - headingTop1 >= 100f)
+            "the rows window must actually scroll for this pin — the Trending heading must stand in the window after scrolling to it, top = $trendingTop1",
+            trendingTop1 != null && trendingTop1 >= 740f && trendingTop1 <= 1080f
+        )
+        // And the stage's own heading must NOT have moved:
+        // it belongs to the fixed stage, not to the window
+        // it names (1.13.1 — the heading's fixedness is part
+        // of the stage pin now).
+        val cwHeadingTop1 = composeRule.onAllNodesWithText("Continue Watching")
+            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
+        println("STAGE pin: CW heading top before=$cwHeadingTop0 after rows scroll=$cwHeadingTop1")
+        assertTrue(
+            "the stage's heading must NOT move when the rows window scrolls (it is part of the fixed stage) — top $cwHeadingTop0 -> $cwHeadingTop1",
+            cwHeadingTop0 != null && cwHeadingTop1 != null && kotlin.math.abs(cwHeadingTop1 - cwHeadingTop0) < 2f
         )
         val playTop1 = composeRule.onAllNodesWithText("▶  Play")
             .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
@@ -534,22 +701,29 @@ class HeroStageContractTest {
         val cwRest = headingTop("Continue Watching")
         assertTrue("sweep rest: the 'Continue Watching' heading must be composed", cwRest != null)
         // Item indices in the window (no banner/notice in
-        // this fixture): 0 = Continue Watching, 1 = spacer,
-        // 2 = Trending Now, 3 = trailing spacer.
+        // this fixture): 0 = Continue Watching (the rail
+        // alone since 1.13.1 — its heading stands in the
+        // stage), 1 = spacer, 2 = Trending Now, 3 = trailing
+        // spacer.
         for (index in listOf(1, 2, 3)) {
             scrollWindowToIndex(index)
             assertStagePresent(capture(), "sweep at item $index")
             println("STAGE sweep item $index: CW top=${headingTop("Continue Watching")} Trending top=${headingTop("Trending Now")}")
         }
+        // The CW heading stands in the STAGE (1.13.1): the
+        // sweep must NOT move it — its fixedness across the
+        // window's whole travel is the stage pin's strongest
+        // form. The travel proof itself is the Trending
+        // heading's end position (below).
         val cwEnd = headingTop("Continue Watching")
         assertTrue(
-            "sweep: the window must actually travel — the CW heading left its rest place ($cwRest -> $cwEnd)",
-            cwEnd == null || cwRest!! - cwEnd >= 100f
+            "sweep: the stage's CW heading must NOT move while the window travels — ($cwRest -> $cwEnd)",
+            cwEnd != null && cwRest != null && kotlin.math.abs(cwEnd - cwRest) < 2f
         )
         val trendingEnd = headingTop("Trending Now")
         assertTrue(
             "sweep: the last row's heading must stand in the window at the travel end — top = $trendingEnd",
-            trendingEnd != null && trendingEnd >= 700f && trendingEnd <= 900f
+            trendingEnd != null && trendingEnd >= 744f && trendingEnd <= 944f
         )
     }
 
@@ -647,8 +821,8 @@ class HeroStageContractTest {
             .fetchSemanticsNode().boundsInRoot.top
         println("STAGE extreme title Play top=$playTop")
         assertTrue(
-            "extreme title: Play must stand at the reserved offset (zone 224 + gaps/meta/synopsis 168 = ~464px at topSpacer 0, within a line's tolerance) — top = $playTop",
-            playTop > 420f && playTop < 520f
+            "extreme title: Play must stand at the reserved offset (zone 224 + gaps/meta/synopsis 156 = ~380px at topSpacer 0, within a line's tolerance) — top = $playTop",
+            playTop > 330f && playTop < 470f
         )
     }
 
@@ -820,7 +994,11 @@ class HeroStageContractTest {
         // The new shape's load-bearing pieces are present:
         assertTrue("the hero still composes FullBleedHero (now the fixed stage block)", home.contains("FullBleedHero("))
         assertTrue("the stage geometry stands in the tree", home.contains("val HERO_STAGE_HEIGHT"))
-        assertTrue("the rows window is offset by the stage height", home.contains("HERO_STAGE_HEIGHT else 0.dp"))
+        assertTrue("the rows window is offset by the stage total (1.13.1: hero + heading band when the stage carries the heading)", home.contains("val windowTop"))
+        assertTrue("the heading band stands in the tree (1.13.1)", home.contains("val HERO_HEADING_BAND"))
+        assertTrue("the stage total stands in the tree (1.13.1)", home.contains("val HERO_STAGE_TOTAL"))
+        assertTrue("the stage carries the first row's heading in its bottom edge (1.13.1)", home.contains("stageHeading"))
+        assertTrue("the window's bottom-edge fade stands in the tree (1.13.1)", home.contains("HERO_WINDOW_FADE"))
         assertTrue("the explicit focus links stand in the tree", home.contains("fun Modifier.focusLink"))
         assertTrue("the opening claim still requests Play's requester", home.contains("playRequester.requestFocus()"))
         assertTrue("Previous button is in the hero row", home.contains("‹  Prev"))

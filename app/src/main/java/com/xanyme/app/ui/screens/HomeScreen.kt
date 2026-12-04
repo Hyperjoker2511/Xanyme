@@ -124,6 +124,40 @@ import kotlinx.coroutines.withContext
  *    top inset 8 + title zone 112 + gap 10 + meta 20 +
  *    gap 10 + synopsis 44 + gap 20 + buttons 56 = 280dp
  *  of stage; the rows window takes the remaining 188dp.
+ *
+ *  1.13.1 — THE GEOMETRY CORRECTION (the owner's box
+ *  verdict on 1.13.0: "bottom posters are half cut"). The
+ *  188dp window was shorter than one 270dp poster, so the
+ *  first row's art was clipped mid-poster at rest and
+ *  could never stand whole in the window at any scroll
+ *  offset. The stage is compressed by 34dp — the top
+ *  inset is deleted, the inter-element gaps tighten
+ *  (10 -> 4, buttons' top gap 20 -> 10) and the synopsis
+ *  reserve drops to 40dp (its two lines at a 20sp line
+ *  height; the title zone keeps its full 112dp — the
+ *  title is not cramped to buy the space):
+ *    inset 0 + title zone 112 + gap 4 + meta 20 + gap 4 +
+ *    synopsis 40 + gap 10 + buttons 56 = 246dp of hero.
+ *  The FIRST row's heading leaves the window and stands
+ *  in the stage's fixed bottom edge (a 56dp band: 8 gap +
+ *  the 26sp line + its shipped 16dp bottom pad), so the
+ *  window's first item is the poster rail itself. The
+ *  full account against the 468dp content box:
+ *    246 hero + 56 heading band + 166 window = 468.
+ *  Stated plainly, because the arithmetic is the design:
+ *  a 270dp window under this stage would need the stage
+ *  at 198dp, and the stage's own keeps — title zone 112
+ *  + meta 20 + buttons 56, before the heading band's 56
+ *  and any gap or synopsis at all — already sum past
+ *  that. The window therefore takes everything the keeps
+ *  leave (166dp, up from 188dp of window of which the
+ *  heading ate 48 — the first row's ART now shows 166dp
+ *  at rest against 140dp in 1.13.0), and the window's
+ *  bottom edge carries a 24dp fade into the page
+ *  background so the art's continuation below the edge
+ *  reads as depth, never as a cut. The fade stands only
+ *  while the window can scroll forward; at the list's
+ *  end it lifts, so the last row stands clean.
  *  The title zone is two lines at the shipped 48sp with an
  *  explicit 56sp line height (the phone hero's proven
  *  shape — research candidate 3's ingredient, now closed
@@ -131,16 +165,47 @@ import kotlinx.coroutines.withContext
  *  lines steps DOWN through [HERO_TITLE_STEPS] via
  *  onTextLayout — shrink before ever truncating, and the
  *  hero title NEVER ellipsizes. */
-private val HERO_STAGE_TOP_INSET = 8.dp
+private val HERO_STAGE_TOP_INSET = 0.dp
 private val HERO_TITLE_ZONE_HEIGHT = 112.dp
 private val HERO_META_HEIGHT = 20.dp
-private val HERO_SYNOPSIS_HEIGHT = 44.dp
-private val HERO_STAGE_GAP = 10.dp
-private val HERO_BUTTONS_TOP_GAP = 20.dp
+private val HERO_SYNOPSIS_HEIGHT = 40.dp
+private val HERO_STAGE_GAP = 4.dp
+private val HERO_BUTTONS_TOP_GAP = 10.dp
 private val HERO_BUTTONS_HEIGHT = 56.dp
 private val HERO_STAGE_HEIGHT = HERO_STAGE_TOP_INSET + HERO_TITLE_ZONE_HEIGHT +
     HERO_STAGE_GAP + HERO_META_HEIGHT + HERO_STAGE_GAP + HERO_SYNOPSIS_HEIGHT +
     HERO_BUTTONS_TOP_GAP + HERO_BUTTONS_HEIGHT
+
+/** The first row's heading band (1.13.1): the heading
+ *  stands in the stage's fixed bottom edge, drawn by the
+ *  stage layer in the shipped section-title style — an
+ *  8dp gap under the action row (the stage's compressed
+ *  rhythm), the 26sp line's 32dp allowance, and the same
+ *  16dp bottom pad every heading in the window carries,
+ *  so the eye cannot tell this heading changed layers.
+ *  The band is part of the stage's total height: the
+ *  rows window begins below it and its first item is the
+ *  poster rail itself. */
+private val HERO_HEADING_TOP_GAP = 8.dp
+private val HERO_HEADING_HEIGHT = 32.dp
+private val HERO_HEADING_BOTTOM_PAD = 16.dp
+private val HERO_HEADING_BAND = HERO_HEADING_TOP_GAP + HERO_HEADING_HEIGHT +
+    HERO_HEADING_BOTTOM_PAD
+
+/** The stage's total height when its heading stands
+ *  (1.13.1): hero + heading band. The rows window's top
+ *  offset is this when the stage carries the heading,
+ *  HERO_STAGE_HEIGHT when it does not (a banner or the
+ *  update notice stands in the window instead, and the
+ *  first row keeps its in-window heading below them). */
+private val HERO_STAGE_TOTAL = HERO_STAGE_HEIGHT + HERO_HEADING_BAND
+
+/** The rows window's bottom-edge fade (1.13.1): poster
+ *  art dissolving into the page background over the
+ *  window's last 24dp, so the continuation below the
+ *  edge reads as intentional depth. Rows area only —
+ *  nothing is ever laid over the stage. */
+private val HERO_WINDOW_FADE = 24.dp
 
 /** The hero title's size steps (sp), largest first: 48sp is
  *  the shipped size; the step-down is the never-truncate
@@ -483,10 +548,15 @@ fun HomeScreen(
     // are history.
     // The phone column's scroll state (the phone Home is one
     // LazyColumn, as shipped — 1.13.0 changes the TV face
-    // only). The TV rows window below needs no state: the
-    // dissolve and sticky readers that consumed it are
-    // deleted with the in-column hero.
+    // only).
     val listState = rememberLazyListState()
+    // The TV rows window's scroll state (1.13.1): the
+    // window's bottom-edge fade reads its canScrollForward
+    // — the fade stands only while more rows wait below.
+    // (In 1.13.0 the window needed no state: the dissolve
+    // and sticky readers that once consumed one were
+    // deleted with the in-column hero.)
+    val tvWindowState = rememberLazyListState()
     // Play's FocusRequester (kept from 1.9.0): held here so the
     // opening claim is issued against a requester attached to a
     // stable node — Play lives in the fixed stage now (see
@@ -614,14 +684,46 @@ fun HomeScreen(
         if (tv) {
             // 1.13.0 — THE FIXED STAGE. The rows live in their
             // own LazyColumn, windowed BELOW the stage by the
-            // top padding: the list's viewport IS the window
-            // (468 − 280 = 188dp), and it scrolls inside itself
-            // only — no item of it can ever enter the stage's
-            // region, and the hero is not one of its items.
+            // top padding: the list's viewport IS the window,
+            // and it scrolls inside itself only — no item of
+            // it can ever enter the stage's region, and the
+            // hero is not one of its items.
+            // 1.13.1 — the stage carries the FIRST row's
+            // heading in its fixed bottom edge (see the
+            // geometry note at HERO_HEADING_BAND): the stage
+            // layer below draws it, the window's first item
+            // is the poster rail itself, and the window's top
+            // offset grows by the band. The heading moves
+            // ONLY when nothing else stands at the window's
+            // head: while the all-sources-down banner or the
+            // update notice stands, the first row keeps its
+            // in-window heading below them, exactly as
+            // shipped — the stage never duplicates a heading
+            // the window is also drawing.
+            val stageHeading = if (
+                hero != null && !allSourcesDown && updateAvailable == null
+            ) {
+                when (firstRowKey) {
+                    "cw" -> "Continue Watching"
+                    "trending" -> "Trending Now"
+                    "airing" -> "Top Airing"
+                    "season" -> "Popular This Season"
+                    "rated" -> "Top Rated"
+                    else -> null
+                }
+            } else {
+                null
+            }
+            val windowTop = if (hero != null) {
+                if (stageHeading != null) HERO_STAGE_TOTAL else HERO_STAGE_HEIGHT
+            } else {
+                0.dp
+            }
             LazyColumn(
+                state = tvWindowState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = if (hero != null) HERO_STAGE_HEIGHT else 0.dp)
+                    .padding(top = windowTop)
             ) {
                 homeRowsItems(
                     tv = true,
@@ -655,7 +757,34 @@ fun HomeScreen(
                     firstRow = firstRowKey,
                     firstRowUpTarget = firstRowUpTarget,
                     onFirstRowEntry = { firstRowEntryRequester = it },
-                    leadingSpacer = false
+                    leadingSpacer = false,
+                    firstRowHeadingInStage = stageHeading != null
+                )
+            }
+            // The window's bottom-edge fade (1.13.1): the
+            // poster art dissolves into the page background
+            // over the window's last 24dp, so the art's
+            // continuation below the edge reads as depth,
+            // never as a cut. It stands only while the
+            // window can scroll forward — at the list's end
+            // it lifts and the last row stands clean. A
+            // plain background box: it consumes no input
+            // and sits over the rows area only, never over
+            // the stage.
+            if (hero != null && tvWindowState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(HERO_WINDOW_FADE)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    com.xanyme.app.ui.theme.BackgroundDark
+                                )
+                            )
+                        )
                 )
             }
             // The fixed stage itself: a plain sibling layer at
@@ -676,6 +805,7 @@ fun HomeScreen(
                             }
                         }
                 ) {
+                    Column {
                     FullBleedHero(
                         media = h,
                         inList = heroInList,
@@ -731,6 +861,36 @@ fun HomeScreen(
                         downTarget = heroDownTarget,
                         sidePad = sidePad
                     )
+                    // The first row's heading, in the
+                    // stage's fixed bottom edge (1.13.1 —
+                    // see the geometry note at
+                    // HERO_HEADING_BAND): the shipped
+                    // section-title style at the stage's
+                    // own left inset — the same sidePad the
+                    // hero text, the buttons, the window's
+                    // headings and its poster rails all
+                    // start from, so the whole screen
+                    // shares one vertical line. Its 8dp top
+                    // gap is the stage's compressed rhythm;
+                    // its 16dp bottom pad is every other
+                    // heading's own, so the seam between
+                    // the stage and the window is invisible.
+                    // The heading is not focusable and
+                    // carries no wiring: the crossings live
+                    // on the cards and the buttons, exactly
+                    // as in 1.13.0.
+                    if (stageHeading != null) {
+                        Spacer(modifier = Modifier.height(HERO_HEADING_TOP_GAP))
+                        SectionTitle(
+                            text = stageHeading,
+                            isTv = true,
+                            modifier = Modifier.padding(
+                                start = sidePad,
+                                bottom = HERO_HEADING_BOTTOM_PAD
+                            )
+                        )
+                    }
+                    }
                 }
             }
         } else {
@@ -911,7 +1071,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
     firstRow: String? = null,
     firstRowUpTarget: FocusRequester? = null,
     onFirstRowEntry: ((FocusRequester) -> Unit)? = null,
-    leadingSpacer: Boolean = true
+    leadingSpacer: Boolean = true,
+    // 1.13.1: when the fixed stage carries the FIRST row's
+    // heading in its bottom edge, the first row in this
+    // window renders its rail WITHOUT its own heading (the
+    // stage is drawing it — never both). Only the TV window
+    // passes this, and only in the state where the stage
+    // heading stands (no banner, no notice — see the stage
+    // heading's condition in HomeScreen).
+    firstRowHeadingInStage: Boolean = false
 ) {
     // All-sources-down banner (1.2.0, R4): when every loaded
     // source failed its last check, Home says so in plain
@@ -1026,7 +1194,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterFocused = onPosterFocused,
                 onPosterLongClick = { onPosterLongClick(it, true) },
                 entryUpTarget = if (firstRow == "cw") firstRowUpTarget else null,
-                onEntryFocus = if (firstRow == "cw") onFirstRowEntry else null
+                onEntryFocus = if (firstRow == "cw") onFirstRowEntry else null,
+                showHeading = !(firstRowHeadingInStage && firstRow == "cw")
             )
         }
         item { Spacer(modifier = Modifier.height(32.dp)) }
@@ -1039,7 +1208,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterFocused = onPosterFocused,
                 onPosterLongClick = { onPosterLongClick(it, false) },
                 entryUpTarget = if (firstRow == "trending") firstRowUpTarget else null,
-                onEntryFocus = if (firstRow == "trending") onFirstRowEntry else null
+                onEntryFocus = if (firstRow == "trending") onFirstRowEntry else null,
+                showHeading = !(firstRowHeadingInStage && firstRow == "trending")
             )
         }
         item { Spacer(modifier = Modifier.height(32.dp)) }
@@ -1051,7 +1221,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterFocused = onPosterFocused,
                 onPosterLongClick = { onPosterLongClick(it, false) },
                 entryUpTarget = if (firstRow == "airing") firstRowUpTarget else null,
-                onEntryFocus = if (firstRow == "airing") onFirstRowEntry else null
+                onEntryFocus = if (firstRow == "airing") onFirstRowEntry else null,
+                showHeading = !(firstRowHeadingInStage && firstRow == "airing")
             )
         }
         item { Spacer(modifier = Modifier.height(32.dp)) }
@@ -1063,7 +1234,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterFocused = onPosterFocused,
                 onPosterLongClick = { onPosterLongClick(it, false) },
                 entryUpTarget = if (firstRow == "season") firstRowUpTarget else null,
-                onEntryFocus = if (firstRow == "season") onFirstRowEntry else null
+                onEntryFocus = if (firstRow == "season") onFirstRowEntry else null,
+                showHeading = !(firstRowHeadingInStage && firstRow == "season")
             )
         }
         item { Spacer(modifier = Modifier.height(32.dp)) }
@@ -1075,7 +1247,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterFocused = onPosterFocused,
                 onPosterLongClick = { onPosterLongClick(it, false) },
                 entryUpTarget = if (firstRow == "rated") firstRowUpTarget else null,
-                onEntryFocus = if (firstRow == "rated") onFirstRowEntry else null
+                onEntryFocus = if (firstRow == "rated") onFirstRowEntry else null,
+                showHeading = !(firstRowHeadingInStage && firstRow == "rated")
             )
         }
         item { Spacer(modifier = Modifier.height(48.dp)) }
@@ -1390,9 +1563,9 @@ internal fun blurredDarkenedBitmap(source: android.graphics.Bitmap): android.gra
  *    truncating) and the zone's height never changes.
  *  - the META line (20dp box): the shipped facts line,
  *    one line.
- *  - the SYNOPSIS (44dp box): the shipped 18sp, max 2
- *    lines (its ellipsis is the shipped behaviour — the
- *    no-ellipsis rule is the title's).
+ *  - the SYNOPSIS (40dp box since 1.13.1): the shipped
+ *    18sp, max 2 lines (its ellipsis is the shipped
+ *    behaviour — the no-ellipsis rule is the title's).
  *  - the ACTION ROW (56dp pills, the shipped stops
  *    verbatim): Previous / Play / Next flanking, then the
  *    combined My List / More Info pill — a stable subtree
@@ -1516,8 +1689,10 @@ fun FullBleedHero(
         }
         Spacer(modifier = Modifier.height(HERO_STAGE_GAP))
         // SYNOPSIS — a fixed-height box (two lines at the
-        // shipped 18sp / 22sp), reserved whether the show
-        // brings one line, two, or none.
+        // shipped 18sp; the line height is 20sp since
+        // 1.13.1's stage compression — the reserve is
+        // 40dp), reserved whether the show brings one
+        // line, two, or none.
         Box(
             modifier = Modifier
                 .fillMaxWidth(HERO_TEXT_WIDTH_FRACTION)
@@ -1532,7 +1707,7 @@ fun FullBleedHero(
                     text = synopsis,
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 18.sp,
-                    lineHeight = 22.sp,
+                    lineHeight = 20.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1863,14 +2038,19 @@ fun ContinueWatchingRow(
     // Applies to the TV rail only; the phone cards below are
     // untouched.
     entryUpTarget: FocusRequester? = null,
-    onEntryFocus: ((FocusRequester) -> Unit)? = null
+    onEntryFocus: ((FocusRequester) -> Unit)? = null,
+    // 1.13.1: same contract as HomeRow's — false when the
+    // fixed stage carries this heading in its bottom edge.
+    showHeading: Boolean = true
 ) {
     Column {
-        SectionTitle(
-            text = "Continue Watching",
-            isTv = isTv,
-            modifier = Modifier.padding(start = sidePad, bottom = 16.dp)
-        )
+        if (showHeading) {
+            SectionTitle(
+                text = "Continue Watching",
+                isTv = isTv,
+                modifier = Modifier.padding(start = sidePad, bottom = 16.dp)
+            )
+        }
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
         if (isTv) {
         LazyRow(
@@ -2032,14 +2212,22 @@ fun HomeRow(title: String, items: List<Media>, cardW: androidx.compose.ui.unit.D
     // card's Up link points at [entryUpTarget]. Null (every
     // other row, and the phone) = the shipped behaviour.
     entryUpTarget: FocusRequester? = null,
-    onEntryFocus: ((FocusRequester) -> Unit)? = null
+    onEntryFocus: ((FocusRequester) -> Unit)? = null,
+    // 1.13.1: false when the fixed stage carries this row's
+    // heading in its bottom edge (the first row of the TV
+    // window, in the state where the stage heading stands)
+    // — the rail then renders alone, never with a duplicate
+    // heading. Every other caller keeps the shipped shape.
+    showHeading: Boolean = true
 ) {
     Column {
-        SectionTitle(
-            text = title,
-            isTv = isTv,
-            modifier = Modifier.padding(start = sidePad, bottom = 16.dp)
-        )
+        if (showHeading) {
+            SectionTitle(
+                text = title,
+                isTv = isTv,
+                modifier = Modifier.padding(start = sidePad, bottom = 16.dp)
+            )
+        }
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
         LazyRow(
             state = rowState,
