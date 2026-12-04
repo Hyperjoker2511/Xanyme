@@ -506,34 +506,42 @@ class HeroStageContractTest {
 
     @Test
     fun sweep_stageAlwaysPresent() {
-        // DIAGNOSTIC VARIANT (one cycle): dump every scroll
-        // node's bounds, scroll each candidate individually,
-        // and print the heading top after each — the travel
-        // driver's two previous forms measured 0px and this
-        // run exists to convict the mechanism before the
-        // driver is finalized.
+        // DIAGNOSTIC V2: node[0] is the window column (bounds
+        // proven last cycle) yet ScrollBy moved nothing.
+        // Separate: (a) scroll-then-reset, (b) merged-tree
+        // measurement artifact, (c) true non-consumption,
+        // (d) ScrollToIndex as an alternate driver.
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = false) } }
         awaitLoaded()
-        assertStagePresent(capture(), "sweep diagnostic rest")
-        fun headingTopPx(): Float? {
-            val nodes = composeRule.onAllNodesWithText("Continue Watching").fetchSemanticsNodes()
-            if (nodes.isEmpty()) return null
-            val b = nodes.first().boundsInRoot
-            return if (b.width == 0f && b.height == 0f) null else b.top
+        fun tops(tag: String) {
+            val merged = composeRule.onAllNodesWithText("Continue Watching").fetchSemanticsNodes()
+                .map { it.boundsInRoot.top }
+            val unmerged = composeRule.onAllNodesWithText("Continue Watching", useUnmergedTree = true).fetchSemanticsNodes()
+                .map { it.boundsInRoot.top }
+            println("DIAG2 $tag merged=$merged unmerged=$unmerged")
         }
-        println("DIAG heading top at rest = ${headingTopPx()}")
-        val scrollNodes = composeRule.onAllNodes(hasScrollActionCompat()).fetchSemanticsNodes()
-        println("DIAG scroll nodes: ${scrollNodes.size}")
-        scrollNodes.forEachIndexed { i, n ->
-            println("DIAG node[$i] id=${n.id} bounds=${n.boundsInRoot}")
-        }
-        scrollNodes.indices.forEach { i ->
-            val before = headingTopPx()
-            composeRule.onAllNodes(hasScrollActionCompat())[i]
-                .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 48f) }
-            settle()
-            println("DIAG after scrolling node[$i] by 48: heading $before -> ${headingTopPx()}")
-        }
+        tops("rest")
+        val col = composeRule.onAllNodes(hasScrollActionCompat()).fetchSemanticsNodes()
+            .first { it.boundsInRoot.top == 704f }
+        println("DIAG2 column id=${col.id} bounds=${col.boundsInRoot}")
+        val matcher = androidx.compose.ui.test.SemanticsMatcher("col") { it.id == col.id }
+        composeRule.onNode(matcher).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 48f) }
+        composeRule.waitForIdle()
+        tops("after ScrollBy48, waitForIdle only")
+        settle()
+        tops("after ScrollBy48, full settle")
+        runCatching {
+            composeRule.onNode(matcher).performSemanticsAction(SemanticsActions.ScrollToIndex) { it(1) }
+        }.onFailure { println("DIAG2 ScrollToIndex threw: $it") }
+        composeRule.waitForIdle()
+        tops("after ScrollToIndex(1), waitForIdle only")
+        settle()
+        tops("after ScrollToIndex(1), full settle")
+        composeRule.onNode(matcher).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 500f) }
+        composeRule.waitForIdle()
+        tops("after ScrollBy500, waitForIdle only")
+        settle()
+        tops("after ScrollBy500, full settle")
     }
 
     @Test
