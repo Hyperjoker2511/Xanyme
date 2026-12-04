@@ -14,9 +14,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNode
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.performClick
@@ -409,23 +409,31 @@ class HeroStageContractTest {
         )
     }
 
-    /** Scroll EVERY scroll-action node vertically by [px] in
-     *  small steps. (The rows window's column is no longer
-     *  the tallest scroll node — a 270dp LazyRow stands
-     *  taller than the 188dp window — so the retired gates'
-     *  tallest-node pick is unreliable here; a vertical
-     *  ScrollBy is a no-op on the horizontal rows, and the
-     *  sweep's travel is proven by the heading's bounds, not
-     *  by which node consumed the delta.) */
+    /** Scroll the ROWS WINDOW's column vertically by [px]
+     *  in small steps. The column is identified structurally:
+     *  it is the scrollable ANCESTOR of the first row's
+     *  heading — no reliance on node order or size (the
+     *  retired gates' tallest-node pick would now land on a
+     *  270dp LazyRow, which stands taller than the 188dp
+     *  window; scrolling every scroll node proved unreliable
+     *  in this harness — the first CI run of this gate
+     *  measured 0px of travel that way). */
     private fun scrollRowsBy(px: Float) {
+        val heading = composeRule.onAllNodesWithText("Continue Watching")
+            .fetchSemanticsNodes().firstOrNull() ?: return
+        var node = heading.parent
+        while (node != null &&
+            node.config.getOrElse(SemanticsActions.ScrollBy) { null } == null
+        ) {
+            node = node.parent
+        }
+        val columnId = node?.id ?: return
+        val matcher = androidx.compose.ui.test.SemanticsMatcher("rows window column") { it.id == columnId }
         var remaining = px
         while (remaining > 0) {
             val step = minOf(16f, remaining)
-            val nodes = composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes()
-            nodes.indices.forEach { i ->
-                composeRule.onAllNodes(hasScrollAction())[i]
-                    .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, step) }
-            }
+            composeRule.onNode(matcher)
+                .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, step) }
             remaining -= step
         }
         settle()
@@ -553,13 +561,29 @@ class HeroStageContractTest {
         // moves — and the one-line title sits BOTTOM-anchored
         // in its zone (ink in the lower band, none in the
         // upper: the slack goes above it, the pack's rule).
-        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
+        // The hero change is driven by the Next press (the
+        // harness forbids a second setContent per test, and
+        // HomeScreen's load effect is not keyed on the seam
+        // lambdas, so a fixture swap would never land).
+        val mixed = listOf(
+            media(1, "The Laid-Off Cheat-Granting Mage Enjoys a Relaxed Second Life"),
+            media(2, "Solo Leveling"),
+            media(3, "The Strongest Sage With the Weakest Crest Seeks a New Journey"),
+            media(4, "Skeleton Knight in Another World Walks the Land Alone at Dawn")
+        )
+        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true, trending = mixed) } }
         awaitLoaded()
+        assertEquals("hero must start on the two-line title", mixed[0].id, HomeBackdropState.media?.id)
         val playTopTwoLine = composeRule.onNodeWithText("▶  Play")
             .fetchSemanticsNode().boundsInRoot.top
-        val shortFixture = listOf(media(1, "Solo Leveling")) + trendingFixture.drop(1)
-        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true, trending = shortFixture) } }
-        awaitLoaded()
+        composeRule.onNodeWithText("Next  ›", useUnmergedTree = true)
+            .onParent()
+            .performClick()
+        composeRule.waitUntil(10_000) {
+            HomeBackdropState.media?.id == mixed[1].id
+        }
+        Thread.sleep(700)
+        settle()
         val playTopOneLine = composeRule.onNodeWithText("▶  Play")
             .fetchSemanticsNode().boundsInRoot.top
         println("STAGE reserved: Play top two-line=$playTopTwoLine one-line=$playTopOneLine")

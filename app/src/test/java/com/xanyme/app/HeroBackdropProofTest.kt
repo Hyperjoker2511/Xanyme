@@ -419,19 +419,16 @@ class HeroBackdropProofTest {
                                 .fillMaxSize()
                                 .padding(padding)
                         ) {
-                            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                item {
-                                    FullBleedHero(
-                                        media = fakeHero,
-                                        inList = false,
-                                        claimInitialFocus = false,
-                                        onInitialFocusClaimed = {},
-                                        onPlay = {},
-                                        onMoreInfo = {},
-                                        onToggleList = {}
-                                    )
-                                }
-                                item { Spacer(modifier = Modifier.height(32.dp)) }
+                            // 1.13.0 LEDGER: the replica now
+                            // mirrors the fixed-stage structure —
+                            // the rows windowed below the stage,
+                            // the hero composed directly as the
+                            // stage (280dp / 8dp are HomeScreen's
+                            // private stage constants, hardcoded
+                            // here as before).
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize().padding(top = 280.dp)
+                            ) {
                                 item {
                                     HomeRow(
                                         "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
@@ -439,6 +436,16 @@ class HeroBackdropProofTest {
                                     )
                                 }
                             }
+                            FullBleedHero(
+                                media = fakeHero,
+                                inList = false,
+                                claimInitialFocus = false,
+                                onInitialFocusClaimed = {},
+                                onPlay = {},
+                                onMoreInfo = {},
+                                onToggleList = {},
+                                topSpacer = 8.dp
+                            )
                         }
                     }
                 }
@@ -452,7 +459,14 @@ class HeroBackdropProofTest {
         val topRight = bmp.getPixel(w - 8, 8)
         val bottomLeft = bmp.getPixel(8, h - 8)
         val bottomRight = bmp.getPixel(w - 8, h - 8)
-        val bottomCentre = bmp.getPixel(w / 2, h - 6)
+        // 1.13.0: bottom-CENTRE is a row card under the fixed
+        // stage (the rows window reaches the screen's bottom);
+        // the bottom-edge coverage point moves to the window's
+        // transparent left margin (48px, clear of the first
+        // card at the 96px side pad). The corners and the
+        // bottom-edge right-portion scan below (which already
+        // allows backdrop-or-poster) are unchanged.
+        val bottomCentre = bmp.getPixel(48, h - 6)
         println("HEROPROOF production bitmap=${w}x$h")
         println(
             "HEROPROOF production corners topLeft=${hex(topLeft)} topRight=${hex(topRight)} " +

@@ -216,45 +216,49 @@ class HeroProductionProbeTest {
                         // onHomeTv branch: NO background of its own.
                         .padding(padding)
                 ) {
-                    // HomeScreen's root Box (key handler) + LazyColumn.
-                    Box(
-                        modifier = Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown) { /* userMoved */ }
-                            false
-                        }
+                    // 1.13.0 LEDGER: this replica mirrored the
+                    // pre-1.13.0 structure (hero as the column's
+                    // item 0 inside a key-handler root Box). The
+                    // fixed-stage structure it now mirrors: the
+                    // rows in their own LazyColumn windowed
+                    // below the stage by the 280dp top padding,
+                    // the hero composed directly as the stage.
+                    // (280dp / 8dp are HomeScreen's private
+                    // HERO_STAGE_HEIGHT / HERO_STAGE_TOP_INSET,
+                    // hardcoded here as this replica hardcoded
+                    // the old geometry.)
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(top = 280.dp)
                     ) {
-                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                            item {
-                                FullBleedHero(
-                                    media = heroMedia,
-                                    inList = true,
-                                    claimInitialFocus = false,
-                                    onInitialFocusClaimed = {},
-                                    onPlay = {},
-                                    onMoreInfo = {},
-                                    onToggleList = {}
-                                )
-                            }
-                            item { Spacer(modifier = Modifier.height(32.dp)) }
-                            item {
-                                ContinueWatchingRow(
-                                    items = cwItems,
-                                    cardW = 180.dp, cardH = 270.dp, sidePad = 48.dp,
-                                    isTv = true,
-                                    onOpen = {}
-                                )
-                            }
-                            item { Spacer(modifier = Modifier.height(32.dp)) }
-                            item {
-                                HomeRow("Trending Now", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
-                            }
-                            item { Spacer(modifier = Modifier.height(32.dp)) }
-                            item {
-                                HomeRow("Top Airing", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
-                            }
-                            item { Spacer(modifier = Modifier.height(48.dp)) }
+                        item {
+                            ContinueWatchingRow(
+                                items = cwItems,
+                                cardW = 180.dp, cardH = 270.dp, sidePad = 48.dp,
+                                isTv = true,
+                                onOpen = {}
+                            )
                         }
+                        item { Spacer(modifier = Modifier.height(32.dp)) }
+                        item {
+                            HomeRow("Trending Now", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
+                        }
+                        item { Spacer(modifier = Modifier.height(32.dp)) }
+                        item {
+                            HomeRow("Top Airing", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
+                        }
+                        item { Spacer(modifier = Modifier.height(48.dp)) }
                     }
+                    FullBleedHero(
+                        media = heroMedia,
+                        inList = false,
+                        claimInitialFocus = false,
+                        onInitialFocusClaimed = {},
+                        onPlay = {},
+                        onMoreInfo = {},
+                        onToggleList = {},
+                        topSpacer = 8.dp
+                    )
                 }
             }
         }
@@ -370,8 +374,12 @@ class HeroProductionProbeTest {
         assertBand("rest", rest, w - 8, 8, 'R')
         assertBand("rest", rest, 8, h - 8, 'B')
         assertBand("rest", rest, w - 8, h - 8, 'B')
-        assertBand("rest", rest, w / 2, h - 6, 'B')
-        // Scroll the production LazyColumn: hero away, CW row up.
+        // 1.13.0: bottom-CENTRE is row content now (the rows
+        // window's first cards reach the screen's bottom edge);
+        // the bottom edge's backdrop coverage is sampled in
+        // the window's transparent left margin instead.
+        assertBand("rest", rest, 48, h - 6, 'B')
+        // Scroll the rows window's column.
         // The backdrop is the root layer: its corners must not move.
         composeRule.runOnIdle {
             scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(2) }
@@ -396,7 +404,9 @@ class HeroProductionProbeTest {
         // = just inside the BLUE band. Coverage is what is being
         // asserted — every edge is poster, never canvas.
         assertBand("fallback", rest, rest.width / 2, rest.height / 2, 'G')
-        assertBand("fallback", rest, rest.width / 2, rest.height - 6, 'B')
+        // 1.13.0: bottom-centre is a row card under the
+        // fixed stage; the margin point carries the sample.
+        assertBand("fallback", rest, 48, rest.height - 6, 'B')
         assertBand("fallback", rest, 8, rest.height - 8, 'B')
     }
 }
