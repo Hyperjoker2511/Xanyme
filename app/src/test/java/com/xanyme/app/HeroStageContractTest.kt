@@ -20,12 +20,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performKeyInput
-import androidx.compose.ui.test.pressKey
-import androidx.compose.ui.test.isFocused
-import androidx.compose.ui.input.key.Key as UiKey
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
@@ -40,6 +34,7 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.HomeBackdropState
+import com.xanyme.app.ui.components.TopBar
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.FullBleedHero
@@ -62,120 +57,118 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * GATE for the hero (1.11.0 — STAGE-NAV-DIAGNOSIS-2-2026-12-03,
- * recommendation (i) implemented; this class's 1.8.0/1.9.0 forms
- * gated the stage and its crossings and are replaced, with the
- * ledger below).
+ * GATE for the hero (1.13.0 — THE FIXED STAGE; this class's
+ * 1.11.0 form gated the in-column hero and is replaced, with
+ * the ledger below).
  *
- * THE DESIGN UNDER GATE: the fixed stage and its hand-built
- * focus boundary are DELETED. The hero is item 0 of the same
- * LazyColumn as the rows; the five hero buttons live OUTSIDE
- * the hero Crossfade in a stable subtree and take the stage's
- * full width minus the 48dp inset; the sticky title's hand-over
- * is a draw-time read of the hero item's place in the layout.
- * Down/Up are ordinary intra-list travel — there is no handler,
- * no requester crossing, no state machine left to assert
- * outcomes ABOUT. So this gate changes in kind once more, from
- * behaviour claims to UNREPRESENTABILITY PINS plus the paint
- * properties:
+ * THE DESIGN UNDER GATE (owner's composite ruling,
+ * 2026-12-04 — the outside redesign pack's structure at the
+ * app's sizes, under the app's backdrop rules;
+ * HERO-REDESIGN-SIFT-2026-12-04 §5/§7 and
+ * TITLE-RESEARCH-ROUND4-2026-12-04): TV Home is a root Box —
+ * the app-root backdrop (the only animated layer), the
+ * FIXED hero stage as a plain sibling layer composed
+ * directly against the current show, and the rows in their
+ * own LazyColumn windowed beneath the stage. The hero is
+ * NOT a lazy item any more: its seat, top spacer, the
+ * sticky-title draw pass and the per-item dissolve are
+ * DELETED, and nothing in the hero text animates (the
+ * 1.12.4 meta/synopsis Crossfade is gone too). The stage is
+ * laid out from RESERVED MAXIMUMS — title zone 112dp
+ * (48sp, explicit 56sp line height, bottom-anchored,
+ * step-down via onTextLayout, never an ellipsis), meta
+ * 20dp, synopsis 44dp, buttons 56dp — 280dp of stage over
+ * a 188dp rows window in the 468dp TV content box.
  *
- *  1. SOURCE PINS (homeScreenSource_boundaryDeleted_*): the
- *     failure class cannot come back silently — no
- *     stageDismissed, no root preview key handler, no
- *     DirectionUp/Down handling, no crossing function, no
- *     stage height constant in HomeScreen.kt; the §5.4 dead
- *     ends (sibling title overlay, scroll-coupled title alpha,
- *     transparent-title wiring) stay pinned shut.
- *  2. COMPOSITION PIN (productionRest_*): at production rest
- *     the hero title is whole in its in-flow zone, the sticky
- *     carries no ink, the first row's heading peeks — AND Play
- *     MOVES when the column scrolls (its bounds fall with a
- *     programmatic scroll). A sibling stage could never move
- *     Play; an item of the column cannot not move. This is the
- *     hero-is-item-0 fact, proven in composition.
- *  3. PAINT SWEEP (sweep_*): at every scroll offset the column
- *     can settle at, NEVER (hero buttons on screen AND no hero
- *     title ink AND no sticky ink) — the nameless-hero property,
- *     unchanged in wording from the stage gates.
- *  4. SETTLED SCROLLED STATE (scrolledToFirstRowLanding_*):
- *     at the computed first-row focus landing (~284dp of
- *     scroll) the in-flow title has left its rest zone and the
- *     sticky names the hero show in the band.
- *  5. NODE SURVIVAL (nextPress_*): the diagnosis §3
- *     conviction's direct negation. The convicted mechanism
- *     was disposal — the focused button's node died inside
- *     the hero Crossfade on every show change. The gate
- *     proves the mechanism gone by NODE IDENTITY in the
- *     production composition: all five hero buttons' semantics
- *     ids are read, Next is pressed (the hero's advance
- *     verified through HomeBackdropState, the production
- *     publish path), the fade settles, and every id must be
- *     unchanged; same on the way back with Prev. A disposed
- *     node cannot keep its id, so identity IS the survival
- *     proof — and unlike focus placement it is fully
- *     harness-provable. Focus PLACEMENT note (measured
- *     1.11.0): the harness delivered the production opening
- *     claim into the stage through 1.10.0 (claimFocused=true
- *     in that run's log) but lands NO focus placement into
- *     any lazy item — the blind spot recorded since 1.3.0
- *     for the rows, covering the hero since it became item
- *     0; single-shot placements into a direct hero
- *     composition failed too, and key dispatch into it
- *     crashes the harness's key path ("Invalid rect"). When
- *     the harness does deliver focus, the test asserts the
- *     focused node survives as well; the claim's delivery on
- *     real hardware (focus resting on Play when Home opens)
- *     is part of the box verdict, as it has been since 1.2.x.
- *     The claim's code is the proven loop, re-keyed only to
- *     re-run when the hero lands.
- *  6. WIDTH BUDGET (heroActionRow_widthBudget_*): at 960x540
- *     and 854x480 the five stops stand displayed at natural
- *     width — More Info's text node at ≥130px (xhdpi), its
- *     right edge inside the row budget. The 1.9.0 squash
- *     (~40dp ≈ 80px for the same label) fails this by a wide
- *     margin.
+ * WHY: four builds (1.12.1–1.12.4) failed to move the hero
+ * title's missing first line, and research round 4 —
+ * reading the shipped Compose 1.7.6 artifacts — cleared the
+ * string, the layout and the recorded draw, leaving the
+ * lazy item's own framework GraphicsLayer (first presented
+ * damaged on the box's hardware pipeline when the title
+ * swaps on-screen under the backdrop's animation) as the
+ * surface the symptom lives on. This design deletes that
+ * surface from the hero. The gate therefore pins the NEW
+ * structure's properties:
  *
- * WHAT REMAINS BOX-ONLY, stated plainly (diagnosis §5.1): the
- * travel LANDINGS themselves. Focus delivery into lazy rows is
- * dead in this harness (recorded since 1.3.0), so no off-box
- * gate can convict a landing failure for ANY design whose rows
- * are lazy — including this one. What changed is the prior:
- * the mechanism under proof is the same intra-list travel the
- * box already proves on Details, Library, Browse and Search
- * every day, not a novel mechanism with two consecutive box
- * failures. The owner's remote (Down from Play, Up from the
- * first row, Left/Right across all five stops, repeated
- * Next/Prev) is the landing's verdict, taken on the box.
+ *  1. SOURCE PINS (homeScreenSource_fixedStage_*): the
+ *     deleted machinery cannot come back silently — no
+ *     sticky draw pass, no dissolve, no seat/spacer
+ *     constants, no "heroContent" Crossfade, no root key
+ *     handler, no §5.4 dead ends (sibling title overlay,
+ *     scroll-coupled title alpha, transparent-title
+ *     wiring) — and the new shape's load-bearing pieces
+ *     are present (the stage geometry, the focus links,
+ *     the claim, the buttons, one scroll driver per row).
+ *  2. PRODUCTION REST (productionRest_*): at rest the hero
+ *     title is WHOLE in the fixed title zone (both line
+ *     bands carry ink), Play stands displayed, and the
+ *     first row's heading stands inside the rows window
+ *     below the stage.
+ *  3. THE FIXED-STAGE PIN (productionRest_*): scrolling
+ *     the rows window does NOT move Play (its semantics
+ *     bounds are unchanged) and the title's ink stays in
+ *     its zone — the exact inverse of the 1.11.0 pin (Play
+ *     MUST move), true of this design by construction and
+ *     false of every in-column build.
+ *  4. SWEEP (sweep_*): at every scroll offset of the rows
+ *     window, the stage is fully present — title ink in
+ *     its zone AND Play-pill ink in its zone. (The retired
+ *     nameless-hero property is subsumed: the stage never
+ *     leaves, so there is no offset at which the hero
+ *     could be nameless.)
+ *  5. RESERVED MAXIMUMS (reservedMaximums_*): a one-line
+ *     title and a two-line title put Play at the SAME
+ *     position — nothing below the title moves — and the
+ *     one-line title sits BOTTOM-anchored in its zone
+ *     (ink in the lower band, none in the upper).
+ *  6. STEP-DOWN (extremeTitle_*): a title far beyond two
+ *     lines at 48sp still lands as ink inside the title
+ *     zone (the onTextLayout step-down), with the action
+ *     row displayed below it.
+ *  7. NODE SURVIVAL (nextPress_*): carried over verbatim
+ *     in substance from 1.11.0 — the five hero stops'
+ *     semantics ids are unchanged across a Next and a
+ *     Prev press (the disposal mechanism's direct
+ *     negation), the hero's advance verified through
+ *     HomeBackdropState.
+ *  8. WIDTH BUDGET (heroActionRow_widthBudget_*): carried
+ *     over — at 960x540 and 854x480 the five stops stand
+ *     at natural width.
  *
- * CHANGED IN 1.11.0 (ledger — no silent weakening):
- *  - travel_downFromPlay / travel_downFromNext /
- *    travel_cadence DELETED with the machinery they asserted
- *    (the explicit crossings). Their harness-provable content
- *    is replaced by pins 1, 2 and 5 above; their landing
- *    content was already carried as box-only in 1.9.0 and
- *    remains box-only, now for the platform's ordinary travel.
- *  - travel_sourcePins_crossingsAreExplicitDirectMoves
- *    REPLACED by pin 1 (the crossings' existence is now the
- *    failure being pinned against).
- *  - homeScreenSource_noOverlayNoAlphaFunction_
- *    stageMachinePresent REPLACED: the stage-machine presence
- *    assertion inverts (absence is now the pin); the §5.4
- *    dead-end assertions carry over verbatim.
- *  - stageDown_stickyNamesHero_heroTitleGone REPLACED by
- *    test 4: the stage-down state no longer exists; the
- *    equivalent settled scrolled state is reached by
- *    programmatic scroll to the same computed landing the old
- *    test's fallback used (284dp).
- *  - productionRest_* and sweep_*: the rest assertions carry
- *    over (title zones recomputed for the in-column geometry:
- *    the hero item starts at the content top, its content
- *    bottom-anchored — title lines at screen [400,500] and
- *    [520,630] px); the sweep's "stage title stays whole at
- *    every offset" assertion is DELETED because it asserted a
- *    property of the stage (a fixed title) that the design no
- *    longer has — the in-flow title scrolls with the column,
- *    whole, and the nameless property (kept verbatim) is the
- *    sweep's law now.
+ * WHAT REMAINS BOX-ONLY, stated plainly: the focus
+ * LANDINGS of the new explicit links (Down from a hero
+ * button into the rows window, Up back to Play, the
+ * chain through the banner/notice buttons, the first
+ * row's remembered entry card). Focus delivery into lazy
+ * rows is dead in this harness (recorded since 1.3.0), so
+ * no off-box gate can convict a landing failure; the links
+ * themselves are pinned in source (pin 1), their targets
+ * are always-composed nodes, and the owner's remote is the
+ * verdict — as it was for the stage crossings in
+ * 1.8.0/1.9.0 and for intra-list travel in 1.11.0. The
+ * title's wholeness on the box's hardware pipeline (the
+ * round-4 surface) is likewise the box's verdict: this
+ * harness renders in software and cannot reproduce it.
+ *
+ * CHANGED IN 1.13.0 (ledger — no silent weakening):
+ *  - productionRest_heroItemInColumn_* REPLACED by tests
+ *    2+3: the hero-is-item-0 assertions invert — Play must
+ *    now NOT move when the rows scroll, and the sticky's
+ *    absence assertion is deleted with the sticky itself
+ *    (the stage never scrolls away, so there is no
+ *    hand-over to assert).
+ *  - sweep_neverNamelessHero REPLACED by test 4's stronger
+ *    form (the stage's full presence at every offset).
+ *  - scrolledToFirstRowLanding_stickyNamesHero DELETED
+ *    with the sticky: the settled scrolled state it gated
+ *    no longer exists — the stage names the show at every
+ *    scroll position, which test 4 asserts continuously.
+ *  - homeScreenSource_boundaryDeleted_* REPLACED by pin 1
+ *    (the deleted set is now the in-column machinery; the
+ *    §5.4 dead-end assertions carry over verbatim).
+ *  - nextPress_* and heroActionRow_widthBudget_* carry
+ *    over (the button row is the shipped stops verbatim).
  *
  * CI WIRING: hero-proof.yml enumerates its test classes
  * explicitly — this class replaces its previous form there.
@@ -301,7 +294,7 @@ class HeroStageContractTest {
      * REAL HomeScreen, fed through the AniList seam.
      */
     @androidx.compose.runtime.Composable
-    private fun ProductionHomeReal(fullRows: Boolean) {
+    private fun ProductionHomeReal(fullRows: Boolean, trending: List<Media> = trendingFixture) {
         Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
             FullBleedBackdrop(media = HomeBackdropState.media)
             Scaffold(
@@ -316,11 +309,11 @@ class HeroStageContractTest {
                         onPlay = { _, _ -> },
                         onBrowseGenre = {},
                         onOpenDiagnostics = {},
-                        loadTrending = { trendingFixture },
+                        loadTrending = { trending },
                         loadTopAiring = { if (fullRows) airingFixture else emptyList() },
                         loadPopularSeason = { if (fullRows) seasonFixture else emptyList() },
                         loadTopRated = { if (fullRows) ratedFixture else emptyList() },
-                        loadMediaById = { id -> allFixture.firstOrNull { it.id == id } }
+                        loadMediaById = { id -> (trending + allFixture).firstOrNull { it.id == id } }
                     )
                 }
             }
@@ -388,50 +381,52 @@ class HeroStageContractTest {
         return rows
     }
 
-    /** Hero-title ink (both lines) in the in-column rest zone:
-     *  the hero item starts at the content top (screen offset
-     *  72dp for the TopBar) and its content is bottom-anchored
-     *  in the 406dp item, so the two title lines land at screen
-     *  [400,500] and [520,630] px. */
-    private fun titleInk(bmp: Bitmap): Int =
-        inkRows(bmp, 400, 500) + inkRows(bmp, 520, 630)
+    // The fixed stage's zones (xhdpi: 1dp = 2px; the content
+    // box starts at screen y = 72dp = 144px for the TopBar):
+    // title zone = content 8..120dp -> screen [160, 384]px,
+    // its two 56dp line bands at [160, 272] and [272, 384];
+    // sampled inside the bands, clear of their edges.
+    private fun titleLine1Ink(bmp: Bitmap): Int = inkRows(bmp, 176, 256)
+    private fun titleLine2Ink(bmp: Bitmap): Int = inkRows(bmp, 288, 368)
+    private fun titleInk(bmp: Bitmap): Int = titleLine1Ink(bmp) + titleLine2Ink(bmp)
 
-    /** Sticky ink in the band, in the x-zone only its long title reaches. */
-    private fun stickyInk(bmp: Bitmap): Int = inkRows(bmp, 176, 216, x0 = 700, x1 = 1100)
+    /** Play-pill ink (the white filled pill) in the action
+     *  row's zone: content 224..280dp -> screen [592, 704]px;
+     *  Play stands after Prev, at roughly x [336, 582]px. */
+    private fun buttonsInk(bmp: Bitmap): Int = inkRows(bmp, 610, 690, x0 = 340, x1 = 580)
 
-    /** Play-pill ink (the white filled pill) in the hero's button zone. */
-    private fun buttonsInk(bmp: Bitmap): Int = inkRows(bmp, 880, 950, x0 = 120, x1 = 380)
+    /** The first row's heading ink inside the rows window:
+     *  the window starts at content 280dp -> screen 704px;
+     *  the heading text stands at its top. */
+    private fun headingInk(bmp: Bitmap): Int = inkRows(bmp, 706, 744, x0 = 96, x1 = 700)
 
-    private fun assertNamelessProperty(bmp: Bitmap, where: String) {
-        val buttons = buttonsInk(bmp)
+    private fun assertStagePresent(bmp: Bitmap, where: String) {
         val title = titleInk(bmp)
-        val sticky = stickyInk(bmp)
-        println("STAGE $where buttonsInk=$buttons titleInk=$title stickyInk=$sticky")
+        val buttons = buttonsInk(bmp)
+        println("STAGE $where titleInk=$title buttonsInk=$buttons")
         assertTrue(
-            "$where: NAMELESS HERO — action buttons are on screen (ink=$buttons) but neither " +
-                "the hero title (ink=$title) nor the sticky title (ink=$sticky) names the show",
-            !(buttons > 0 && title == 0 && sticky == 0)
+            "$where: the fixed stage must be FULLY present — hero title ink in its zone = $title, Play-pill ink = $buttons",
+            title >= 4 && buttons > 0
         )
     }
 
-    /** The rows column: the scroll-action node with the tallest bounds. */
-    private fun columnNode(): androidx.compose.ui.test.SemanticsNodeInteraction {
-        val scrollNodes = composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes()
-        var columnIdx = -1
-        var bestH = -1f
-        scrollNodes.forEachIndexed { i, n ->
-            if (n.boundsInRoot.height > bestH) { bestH = n.boundsInRoot.height; columnIdx = i }
-        }
-        assertTrue("a scrollable column must exist (nodes=${scrollNodes.size})", columnIdx >= 0)
-        return composeRule.onAllNodes(hasScrollAction())[columnIdx]
-    }
-
-    private fun scrollColumnBy(px: Float) {
-        val column = columnNode()
+    /** Scroll EVERY scroll-action node vertically by [px] in
+     *  small steps. (The rows window's column is no longer
+     *  the tallest scroll node — a 270dp LazyRow stands
+     *  taller than the 188dp window — so the retired gates'
+     *  tallest-node pick is unreliable here; a vertical
+     *  ScrollBy is a no-op on the horizontal rows, and the
+     *  sweep's travel is proven by the heading's bounds, not
+     *  by which node consumed the delta.) */
+    private fun scrollRowsBy(px: Float) {
         var remaining = px
         while (remaining > 0) {
             val step = minOf(16f, remaining)
-            column.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, step) }
+            val nodes = composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes()
+            nodes.indices.forEach { i ->
+                composeRule.onAllNodes(hasScrollAction())[i]
+                    .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, step) }
+            }
             remaining -= step
         }
         settle()
@@ -439,14 +434,16 @@ class HeroStageContractTest {
 
     /** The focused node's text + content description, or null. */
     private fun focusedLabel(): String? {
-        val nodes = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes()
+        val nodes = composeRule.onAllNodes(
+            androidx.compose.ui.test.isFocused()
+        ).fetchSemanticsNodes()
         if (nodes.isEmpty()) return null
         val parts = mutableListOf<String>()
         fun collect(node: androidx.compose.ui.semantics.SemanticsNode, depth: Int) {
             if (depth > 4) return
-            node.config.getOrElse(SemanticsProperties.Text) { emptyList() }
+            node.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }
                 .forEach { parts += it.text }
-            node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
+            node.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }
                 .forEach { parts += it }
             node.children.forEach { collect(it, depth + 1) }
         }
@@ -454,84 +451,61 @@ class HeroStageContractTest {
         return parts.joinToString(" ").trim().ifEmpty { null }
     }
 
-    @androidx.compose.ui.test.ExperimentalTestApi
-    private fun dispatchKey(key: UiKey) {
-        composeRule.onRoot().performKeyInput { pressKey(key) }
-    }
-
     @Test
-    fun productionRest_heroItemInColumn_titleWhole_stickyAbsent_firstRowPeeks() {
-        // Production rest: the assertions run AFTER the focus
-        // claim has landed, at whatever state production settles
-        // in. The claim is ENABLED here (TvFocusMemory is clear,
-        // as on a fresh Home visit).
+    fun productionRest_fixedStage_titleWhole_firstRowHeadingInWindow_stageDoesNotMove() {
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
         awaitLoaded()
-        var claimFocused = false
-        try {
-            composeRule.waitUntil(5_000) {
-                composeRule.onAllNodes(isFocused())
-                    .fetchSemanticsNodes().isNotEmpty()
-            }
-            claimFocused = true
-        } catch (e: Throwable) {
-            println("STAGE rest: the harness did not deliver the claim's focus (recorded limit) — asserting the settled picture regardless")
-        }
-        println("STAGE rest claimFocused=$claimFocused")
         composeRule.onNodeWithText("▶  Play").assertIsDisplayed()
         val bmp = capture()
-        // The hero title is present and WHOLE in its in-flow
-        // zone: both lines carry ink.
-        val line1 = inkRows(bmp, 400, 500)
-        val line2 = inkRows(bmp, 520, 630)
+        // The hero title is present and WHOLE in the fixed
+        // title zone: both line bands carry ink.
+        val line1 = titleLine1Ink(bmp)
+        val line2 = titleLine2Ink(bmp)
         println("STAGE rest title line1=$line1 line2=$line2")
-        assertTrue("rest: hero title line 1 must render whole in the hero item — ink rows in [400,500] = $line1", line1 >= 2)
-        assertTrue("rest: hero title line 2 must render whole in the hero item — ink rows in [520,630] = $line2", line2 >= 2)
-        // The sticky carries NO ink at rest (the hand-over is a
-        // layout read: the hero item is in the band, so the
-        // sticky cannot paint — no doubling, by construction).
-        val sticky = stickyInk(bmp)
-        println("STAGE rest stickyInk=$sticky")
-        assertEquals("rest: sticky must be absent while the hero item is at rest — ink rows = $sticky", 0, sticky)
-        // The first row peeks: its heading carries ink at the
-        // viewport's bottom edge (hero item 406 + spacer 32 +
-        // heading ≈ content 438–466dp → screen 1020–1076px).
-        val peek = inkRows(bmp, 1024, 1072, x0 = 96, x1 = 700)
-        println("STAGE rest peekInk=$peek")
-        assertTrue("rest: the first row's heading must peek at the bottom edge — ink rows in [1024,1072] = $peek", peek >= 1)
-        assertNamelessProperty(bmp, "rest")
-        // THE COMPOSITION PIN: Play is an item of the column, so
-        // scrolling the column MOVES Play. (The retired stage
-        // stood still while the column scrolled under it — this
-        // assertion is false of every stage build and true of
-        // this one by construction.)
+        assertTrue("rest: hero title line 1 must render whole in the fixed zone — ink rows = $line1", line1 >= 2)
+        assertTrue("rest: hero title line 2 must render whole in the fixed zone — ink rows = $line2", line2 >= 2)
+        // The first row's heading stands inside the rows
+        // window, below the stage.
+        val heading = headingInk(bmp)
+        println("STAGE rest headingInk=$heading")
+        assertTrue("rest: the first row's heading must stand in the rows window — ink rows = $heading", heading >= 1)
+        assertStagePresent(bmp, "rest")
+        // THE FIXED-STAGE PIN (the 1.11.0 composition pin,
+        // inverted): Play is NOT an item of the rows column,
+        // so scrolling the rows window must NOT move it — and
+        // the title's ink must stay in its zone. (A sibling
+        // stage could never move Play in 1.11.0's world; an
+        // item of the column could never hold still. This
+        // assertion is true of this design by construction
+        // and false of every in-column build.)
         val playTop0 = composeRule.onNodeWithText("▶  Play")
             .fetchSemanticsNode().boundsInRoot.top
-        scrollColumnBy(200f)
-        val playNodes = composeRule.onAllNodesWithText("▶  Play").fetchSemanticsNodes()
-        val playTop1 = playNodes.firstOrNull()?.boundsInRoot?.top
-        println("STAGE rest pin: Play top before=$playTop0 after 100dp scroll=$playTop1")
+        val headingTop0 = composeRule.onAllNodesWithText("Continue Watching")
+            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
+        scrollRowsBy(200f)
+        val playTop1 = composeRule.onAllNodesWithText("▶  Play")
+            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
+        println("STAGE pin: Play top before=$playTop0 after rows scroll=$playTop1 (heading before=$headingTop0)")
         assertTrue(
-            "the hero must scroll WITH the column (it is item 0, not a sibling stage) — Play top $playTop0 -> $playTop1",
-            playTop1 != null && playTop1 < playTop0 - 100f
+            "the stage must NOT move when the rows window scrolls (it is a fixed sibling layer, not a list item) — Play top $playTop0 -> $playTop1",
+            playTop1 != null && kotlin.math.abs(playTop1 - playTop0) < 2f
         )
+        assertStagePresent(capture(), "rest after rows scroll")
     }
 
     @Test
-    fun sweep_neverNamelessHero() {
-        // THE SWEEP: the column is scrolled through its range
-        // in 8dp steps and the nameless-hero property is
-        // asserted at EVERY step. Travel is measured by the
-        // first row heading's semantics bounds (the retired
-        // gates' proven measurement: the heading is composed at
-        // every offset, so bounds, not existence, are the
+    fun sweep_stageAlwaysPresent() {
+        // THE SWEEP: the rows window is scrolled through its
+        // range in steps and the stage's FULL presence is
+        // asserted at EVERY step — the stage never leaves, so
+        // the hero is named at every offset by construction.
+        // Travel is measured by the first row heading's
+        // semantics bounds (the retired gates' proven
         // measurement).
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = false) } }
         awaitLoaded()
         val first = capture()
-        assertNamelessProperty(first, "sweep step 0 (production rest)")
-        assertTrue("sweep rest: title must be whole — ink = ${titleInk(first)}", titleInk(first) >= 4)
-        val column = columnNode()
+        assertStagePresent(first, "sweep step 0 (production rest)")
         fun headingTopPx(): Float? {
             val nodes = composeRule.onAllNodesWithText("Continue Watching").fetchSemanticsNodes()
             if (nodes.isEmpty()) return null
@@ -547,9 +521,9 @@ class HeroStageContractTest {
         var disposed = false
         while (step < 120 && stale < 3 && !disposed) {
             step++
-            column.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 16f) }
+            scrollRowsBy(16f)
             val bmp = capture()
-            assertNamelessProperty(bmp, "sweep step $step (${step * 8}dp)")
+            assertStagePresent(bmp, "sweep step $step (${step * 8}dp)")
             val top = headingTopPx()
             if (top == null) {
                 disposed = true
@@ -562,7 +536,7 @@ class HeroStageContractTest {
         }
         val travelledPx = if (disposed) Float.MAX_VALUE else topStart - lastTop
         assertTrue(
-            "sweep: the column must actually travel — the first row heading moved ${travelledPx}px over $step steps",
+            "sweep: the rows window must actually travel — the first row heading moved ${travelledPx}px over $step steps",
             disposed || travelledPx >= 300f
         )
         assertTrue(
@@ -573,69 +547,108 @@ class HeroStageContractTest {
     }
 
     @Test
-    fun scrolledToFirstRowLanding_stickyNamesHero() {
-        // The settled scrolled state at the focus system's
-        // computed landing for the first row's first card:
-        // card bottom = hero item 406 + spacer 32 + heading
-        // block ≈44 + card 270 = 752dp; viewport 468dp →
-        // landing scroll = 752 − 468 = 284dp (568px). Driven by
-        // programmatic scroll to that landing (the harness
-        // cannot deliver the focus that would drive production
-        // there — recorded limit; the landing's GEOMETRY is the
-        // shipped bring-into-view arithmetic).
+    fun reservedMaximums_oneLineTitle_movesNothingBelowIt() {
+        // The reserved-maximum property, in composition: a
+        // ONE-line hero title and a TWO-line hero title put
+        // Play at the SAME position — nothing below the title
+        // moves — and the one-line title sits BOTTOM-anchored
+        // in its zone (ink in the lower band, none in the
+        // upper: the slack goes above it, the pack's rule).
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
         awaitLoaded()
-        scrollColumnBy(568f)
+        val playTopTwoLine = composeRule.onNodeWithText("▶  Play")
+            .fetchSemanticsNode().boundsInRoot.top
+        val shortFixture = listOf(media(1, "Solo Leveling")) + trendingFixture.drop(1)
+        composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true, trending = shortFixture) } }
+        awaitLoaded()
+        val playTopOneLine = composeRule.onNodeWithText("▶  Play")
+            .fetchSemanticsNode().boundsInRoot.top
+        println("STAGE reserved: Play top two-line=$playTopTwoLine one-line=$playTopOneLine")
+        assertTrue(
+            "a one-line title must move NOTHING below it — Play top two-line=$playTopTwoLine one-line=$playTopOneLine",
+            kotlin.math.abs(playTopOneLine - playTopTwoLine) < 2f
+        )
         val bmp = capture()
-        // The title-gone check reads the rest zone's RIGHT half
-        // only (x 700–1100): at this scroll the first row's own
-        // heading ("Continue Watching", white, left-aligned)
-        // legitimately occupies the zone's left half — the hero
-        // title's two long lines reached x 700+ at rest, the
-        // heading never does.
-        val title = inkRows(bmp, 400, 500, x0 = 700, x1 = 1100) +
-            inkRows(bmp, 520, 630, x0 = 700, x1 = 1100)
-        println("STAGE landing titleInk(right zone)=$title")
-        assertTrue(
-            "landing: the in-flow hero title must have scrolled out of its rest zone — ink rows (right zone) = $title",
-            title <= 1
-        )
-        val sticky = stickyInk(bmp)
-        println("STAGE landing stickyInk=$sticky")
-        assertTrue(
-            "landing: the sticky title must name the hero show in the band [176,216] — ink rows = $sticky",
-            sticky >= 2
-        )
-        assertNamelessProperty(bmp, "landing 284dp")
+        val upper = titleLine1Ink(bmp)
+        val lower = titleLine2Ink(bmp)
+        println("STAGE reserved one-line title: upper band ink=$upper lower band ink=$lower")
+        assertTrue("one-line title: the LOWER band of the zone must carry the title — ink rows = $lower", lower >= 2)
+        assertTrue("one-line title: the UPPER band must be empty (bottom-anchored; slack above) — ink rows = $upper", upper == 0)
     }
 
     @Test
-    @androidx.compose.ui.test.ExperimentalTestApi
+    fun extremeTitle_stepDown_titleStaysInZone() {
+        // The never-truncate safety valve: a title far beyond
+        // two lines at 48sp must still land INSIDE the title
+        // zone (the onTextLayout step-down shrinks it until
+        // two lines fit) — ink in the zone, and the action
+        // row displayed below it at the reserved offset.
+        val extreme = media(
+            1,
+            "The Incredibly Long and Winding Tale of the Wandering Knight Who " +
+                "Wandered Far Beyond Every Border of the Known and Mapped World"
+        )
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .background(BackgroundDark)
+                ) {
+                    FullBleedHero(
+                        media = extreme,
+                        inList = false,
+                        onPlay = {},
+                        onMoreInfo = {},
+                        onToggleList = {},
+                        onPrevious = {},
+                        onNext = {},
+                        topSpacer = 0.dp
+                    )
+                }
+            }
+        }
+        settle()
+        composeRule.onNodeWithText("▶  Play").assertIsDisplayed()
+        val bmp = capture()
+        // Direct composition: no TopBar — the stage starts at
+        // the box's top, the title zone is [0, 224]px, the
+        // action row at [464, 576]px.
+        val zoneInk = inkRows(bmp, 8, 216)
+        println("STAGE extreme title zoneInk=$zoneInk")
+        assertTrue(
+            "extreme title: the stepped-down title must still paint inside its zone — ink rows = $zoneInk",
+            zoneInk >= 3
+        )
+        val playTop = composeRule.onNodeWithText("▶  Play")
+            .fetchSemanticsNode().boundsInRoot.top
+        println("STAGE extreme title Play top=$playTop")
+        assertTrue(
+            "extreme title: Play must stand at the reserved offset (zone 224 + gaps/meta/synopsis 168 = ~464px at topSpacer 0, within a line's tolerance) — top = $playTop",
+            playTop > 420f && playTop < 520f
+        )
+    }
+
+    @Test
     fun nextPress_heroButtonNodesSurviveHeroChange() {
-        // Diagnosis §3's conviction, negated. The convicted
-        // mechanism was DISPOSAL: the focused button's node
-        // died inside the hero Crossfade on every show change,
-        // and focus fell to the TopBar. The direct proof that
-        // the mechanism is gone is NODE IDENTITY: a semantics
-        // node that is disposed and recreated gets a fresh id;
-        // a node that survives keeps its id. So: read the five
-        // hero buttons' node ids in the PRODUCTION composition,
+        // Diagnosis §3's conviction, negated (carried over
+        // from 1.11.0). The convicted mechanism was DISPOSAL:
+        // the focused button's node died inside the hero
+        // Crossfade on every show change, and focus fell to
+        // the TopBar. The direct proof that the mechanism is
+        // gone is NODE IDENTITY: a semantics node that is
+        // disposed and recreated gets a fresh id; a node that
+        // survives keeps its id. So: read the five hero
+        // buttons' node ids in the PRODUCTION composition,
         // press Next (the hero advances — verified through
-        // HomeBackdropState, HomeScreen's own publish path, so
-        // a press that never fired cannot pass silently), let
-        // the content fade fully settle, and require every
-        // button's id to be UNCHANGED. In the 1.9.0 shape this
-        // fails by construction (the incoming show's buttons
-        // are new nodes); here the row stands outside the
-        // Crossfade, so the nodes cannot die.
-        // Focus itself is asserted opportunistically: if the
-        // harness has delivered the opening claim (it did into
-        // the stage through 1.10.0; it does not into any lazy
-        // item — the hero included since it became item 0,
-        // measured across this build's runs), the focused
-        // node's survival is asserted as well; the claim's
-        // delivery on real hardware is box-verdict material
-        // either way (see the class KDoc).
+        // HomeBackdropState, HomeScreen's own publish path,
+        // so a press that never fired cannot pass silently),
+        // let the backdrop fade fully settle, and require
+        // every button's id to be UNCHANGED. In the 1.9.0
+        // shape this fails by construction (the incoming
+        // show's buttons are new nodes); here the row stands
+        // in the fixed stage, outside any content keyed on
+        // the show, so the nodes cannot die.
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
         awaitLoaded()
         assertEquals("hero must start on the first trending show", trendingFixture[0].id, HomeBackdropState.media?.id)
@@ -654,7 +667,7 @@ class HeroStageContractTest {
         composeRule.waitUntil(10_000) {
             HomeBackdropState.media?.id == trendingFixture[1].id
         }
-        // Let the 400 ms content Crossfade fully settle — a
+        // Let the 400 ms backdrop Crossfade fully settle — a
         // disposal, if one existed, lands at fade end.
         Thread.sleep(700)
         settle()
@@ -754,29 +767,45 @@ class HeroStageContractTest {
     }
 
     @Test
-    fun homeScreenSource_boundaryDeleted_unrepresentabilityPins() {
+    fun homeScreenSource_fixedStage_unrepresentabilityPins() {
         // The structural pins (source-scan precedent:
-        // AccentSettingsContractTest): the deleted boundary
+        // AccentSettingsContractTest): the deleted machinery
         // cannot come back silently, and the §5.4 dead ends
         // stay shut.
         val home = sourceOf("src/main/java/com/xanyme/app/ui/screens/HomeScreen.kt")
+        // The deleted in-column machinery (declarations, so
+        // the historical prose that names them in the title
+        // ledger cannot trip the pins):
+        assertTrue("the sticky-title draw pass must be GONE from HomeScreen", !home.contains("fun Modifier.heroStickyTitle"))
+        assertTrue("the per-item dissolve must be GONE from HomeScreen", !home.contains("fun Modifier.rowTopDissolve"))
+        assertTrue("the dissolve wrapper must be GONE from HomeScreen", !home.contains("fun RowDissolve"))
+        assertTrue("the hero seat constant must be GONE", !home.contains("val HERO_STAGE_SEAT"))
+        assertTrue("the hero top-spacer constant must be GONE", !home.contains("val HERO_STAGE_TOP_SPACER"))
+        assertTrue("the meta/synopsis Crossfade must be GONE (nothing in the hero text animates)", !home.contains("\"heroContent\""))
+        // The boundary failure class (1.8.0/1.9.0) stays
+        // unrepresentable:
         assertTrue("the stage machine's state must be GONE from HomeScreen", !home.contains("stageDismissed"))
         assertTrue("no root preview key handler may intercept presses on Home", !home.contains("onPreviewKeyEvent"))
-        assertTrue("no DirectionDown handling in HomeScreen (travel is the list's own)", !home.contains("DirectionDown"))
-        assertTrue("no DirectionUp handling in HomeScreen (travel is the list's own)", !home.contains("DirectionUp"))
-        assertTrue("the crossing function is deleted", !home.contains("moveFocusToFirstCard"))
+        assertTrue("no DirectionDown handling in HomeScreen (crossings are focus links, not key machines)", !home.contains("DirectionDown"))
+        assertTrue("no DirectionUp handling in HomeScreen (crossings are focus links, not key machines)", !home.contains("DirectionUp"))
+        assertTrue("the crossing function stays deleted", !home.contains("moveFocusToFirstCard"))
         assertTrue("no crossing claim is armed for travel", !home.contains("columnAtTopRegion"))
-        assertTrue("the fixed stage's height constant is deleted", !home.contains("HERO_STAGE_HEIGHT"))
+        // The §5.4 dead ends stay shut:
         assertTrue("HomeScreen must not contain a hero title overlay", !home.contains("HeroTitleOverlay"))
         assertTrue("HomeScreen must not contain a scroll-coupled title alpha", !home.contains("heroTitleAlpha"))
         assertTrue("HomeScreen must not contain transparent-title wiring", !home.contains("titlePaintedExternally"))
-        assertTrue("the hero still composes FullBleedHero", home.contains("FullBleedHero("))
+        // The new shape's load-bearing pieces are present:
+        assertTrue("the hero still composes FullBleedHero (now the fixed stage block)", home.contains("FullBleedHero("))
+        assertTrue("the stage geometry stands in the tree", home.contains("val HERO_STAGE_HEIGHT"))
+        assertTrue("the rows window is offset by the stage height", home.contains("HERO_STAGE_HEIGHT else 0.dp"))
+        assertTrue("the explicit focus links stand in the tree", home.contains("fun Modifier.focusLink"))
         assertTrue("the opening claim still requests Play's requester", home.contains("playRequester.requestFocus()"))
-        assertTrue("the hero item sizes to its content (1.12.3: the fixed seat height is deleted on the owner's box evidence)", !home.contains(".height(HERO_STAGE_SEAT)"))
         assertTrue("Previous button is in the hero row", home.contains("‹  Prev"))
         assertTrue("Next button is in the hero row", home.contains("Next  ›"))
         assertTrue("the 8 s rotation stays deleted", !home.contains("delay(8000)"))
         assertTrue("Home's rows still opt out of PosterCard's explicit bring-into-view (one scroll driver)", home.contains("bringIntoViewOnFocus = false"))
+        assertTrue("the title step-down stands in the tree (never-truncate)", home.contains("HERO_TITLE_STEPS"))
+        assertTrue("the hero title clips rather than ellipsizing (the step-down is the only shrink path)", home.contains("TextOverflow.Clip"))
     }
 
     private fun sourceOf(relative: String): String {
