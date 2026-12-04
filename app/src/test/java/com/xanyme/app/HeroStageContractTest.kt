@@ -706,25 +706,42 @@ class HeroStageContractTest {
         // alone since 1.13.1 — its heading stands in the
         // stage), 1 = spacer, 2 = Trending Now, 3 = trailing
         // spacer.
+        val trendingTops = mutableMapOf<Int, Float?>()
         for (index in listOf(1, 2, 3)) {
             scrollWindowToIndex(index)
             assertStagePresent(capture(), "sweep at item $index")
-            println("STAGE sweep item $index: CW top=${headingTop("Continue Watching")} Trending top=${headingTop("Trending Now")}")
+            trendingTops[index] = headingTop("Trending Now")
+            println("STAGE sweep item $index: CW top=${headingTop("Continue Watching")} Trending top=${trendingTops[index]}")
         }
         // The CW heading stands in the STAGE (1.13.1): the
         // sweep must NOT move it — its fixedness across the
         // window's whole travel is the stage pin's strongest
-        // form. The travel proof itself is the Trending
-        // heading's end position (below).
+        // form.
         val cwEnd = headingTop("Continue Watching")
         assertTrue(
             "sweep: the stage's CW heading must NOT move while the window travels — ($cwRest -> $cwEnd)",
             cwEnd != null && cwRest != null && kotlin.math.abs(cwEnd - cwRest) < 2f
         )
+        // The travel proof: scrolled to its own index, the
+        // Trending heading stands at the window's top edge
+        // (748px — measured 748.0 on the first 1.13.1 run);
+        // at the travel end (the trailing spacer) it has
+        // been carried UP out of the window — in this
+        // geometry the framework disposes its node once it
+        // stands far enough above the 166dp window (measured
+        // null on the first 1.13.1 run), so the end state
+        // accepts its departure or a position above the
+        // window's top. Either way the window demonstrably
+        // travelled its whole range.
+        val trendingAtOwnIndex = trendingTops[2]
+        assertTrue(
+            "sweep: scrolled to its index, the Trending heading must stand at the window's top — top = $trendingAtOwnIndex",
+            trendingAtOwnIndex != null && trendingAtOwnIndex >= 744f && trendingAtOwnIndex <= 752f
+        )
         val trendingEnd = headingTop("Trending Now")
         assertTrue(
-            "sweep: the last row's heading must stand in the window at the travel end — top = $trendingEnd",
-            trendingEnd != null && trendingEnd >= 744f && trendingEnd <= 944f
+            "sweep: at the travel end the Trending heading must have been carried up out of the window — top = $trendingEnd",
+            trendingEnd == null || trendingEnd < 748f
         )
     }
 
