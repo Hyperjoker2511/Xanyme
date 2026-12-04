@@ -37,6 +37,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isFocused
@@ -423,8 +424,16 @@ class HeroBackdropProofTest {
                                 // TV-Home branch taken (top
                                 // inset 0).
                                 .padding(
-                                    start = padding.calculateStartPadding(LocalLayoutDirection.current),
-                                    end = padding.calculateEndPadding(LocalLayoutDirection.current),
+                                    start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                                        padding.calculateRightPadding(LocalLayoutDirection.current)
+                                    } else {
+                                        padding.calculateLeftPadding(LocalLayoutDirection.current)
+                                    },
+                                    end = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                                        padding.calculateLeftPadding(LocalLayoutDirection.current)
+                                    } else {
+                                        padding.calculateRightPadding(LocalLayoutDirection.current)
+                                    },
                                     top = 0.dp,
                                     bottom = padding.calculateBottomPadding()
                                 )

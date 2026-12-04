@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -334,9 +335,22 @@ fun XanymeApp(db: AppDatabase) {
                     // construction), so no additional scrim is
                     // added here. Every other route keeps the
                     // Scaffold's padding exactly as shipped.
+                    // (start/end are carried through the
+                    // Left/Right pair — this foundation's
+                    // PaddingValues exposes those members, and
+                    // they are the Scaffold's horizontal
+                    // insets in either direction.)
                     .padding(
-                        start = padding.calculateStartPadding(LocalLayoutDirection.current),
-                        end = padding.calculateEndPadding(LocalLayoutDirection.current),
+                        start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                            padding.calculateRightPadding(LocalLayoutDirection.current)
+                        } else {
+                            padding.calculateLeftPadding(LocalLayoutDirection.current)
+                        },
+                        end = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                            padding.calculateLeftPadding(LocalLayoutDirection.current)
+                        } else {
+                            padding.calculateRightPadding(LocalLayoutDirection.current)
+                        },
                         top = if (onHomeTv) 0.dp else padding.calculateTopPadding(),
                         bottom = padding.calculateBottomPadding()
                     )

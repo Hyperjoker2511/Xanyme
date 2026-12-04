@@ -14,6 +14,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -445,8 +446,16 @@ class HeroStageContractTest {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            start = padding.calculateStartPadding(LocalLayoutDirection.current),
-                            end = padding.calculateEndPadding(LocalLayoutDirection.current),
+                            start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                                padding.calculateRightPadding(LocalLayoutDirection.current)
+                            } else {
+                                padding.calculateLeftPadding(LocalLayoutDirection.current)
+                            },
+                            end = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                                padding.calculateLeftPadding(LocalLayoutDirection.current)
+                            } else {
+                                padding.calculateRightPadding(LocalLayoutDirection.current)
+                            },
                             top = 0.dp,
                             bottom = padding.calculateBottomPadding()
                         )

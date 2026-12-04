@@ -24,6 +24,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import coil.Coil
@@ -219,8 +220,16 @@ class HeroProductionProbeTest {
                         // padding, its TV-Home branch taken —
                         // the content takes no top inset.
                         .padding(
-                            start = padding.calculateStartPadding(LocalLayoutDirection.current),
-                            end = padding.calculateEndPadding(LocalLayoutDirection.current),
+                            start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                                padding.calculateRightPadding(LocalLayoutDirection.current)
+                            } else {
+                                padding.calculateLeftPadding(LocalLayoutDirection.current)
+                            },
+                            end = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                                padding.calculateLeftPadding(LocalLayoutDirection.current)
+                            } else {
+                                padding.calculateRightPadding(LocalLayoutDirection.current)
+                            },
                             top = 0.dp,
                             bottom = padding.calculateBottomPadding()
                         )
