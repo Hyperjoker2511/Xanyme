@@ -1166,47 +1166,67 @@ fun FullBleedHero(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Spacer(modifier = Modifier.height(topSpacer))
-        // The hero CONTENT crossfades with the backdrop (1.1.6):
-        // up to 1.1.5 the backdrop faded over 400 ms while the
-        // title/synopsis/buttons snapped instantly, so a rotation
-        // or focus change read as two unrelated events. One fade,
-        // one motion — Home feels alive instead of jumpy.
-        Crossfade(
-            targetState = media,
-            animationSpec = tween(durationMillis = 400),
-            label = "heroContent"
-        ) { m ->
+        // The hero text column (1.12.4 — THE TITLE LEAVES THE
+        // CROSSFADE): up to 1.12.3 the whole column — title, meta
+        // line, synopsis — sat inside the heroContent Crossfade
+        // (1.1.6: one fade, one motion with the backdrop). The
+        // owner's box video of 1.12.3 convicted that wrapper for
+        // the title: a two-line title arrived at via Next/Prev
+        // cycling (the Crossfade path) lost its first line —
+        // "The Ramparts of Ice Season 2" painted only "Season 2",
+        // a full-line vertical offset; the Witch photos showed
+        // the half-line variant, reserved space with sheared
+        // glyph tops — while the SAME show arrived at by row
+        // focus painted both lines whole. The Crossfade's
+        // per-target graphicsLayer around the title block is the
+        // only surface present in the broken path and absent in
+        // the whole one (Details has no Crossfade and no lazy
+        // item; the phone hero has no Crossfade; the stage-era
+        // hero had the Crossfade but no lazy item). So the title
+        // is now composed DIRECTLY against the current show — it
+        // cuts instantly on a hero switch, in no layer at all.
+        // The meta line and synopsis keep their 400 ms Crossfade
+        // below it, byte-for-byte the 1.1.6 behaviour; the
+        // backdrop's own Crossfade is untouched, and the action
+        // row stays outside any Crossfade (1.11.0).
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.62f)
                 .padding(start = 48.dp, end = 16.dp)
         ) {
             Text(
-                text = m.titleText(),
+                text = media.titleText(),
                 color = Color.White,
                 fontSize = 48.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            val info = mediaMetaLine(m)
-            if (info.isNotEmpty()) {
-                Text(text = info, color = Color.White.copy(alpha = 0.85f), fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp))
+            Crossfade(
+                targetState = media,
+                animationSpec = tween(durationMillis = 400),
+                label = "heroContent"
+            ) { m ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    val info = mediaMetaLine(m)
+                    if (info.isNotEmpty()) {
+                        Text(text = info, color = Color.White.copy(alpha = 0.85f), fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp))
+                    }
+                    val synopsis = m.description
+                        ?.replace(Regex("<[^>]*>"), "")
+                        ?.replace(Regex("\\s+"), " ")?.trim()
+                    if (!synopsis.isNullOrBlank()) {
+                        Text(
+                            text = synopsis,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 10.dp)
+                        )
+                    }
+                }
             }
-            val synopsis = m.description
-                ?.replace(Regex("<[^>]*>"), "")
-                ?.replace(Regex("\\s+"), " ")?.trim()
-            if (!synopsis.isNullOrBlank()) {
-                Text(
-                    text = synopsis,
-                    color = Color.White.copy(alpha = 0.78f),
-                    fontSize = 18.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 10.dp)
-                )
-            }
-        }
         }
         // The action row (1.11.0 — STAGE-NAV-DIAGNOSIS-2 §3/§4):
         // composed OUTSIDE the Crossfade above and OUTSIDE the
