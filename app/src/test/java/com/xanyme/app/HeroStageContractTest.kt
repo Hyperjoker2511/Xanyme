@@ -408,38 +408,38 @@ class HeroStageContractTest {
         )
     }
 
-    private fun hasScrollActionCompat() =
-        androidx.compose.ui.test.SemanticsMatcher("hasScrollAction") { node ->
-            runCatching { node.config[SemanticsActions.ScrollBy] }.isSuccess
-        }
-
-    /** Scroll the ROWS WINDOW's column vertically by [px]
-     *  in small steps. The column is identified structurally:
-     *  it is the scrollable ANCESTOR of the first row's
-     *  heading — no reliance on node order or size (the
-     *  retired gates' tallest-node pick would now land on a
-     *  270dp LazyRow, which stands taller than the 188dp
-     *  window; scrolling every scroll node proved unreliable
-     *  in this harness — the first CI run of this gate
-     *  measured 0px of travel that way). */
-    private fun scrollRowsBy(px: Float) {
+    /** The rows window's column node id, identified
+     *  structurally: the scrollable ANCESTOR of the first
+     *  row's heading. */
+    private fun rowsWindowColumnId(): Int? {
         val heading = composeRule.onAllNodesWithText("Continue Watching")
-            .fetchSemanticsNodes().firstOrNull() ?: return
+            .fetchSemanticsNodes().firstOrNull() ?: return null
         var node = heading.parent
         while (node != null &&
             runCatching { node.config[SemanticsActions.ScrollBy] }.isFailure
         ) {
             node = node.parent
         }
-        val columnId = node?.id ?: return
+        return node?.id
+    }
+
+    /** Scroll the rows window so item [index] stands at its
+     *  top. DRIVER LEDGER (three forms tried, CI evidence):
+     *  ScrollBy on every scroll node — 0px of travel; ScrollBy
+     *  on the column node itself (bounds 0,704→1920,1080,
+     *  identified two ways) — 0px, in merged and unmerged
+     *  trees, before and after settle: this harness does not
+     *  consume ScrollBy on the padded window column.
+     *  ScrollToIndex on the same node scrolls for real (the
+     *  diagnostic run watched the CW row leave composition).
+     *  The box's D-pad travel is unaffected — this is a
+     *  harness driver fact, recorded here so no one re-tries
+     *  the dead forms. */
+    private fun scrollWindowToIndex(index: Int) {
+        val columnId = rowsWindowColumnId() ?: return
         val matcher = androidx.compose.ui.test.SemanticsMatcher("rows window column") { it.id == columnId }
-        var remaining = px
-        while (remaining > 0) {
-            val step = minOf(16f, remaining)
-            composeRule.onNode(matcher)
-                .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, step) }
-            remaining -= step
-        }
+        composeRule.onNode(matcher)
+            .performSemanticsAction(SemanticsActions.ScrollToIndex) { it(index) }
         settle()
     }
 
@@ -493,10 +493,21 @@ class HeroStageContractTest {
             .fetchSemanticsNode().boundsInRoot.top
         val headingTop0 = composeRule.onAllNodesWithText("Continue Watching")
             .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        scrollRowsBy(200f)
+        scrollWindowToIndex(2)
+        // The scroll must be REAL for the pin below to mean
+        // anything: the first row's heading has moved up out
+        // of its rest place (disposed past the window top, or
+        // standing at least 100px higher).
+        val headingTop1 = composeRule.onAllNodesWithText("Continue Watching")
+            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
+        println("STAGE pin travel: heading $headingTop0 -> $headingTop1")
+        assertTrue(
+            "the rows window must actually scroll for this pin — heading $headingTop0 -> $headingTop1",
+            headingTop0 != null && (headingTop1 == null || headingTop0 - headingTop1 >= 100f)
+        )
         val playTop1 = composeRule.onAllNodesWithText("▶  Play")
             .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        println("STAGE pin: Play top before=$playTop0 after rows scroll=$playTop1 (heading before=$headingTop0)")
+        println("STAGE pin: Play top before=$playTop0 after rows scroll=$playTop1")
         assertTrue(
             "the stage must NOT move when the rows window scrolls (it is a fixed sibling layer, not a list item) — Play top $playTop0 -> $playTop1",
             playTop1 != null && kotlin.math.abs(playTop1 - playTop0) < 2f
@@ -506,42 +517,40 @@ class HeroStageContractTest {
 
     @Test
     fun sweep_stageAlwaysPresent() {
-        // DIAGNOSTIC V2: node[0] is the window column (bounds
-        // proven last cycle) yet ScrollBy moved nothing.
-        // Separate: (a) scroll-then-reset, (b) merged-tree
-        // measurement artifact, (c) true non-consumption,
-        // (d) ScrollToIndex as an alternate driver.
+        // THE SWEEP: the rows window is scrolled through its
+        // items and the stage's FULL presence is asserted at
+        // EVERY stop — the stage never leaves, so the hero is
+        // named at every offset by construction. (Driver:
+        // ScrollToIndex — see scrollWindowToIndex's ledger.)
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = false) } }
         awaitLoaded()
-        fun tops(tag: String) {
-            val merged = composeRule.onAllNodesWithText("Continue Watching").fetchSemanticsNodes()
-                .map { it.boundsInRoot.top }
-            val unmerged = composeRule.onAllNodesWithText("Continue Watching", useUnmergedTree = true).fetchSemanticsNodes()
-                .map { it.boundsInRoot.top }
-            println("DIAG2 $tag merged=$merged unmerged=$unmerged")
+        assertStagePresent(capture(), "sweep rest")
+        fun headingTop(text: String): Float? {
+            val nodes = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()
+            if (nodes.isEmpty()) return null
+            val b = nodes.first().boundsInRoot
+            return if (b.width == 0f && b.height == 0f) null else b.top
         }
-        tops("rest")
-        val col = composeRule.onAllNodes(hasScrollActionCompat()).fetchSemanticsNodes()
-            .first { it.boundsInRoot.top == 704f }
-        println("DIAG2 column id=${col.id} bounds=${col.boundsInRoot}")
-        val matcher = androidx.compose.ui.test.SemanticsMatcher("col") { it.id == col.id }
-        composeRule.onNode(matcher).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 48f) }
-        composeRule.waitForIdle()
-        tops("after ScrollBy48, waitForIdle only")
-        settle()
-        tops("after ScrollBy48, full settle")
-        runCatching {
-            composeRule.onNode(matcher).performSemanticsAction(SemanticsActions.ScrollToIndex) { it(1) }
-        }.onFailure { println("DIAG2 ScrollToIndex threw: $it") }
-        composeRule.waitForIdle()
-        tops("after ScrollToIndex(1), waitForIdle only")
-        settle()
-        tops("after ScrollToIndex(1), full settle")
-        composeRule.onNode(matcher).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 500f) }
-        composeRule.waitForIdle()
-        tops("after ScrollBy500, waitForIdle only")
-        settle()
-        tops("after ScrollBy500, full settle")
+        val cwRest = headingTop("Continue Watching")
+        assertTrue("sweep rest: the 'Continue Watching' heading must be composed", cwRest != null)
+        // Item indices in the window (no banner/notice in
+        // this fixture): 0 = Continue Watching, 1 = spacer,
+        // 2 = Trending Now, 3 = trailing spacer.
+        for (index in listOf(1, 2, 3)) {
+            scrollWindowToIndex(index)
+            assertStagePresent(capture(), "sweep at item $index")
+            println("STAGE sweep item $index: CW top=${headingTop("Continue Watching")} Trending top=${headingTop("Trending Now")}")
+        }
+        val cwEnd = headingTop("Continue Watching")
+        assertTrue(
+            "sweep: the window must actually travel — the CW heading left its rest place ($cwRest -> $cwEnd)",
+            cwEnd == null || cwRest!! - cwEnd >= 100f
+        )
+        val trendingEnd = headingTop("Trending Now")
+        assertTrue(
+            "sweep: the last row's heading must stand in the window at the travel end — top = $trendingEnd",
+            trendingEnd != null && trendingEnd >= 700f && trendingEnd <= 900f
+        )
     }
 
     @Test
