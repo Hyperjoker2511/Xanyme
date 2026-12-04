@@ -320,21 +320,28 @@ fun XanymeApp(db: AppDatabase) {
                             Modifier.background(MaterialTheme.colorScheme.background)
                         }
                     )
-                    // The TopBar overlay (1.13.2, the owner's
-                    // Option A — the stage geometry settlement):
-                    // on TV Home the content takes NO top inset,
-                    // so it composes full-bleed under the TopBar
-                    // and the hero system gets the full 540dp
-                    // canvas (the Scaffold reserved 72dp above
-                    // it through 1.13.1 — see the geometry
-                    // account at HERO_STAGE_HEIGHT in
-                    // HomeScreen). The bar floats over the
-                    // backdrop art; its legibility layer is its
-                    // own veil-following gradient scrim (the
-                    // veilTarget above, Home-only by
-                    // construction), so no additional scrim is
-                    // added here. Every other route keeps the
-                    // Scaffold's padding exactly as shipped.
+                    // The nav band is the nav's own (1.13.3 —
+                    // the owner's ruling on 1.13.2's box
+                    // photo: "Nav bar and below are different —
+                    // it's easy to separate them"): the content
+                    // ALWAYS takes the Scaffold's top padding,
+                    // on TV Home exactly as everywhere else, so
+                    // the hero stage lives entirely below the
+                    // TopBar's 72dp band and no hero ink can
+                    // ever enter it. 1.13.2's overlay (TV Home
+                    // took NO top inset and composed full-bleed
+                    // under the bar, for the full 540dp canvas)
+                    // is reverted: the bar's reservation is
+                    // exactly its own measured height — the
+                    // TopBar is .height(72.dp) and the Scaffold
+                    // reserves precisely that, no slack — and
+                    // the hero system works in the 468dp
+                    // content box below (the geometry account
+                    // at HERO_STAGE_HEIGHT in HomeScreen). The
+                    // root backdrop still fills the whole
+                    // screen behind the band (1.2.0 stands);
+                    // the bar stands on it as a liquid-glass
+                    // pane in its own band (see TopBar).
                     // (start/end are carried through the
                     // Left/Right pair — this foundation's
                     // PaddingValues exposes those members, and
@@ -351,7 +358,7 @@ fun XanymeApp(db: AppDatabase) {
                         } else {
                             padding.calculateRightPadding(LocalLayoutDirection.current)
                         },
-                        top = if (onHomeTv) 0.dp else padding.calculateTopPadding(),
+                        top = padding.calculateTopPadding(),
                         bottom = padding.calculateBottomPadding()
                     )
                     // The phone top bar's content inset (1.11.0):
@@ -718,53 +725,107 @@ fun TopBar(currentRoute: String, onNavigate: (String) -> Unit, veilTarget: Float
         label = "topBarVeil"
     )
     val peak = com.xanyme.app.ui.components.BackdropVeil.topBarPeakFor(veil)
-    Row(
+    // THE LIQUID-GLASS FINISH (1.13.3 — the owner's word:
+    // "Just use nav bar liquid glass", with his nuance that
+    // the bar's elements stand on the glass as SEPARATE
+    // components). The bar stays in its own separated 72dp
+    // band (1.13.3's separation — the glass is the band's
+    // finish, never a merge with the hero below), and its
+    // composition is unchanged: the wordmark, each TopNavItem
+    // pill (the selected tab its own accent piece) and the
+    // two icon buttons stand on the pane as distinct pieces.
+    // Only the pane's finish changes:
+    //  - the veil-following black ramp stays as the TOP of
+    //    the pane — it is the bar's legibility logic (the
+    //    near-black read over bright art the gates prove),
+    //    at the labels' height it is exactly the shipped
+    //    gradient's strength;
+    //  - low in the pane, where no label sits, a soft white
+    //    sheen (0.10, rising with the veil to 0.16) gives
+    //    the pane its frosted, light-catching body, and a
+    //    1dp lit edge closes the pane's bottom — the line
+    //    that separates the glass from the hero below.
+    // What the finish is NOT: a sampled backdrop blur.
+    // This stack (foundation 1.7.6) has no composable
+    // backdrop-blur surface — Modifier.blur acts on a
+    // composable's own content, never the scene behind it —
+    // and the owner's box runs Android 11 (API 30), below
+    // the API 31 render-effect era; the tree carries no
+    // blur library and its only blur idioms are
+    // bitmap-level (the portrait backdrop). So on every
+    // platform this build runs on, the glass is the honest
+    // translucent finish above: the backdrop shows THROUGH
+    // the pane's tint rather than through a blur. A true
+    // sampled blur is a future library decision, not
+    // something to fake here.
+    val sheen = 0.10f + 0.06f *
+        (veil / com.xanyme.app.ui.components.BackdropVeil.VEIL_CAP)
+            .coerceIn(0f, 1f)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(72.dp)
-            // Full Bleed: the nav floats quietly over the artwork —
-            // a soft top scrim, never an opaque bar. 0.35 (was 0.55):
-            // this gradient is the ONLY nav scrim, and it multiplies
-            // with the backdrop's left scrim at the top-left corner —
-            // at 0.55 the corner kept ~10% of the art (post-1.2.0
-            // investigation; see FullBleedBackdrop's survival note).
             .background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(
-                    colors = listOf(
-                        androidx.compose.ui.graphics.Color.Black.copy(alpha = peak),
-                        androidx.compose.ui.graphics.Color.Transparent
+                    colorStops = arrayOf(
+                        0f to androidx.compose.ui.graphics.Color.Black
+                            .copy(alpha = peak),
+                        0.55f to androidx.compose.ui.graphics.Color.Black
+                            .copy(alpha = peak * 0.45f),
+                        0.78f to androidx.compose.ui.graphics.Color.White
+                            .copy(alpha = sheen * 0.55f),
+                        0.92f to androidx.compose.ui.graphics.Color.White
+                            .copy(alpha = sheen),
+                        1f to androidx.compose.ui.graphics.Color.White
+                            .copy(alpha = sheen * 0.6f)
                     )
                 )
             )
-            .padding(horizontal = 24.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "Xanyme",
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(end = 48.dp)
-        )
-        for (item in TOP_NAV) {
-            TopNavItem(
-                label = item.label,
-                selected = currentRoute == item.route,
-                onClick = { onNavigate(item.route) }
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Xanyme",
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(end = 48.dp)
             )
+            for (item in TOP_NAV) {
+                TopNavItem(
+                    label = item.label,
+                    selected = currentRoute == item.route,
+                    onClick = { onNavigate(item.route) }
+                )
+            }
+            Box(modifier = Modifier.weight(1f))
+            IconButton(
+                onClick = { onNavigate("search") },
+                modifier = Modifier.tvFocus(isTv = true, shape = androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.onBackground)
+            }
+            IconButton(
+                onClick = { onNavigate("settings") },
+                modifier = Modifier.tvFocus(isTv = true, shape = androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+            ) {
+                Icon(Icons.Filled.AccountCircle, contentDescription = "Account", tint = MaterialTheme.colorScheme.onBackground)
+            }
         }
-        Box(modifier = Modifier.weight(1f))
-        IconButton(
-            onClick = { onNavigate("search") },
-            modifier = Modifier.tvFocus(isTv = true, shape = androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-        ) {
-            Icon(Icons.Filled.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.onBackground)
-        }
-        IconButton(
-            onClick = { onNavigate("settings") },
-            modifier = Modifier.tvFocus(isTv = true, shape = androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-        ) {
-            Icon(Icons.Filled.AccountCircle, contentDescription = "Account", tint = MaterialTheme.colorScheme.onBackground)
-        }
+        // The pane's lit bottom edge (1.13.3): a 1dp hairline
+        // of light where the glass ends and the hero begins.
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    androidx.compose.ui.graphics.Color.White.copy(alpha = 0.20f)
+                )
+        )
     }
 }

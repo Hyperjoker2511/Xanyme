@@ -419,10 +419,12 @@ class HeroBackdropProofTest {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                // 1.13.2: MainActivity's
-                                // TopBar-overlay padding, its
-                                // TV-Home branch taken (top
-                                // inset 0).
+                                // 1.13.3: MainActivity's padding
+                                // stands as shipped — the
+                                // Scaffold's top padding (the
+                                // 1.13.2 TopBar overlay is
+                                // reverted; the bar keeps its
+                                // own band).
                                 .padding(
                                     start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
                                         padding.calculateRightPadding(LocalLayoutDirection.current)
@@ -434,7 +436,7 @@ class HeroBackdropProofTest {
                                     } else {
                                         padding.calculateRightPadding(LocalLayoutDirection.current)
                                     },
-                                    top = 0.dp,
+                                    top = padding.calculateTopPadding(),
                                     bottom = padding.calculateBottomPadding()
                                 )
                         ) {
@@ -461,12 +463,20 @@ class HeroBackdropProofTest {
                             // 48dp heading band) and the row
                             // stands at production's settled
                             // TV Home card size (160x240).
+                            // 1.13.3 LEDGER: the padding is
+                            // now the separated stage total
+                            // (274dp — the 234dp hero + the
+                            // 40dp heading band) and the row
+                            // stands at the owner's ruled TV
+                            // Home card size (120x180); the
+                            // hero stands inside the content
+                            // box, below the bar's band.
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize().padding(top = 286.dp)
+                                modifier = Modifier.fillMaxSize().padding(top = 274.dp)
                             ) {
                                 item {
                                     HomeRow(
-                                        "Trending Now", trending, 160.dp, 240.dp, 48.dp, true,
+                                        "Trending Now", trending, 120.dp, 180.dp, 48.dp, true,
                                         onOpenDetails = {},
                                         showHeading = false
                                     )
@@ -919,7 +929,10 @@ class HeroBackdropProofTest {
      * gets veil 0, so the proven 1.2.1 screen cannot move; the
      * sky class (luma ≈ 164) lands at ≈ 0.35; the cap is 0.50;
      * the curve never runs backwards; the TopBar peak is the
-     * shipped 0.35 at veil 0.
+     * shipped 0.35 at veil 0. 1.13.3 adds the text-column
+     * floor's contract at the bottom of this test: the
+     * column's combined veil (0 at veil 0, floored at 0.28,
+     * 1.3x above it, capped at 0.62) and its layer identity.
      */
     @Test
     fun veilCurve_darkUntouched_brightCapped() {
@@ -939,6 +952,42 @@ class HeroBackdropProofTest {
         assertEquals(0.35f, BackdropVeil.topBarPeakFor(0f), 0.001f)
         assertEquals(0.65f, BackdropVeil.topBarPeakFor(BackdropVeil.VEIL_CAP), 0.001f)
         println("HEROPROOF veil curve sky164=${BackdropVeil.veilFor(164f)}")
+        // The text-column floor (1.13.3): dark art keeps the
+        // column at the proven screen (combined 0, layer 0);
+        // any veil at all floors the column's COMBINED veil
+        // at 0.28; above the floor the column runs 1.3x the
+        // uniform veil, capped at 0.62; and the layer alpha
+        // is exactly the extra darkening that brings the
+        // column from the uniform veil to its target —
+        // 1 − (1 − v)(1 − layer) == columnVeilFor(v) — and
+        // never runs backwards.
+        assertEquals(0f, BackdropVeil.columnVeilFor(0f), 0.001f)
+        assertEquals(0f, BackdropVeil.columnFloorLayerFor(0f), 0.001f)
+        assertEquals(
+            BackdropVeil.COLUMN_FLOOR, BackdropVeil.columnVeilFor(0.10f), 0.001f
+        )
+        assertEquals(0.455f, BackdropVeil.columnVeilFor(0.35f), 0.001f)
+        assertEquals(
+            BackdropVeil.COLUMN_CAP,
+            BackdropVeil.columnVeilFor(BackdropVeil.VEIL_CAP), 0.001f
+        )
+        var prevColumn = -1f
+        var v = 0f
+        while (v <= BackdropVeil.VEIL_CAP) {
+            val layer = BackdropVeil.columnFloorLayerFor(v)
+            val combined = 1f - (1f - v) * (1f - layer)
+            assertEquals(
+                "the column layer must land the combined veil on the column target (veil $v)",
+                BackdropVeil.columnVeilFor(v), combined, 0.001f
+            )
+            assertTrue(
+                "the column's combined veil must never run backwards (veil $v: ${BackdropVeil.columnVeilFor(v)} after $prevColumn)",
+                BackdropVeil.columnVeilFor(v) >= prevColumn
+            )
+            prevColumn = BackdropVeil.columnVeilFor(v)
+            v += 0.025f
+        }
+        println("HEROPROOF column floor layer@0.35=${BackdropVeil.columnFloorLayerFor(0.35f)}")
     }
 
     /**
@@ -955,6 +1004,13 @@ class HeroBackdropProofTest {
      * the BackdropVeil table), the bottom-centre ≤ 95, and the
      * bottom-left still keeps ≥ 48 of the art — the veil must
      * not eat the Full Bleed aliveness the 1.2.1 gate protects.
+     * 1.13.3: the text-column floor layer now overlaps the
+     * measured zone's top rows (the layer's band is screen
+     * y 144..692px; the zone is y 540..864px) and darkens
+     * them further — it can only strengthen the ≤ 105 bound
+     * here; the bottom samples sit below the layer's band
+     * and are untouched by it. The floor's own arithmetic is
+     * pinned in veilCurve_darkUntouched_brightCapped.
      */
     @Test
     fun brightArt_backdropOnly_veilFloors() {
@@ -1015,6 +1071,13 @@ class HeroBackdropProofTest {
      * stack the same points measure TL ≈ 78 / TR ≈ 140. Floors:
      * TL ≤ 40, TR ≤ 70, no corner is the flat canvas, and the
      * bottom-right is still sky-family art (veiled, not killed).
+     * 1.13.3: the bar now carries the liquid-glass finish —
+     * the samples sit at the pane's top edge (y=8px), where
+     * the glass gradient IS the shipped veil-following black
+     * ramp (the sheen lives low in the pane, below every
+     * label), so this gate's arithmetic is unchanged by the
+     * finish; the composition already applies the Scaffold's
+     * padding (the separated shape), as it always did.
      */
     @Test
     fun brightArt_production_navStaysNearBlack() {

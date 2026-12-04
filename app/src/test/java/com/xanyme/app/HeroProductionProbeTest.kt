@@ -216,9 +216,11 @@ class HeroProductionProbeTest {
                     modifier = Modifier
                         .fillMaxSize()
                         // onHomeTv branch: NO background of its own.
-                        // 1.13.2: MainActivity's TopBar-overlay
-                        // padding, its TV-Home branch taken —
-                        // the content takes no top inset.
+                        // 1.13.3: MainActivity's padding stands
+                        // as shipped — the Scaffold's top
+                        // padding on every route (the 1.13.2
+                        // TopBar overlay is reverted; the bar
+                        // keeps its own band).
                         .padding(
                             start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
                                 padding.calculateRightPadding(LocalLayoutDirection.current)
@@ -230,7 +232,7 @@ class HeroProductionProbeTest {
                             } else {
                                 padding.calculateRightPadding(LocalLayoutDirection.current)
                             },
-                            top = 0.dp,
+                            top = padding.calculateTopPadding(),
                             bottom = padding.calculateBottomPadding()
                         )
                 ) {
@@ -258,14 +260,22 @@ class HeroProductionProbeTest {
                     // hero + the 48dp heading band) and the
                     // card sizes follow production's settled
                     // TV Home size (160x240).
+                    // 1.13.3 LEDGER: the padding is now the
+                    // separated stage total (274dp — the 234dp
+                    // hero + the 40dp heading band) and the
+                    // card sizes follow the owner's ruled TV
+                    // Home size (120x180). The hero itself now
+                    // stands inside the content box (below the
+                    // bar's band, via the Scaffold padding
+                    // above) with its top inset still 0dp.
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize().padding(top = 286.dp)
+                        modifier = Modifier.fillMaxSize().padding(top = 274.dp)
                     ) {
                         item {
                             ContinueWatchingRow(
                                 items = cwItems,
-                                cardW = 160.dp, cardH = 240.dp, sidePad = 48.dp,
+                                cardW = 120.dp, cardH = 180.dp, sidePad = 48.dp,
                                 isTv = true,
                                 onOpen = {},
                                 showHeading = false
@@ -273,11 +283,11 @@ class HeroProductionProbeTest {
                         }
                         item { Spacer(modifier = Modifier.height(32.dp)) }
                         item {
-                            HomeRow("Trending Now", rowItems, 160.dp, 240.dp, 48.dp, true, onOpenDetails = {})
+                            HomeRow("Trending Now", rowItems, 120.dp, 180.dp, 48.dp, true, onOpenDetails = {})
                         }
                         item { Spacer(modifier = Modifier.height(32.dp)) }
                         item {
-                            HomeRow("Top Airing", rowItems, 160.dp, 240.dp, 48.dp, true, onOpenDetails = {})
+                            HomeRow("Top Airing", rowItems, 120.dp, 180.dp, 48.dp, true, onOpenDetails = {})
                         }
                         item { Spacer(modifier = Modifier.height(48.dp)) }
                     }

@@ -62,6 +62,31 @@ import java.util.Collections
  *   white 255  94 / 171 / 185           27 / 49 / 92
  * White-title contrast over the veiled sky title zone ≈ 8.2:1,
  * synopsis (0.78 alpha) ≈ 5.8:1 — vs 4.4:1 / 3.3:1 shipped.
+ *
+ * THE TEXT-COLUMN FLOOR (1.13.3 — the owner's 1.13.2 box
+ * photo): over the Steel Ball Run banner the meta line and
+ * the synopsis still thinned where they crossed a light
+ * band, even with the veil answering — the table above is
+ * the MEASURED zone's average (y 50%–80% of the banner),
+ * but since the fixed stage (1.13.0) the hero text stands
+ * at the TOP of the content box, and a band that is bright
+ * where the text stands can sit mostly above the measured
+ * zone, or average out inside it. The bounded answer: the
+ * veil BEHIND THE HERO TEXT COLUMN ONLY runs stronger
+ * than the uniform veil — a combined column veil of
+ * [columnVeilFor] (a 0.28 floor whenever any veil is
+ * called, 1.3x the uniform veil above that, capped at
+ * 0.62), delivered by ONE extra layer confined to the
+ * column's band (see FullBleedBackdrop), whose alpha is
+ * [columnFloorLayerFor] — the layer that brings the
+ * column's combined darkening to the column target after
+ * the uniform veil has already applied. Everything
+ * outside the column keeps the uniform veil exactly;
+ * at veil 0 the layer is 0 too, so dark art keeps the
+ * proven screen pixel-identical. Over a 210-dominant band
+ * the column's survival becomes 210 x (1 − 0.455) x the
+ * left scrim's ~0.70 ≈ 80 (was ≈ 91 at the uniform 0.35),
+ * and the synopsis' effective contrast rises past 4.5:1.
  */
 object BackdropVeil {
 
@@ -88,6 +113,48 @@ object BackdropVeil {
         val t = ((textZoneLuma - LUMA_FLOOR) / (LUMA_FULL - LUMA_FLOOR))
             .coerceIn(0f, 1f)
         return VEIL_CAP * t
+    }
+
+    /** The text column's combined-veil floor (1.13.3):
+     *  whenever any veil is called, the column's combined
+     *  darkening is at least this — art that is bright
+     *  where the hero text stands must not leave the
+     *  column at a token veil because the measured zone
+     *  averaged darker. */
+    const val COLUMN_FLOOR = 0.28f
+
+    /** The column's veil runs at this multiple of the
+     *  uniform veil above the floor (1.13.3). */
+    const val COLUMN_BOOST = 1.3f
+
+    /** The column's combined-veil cap (1.13.3): stronger
+     *  than the uniform [VEIL_CAP], still short of a flat
+     *  scrim — the art stays alive behind the text. */
+    const val COLUMN_CAP = 0.62f
+
+    /** The COMBINED veil over the hero text column for a
+     *  uniform veil of [veil] (1.13.3): 0 when the uniform
+     *  veil is 0 (dark art — the proven screen), otherwise
+     *  the uniform veil boosted, floored and capped as
+     *  above. */
+    fun columnVeilFor(veil: Float): Float =
+        if (veil <= 0f) {
+            0f
+        } else {
+            (veil * COLUMN_BOOST).coerceAtLeast(COLUMN_FLOOR).coerceAtMost(COLUMN_CAP)
+        }
+
+    /** The alpha of the ONE extra layer behind the text
+     *  column that brings its combined darkening from the
+     *  uniform [veil] to [columnVeilFor] (1.13.3): the
+     *  scrims multiply, so the layer solves
+     *  1 − (1 − veil)(1 − layer) = columnVeilFor(veil).
+     *  0 whenever the uniform veil already meets the
+     *  column target. */
+    fun columnFloorLayerFor(veil: Float): Float {
+        val target = columnVeilFor(veil)
+        if (target <= veil || veil >= 1f) return 0f
+        return (target - veil) / (1f - veil)
     }
 
     fun topBarPeakFor(veil: Float): Float =

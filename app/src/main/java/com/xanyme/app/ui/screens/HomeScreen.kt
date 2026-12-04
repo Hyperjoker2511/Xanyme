@@ -120,7 +120,7 @@ import kotlinx.coroutines.withContext
  *
  *  The geometry (the pack's absolute-position discipline,
  *  re-derived for the app's sizes; the settled account is
- *  1.13.2's, below):
+ *  1.13.3's, below):
  *
  *  1.13.0 — the stage as first built, in the 960x468dp TV
  *  content box under the 72dp TopBar:
@@ -167,6 +167,41 @@ import kotlinx.coroutines.withContext
  *  The fade stands only while the window can scroll
  *  forward; at the list's end it lifts, so the last row
  *  stands clean.
+ *
+ *  1.13.3 — THE SEPARATION (the owner's ruling on
+ *  1.13.2's box photo, 2026-12-04: "Nav bar and below
+ *  are different — it's easy to separate them"): the
+ *  overlay is REVERTED. The TopBar keeps its own 72dp
+ *  band (MainActivity applies the Scaffold's top padding
+ *  again — the reservation is exactly the bar's own
+ *  height, no more), the stage lives entirely below it,
+ *  and no hero ink can ever enter the bar's band — the
+ *  collision in the photo (the Home pill standing on the
+ *  title's first line, the nav labels ghosting through
+ *  it) is unrepresentable. The owner took this road
+ *  knowing its price, and two of his same-day rulings
+ *  pay it: the synopsis stays, and the TV Home posters
+ *  step down to 120x180 (the phone rows' proven size —
+ *  at 160x240, his word was "very big posters, not good
+ *  seeing on tv"). The gaps trim by 12dp more (buttons'
+ *  top gap 6 -> 2, heading top gap 4 -> 2, heading
+ *  bottom pad 12 -> 6 — the title zone, synopsis and
+ *  buttons are NOT trimmed). The settled account, every
+ *  dp, in the 468dp content box below the bar:
+ *    hero:    inset 0 + title zone 112 + gap 2 + meta 20
+ *             + gap 2 + synopsis 40 + buttons gap 2
+ *             + buttons 56 = 234
+ *    heading band: gap 2 + the 26sp line's 32 allowance
+ *             + bottom pad 6 = 40
+ *    stage total: 234 + 40 = 274
+ *    window:  468 - 274 = 194 = one FULL 180dp poster
+ *             row at rest + a 14dp peek of the cards'
+ *             title line under the window's 24dp bottom
+ *             fade (the same peek the 1.13.2 settlement
+ *             shipped, now banked instead of spent: the
+ *             window is taller than the poster needs, and
+ *             the posters do NOT grow back into it).
+ *  ~6 posters stand across a row at 120dp wide.
  *  The title zone is two lines at the shipped 48sp with an
  *  explicit 56sp line height (the phone hero's proven
  *  shape — research candidate 3's ingredient, now closed
@@ -179,26 +214,26 @@ private val HERO_TITLE_ZONE_HEIGHT = 112.dp
 private val HERO_META_HEIGHT = 20.dp
 private val HERO_SYNOPSIS_HEIGHT = 40.dp
 private val HERO_STAGE_GAP = 2.dp
-private val HERO_BUTTONS_TOP_GAP = 6.dp
+private val HERO_BUTTONS_TOP_GAP = 2.dp
 private val HERO_BUTTONS_HEIGHT = 56.dp
 private val HERO_STAGE_HEIGHT = HERO_STAGE_TOP_INSET + HERO_TITLE_ZONE_HEIGHT +
     HERO_STAGE_GAP + HERO_META_HEIGHT + HERO_STAGE_GAP + HERO_SYNOPSIS_HEIGHT +
     HERO_BUTTONS_TOP_GAP + HERO_BUTTONS_HEIGHT
 
 /** The first row's heading band (1.13.1; trimmed in
- *  1.13.2's settlement): the heading stands in the
- *  stage's fixed bottom edge, drawn by the stage layer in
- *  the shipped section-title style — a 4dp gap under the
- *  action row (the stage's settled rhythm), the 26sp
- *  line's 32dp allowance, and a 12dp bottom pad (the
- *  in-window headings carry 16dp; the 4dp difference is
- *  part of the settlement's trim, stated here so the seam
- *  is a decision, not a drift). The band is part of the
+ *  1.13.2's settlement and again in 1.13.3's separation):
+ *  the heading stands in the stage's fixed bottom edge,
+ *  drawn by the stage layer in the shipped section-title
+ *  style — a 2dp gap under the action row, the 26sp
+ *  line's 32dp allowance, and a 6dp bottom pad (the
+ *  in-window headings carry 16dp; the difference is the
+ *  separation's trim, stated here so the seam is a
+ *  decision, not a drift). The band is part of the
  *  stage's total height: the rows window begins below it
  *  and its first item is the poster rail itself. */
-private val HERO_HEADING_TOP_GAP = 4.dp
+private val HERO_HEADING_TOP_GAP = 2.dp
 private val HERO_HEADING_HEIGHT = 32.dp
-private val HERO_HEADING_BOTTOM_PAD = 12.dp
+private val HERO_HEADING_BOTTOM_PAD = 6.dp
 private val HERO_HEADING_BAND = HERO_HEADING_TOP_GAP + HERO_HEADING_HEIGHT +
     HERO_HEADING_BOTTOM_PAD
 
@@ -384,13 +419,18 @@ fun HomeScreen(
         continueItems = loaded
     }
 
-    // The TV Home poster size (1.13.2, the settlement): a
-    // touch smaller — 160x240, the shipped 2:3 aspect kept —
-    // so one full row stands in the rows window at rest (see
-    // the geometry account at HERO_STAGE_HEIGHT). The phone
-    // cards are untouched, as are every other screen's sizes.
-    val cardW = if (tv) 160.dp else 120.dp
-    val cardH = if (tv) 240.dp else 180.dp
+    // The TV Home poster size (1.13.3, the owner's word on
+    // 1.13.2's box photo — "very big posters, not good
+    // seeing on tv"): 120x180, the phone rows' proven size
+    // and the shipped 2:3 aspect — ~6 across a row, and one
+    // full row stands in the rows window at rest with the
+    // peek banked under it (see the geometry account at
+    // HERO_STAGE_HEIGHT; 160x240 was 1.13.2's settlement,
+    // superseded before it ever read well on the box).
+    // The phone cards are untouched, as are every other
+    // screen's sizes.
+    val cardW = 120.dp
+    val cardH = 180.dp
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, tv
     )
@@ -885,13 +925,12 @@ fun HomeScreen(
                     // hero text, the buttons, the window's
                     // headings and its poster rails all
                     // start from, so the whole screen
-                    // shares one vertical line. Its 4dp top
-                    // gap is the stage's settled rhythm
-                    // (1.13.2); its bottom pad is 12dp since
-                    // the settlement's trim (the in-window
-                    // headings carry 16dp — the 4dp
-                    // difference is the settlement's, stated
-                    // at HERO_HEADING_BAND).
+                    // shares one vertical line. Its 2dp top
+                    // gap and 6dp bottom pad are 1.13.3's
+                    // separation trim (the in-window
+                    // headings carry 16dp — the difference
+                    // is the separation's, stated at
+                    // HERO_HEADING_BAND).
                     // The heading is not focusable and
                     // carries no wiring: the crossings live
                     // on the cards and the buttons, exactly
@@ -1336,6 +1375,50 @@ fun FullBleedBackdrop(media: Media?) {
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = veil))
+            )
+        }
+        // The text-column floor (1.13.3 — BackdropVeil's
+        // column account): ONE extra black layer behind the
+        // hero text column ONLY, bringing the column's
+        // combined darkening up to BackdropVeil.columnVeilFor
+        // (a 0.28 floor, 1.3x the uniform veil, capped 0.62)
+        // so the title, meta and synopsis keep their contrast
+        // where a bright band crosses the text even when the
+        // veil's measured zone averaged darker. The layer is
+        // confined to the stage's band — from the content
+        // box's top (below the separated 72dp nav band) down
+        // HERO_STAGE_TOTAL — and to the text column's width
+        // (a little past HERO_TEXT_WIDTH_FRACTION, so its
+        // right fade completes beyond the text's edge): its
+        // strength holds across the text, then eases to a
+        // third at the layer's right edge. Outside the
+        // column the backdrop keeps the uniform veil exactly;
+        // at veil 0 the layer composes nothing, so dark art
+        // keeps the proven screen pixel-identical. The 72dp
+        // top inset is the TopBar's own height — the same
+        // band MainActivity reserves; the backdrop itself is
+        // composed at the app root, full-bleed, so the inset
+        // is restated here rather than inherited.
+        val columnLayer = com.xanyme.app.ui.components.BackdropVeil
+            .columnFloorLayerFor(veil)
+        if (columnLayer > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 72.dp)
+                    .fillMaxWidth(0.70f)
+                    .height(HERO_STAGE_TOTAL)
+                    .background(
+                        Brush.horizontalGradient(
+                            colorStops = arrayOf(
+                                0f to Color.Black.copy(alpha = columnLayer),
+                                0.7f to Color.Black.copy(alpha = columnLayer),
+                                1f to Color.Black.copy(
+                                    alpha = columnLayer * 0.36f
+                                )
+                            )
+                        )
+                    )
             )
         }
         // Left scrim: the hero text lives low-left. THE CAPS ARE
