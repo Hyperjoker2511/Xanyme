@@ -119,45 +119,54 @@ import kotlinx.coroutines.withContext
  *    synopsis — none of them move anything below them.
  *
  *  The geometry (the pack's absolute-position discipline,
- *  re-derived for the app's sizes in the 960x468dp TV
- *  content box under the 72dp TopBar):
+ *  re-derived for the app's sizes; the settled account is
+ *  1.13.2's, below):
+ *
+ *  1.13.0 — the stage as first built, in the 960x468dp TV
+ *  content box under the 72dp TopBar:
  *    top inset 8 + title zone 112 + gap 10 + meta 20 +
  *    gap 10 + synopsis 44 + gap 20 + buttons 56 = 280dp
- *  of stage; the rows window takes the remaining 188dp.
+ *  of stage; the rows window took the remaining 188dp.
  *
  *  1.13.1 — THE GEOMETRY CORRECTION (the owner's box
  *  verdict on 1.13.0: "bottom posters are half cut"). The
  *  188dp window was shorter than one 270dp poster, so the
- *  first row's art was clipped mid-poster at rest and
- *  could never stand whole in the window at any scroll
- *  offset. The stage is compressed by 34dp — the top
- *  inset is deleted, the inter-element gaps tighten
- *  (10 -> 4, buttons' top gap 20 -> 10) and the synopsis
- *  reserve drops to 40dp (its two lines at a 20sp line
- *  height; the title zone keeps its full 112dp — the
- *  title is not cramped to buy the space):
- *    inset 0 + title zone 112 + gap 4 + meta 20 + gap 4 +
- *    synopsis 40 + gap 10 + buttons 56 = 246dp of hero.
- *  The FIRST row's heading leaves the window and stands
- *  in the stage's fixed bottom edge (a 56dp band: 8 gap +
- *  the 26sp line + its shipped 16dp bottom pad), so the
- *  window's first item is the poster rail itself. The
- *  full account against the 468dp content box:
+ *  first row's art was clipped mid-poster at rest. The
+ *  stage was compressed by 34dp (inset deleted, gaps
+ *  tightened, synopsis reserve 40dp) and the FIRST row's
+ *  heading moved into the stage's fixed bottom edge:
  *    246 hero + 56 heading band + 166 window = 468.
- *  Stated plainly, because the arithmetic is the design:
- *  a 270dp window under this stage would need the stage
- *  at 198dp, and the stage's own keeps — title zone 112
- *  + meta 20 + buttons 56, before the heading band's 56
- *  and any gap or synopsis at all — already sum past
- *  that. The window therefore takes everything the keeps
- *  leave (166dp, up from 188dp of window of which the
- *  heading ate 48 — the first row's ART now shows 166dp
- *  at rest against 140dp in 1.13.0), and the window's
- *  bottom edge carries a 24dp fade into the page
- *  background so the art's continuation below the edge
- *  reads as depth, never as a cut. The fade stands only
- *  while the window can scroll forward; at the list's
- *  end it lifts, so the last row stands clean.
+ *  1.13.1 stated its own limit plainly: a 270dp window
+ *  under those keeps, inside the 468dp box the TopBar
+ *  reservation left, was arithmetically impossible — one
+ *  of the keeps had to be released, and that call was the
+ *  owner's.
+ *
+ *  1.13.2 — THE SETTLEMENT (the owner's Option A,
+ *  2026-12-04): the TopBar reservation itself is
+ *  released. On TV Home the content composes full-bleed
+ *  under the TopBar (MainActivity takes no top inset on
+ *  that route; the bar floats over the backdrop art, its
+ *  legibility carried by its own veil-following scrim),
+ *  so the stage + window system gets the FULL 540dp
+ *  canvas. Everything is kept — the title zone whole, the
+ *  synopsis, the buttons, the heading in the stage — the
+ *  gaps/padding trim by 16dp, and the TV Home posters
+ *  step down a touch (180x270 -> 160x240, aspect kept).
+ *  The settled account, every dp:
+ *    hero:    inset 0 + title zone 112 + gap 2 + meta 20
+ *             + gap 2 + synopsis 40 + buttons gap 6
+ *             + buttons 56 = 238
+ *    heading band: gap 4 + the 26sp line's 32 allowance
+ *             + bottom pad 12 = 48
+ *    stage total: 238 + 48 = 286
+ *    window:  540 - 286 = 254 = one FULL 240dp poster
+ *             row at rest + a 14dp peek of the cards'
+ *             title line under the window's 24dp bottom
+ *             fade, so the continuation reads as depth.
+ *  The fade stands only while the window can scroll
+ *  forward; at the list's end it lifts, so the last row
+ *  stands clean.
  *  The title zone is two lines at the shipped 48sp with an
  *  explicit 56sp line height (the phone hero's proven
  *  shape — research candidate 3's ingredient, now closed
@@ -169,26 +178,27 @@ private val HERO_STAGE_TOP_INSET = 0.dp
 private val HERO_TITLE_ZONE_HEIGHT = 112.dp
 private val HERO_META_HEIGHT = 20.dp
 private val HERO_SYNOPSIS_HEIGHT = 40.dp
-private val HERO_STAGE_GAP = 4.dp
-private val HERO_BUTTONS_TOP_GAP = 10.dp
+private val HERO_STAGE_GAP = 2.dp
+private val HERO_BUTTONS_TOP_GAP = 6.dp
 private val HERO_BUTTONS_HEIGHT = 56.dp
 private val HERO_STAGE_HEIGHT = HERO_STAGE_TOP_INSET + HERO_TITLE_ZONE_HEIGHT +
     HERO_STAGE_GAP + HERO_META_HEIGHT + HERO_STAGE_GAP + HERO_SYNOPSIS_HEIGHT +
     HERO_BUTTONS_TOP_GAP + HERO_BUTTONS_HEIGHT
 
-/** The first row's heading band (1.13.1): the heading
- *  stands in the stage's fixed bottom edge, drawn by the
- *  stage layer in the shipped section-title style — an
- *  8dp gap under the action row (the stage's compressed
- *  rhythm), the 26sp line's 32dp allowance, and the same
- *  16dp bottom pad every heading in the window carries,
- *  so the eye cannot tell this heading changed layers.
- *  The band is part of the stage's total height: the
- *  rows window begins below it and its first item is the
- *  poster rail itself. */
-private val HERO_HEADING_TOP_GAP = 8.dp
+/** The first row's heading band (1.13.1; trimmed in
+ *  1.13.2's settlement): the heading stands in the
+ *  stage's fixed bottom edge, drawn by the stage layer in
+ *  the shipped section-title style — a 4dp gap under the
+ *  action row (the stage's settled rhythm), the 26sp
+ *  line's 32dp allowance, and a 12dp bottom pad (the
+ *  in-window headings carry 16dp; the 4dp difference is
+ *  part of the settlement's trim, stated here so the seam
+ *  is a decision, not a drift). The band is part of the
+ *  stage's total height: the rows window begins below it
+ *  and its first item is the poster rail itself. */
+private val HERO_HEADING_TOP_GAP = 4.dp
 private val HERO_HEADING_HEIGHT = 32.dp
-private val HERO_HEADING_BOTTOM_PAD = 16.dp
+private val HERO_HEADING_BOTTOM_PAD = 12.dp
 private val HERO_HEADING_BAND = HERO_HEADING_TOP_GAP + HERO_HEADING_HEIGHT +
     HERO_HEADING_BOTTOM_PAD
 
@@ -374,8 +384,13 @@ fun HomeScreen(
         continueItems = loaded
     }
 
-    val cardW = if (tv) 180.dp else 120.dp
-    val cardH = if (tv) 270.dp else 180.dp
+    // The TV Home poster size (1.13.2, the settlement): a
+    // touch smaller — 160x240, the shipped 2:3 aspect kept —
+    // so one full row stands in the rows window at rest (see
+    // the geometry account at HERO_STAGE_HEIGHT). The phone
+    // cards are untouched, as are every other screen's sizes.
+    val cardW = if (tv) 160.dp else 120.dp
+    val cardH = if (tv) 240.dp else 180.dp
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, tv
     )
@@ -870,11 +885,13 @@ fun HomeScreen(
                     // hero text, the buttons, the window's
                     // headings and its poster rails all
                     // start from, so the whole screen
-                    // shares one vertical line. Its 8dp top
-                    // gap is the stage's compressed rhythm;
-                    // its 16dp bottom pad is every other
-                    // heading's own, so the seam between
-                    // the stage and the window is invisible.
+                    // shares one vertical line. Its 4dp top
+                    // gap is the stage's settled rhythm
+                    // (1.13.2); its bottom pad is 12dp since
+                    // the settlement's trim (the in-window
+                    // headings carry 16dp — the 4dp
+                    // difference is the settlement's, stated
+                    // at HERO_HEADING_BAND).
                     // The heading is not focusable and
                     // carries no wiring: the crossings live
                     // on the cards and the buttons, exactly

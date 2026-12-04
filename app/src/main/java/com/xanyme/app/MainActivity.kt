@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -318,7 +319,27 @@ fun XanymeApp(db: AppDatabase) {
                             Modifier.background(MaterialTheme.colorScheme.background)
                         }
                     )
-                    .padding(padding)
+                    // The TopBar overlay (1.13.2, the owner's
+                    // Option A — the stage geometry settlement):
+                    // on TV Home the content takes NO top inset,
+                    // so it composes full-bleed under the TopBar
+                    // and the hero system gets the full 540dp
+                    // canvas (the Scaffold reserved 72dp above
+                    // it through 1.13.1 — see the geometry
+                    // account at HERO_STAGE_HEIGHT in
+                    // HomeScreen). The bar floats over the
+                    // backdrop art; its legibility layer is its
+                    // own veil-following gradient scrim (the
+                    // veilTarget above, Home-only by
+                    // construction), so no additional scrim is
+                    // added here. Every other route keeps the
+                    // Scaffold's padding exactly as shipped.
+                    .padding(
+                        start = padding.calculateStartPadding(LocalLayoutDirection.current),
+                        end = padding.calculateEndPadding(LocalLayoutDirection.current),
+                        top = if (onHomeTv) 0.dp else padding.calculateTopPadding(),
+                        bottom = padding.calculateBottomPadding()
+                    )
                     // The phone top bar's content inset (1.11.0):
                     // on the phone tab screens OTHER than Home,
                     // the first content clears the 56dp overlay

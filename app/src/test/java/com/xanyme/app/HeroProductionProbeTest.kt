@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import coil.Coil
@@ -214,7 +215,15 @@ class HeroProductionProbeTest {
                     modifier = Modifier
                         .fillMaxSize()
                         // onHomeTv branch: NO background of its own.
-                        .padding(padding)
+                        // 1.13.2: MainActivity's TopBar-overlay
+                        // padding, its TV-Home branch taken —
+                        // the content takes no top inset.
+                        .padding(
+                            start = padding.calculateStartPadding(LocalLayoutDirection.current),
+                            end = padding.calculateEndPadding(LocalLayoutDirection.current),
+                            top = 0.dp,
+                            bottom = padding.calculateBottomPadding()
+                        )
                 ) {
                     // 1.13.0 LEDGER: this replica mirrored the
                     // pre-1.13.0 structure (hero as the column's
@@ -235,14 +244,19 @@ class HeroProductionProbeTest {
                     // it (this replica does not draw the
                     // stage's heading — the offset accounts
                     // for its band).
+                    // 1.13.2 LEDGER: the padding is now the
+                    // settled stage total (286dp — the 238dp
+                    // hero + the 48dp heading band) and the
+                    // card sizes follow production's settled
+                    // TV Home size (160x240).
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize().padding(top = 302.dp)
+                        modifier = Modifier.fillMaxSize().padding(top = 286.dp)
                     ) {
                         item {
                             ContinueWatchingRow(
                                 items = cwItems,
-                                cardW = 180.dp, cardH = 270.dp, sidePad = 48.dp,
+                                cardW = 160.dp, cardH = 240.dp, sidePad = 48.dp,
                                 isTv = true,
                                 onOpen = {},
                                 showHeading = false
@@ -250,11 +264,11 @@ class HeroProductionProbeTest {
                         }
                         item { Spacer(modifier = Modifier.height(32.dp)) }
                         item {
-                            HomeRow("Trending Now", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
+                            HomeRow("Trending Now", rowItems, 160.dp, 240.dp, 48.dp, true, onOpenDetails = {})
                         }
                         item { Spacer(modifier = Modifier.height(32.dp)) }
                         item {
-                            HomeRow("Top Airing", rowItems, 180.dp, 270.dp, 48.dp, true, onOpenDetails = {})
+                            HomeRow("Top Airing", rowItems, 160.dp, 240.dp, 48.dp, true, onOpenDetails = {})
                         }
                         item { Spacer(modifier = Modifier.height(48.dp)) }
                     }

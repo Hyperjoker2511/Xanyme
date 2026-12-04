@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -105,6 +106,32 @@ import org.robolectric.annotation.GraphicsMode
  * are pinned EXACTLY (test 2), so any future geometry
  * change must re-derive the account deliberately.
  *
+ * 1.13.2 — THE SETTLEMENT (the owner's Option A,
+ * 2026-12-04): the keep 1.13.1 could not release is
+ * released by the owner — the TopBar's 72dp reservation.
+ * On TV Home the content composes full-bleed under the
+ * TopBar (MainActivity takes no top inset on that
+ * route; the bar floats over the backdrop art), so the
+ * stage + window system gets the FULL 540dp canvas.
+ * The gaps/padding trim by 16dp more (stage gaps 4->2,
+ * buttons' top gap 10->6, heading gap 8->4, heading
+ * bottom pad 16->12 — the title zone, synopsis and
+ * buttons are NOT trimmed) and the TV Home posters step
+ * down a touch (180x270 -> 160x240, aspect kept). The
+ * settled account, pinned in production below:
+ * 238dp hero + 48dp heading band = 286dp of stage, and
+ * a 254dp window = one FULL 240dp poster row at rest +
+ * a 14dp peek of the cards' title line under the 24dp
+ * fade. THE PROPERTY PIN (test 2): the window's measured
+ * height is >= the 240dp poster height — the property
+ * that failed on the box in 1.13.0 and could not be met
+ * in 1.13.1 — alongside the exact account (top 286dp,
+ * height 254dp), so the settlement cannot drift either.
+ * The replica below mirrors MainActivity's overlay
+ * exactly (the same padding expression, its TV-Home
+ * branch taken), and the zone samplers are re-based to
+ * a content box that starts at the screen's top edge.
+ *
  * WHY: four builds (1.12.1–1.12.4) failed to move the hero
  * title's missing first line, and research round 4 —
  * reading the shipped Compose 1.7.6 artifacts — cleared the
@@ -131,10 +158,12 @@ import org.robolectric.annotation.GraphicsMode
  *     row's heading stands in the stage's fixed bottom
  *     edge (1.13.1 — no longer inside the rows window),
  *     the rows window's measured top and height match
- *     the geometry account exactly (302dp / 166dp), and
- *     the first row's poster art reaches the window's
- *     bottom edge (it is cut by the window and its fade,
- *     never by an internal gap).
+ *     the geometry account exactly (286dp / 254dp —
+ *     1.13.2, with the property pin: the window fits one
+ *     full 240dp poster row), and the first row's poster
+ *     art stands whole in the window and reaches its
+ *     lower band (softened only by the fade's own band,
+ *     never cut by an internal gap).
  *  3. THE FIXED-STAGE PIN (productionRest_*): scrolling
  *     the rows window does NOT move Play (its semantics
  *     bounds are unchanged) and the title's ink stays in
@@ -235,6 +264,47 @@ import org.robolectric.annotation.GraphicsMode
  *    the window fade); the window-offset pin follows the
  *    new source shape (windowTop, not the inline
  *    HERO_STAGE_HEIGHT expression).
+ *
+ * CHANGED IN 1.13.2 (ledger — no silent weakening):
+ *  - The replica's content Box takes MainActivity's
+ *    TopBar-overlay padding (top inset 0 on TV Home);
+ *    every screen-coordinate zone moves UP by the 72dp
+ *    the Scaffold used to reserve: title zone now screen
+ *    0..112dp, the action row at screen 182..238dp, the
+ *    stage heading at screen 242..274dp, the window at
+ *    screen 286..540dp.
+ *  - productionRest_fixedStage_*: the window-account pin
+ *    is re-derived (top 286dp / height 254dp) and gains
+ *    THE PROPERTY PIN — window height >= the 240dp
+ *    poster height, the property whose failure on the
+ *    box opened the geometry line. The art pin's meaning
+ *    shifts with the settlement: the first row's art now
+ *    stands WHOLE in the window (it ends at 526dp, above
+ *    the window's bottom edge) and reaches into the
+ *    window's lower band under the fade — the sampler
+ *    and its >= 2 threshold are unchanged.
+ *  - The title line-1 sampler moves to a NAV-FREE
+ *    x-window (1020..1280px): since 1.13.2 the TopBar
+ *    floats over the title zone's band, and its labels'
+ *    ink shares that band's left/centre — sampling the
+ *    old x-range would let nav ink impersonate title
+ *    ink. The fixture titles' first lines reach the
+ *    sampled window (they span the text column), the
+ *    nav's items end left of it and its icons stand
+ *    right of it, and the reserved-maximums one-line
+ *    assertion (upper band EMPTY) stays exact: a
+ *    one-line title's ink never reaches that window
+ *    either. Line 2's band is below the bar's content
+ *    and its sampler is unchanged but for the re-base.
+ *  - sweep_*: the travel ranges re-base to the new
+ *    window top (286dp = 572px); the CW heading's
+ *    fixedness assertion is unchanged in form.
+ *  - extremeTitle_*: the comment's arithmetic follows
+ *    the trimmed gaps (Play at ~364px); the asserted
+ *    range is unchanged.
+ *  - Pin 1 gains the settlement's pieces in MainActivity
+ *    (the onHomeTv top-inset release) and the TV card
+ *    size (160x240) in HomeScreen.
  *
  * CI WIRING: hero-proof.yml enumerates its test classes
  * explicitly — this class replaces its previous form there.
@@ -356,8 +426,12 @@ class HeroStageContractTest {
 
     /**
      * MainActivity's nesting (root backdrop + transparent
-     * Scaffold + real TopBar + padded content Box) around the
+     * Scaffold + real TopBar + content Box) around the
      * REAL HomeScreen, fed through the AniList seam.
+     * 1.13.2: the content Box carries MainActivity's
+     * TopBar-overlay padding expression with its TV-Home
+     * branch taken (top inset 0 — the content composes
+     * full-bleed under the bar), exactly as production.
      */
     @androidx.compose.runtime.Composable
     private fun ProductionHomeReal(fullRows: Boolean, trending: List<Media> = trendingFixture) {
@@ -367,7 +441,16 @@ class HeroStageContractTest {
                 containerColor = Color.Transparent,
                 topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
             ) { padding ->
-                Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = padding.calculateStartPadding(LocalLayoutDirection.current),
+                            end = padding.calculateEndPadding(LocalLayoutDirection.current),
+                            top = 0.dp,
+                            bottom = padding.calculateBottomPadding()
+                        )
+                ) {
                     HomeScreen(
                         isTv = true,
                         db = db,
@@ -447,37 +530,52 @@ class HeroStageContractTest {
         return rows
     }
 
-    // The fixed stage's zones (xhdpi: 1dp = 2px; the content
-    // box starts at screen y = 72dp = 144px for the TopBar).
-    // 1.13.1 geometry: title zone = content 0..112dp ->
-    // screen [144, 368]px, its two 56dp line bands at
-    // [144, 256] and [256, 368]; sampled inside the bands,
-    // clear of their edges.
-    private fun titleLine1Ink(bmp: Bitmap): Int = inkRows(bmp, 160, 240)
-    private fun titleLine2Ink(bmp: Bitmap): Int = inkRows(bmp, 272, 352)
+    // The fixed stage's zones (xhdpi: 1dp = 2px; since
+    // 1.13.2 the content box starts at the screen's top
+    // edge — the TopBar floats over it). Title zone =
+    // screen 0..112dp = [0, 224]px, its two 56dp line
+    // bands at [0, 112] and [112, 224]; sampled inside the
+    // bands, clear of their edges.
+    // LINE 1's sampler reads a NAV-FREE x-window: the bar
+    // floats over this band and its wordmark/labels carry
+    // white ink across the band's left and centre, which
+    // the old x-range (120..1000) would count as title
+    // ink. The bar's items end left of x=1020px and its
+    // two icon buttons stand at the screen's far right
+    // (~1700px+), so x [1020, 1280] holds only the title
+    // (the fixture titles' first lines span the 62% text
+    // column into this window) over the backdrop art
+    // (whose bands are not white). Line 2's band
+    // [112, 224]px lies below the bar's content (its ink
+    // ends ~120px; its gradient is black and adds no
+    // white), so line 2 keeps the full x-range.
+    private fun titleLine1Ink(bmp: Bitmap): Int = inkRows(bmp, 16, 96, x0 = 1020, x1 = 1280)
+    private fun titleLine2Ink(bmp: Bitmap): Int = inkRows(bmp, 128, 208)
     private fun titleInk(bmp: Bitmap): Int = titleLine1Ink(bmp) + titleLine2Ink(bmp)
 
     /** Play-pill ink (the white filled pill) in the action
-     *  row's zone: content 190..246dp -> screen [524, 636]px;
+     *  row's zone: screen 182..238dp -> [364, 476]px;
      *  Play stands after Prev, at roughly x [336, 582]px. */
-    private fun buttonsInk(bmp: Bitmap): Int = inkRows(bmp, 540, 620, x0 = 340, x1 = 580)
+    private fun buttonsInk(bmp: Bitmap): Int = inkRows(bmp, 380, 460, x0 = 340, x1 = 580)
 
     /** The first row's heading ink — since 1.13.1 it stands
-     *  in the STAGE's fixed bottom edge: content 254..286dp
-     *  -> screen [652, 716]px, above the window's top edge
-     *  (748px). */
-    private fun headingInk(bmp: Bitmap): Int = inkRows(bmp, 658, 706, x0 = 96, x1 = 700)
+     *  in the STAGE's fixed bottom edge: screen 242..274dp
+     *  -> [484, 548]px, above the window's top edge
+     *  (572px). */
+    private fun headingInk(bmp: Bitmap): Int = inkRows(bmp, 490, 538, x0 = 96, x1 = 700)
 
     /** Poster-art rows in the window's lower band: the
      *  fixture's cover colour (215,175,35), allowed to be
      *  darkened by the window's bottom fade (its last 24dp
      *  = screen [1032, 1080]px). The window spans screen
-     *  [748, 1080]px; the band sampled here is its last
+     *  [572, 1080]px; the band sampled here is its last
      *  ~40dp. The banner art's bands (red/green/blue) are
-     *  excluded by the matcher, so only card art counts:
-     *  the first row's art must REACH this band — it is cut
-     *  by the window's edge and the fade, never by an
-     *  internal gap. */
+     *  excluded by the matcher, so only card art counts.
+     *  Since 1.13.2 the first row's art stands WHOLE in
+     *  the window (240dp from its top at 572px, ending at
+     *  1052px) — the art must REACH this band: it is whole
+     *  and unfaded until the fade's own band, never cut
+     *  mid-poster by the window's edge as in 1.13.0/1.13.1. */
     private fun windowArtRows(bmp: Bitmap): Int {
         var rows = 0
         for (y in 1000..1060 step 4) {
@@ -601,44 +699,56 @@ class HeroStageContractTest {
         // The first row's heading stands in the STAGE's
         // fixed bottom edge (1.13.1): ink in the stage's
         // heading band, and its semantics node stands ABOVE
-        // the rows window's top edge (748px) — it is drawn
+        // the rows window's top edge (572px) — it is drawn
         // by the stage layer, not by the window.
         val heading = headingInk(bmp)
         println("STAGE rest headingInk=$heading")
         assertTrue("rest: the first row's heading must stand in the stage's bottom edge — ink rows = $heading", heading >= 1)
         val cwHeadingTop0 = composeRule.onAllNodesWithText("Continue Watching")
             .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        println("STAGE rest CW heading top=$cwHeadingTop0 (window top = 748px)")
+        println("STAGE rest CW heading top=$cwHeadingTop0 (window top = 572px)")
         assertTrue(
             "rest: the first row's heading node must stand in the stage, above the window's top edge — top = $cwHeadingTop0",
-            cwHeadingTop0 != null && cwHeadingTop0 < 748f
+            cwHeadingTop0 != null && cwHeadingTop0 < 572f
         )
-        // THE WINDOW ACCOUNT (1.13.1 — the property that
-        // failed on the box in 1.13.0, pinned exactly): the
-        // rows window's measured top and height in the
-        // production composition. 246dp hero + 56dp heading
-        // band puts the window's top at content 302dp
-        // (screen 748px) and leaves it 166dp (332px) of the
-        // 468dp content box — every dp accounted, so any
-        // future geometry change must re-derive it here
+        // THE WINDOW ACCOUNT (1.13.2 — the settlement,
+        // pinned exactly, with THE PROPERTY PIN): the rows
+        // window's measured top and height in the
+        // production composition. 238dp hero + 48dp heading
+        // band puts the window's top at screen 286dp
+        // (572px) and leaves it 254dp (508px) of the full
+        // 540dp canvas — every dp accounted, so any future
+        // geometry change must re-derive it here
         // deliberately rather than drift into another
-        // half-cut row.
+        // half-cut row. And the property itself, named
+        // separately because it is the one that failed on
+        // the box in 1.13.0 and could not be met in
+        // 1.13.1: the window's height must fit one FULL
+        // poster row — the TV Home posters are 240dp
+        // (480px) since the settlement.
         val window = windowColumnBounds()
         println("STAGE rest window bounds=$window")
         assertTrue(
-            "the rows window must start at the stage's total height (content 302dp = screen 748px) — bounds = $window",
-            window != null && kotlin.math.abs(window.top - 748f) <= 3f
+            "the rows window must start at the stage's total height (screen 286dp = 572px) — bounds = $window",
+            window != null && kotlin.math.abs(window.top - 572f) <= 3f
         )
         assertTrue(
-            "the rows window must be 166dp tall (332px) — the full remainder of the 468dp content box — bounds = $window",
-            window != null && kotlin.math.abs(window.height - 332f) <= 3f
+            "the rows window must be 254dp tall (508px) — the full remainder of the 540dp canvas — bounds = $window",
+            window != null && kotlin.math.abs(window.height - 508f) <= 3f
         )
-        // The first row's poster art reaches the window's
-        // bottom edge: it is cut by the window (and softened
-        // by its fade), never by an internal gap.
+        assertTrue(
+            "THE PROPERTY PIN (1.13.2): the rows window must fit one FULL poster row — height >= the 240dp poster height (480px) — bounds = $window",
+            window != null && window.height >= 480f
+        )
+        // The first row's poster art stands whole in the
+        // window and reaches its lower band (it ends at
+        // screen 1052px, inside the window, softened only
+        // by the fade's own band) — never cut mid-poster
+        // by the window's edge, never held short by an
+        // internal gap.
         val art = windowArtRows(bmp)
         println("STAGE rest windowArtRows=$art")
-        assertTrue("rest: the first row's poster art must reach the window's bottom edge — art rows in the lower band = $art", art >= 2)
+        assertTrue("rest: the first row's poster art must reach the window's lower band — art rows in the lower band = $art", art >= 2)
         assertStagePresent(bmp, "rest")
         // THE FIXED-STAGE PIN (the 1.11.0 composition pin,
         // inverted): Play is NOT an item of the rows column,
@@ -660,7 +770,7 @@ class HeroStageContractTest {
         println("STAGE pin travel: Trending heading top after scroll = $trendingTop1")
         assertTrue(
             "the rows window must actually scroll for this pin — the Trending heading must stand in the window after scrolling to it, top = $trendingTop1",
-            trendingTop1 != null && trendingTop1 >= 740f && trendingTop1 <= 1080f
+            trendingTop1 != null && trendingTop1 >= 564f && trendingTop1 <= 1080f
         )
         // And the stage's own heading must NOT have moved:
         // it belongs to the fixed stage, not to the window
@@ -724,24 +834,25 @@ class HeroStageContractTest {
         )
         // The travel proof: scrolled to its own index, the
         // Trending heading stands at the window's top edge
-        // (748px — measured 748.0 on the first 1.13.1 run);
-        // at the travel end (the trailing spacer) it has
-        // been carried UP out of the window — in this
-        // geometry the framework disposes its node once it
-        // stands far enough above the 166dp window (measured
-        // null on the first 1.13.1 run), so the end state
-        // accepts its departure or a position above the
-        // window's top. Either way the window demonstrably
-        // travelled its whole range.
+        // (572px — the 1.13.2 window top; 748px in
+        // 1.13.1's geometry, where it was measured at
+        // 748.0); at the travel end (the trailing spacer)
+        // it has been carried UP out of the window — in
+        // this geometry the framework disposes its node
+        // once it stands far enough above the window
+        // (measured null on the first 1.13.1 run), so the
+        // end state accepts its departure or a position
+        // above the window's top. Either way the window
+        // demonstrably travelled its whole range.
         val trendingAtOwnIndex = trendingTops[2]
         assertTrue(
             "sweep: scrolled to its index, the Trending heading must stand at the window's top — top = $trendingAtOwnIndex",
-            trendingAtOwnIndex != null && trendingAtOwnIndex >= 744f && trendingAtOwnIndex <= 752f
+            trendingAtOwnIndex != null && trendingAtOwnIndex >= 568f && trendingAtOwnIndex <= 576f
         )
         val trendingEnd = headingTop("Trending Now")
         assertTrue(
             "sweep: at the travel end the Trending heading must have been carried up out of the window — top = $trendingEnd",
-            trendingEnd == null || trendingEnd < 748f
+            trendingEnd == null || trendingEnd < 572f
         )
     }
 
@@ -828,7 +939,7 @@ class HeroStageContractTest {
         val bmp = capture()
         // Direct composition: no TopBar — the stage starts at
         // the box's top, the title zone is [0, 224]px, the
-        // action row at [464, 576]px.
+        // action row at [364, 476]px (1.13.2's trimmed gaps).
         val zoneInk = inkRows(bmp, 8, 216)
         println("STAGE extreme title zoneInk=$zoneInk")
         assertTrue(
@@ -839,7 +950,7 @@ class HeroStageContractTest {
             .fetchSemanticsNode().boundsInRoot.top
         println("STAGE extreme title Play top=$playTop")
         assertTrue(
-            "extreme title: Play must stand at the reserved offset (zone 224 + gaps/meta/synopsis 156 = ~380px at topSpacer 0, within a line's tolerance) — top = $playTop",
+            "extreme title: Play must stand at the reserved offset (zone 224 + gaps/meta/synopsis 140 = ~364px at topSpacer 0, within a line's tolerance) — top = $playTop",
             playTop > 330f && playTop < 470f
         )
     }
@@ -1025,6 +1136,19 @@ class HeroStageContractTest {
         assertTrue("Home's rows still opt out of PosterCard's explicit bring-into-view (one scroll driver)", home.contains("bringIntoViewOnFocus = false"))
         assertTrue("the title step-down stands in the tree (never-truncate)", home.contains("HERO_TITLE_STEPS"))
         assertTrue("the hero title clips rather than ellipsizing (the step-down is the only shrink path)", home.contains("TextOverflow.Clip"))
+        // The settlement's pieces (1.13.2): the TV Home
+        // posters at their settled size in HomeScreen, and
+        // the TopBar overlay in MainActivity — the content's
+        // top inset released on TV Home only, so the stage
+        // gets the full canvas the account above is drawn
+        // against.
+        assertTrue("the TV Home posters stand at the settled 160dp width (1.13.2)", home.contains("if (tv) 160.dp"))
+        assertTrue("the TV Home posters stand at the settled 240dp height (1.13.2)", home.contains("if (tv) 240.dp"))
+        val main = sourceOf("src/main/java/com/xanyme/app/MainActivity.kt")
+        assertTrue(
+            "MainActivity releases the content's top inset on TV Home (the TopBar overlay, 1.13.2)",
+            main.contains("top = if (onHomeTv) 0.dp else padding.calculateTopPadding()")
+        )
     }
 
     private fun sourceOf(relative: String): String {

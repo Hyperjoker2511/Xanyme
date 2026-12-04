@@ -36,6 +36,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isFocused
@@ -417,7 +418,16 @@ class HeroBackdropProofTest {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(padding)
+                                // 1.13.2: MainActivity's
+                                // TopBar-overlay padding, its
+                                // TV-Home branch taken (top
+                                // inset 0).
+                                .padding(
+                                    start = padding.calculateStartPadding(LocalLayoutDirection.current),
+                                    end = padding.calculateEndPadding(LocalLayoutDirection.current),
+                                    top = 0.dp,
+                                    bottom = padding.calculateBottomPadding()
+                                )
                         ) {
                             // 1.13.0 LEDGER: the replica now
                             // mirrors the fixed-stage structure —
@@ -436,12 +446,18 @@ class HeroBackdropProofTest {
                             // (this replica does not draw the
                             // stage's heading — the offset
                             // accounts for its band).
+                            // 1.13.2 LEDGER: the padding is
+                            // now the settled stage total
+                            // (286dp — the 238dp hero + the
+                            // 48dp heading band) and the row
+                            // stands at production's settled
+                            // TV Home card size (160x240).
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize().padding(top = 302.dp)
+                                modifier = Modifier.fillMaxSize().padding(top = 286.dp)
                             ) {
                                 item {
                                     HomeRow(
-                                        "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
+                                        "Trending Now", trending, 160.dp, 240.dp, 48.dp, true,
                                         onOpenDetails = {},
                                         showHeading = false
                                     )
