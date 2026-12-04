@@ -34,7 +34,6 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.HomeBackdropState
-import com.xanyme.app.ui.components.TopBar
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.FullBleedHero
