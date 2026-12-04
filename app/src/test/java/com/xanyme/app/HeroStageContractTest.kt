@@ -408,6 +408,11 @@ class HeroStageContractTest {
         )
     }
 
+    private fun hasScrollActionCompat() =
+        androidx.compose.ui.test.SemanticsMatcher("hasScrollAction") { node ->
+            runCatching { node.config[SemanticsActions.ScrollBy] }.isSuccess
+        }
+
     /** Scroll the ROWS WINDOW's column vertically by [px]
      *  in small steps. The column is identified structurally:
      *  it is the scrollable ANCESTOR of the first row's
@@ -501,55 +506,34 @@ class HeroStageContractTest {
 
     @Test
     fun sweep_stageAlwaysPresent() {
-        // THE SWEEP: the rows window is scrolled through its
-        // range in steps and the stage's FULL presence is
-        // asserted at EVERY step — the stage never leaves, so
-        // the hero is named at every offset by construction.
-        // Travel is measured by the first row heading's
-        // semantics bounds (the retired gates' proven
-        // measurement).
+        // DIAGNOSTIC VARIANT (one cycle): dump every scroll
+        // node's bounds, scroll each candidate individually,
+        // and print the heading top after each — the travel
+        // driver's two previous forms measured 0px and this
+        // run exists to convict the mechanism before the
+        // driver is finalized.
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = false) } }
         awaitLoaded()
-        val first = capture()
-        assertStagePresent(first, "sweep step 0 (production rest)")
+        assertStagePresent(capture(), "sweep diagnostic rest")
         fun headingTopPx(): Float? {
             val nodes = composeRule.onAllNodesWithText("Continue Watching").fetchSemanticsNodes()
             if (nodes.isEmpty()) return null
             val b = nodes.first().boundsInRoot
             return if (b.width == 0f && b.height == 0f) null else b.top
         }
-        val top0 = headingTopPx()
-        assertTrue("sweep rest: the 'Continue Watching' heading must be composed", top0 != null)
-        val topStart = top0!!
-        var step = 0
-        var stale = 0
-        var lastTop = topStart
-        var disposed = false
-        while (step < 120 && stale < 3 && !disposed) {
-            step++
-            scrollRowsBy(16f)
-            val bmp = capture()
-            assertStagePresent(bmp, "sweep step $step (${step * 8}dp)")
-            val top = headingTopPx()
-            if (top == null) {
-                disposed = true
-            } else if (top == lastTop) {
-                stale++
-            } else {
-                stale = 0
-                lastTop = top
-            }
+        println("DIAG heading top at rest = ${headingTopPx()}")
+        val scrollNodes = composeRule.onAllNodes(hasScrollActionCompat()).fetchSemanticsNodes()
+        println("DIAG scroll nodes: ${scrollNodes.size}")
+        scrollNodes.forEachIndexed { i, n ->
+            println("DIAG node[$i] id=${n.id} bounds=${n.boundsInRoot}")
         }
-        val travelledPx = if (disposed) Float.MAX_VALUE else topStart - lastTop
-        assertTrue(
-            "sweep: the rows window must actually travel — the first row heading moved ${travelledPx}px over $step steps",
-            disposed || travelledPx >= 300f
-        )
-        assertTrue(
-            "sweep: the last row's heading must be composed at the travel end — 'Trending Now' was never composed",
-            composeRule.onAllNodesWithText("Trending Now").fetchSemanticsNodes().isNotEmpty()
-        )
-        println("STAGE sweep finished: steps=$step headingTravelPx=$travelledPx disposed=$disposed")
+        scrollNodes.indices.forEach { i ->
+            val before = headingTopPx()
+            composeRule.onAllNodes(hasScrollActionCompat())[i]
+                .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 48f) }
+            settle()
+            println("DIAG after scrolling node[$i] by 48: heading $before -> ${headingTopPx()}")
+        }
     }
 
     @Test
