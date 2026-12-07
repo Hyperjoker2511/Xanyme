@@ -632,6 +632,20 @@ class HeroProductionProbeTest {
             "$name: the wordmark must draw centred at navH/2 — white ink in its zone = $wordmarkInk",
             wordmarkInk >= 3
         )
+        // Diagnostic: white ink in the TAB region (the centre
+        // tabs, white/medium text) — if the tabs draw but the
+        // wordmark does not, the wordmark alone is broken
+        // (its Black weight / letter-spacing); if neither
+        // draws, the whole nav Row is not laying out. Printed
+        // only; the wordmark assertion above carries the gate.
+        val tabInk = countWhiteInRect(
+            navBmp,
+            ((W.value / 2f - 220f) * density).toInt(),
+            ((W.value / 2f + 220f) * density).toInt(),
+            ((L.navH.value / 2f - t.navTabH.value * 0.75f) * density).toInt(),
+            ((L.navH.value / 2f + t.navTabH.value * 0.75f) * density).toInt()
+        )
+        println("PROBE $name tab ink rows=$tabInk (diagnostic: tabs draw = row laid out)")
 
         // ---- Poster census: every poster card is composed
         // (the tree holds it), but only the first row's cards
