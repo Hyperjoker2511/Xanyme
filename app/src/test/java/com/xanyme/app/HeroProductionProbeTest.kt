@@ -708,7 +708,13 @@ class HeroProductionProbeTest {
         val posterWdp = firstCard.width / density
         var captionTopPx: Float? = null
         for (candidate in listOf("Second Show", "Reincarnated as a Sword Another Wish to Live a Carefree Life")) {
-            val found = composeRule.onAllNodesWithText(candidate).fetchSemanticsNodes()
+            // useUnmergedTree: the card's clickable MERGES its
+            // caption into the card node, so the merged tree
+            // returns the CARD (top = card top) and the
+            // posterH came out ≈ −capGap. The unmerged tree
+            // returns the caption Text itself, whose top is
+            // cardTop + posterH + capGap.
+            val found = composeRule.onAllNodesWithText(candidate, useUnmergedTree = true).fetchSemanticsNodes()
                 // The caption must stand in the FIRST row block:
                 // rows 2–4 captions report zero bounds (top 0)
                 // in this harness, and 0 < viewportTop + rowBlock
