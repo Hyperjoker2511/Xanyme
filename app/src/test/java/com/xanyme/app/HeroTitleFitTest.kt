@@ -125,7 +125,7 @@ class HeroTitleFitTest {
                     )
                     assertTrue(
                         "$canvasName: '${title.take(30)}…' at ${fitted}sp exceeds 2 lines",
-                        !measured.didExceedMaxLines
+                        measured.lineCount <= 2 && !measured.hasVisualOverflow
                     )
                 }
             }
@@ -164,7 +164,7 @@ class HeroTitleFitTest {
                     constraints = Constraints(maxWidth = (heroColPx * 0.97f).toInt()),
                     maxLines = 1
                 )
-                assertTrue("short title exceeds 1 line at ${wh.first}x${wh.second}", !measured.didExceedMaxLines)
+                assertTrue("short title exceeds 1 line at ${wh.first}x${wh.second}", measured.lineCount <= 1 && !measured.hasVisualOverflow)
             }
         }
         composeRule.waitForIdle()

@@ -10,17 +10,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.rememberTextMeasurer
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.test.fetchSemanticsNode
-import androidx.compose.ui.test.fetchSemanticsNodes
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -59,7 +56,6 @@ import kotlin.math.roundToInt
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -483,7 +479,7 @@ class HeroProductionProbeTest {
         // the hero band.
         val heroColPx = (L.heroCol.value * density).roundToInt()
         val measurer = measurerRef.get()
-            ?: fail("$name: no TextMeasurer stashed from the composition")
+            ?: throw AssertionError("$name: no TextMeasurer stashed from the composition")
         val fitted = fitHeroTitleSize(
             text = heroTitle,
             heroColPx = heroColPx,
@@ -505,7 +501,7 @@ class HeroProductionProbeTest {
         val heroBandBottomPx = (L.navH.value + L.heroH.value) * density
         val titleNodes = composeRule.onAllNodesWithText(heroTitle).fetchSemanticsNodes()
         val titleNode = titleNodes.firstOrNull { it.boundsInRoot.top < heroBandBottomPx }
-            ?: fail(
+            ?: throw AssertionError(
                 "$name: no hero title node in the hero band — " +
                     "title nodes: ${titleNodes.map { it.boundsInRoot }}"
             )
@@ -634,7 +630,7 @@ class HeroProductionProbeTest {
             }
         }
         val captionTop = captionTopPx
-            ?: fail("$name: no caption title node found in the CW row")
+            ?: throw AssertionError("$name: no caption title node found in the CW row")
         val posterHdp = (captionTop - firstCard.top) / density - t.capGap.value
         // Cross-check: the whole card is art + captions.
         val cardHdp = firstCard.height / density
