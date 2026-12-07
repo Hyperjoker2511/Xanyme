@@ -352,10 +352,16 @@ class HeroProductionProbeTest {
         val r = AndroidColor.red(c); val g = AndroidColor.green(c); val b = AndroidColor.blue(c)
         return when {
             r <= 12 && g <= 12 && b <= 14 -> '.' // canvas #050507
+            // 'Y' (amber) BEFORE 'R': an amber/gold cover
+            // (#D6AF23: r 214, g 175, b 35) satisfies the
+            // red-dominant test too (r > g+25), so 'R' first
+            // stole it. The red band (#5C2727 / #8E2D2D) has
+            // g 39–45 < 90, so it never matches 'Y' and still
+            // falls through to 'R' — the reorder is safe.
+            r >= 120 && g >= 90 && b < 110 && r > b + 50 -> 'Y' // amber covers
             r > g + 25 && r > b + 25 -> 'R'
             g > r + 20 && g > b + 20 -> 'G'
             b > r + 20 && b > g + 20 -> 'B'
-            r >= 120 && g >= 90 && b < 110 && r > b + 50 -> 'Y' // amber covers
             r > 200 && g > 200 && b > 200 -> 'W'
             else -> '?'
         }
@@ -744,10 +750,17 @@ class HeroProductionProbeTest {
             2f / 3f, posterWdp / posterHdp, 0.03f
         )
         // Row 1 is whole in the viewport: the first card ends
-        // at viewportTop + rowBlock - rowPadBottom.
+        // at viewportTop + rowBlock - rowPadBottom. Tolerance
+        // 12dp, not 4: the card's height is posterH + the
+        // caption's ACTUAL text height, and the text runs a
+        // few dp short of the reserved capH (caption slack,
+        // scaling with the canvas — 9.0dp at 4K, 4.4dp at
+        // 720p). The card still fills the row block to within
+        // that slack; the pin is the card ending at the
+        // viewport bottom, not the caption filling capH.
         assertEquals(
             "$name: first card bottom must end one rowPadBottom above the viewport bottom",
-            viewportBottomDp - t.rowPadBottom.value, (firstCard.bottom / density), 4f
+            viewportBottomDp - t.rowPadBottom.value, (firstCard.bottom / density), 12f
         )
 
         // ---- Visible count: the Trending row's rail, derived
