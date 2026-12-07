@@ -4,11 +4,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.withFrameNanos
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -102,7 +103,6 @@ import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.TvNavBar
-import com.xanyme.app.ui.components.focusLink
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvPackFocusRing
 import com.xanyme.app.ui.components.tvRestoreFocus
@@ -1173,7 +1173,7 @@ fun TvHero(
         ) {
             Column(
                 modifier = Modifier
-                    .padding(start = L.side, bottom = L.heroPadBottom)
+                    .padding(start = t.side, bottom = t.heroPadBottom)
                     .width(L.heroCol)
             ) {
                 Text(
@@ -1421,7 +1421,7 @@ internal fun fitHeroTitleSize(
             constraints = Constraints(maxWidth = usable),
             maxLines = 2
         )
-        if (!result.didExceedMaxLines) return size.sp
+        if (result.lineCount <= 2 && !result.hasVisualOverflow) return size.sp
         size -= 0.5f
     }
     return floor.sp
@@ -1649,7 +1649,7 @@ private fun TvRows(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = L.side)
+                        .padding(horizontal = t.side)
                         .onSizeChanged { bannerH = it.height }
                         .clip(RoundedCornerShape(16.dp))
                         .background(SurfaceDark)
@@ -1693,7 +1693,7 @@ private fun TvRows(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = L.side, vertical = 6.dp)
+                        .padding(horizontal = t.side, vertical = 6.dp)
                         .onSizeChanged { noticeH = it.height }
                         .clip(RoundedCornerShape(12.dp))
                         .background(SurfaceDark)
@@ -1734,6 +1734,7 @@ private fun TvRows(
                     },
                     onPosterLongClick = { onPosterLongClick(it, true) },
                     onFirstRowEntry = onFirstRowEntry,
+                    onOpenDetails = onOpenDetails,
                     stopHook = stopHook
                 )
             } else if (showCwSkeleton) {
@@ -1754,6 +1755,7 @@ private fun TvRows(
                         },
                         onPosterLongClick = { onPosterLongClick(it, false) },
                         onFirstRowEntry = onFirstRowEntry,
+                        onOpenDetails = onOpenDetails,
                         stopHook = stopHook
                     )
                 } else if (loading) {
@@ -1782,6 +1784,7 @@ private fun TvRow(
     onPosterFocused: (Media) -> Unit,
     onPosterLongClick: (Media) -> Unit,
     onFirstRowEntry: (FocusRequester) -> Unit,
+    onOpenDetails: (Int) -> Unit,
     stopHook: Modifier.(FocusedStop) -> Modifier
 ) {
     val t = L.t
@@ -1791,7 +1794,7 @@ private fun TvRow(
     val gap = t.gap
     val visible = maxOf(1, L.visibleFull)
     val railShiftPx = with(density) {
-        (-rowFirst * (posterW + gap)).roundToPx()
+        (-((posterW + gap) * rowFirst.toFloat())).roundToPx()
     }
     val railShift by animateFloatAsState(
         targetValue = railShiftPx.toFloat(),
@@ -1812,7 +1815,7 @@ private fun TvRow(
             color = Color.White,
             fontSize = t.rowTitleF.value.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = L.side, bottom = t.rowTitleGap)
+            modifier = Modifier.padding(start = t.side, bottom = t.rowTitleGap)
         )
         Box(
             modifier = Modifier
@@ -1823,7 +1826,7 @@ private fun TvRow(
             Row(
                 modifier = Modifier
                     .graphicsLayer { translationX = railShift }
-                    .padding(start = L.side),
+                    .padding(start = t.side),
                 horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
                 for ((index, media) in block.items.withIndex()) {
@@ -2039,10 +2042,10 @@ private fun TvSkeletonRow(L: HomeLayout, title: String) {
             color = Color.White,
             fontSize = t.rowTitleF.value.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = L.side, bottom = t.rowTitleGap)
+            modifier = Modifier.padding(start = t.side, bottom = t.rowTitleGap)
         )
         Row(
-            modifier = Modifier.padding(start = L.side),
+            modifier = Modifier.padding(start = t.side),
             horizontalArrangement = Arrangement.spacedBy(t.gap)
         ) {
             repeat(L.visibleFull + 1) { index ->
@@ -2081,7 +2084,7 @@ fun TvHomeLoading(L: HomeLayout, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(L.navH)
-                .padding(horizontal = L.side),
+                .padding(horizontal = t.side),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(t.navTabGap)
         ) {

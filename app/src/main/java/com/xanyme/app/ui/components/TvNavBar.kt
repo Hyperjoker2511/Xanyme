@@ -200,13 +200,10 @@ fun TvNavBar(
                     val cy = size.height / 2f
                     drawRect(
                         brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.17f),
-                                Color.White.copy(alpha = 0.05f),
-                                Color.White.copy(alpha = 0.07f),
-                                Color.White.copy(alpha = 0.14f)
-                            ),
-                            colorStops = listOf(0f, 0.38f, 0.70f, 1f),
+                            0f to Color.White.copy(alpha = 0.17f),
+                            0.38f to Color.White.copy(alpha = 0.05f),
+                            0.70f to Color.White.copy(alpha = 0.07f),
+                            1f to Color.White.copy(alpha = 0.14f),
                             start = Offset(cx - dx * halfDiag, cy - dy * halfDiag),
                             end = Offset(cx + dx * halfDiag, cy + dy * halfDiag)
                         )
@@ -216,12 +213,9 @@ fun TvNavBar(
                     // peak*0.45 at 55% -> transparent at 100%.
                     drawRect(
                         brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = peak),
-                                Color.Black.copy(alpha = peak * 0.45f),
-                                Color.Transparent
-                            ),
-                            colorStops = listOf(0f, 0.55f, 1f)
+                            0f to Color.Black.copy(alpha = peak),
+                            0.55f to Color.Black.copy(alpha = peak * 0.45f),
+                            1f to Color.Transparent
                         )
                     )
                     // Edges: 1dp top highlight (white 45%) and 1dp
