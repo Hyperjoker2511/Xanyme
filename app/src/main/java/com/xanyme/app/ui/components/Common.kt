@@ -40,8 +40,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawOutline
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
@@ -297,10 +298,21 @@ fun Modifier.tvPackFocusRing(
             Size(size.width + off * 2, size.height + off * 2),
             layoutDirection, this
         )
+        // No drawOutline in Compose 1.7.6's DrawScope (nor
+        // on Canvas) — the outline becomes a Path once, and
+        // the ring is the stroked Path. Same pixels, same
+        // shape-following geometry, for any Shape.
+        val path = Path().apply {
+            when (outline) {
+                is Outline.Rectangle -> addRect(outline.rect)
+                is Outline.Rounded -> addRoundRect(outline.roundRect)
+                is Outline.Generic -> addPath(outline.path)
+            }
+        }
         onDrawBehind {
             if (focused) {
                 translate(-off, -off) {
-                    drawOutline(outline, Color.White, style = Stroke(stroke))
+                    drawPath(path, color = Color.White, style = Stroke(stroke))
                 }
             }
         }
