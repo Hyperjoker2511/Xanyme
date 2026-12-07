@@ -238,17 +238,28 @@ fun TvNavBar(
         // ── Components standing on the glass ──────────────────────
         // 3-column grid (1fr / auto / 1fr) with L.side padding, so
         // the tabs stay centred and the groups can never collide.
-        Row(
+        // The content band: wordmark left, tabs centred, icons
+        // right. This is a plain Box with align() positioning,
+        // NOT a Row with weight(1f) side columns — the weight
+        // form left the whole nav content at zero size in the
+        // Robolectric harness (wordmark + tabs + icons all
+        // (0,0,0,0), no ink), while the hero title in the same
+        // composition drew fine. The visual result is
+        // identical to the pack's 1fr/auto/1fr grid (tabs
+        // centred in the full band; wordmark/icons at the
+        // edges, never overlapping the tabs at any canvas),
+        // and it removes the weight resolution the harness
+        // was failing on.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = t.side),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = t.side)
         ) {
             // LEFT — wordmark: the owner's X mark + "XANYME".
             // NEVER the pack's Mark (white circle + dark play
             // triangle) or the placeholder name HIKARI.
             Box(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.align(Alignment.CenterStart),
                 contentAlignment = Alignment.CenterStart
             ) {
                 val markSize = t.navWord * 1.5f
@@ -274,6 +285,7 @@ fun TvNavBar(
 
             // CENTRE — the 6 tabs in TOP_NAV order, each its own pill.
             Row(
+                modifier = Modifier.align(Alignment.Center),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(t.navTabGap)
             ) {
@@ -294,7 +306,7 @@ fun TvNavBar(
 
             // RIGHT — search + profile, circular icon buttons.
             Box(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.align(Alignment.CenterEnd),
                 contentAlignment = Alignment.CenterEnd
             ) {
                 Row(
