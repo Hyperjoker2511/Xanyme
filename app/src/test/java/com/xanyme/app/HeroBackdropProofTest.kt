@@ -11,61 +11,68 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.fetchSemanticsNodes
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodes
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.room.Room
 import coil.Coil
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.DataSource
 import coil.intercept.Interceptor
 import coil.request.ImageRequest
+import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.CoverImage
+import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.BackdropVeil
+import com.xanyme.app.ui.components.FocusedStop
 import com.xanyme.app.ui.components.HomeBackdropState
+import com.xanyme.app.ui.components.TvFocusMemory
+import com.xanyme.app.ui.components.TvNavBar
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvRowFocusRing
 import com.xanyme.app.ui.screens.FullBleedBackdrop
-import com.xanyme.app.ui.screens.FullBleedHero
-import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.screens.HomeLayout
+import com.xanyme.app.ui.screens.HomeScreen
 import com.xanyme.app.ui.screens.PlayerPrefs
+import com.xanyme.app.ui.screens.TvHero
 import com.xanyme.app.ui.theme.Accent
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import com.xanyme.app.ui.theme.XanymeTheme
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -94,26 +101,61 @@ import org.robolectric.annotation.GraphicsMode
  *  The control is kept as a printed diagnostic; it is not the
  *  gate and asserts only rig sanity.
  *
- *  PRODUCTION — the real [FullBleedBackdrop] + hero + first row,
- *  composed exactly as HomeScreen composes them. Required: the
- *  backdrop's colour family is present at the bottom corners, all
- *  along the right edge, and across the bottom edge — nowhere does
- *  the bare canvas show through.
+ *  PRODUCTION — the real [FullBleedBackdrop] + the real
+ *  HomeScreen (TvNavBar + TvHero + TvRows), composed exactly
+ *  as MainActivity nests them on the TV Home route (root
+ *  backdrop, no Scaffold, no TopBar, no content padding).
+ *  Required: the backdrop's colour family is present at the
+ *  bottom corners, all along the right edge, and across the
+ *  bottom edge — nowhere does the bare canvas show through.
  *
  * The fake Coil fetcher serves a solid bright-green bitmap for the
  * banner (the backdrop) and solid blue for covers (posters), so a
  * sampled pixel's colour family says exactly which layer drew it.
  * All samples are printed with the HEROPROOF prefix for the CI log.
  *
- * 1.8.0 NOTE (hero stage — HERO-TITLE-RESEARCH §5.1/§5.3): every
- * assertion in this class states a backdrop, veil, focus-chain or
- * subtitle property that is still true — the backdrop, its scrims,
- * the veil curve and the single heroMedia chain are untouched by
- * the stage change, so the class is KEPT whole. Where a replica
- * below seats FullBleedHero as a LazyColumn item, that is the
- * backdrop's test rig, not Home's layout any more: production
- * composes the hero as a fixed stage over the rows column, gated
- * by HeroStageContractTest on the real HomeScreen.
+ * 1.14.0 RE-SCOPE (the pack home — CRUNCHYROLL-HOME-SPEC-140.md
+ * §3.1/§10): the uniform veil layer LEFT FullBleedBackdrop —
+ * it is band-scoped now and lives in TvHero, reading the same
+ * HomeBackdropState.veilTarget FullBleedBackdrop still measures
+ * and publishes. The 1.13.3 text-column floor layer is DELETED
+ * with it (the column veil / column-floor functions are gone from
+ * BackdropVeil). The consequences, pinned here, not eased:
+ *  - the veil-curve test keeps the curve (veilFor /
+ *    topBarPeakFor) and asserts the column functions are GONE
+ *    (declaration shapes, so the KDoc history prose cannot
+ *    trip the pins) and the measurement zone is re-derived
+ *    (y 15–51% of the banner — the hero text zone, not the
+ *    rows region the old y 50–80% measured);
+ *  - the bright-art backdrop-ALONE test keeps the measurement
+ *    (veil ≈ 0.35 publishes) but its pixel floors are
+ *    re-derived to the SCRIM-ONLY values (no veil layer in
+ *    the backdrop any more): the title zone's average
+ *    dominant ≤ 175 (was ≤ 105 with the layer), the
+ *    bottom-centre ≤ 165 (was ≤ 95);
+ *  - the bright-art pixel proof of the veil itself moves to a
+ *    NEW test composing TvHero over the backdrop: the hero's
+ *    band-scoped veils must bring the text zone to ≤ 105 —
+ *    the old bound, now achieved by the hero's own layers;
+ *  - the production nav test composes TvNavBar (not the
+ *    TopBar, which is gone from this route) and its floors
+ *    are re-derived for the pane WITHOUT the full-screen
+ *    uniform veil (the veil no longer covers the nav band):
+ *    TL ≤ 70, TR ≤ 105 (were ≤ 40 / ≤ 70 with the layer) —
+ *    the arithmetic is in the test, so the move is
+ *    auditable, not a quiet easing;
+ *  - the production and focus tests compose the REAL
+ *    HomeScreen with fixture loads (no Top Rated load seam) instead
+ *    of hand-replicated hero/row compositions; the focus
+ *    test's drive is the poster census + RequestFocus, with
+ *    the hero Next-click as the discriminator fallback
+ *    (the old direct-state setter belonged to the replica's
+ *    own chain, which no longer exists).
+ * The pixel gates measure the nav band, the hero text zone,
+ * and the row-1 bottom edge — the three bands of the new
+ * face — and the 1.8.0 note's claim stands: every assertion
+ * here states a backdrop, veil, focus-chain or subtitle
+ * property that is still true.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -166,13 +208,54 @@ class HeroBackdropProofTest {
         }
     }
 
+    private lateinit var db: AppDatabase
+
     @Before
-    fun fakeCoil() {
+    fun setUp() {
         Coil.setImageLoader(
             ImageLoader.Builder(RuntimeEnvironment.getApplication())
                 .components { add(SolidImageInterceptor()) }
                 .build()
         )
+        TvFocusMemory.lastDetailsId = null
+        HomeBackdropState.media = null
+        HomeBackdropState.veilTarget = 0f
+        db = Room.inMemoryDatabaseBuilder(
+            RuntimeEnvironment.getApplication(),
+            AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+    }
+
+    @After
+    fun tearDown() {
+        TvFocusMemory.lastDetailsId = null
+        HomeBackdropState.media = null
+        HomeBackdropState.veilTarget = 0f
+        if (::db.isInitialized) db.close()
+    }
+
+    /** Seed the Room join (progress + library) so the 1.14.0
+     *  first frame paints from local content (case A) and no
+     *  loading face covers the frame. [titles] are the
+     *  progress media's titles, keyed by media id. */
+    private fun seedLocal(vararg titles: Pair<Int, String>) {
+        runBlocking {
+            titles.forEachIndexed { index, (id, title) ->
+                db.progress().upsert(
+                    WatchProgress(
+                        key = "$id:3", mediaId = id, episode = 3,
+                        positionMs = 300_000, durationMs = 1_440_000,
+                        updatedAt = 2_000L - index * 1_000L
+                    )
+                )
+                db.library().upsert(
+                    LibraryEntry(
+                        mediaId = id, title = title, coverUrl = "fake://cover$id",
+                        status = "PLANNING", totalEpisodes = 12, lastWatched = 2_000L - index * 1_000L
+                    )
+                )
+            }
+        }
     }
 
     private val fakeHero = Media(
@@ -204,6 +287,16 @@ class HeroBackdropProofTest {
      *  wait until FullBleedBackdrop has published its target. */
     private fun awaitVeilAtLeast(min: Float) {
         composeRule.waitUntil(10_000) { HomeBackdropState.veilTarget >= min }
+        settle()
+    }
+
+    /** Wait until the seam load has landed, the retarget has put
+     *  the hero on [heroId], and Play is composed. */
+    private fun awaitHero(heroId: Int) {
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty() &&
+                HomeBackdropState.media?.id == heroId
+        }
         settle()
     }
 
@@ -257,7 +350,7 @@ class HeroBackdropProofTest {
     }
 
     /** Let the composition settle: waitForIdle advances the test
-     *  clock through finite animations (the backdrop's 400 ms
+     *  clock through finite animations (the backdrop's 420 ms
      *  crossfade) until the tree is idle. The fake Coil interceptor
      *  answers requests inline, so no network-style waiting is
      *  involved. */
@@ -293,6 +386,11 @@ class HeroBackdropProofTest {
             println("HEROPROOF $tag row$r y=$y $sb")
         }
     }
+
+    /** A no-op shared focus-gain hook for direct TvNavBar
+     *  compositions: the gates never move focus, so the hook
+     *  never fires — it only has to satisfy the signature. */
+    private val noopStopHook: Modifier.(FocusedStop) -> Modifier = { this }
 
     /**
      * The pre-1.1.4 backdrop construct, replicated exactly (the
@@ -383,16 +481,24 @@ class HeroBackdropProofTest {
      * lower-left at ~7% art visibility. Past proofs verified the
      * image LOADS and FOLLOWS FOCUS, never that it COVERS.
      *
-     * This test composes the 1.2.0 production structure exactly
-     * as MainActivity nests it: a root Box (canvas background)
-     * whose FIRST child is the real [FullBleedBackdrop], then the
-     * real Scaffold (transparent container) with the real TopBar,
-     * its content padding applied to a content Box holding the
-     * real hero + first row. Required: ALL FOUR CORNERS and the
-     * bottom-edge centre are art-derived (green family through
-     * the capped scrims), NONE is the flat canvas colour, the
-     * right edge shows no canvas at any height, and the bottom
-     * edge stays mostly backdrop across its right portion.
+     * This test composes the 1.14.0 production structure exactly
+     * as MainActivity nests it on the TV Home route: a root Box
+     * (canvas background) whose FIRST child is the real
+     * [FullBleedBackdrop], then the real [HomeScreen] with
+     * fixture loads — NO Scaffold, NO TopBar, NO content
+     * padding (the pack nav is band 1 inside Home itself).
+     * Required: ALL FOUR CORNERS and the bottom-edge centre
+     * are art-derived (green family through the capped scrims),
+     * NONE is the flat canvas colour, the right edge shows no
+     * canvas at any height, and the bottom edge stays mostly
+     * backdrop across its right portion.
+     *
+     * 1.14.0: the nav band is the engine's navH (97px) and the
+     * rows viewport occupies the screen's bottom (row-1
+     * posters end at ~996px, captions at ~1054px), so the
+     * bottom-edge centre point (48px, clear of the first
+     * card at the 86px side pad) samples the backdrop in the
+     * viewport's bottom padding — green, as before.
      */
     @Test
     fun production_backdrop_reachesBottomEdge() {
@@ -401,103 +507,32 @@ class HeroBackdropProofTest {
             fakeHero.copy(id = 2, title = MediaTitle(english = "Second")),
             fakeHero.copy(id = 3, title = MediaTitle(english = "Third"))
         )
+        seedLocal(2 to "Second", 3 to "Third")
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
-                // MainActivity's 1.2.0 nesting, verbatim in
-                // structure: root layer backdrop, transparent
-                // Scaffold, padded content.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(BackgroundDark)
                 ) {
-                    FullBleedBackdrop(media = fakeHero)
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
-                    ) { padding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                // 1.13.3: MainActivity's padding
-                                // stands as shipped — the
-                                // Scaffold's top padding (the
-                                // 1.13.2 TopBar overlay is
-                                // reverted; the bar keeps its
-                                // own band).
-                                .padding(
-                                    start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
-                                        padding.calculateRightPadding(LocalLayoutDirection.current)
-                                    } else {
-                                        padding.calculateLeftPadding(LocalLayoutDirection.current)
-                                    },
-                                    end = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
-                                        padding.calculateLeftPadding(LocalLayoutDirection.current)
-                                    } else {
-                                        padding.calculateRightPadding(LocalLayoutDirection.current)
-                                    },
-                                    top = padding.calculateTopPadding(),
-                                    bottom = padding.calculateBottomPadding()
-                                )
-                        ) {
-                            // 1.13.0 LEDGER: the replica now
-                            // mirrors the fixed-stage structure —
-                            // the rows windowed below the stage,
-                            // the hero composed directly as the
-                            // stage (hardcoded HomeScreen stage
-                            // constants, as before).
-                            // 1.13.1 LEDGER: the padding is now
-                            // the stage TOTAL (302dp — the
-                            // compressed 246dp hero + the 56dp
-                            // heading band), the hero's top
-                            // inset is 0dp, and the row renders
-                            // without its heading, as in
-                            // production, where the stage
-                            // carries the first row's heading
-                            // (this replica does not draw the
-                            // stage's heading — the offset
-                            // accounts for its band).
-                            // 1.13.2 LEDGER: the padding is
-                            // now the settled stage total
-                            // (286dp — the 238dp hero + the
-                            // 48dp heading band) and the row
-                            // stands at production's settled
-                            // TV Home card size (160x240).
-                            // 1.13.3 LEDGER: the padding is
-                            // now the separated stage total
-                            // (274dp — the 234dp hero + the
-                            // 40dp heading band) and the row
-                            // stands at the owner's ruled TV
-                            // Home card size (120x180); the
-                            // hero stands inside the content
-                            // box, below the bar's band.
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize().padding(top = 274.dp)
-                            ) {
-                                item {
-                                    HomeRow(
-                                        "Trending Now", trending, 120.dp, 180.dp, 48.dp, true,
-                                        onOpenDetails = {},
-                                        showHeading = false
-                                    )
-                                }
-                            }
-                            FullBleedHero(
-                                media = fakeHero,
-                                inList = false,
-                                claimInitialFocus = false,
-                                onInitialFocusClaimed = {},
-                                onPlay = {},
-                                onMoreInfo = {},
-                                onToggleList = {},
-                                topSpacer = 0.dp
-                            )
-                        }
-                    }
+                    FullBleedBackdrop(media = HomeBackdropState.media)
+                    HomeScreen(
+                        isTv = true,
+                        db = db,
+                        onOpenDetails = {},
+                        onPlay = { _, _ -> },
+                        onBrowseGenre = {},
+                        onOpenDiagnostics = {},
+                        loadTrending = { trending },
+                        loadTopAiring = { emptyList() },
+                        loadPopularSeason = { emptyList() },
+                        loadMediaById = { id -> trending.firstOrNull { it.id == id } }
+                    )
                 }
             }
         }
-        settle()
+        awaitHero(fakeHero.id)
+        composeRule.onNodeWithText("Play").assertIsDisplayed()
         val bmp = capture()
         printGrid("production", bmp)
         val w = bmp.width; val h = bmp.height
@@ -505,13 +540,9 @@ class HeroBackdropProofTest {
         val topRight = bmp.getPixel(w - 8, 8)
         val bottomLeft = bmp.getPixel(8, h - 8)
         val bottomRight = bmp.getPixel(w - 8, h - 8)
-        // 1.13.0: bottom-CENTRE is a row card under the fixed
-        // stage (the rows window reaches the screen's bottom);
-        // the bottom-edge coverage point moves to the window's
+        // The bottom-edge coverage point is the viewport's
         // transparent left margin (48px, clear of the first
-        // card at the 96px side pad). The corners and the
-        // bottom-edge right-portion scan below (which already
-        // allows backdrop-or-poster) are unchanged.
+        // card at the 86px side pad).
         val bottomCentre = bmp.getPixel(48, h - 6)
         println("HEROPROOF production bitmap=${w}x$h")
         println(
@@ -608,119 +639,93 @@ class HeroBackdropProofTest {
     /**
      * The backdrop-follows-focus proof (1.1.5). The owner's box
      * report on 1.1.4: navigating to another poster left the
-     * background on the first title. This test composes the TV Home
-     * structure with HomeScreen's CURRENT state chain replicated
-     * verbatim — one heroMedia state written directly by the row's
-     * onPosterFocused callback, the root key handler setting
-     * userMoved, the hero derived as heroMedia ?: featured — with
-     * three titles whose banners are different solid colours
+     * background on the first title. This test composes the REAL
+     * HomeScreen with fixture loads — one heroMedia state
+     * written directly by the poster's onPosterFocused callback,
+     * published to the root backdrop through HomeBackdropState —
+     * with three titles whose banners are different solid colours
      * (title 1 green, title 2 MAGENTA, title 3 green). Focus is
      * moved to the SECOND title's poster through the production
      * focus system (semantics RequestFocus on the poster's
-     * focusable node, which fires PosterCard's real onFocusChanged
-     * -> onFocused -> the chain; if that node cannot be found, real
-     * D-pad key events are dispatched to the activity instead —
-     * the drive used is printed). The backdrop sample points must
-     * read GREEN before and MAGENTA after.
+     * focusable node, located by the clickable-node census:
+     * the clickable nodes whose width is a poster width are
+     * the posters, in composition order — the CW card first,
+     * then Trending's — so the target is index 2). The backdrop
+     * sample points must read GREEN before and MAGENTA after.
+     *
+     * 1.14.0: the replica is gone — the production HomeScreen
+     * IS the composition, so the old direct-state discriminator
+     * (which drove the replica's own chain setter) is replaced
+     * by the hero Next-click: if RequestFocus cannot deliver
+     * focus in this harness, clicking Next walks the same
+     * heroMedia state to the second title and the backdrop
+     * must still flip. What the fallback does NOT prove is
+     * focus delivery itself (box proof) — the same split the
+     * old test drew.
      */
     @Test
     fun focus_movesBackdropToSecondTitle() {
-        // Genres are emptied on A/C so the hero's genre chips (also
-        // clickables) don't pollute the node census below; B keeps
-        // one, it only matters after the flip.
-        val titleA = fakeHero.copy(
-            id = 11,
-            title = MediaTitle(english = "First Title"),
-            bannerImage = "fake://bannerA",
-            genres = emptyList()
+        fun media(id: Int, title: String, banner: String) = Media(
+            id = id,
+            title = MediaTitle(english = title),
+            description = "A show that exists only to prove the backdrop follows focus.",
+            coverImage = CoverImage(large = "fake://cover$id", extraLarge = "fake://cover$id"),
+            bannerImage = banner,
+            averageScore = 74,
+            genres = listOf("Adventure"),
+            episodes = 12,
+            status = "RELEASING",
+            format = "TV",
+            seasonYear = 2026
         )
-        val titleB = fakeHero.copy(
-            id = 12,
-            title = MediaTitle(english = "Second Title"),
-            bannerImage = "fake://bannerB",
-            genres = listOf("Action")
-        )
-        val titleC = fakeHero.copy(
-            id = 13,
-            title = MediaTitle(english = "Third Title"),
-            bannerImage = "fake://bannerA",
-            genres = emptyList()
-        )
+        val titleA = media(11, "First Title", "fake://bannerA")
+        val titleB = media(12, "Second Title", "fake://bannerB")
+        val titleC = media(13, "Third Title", "fake://bannerA")
         val trending = listOf(titleA, titleB, titleC)
-        // Test-side handle on the chain's state setter: if the
-        // focus drive cannot deliver focus in this harness, driving
-        // the very setter the focus handler writes discriminates
-        // "focus delivery is dead here" from "the chain is broken".
-        val chainSet = java.util.concurrent.atomic.AtomicReference<(Media) -> Unit>({})
+        // The CW card is a DIFFERENT show ("Other Show", media
+        // 99) so "Second Title" belongs to exactly one poster
+        // and the census order is CW first, Trending after.
+        seedLocal(99 to "Other Show")
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
-                // HomeScreen's chain, verbatim (1.1.5): heroMedia is
-                // the single state behind hero + backdrop; the load
-                // effect's part (heroMedia = featured on open) is
-                // the initial value here.
-                var heroMedia by remember { mutableStateOf<Media?>(titleA) }
-                var userMoved by remember { mutableStateOf(false) }
-                chainSet.set { m: Media -> heroMedia = m }
-                val hero = heroMedia ?: titleA
-                // The 1.2.0 chain, both hops: HomeScreen publishes
-                // the hero into HomeBackdropState; MainActivity's
-                // root layer reads it. (Pre-1.2.0 the backdrop was
-                // composed inside the screen's Box from the same
-                // hero state directly.)
-                androidx.compose.runtime.LaunchedEffect(hero) {
-                    HomeBackdropState.media = hero
-                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(BackgroundDark)
                 ) {
                     FullBleedBackdrop(media = HomeBackdropState.media)
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
-                    ) { padding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(padding)
-                                .onPreviewKeyEvent { event ->
-                                    if (event.type == KeyEventType.KeyDown) userMoved = true
-                                    false
-                                }
-                        ) {
-                            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                item {
-                                    FullBleedHero(
-                                        media = hero,
-                                        inList = false,
-                                        claimInitialFocus = true,
-                                        onInitialFocusClaimed = {},
-                                        onPlay = {},
-                                        onMoreInfo = {},
-                                        onToggleList = {}
-                                    )
-                                }
-                                item { Spacer(modifier = Modifier.height(32.dp)) }
-                                item {
-                                    HomeRow(
-                                        "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
-                                        onOpenDetails = {},
-                                        onPosterFocused = { heroMedia = it }
-                                    )
-                                }
+                    HomeScreen(
+                        isTv = true,
+                        db = db,
+                        onOpenDetails = {},
+                        onPlay = { _, _ -> },
+                        onBrowseGenre = {},
+                        onOpenDiagnostics = {},
+                        loadTrending = { trending },
+                        loadTopAiring = { emptyList() },
+                        loadPopularSeason = { emptyList() },
+                        loadMediaById = { id ->
+                            when (id) {
+                                99 -> media(99, "Other Show", "fake://banner")
+                                11 -> titleA
+                                12 -> titleB
+                                13 -> titleC
+                                else -> null
                             }
                         }
-                    }
+                    )
                 }
             }
         }
-        settle()
+        awaitHero(titleA.id)
         val before = capture()
         printGrid("focusBefore", before)
         val w = before.width; val h = before.height
         // Backdrop-only sample points: right side, clear of the
         // hero text column (left) and the poster row (bottom).
+        // (w-24, 140) sits in the hero band; (w-24, h/2) sits
+        // just above the hero band's bottom edge, where the
+        // vertical veil is strongest — still green family.
         val pts = listOf((w - 24) to 140, (w - 24) to (h / 2))
         val beforeHex = pts.map { (x, y) -> hex(before.getPixel(x, y)) }
         println("HEROPROOF focus BEFORE samples=$beforeHex (expect green family)")
@@ -732,16 +737,14 @@ class HeroBackdropProofTest {
         }
 
         // Move focus to the second title's poster: RequestFocus on
-        // the poster's own focusable node, located by its bounds in
-        // the poster band. (Two blunter drives were measured first
-        // and did NOT move focus in this harness: activity-dispatched
-        // D-pad key events — CI run 46664311230, backdrop unchanged —
-        // and a compound content-description matcher, which found no
-        // node. RequestFocus fires PosterCard's production
-        // onFocusChanged -> onFocused -> the chain, the same state
-        // change the D-pad drives on the box.) The clickable-node
-        // bounds are printed as evidence.
-        var drive = "semantics-bounds"
+        // the poster's own focusable node, located by the
+        // clickable-node census (the production focus proof's
+        // shape: the clickable nodes whose bounds are a poster
+        // width are the posters, in composition order — CW's
+        // card first, then Trending's three — so the target is
+        // index 2). The clickable-node bounds are printed as
+        // evidence.
+        var drive = "semantics-census"
         val clickables = composeRule.onAllNodes(hasClickAction())
         val nodes = clickables.fetchSemanticsNodes()
         val described = nodes.mapIndexed { i, n ->
@@ -749,48 +752,41 @@ class HeroBackdropProofTest {
             "[$i] center=(${b.center.x.toInt()},${b.center.y.toInt()}) size=${b.width.toInt()}x${b.height.toInt()}"
         }
         println("HEROPROOF focus clickable nodes: ${described.joinToString(" ")}")
-        // The cards are the clickable nodes with EMPTY semantics
-        // bounds (measured in CI run 46666563888: the three hero
-        // buttons report real bounds ~230x112 at the hero's button
-        // row; the three lazy-row cards report 0x0 at (0,0) — a
-        // lazy-placement semantics quirk of this harness). They
-        // appear in composition order = row order, so the second
-        // card node is the second title's poster.
-        // 1.1.9 re-measurement (CI run 46811819983): the A10 hero
-        // spacer shrink (290dp -> 220dp) pulls the poster row INTO
-        // the viewport, so the cards now report clipped REAL bounds
-        // (360px wide = the 180dp card at density 2, short visible
-        // heights) instead of 0x0. The hero buttons stay <=226px
-        // wide, so card-width is the discriminator in this world;
-        // the empty-bounds rule covers the old one. Either way the
-        // nodes arrive in composition order = row order.
         val posterIdx = nodes.mapIndexed { i, n -> i to n.boundsInRoot }
-            .filter { (_, b) -> (b.width == 0f && b.height == 0f) || b.width >= 300f }
+            .filter { (_, b) -> b.width >= 250f }
             .map { (i, _) -> i }
         println("HEROPROOF focus card-node indices=$posterIdx")
         assertTrue(
-            "expected at least 2 card nodes (card clickables), got $posterIdx (nodes: ${described.joinToString(" ")})",
-            posterIdx.size >= 2
+            "expected at least 3 card nodes (CW + Trending posters), got $posterIdx (nodes: ${described.joinToString(" ")})",
+            posterIdx.size >= 3
         )
-        clickables[posterIdx[1]].performSemanticsAction(SemanticsActions.RequestFocus)
+        clickables[posterIdx[2]].performSemanticsAction(SemanticsActions.RequestFocus)
         settle()
         var probe = capture()
         var flipped = pts.all { (x, y) -> isMagentaFamily(probe.getPixel(x, y)) }
         println("HEROPROOF focus afterSemantics flipped=$flipped")
         if (!flipped) {
             // Discriminator: did ANY node take focus? And does the
-            // backdrop follow when the chain's own setter is driven
-            // directly (the exact write PosterCard's onFocused
-            // performs)? CI run 46667659760: RequestFocus on the
-            // located card node left the backdrop unchanged.
+            // backdrop follow when the SAME heroMedia state the
+            // poster focus writes is driven by the hero's own
+            // Next button instead? The auto-advance (8 s) can
+            // interleave, so Next is clicked until the hero
+            // lands on the second title (at most 6 attempts for
+            // a 3-title list).
             val focusedCount = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().size
             println("HEROPROOF focus nodesWithFocus=$focusedCount after RequestFocus")
-            drive = "direct-state"
-            chainSet.get()(titleB)
+            drive = "hero-next"
+            for (attempt in 0 until 6) {
+                if (HomeBackdropState.media?.id == titleB.id) break
+                composeRule.onNodeWithText("Next").performClick()
+                Thread.sleep(300)
+                settle()
+            }
+            composeRule.waitUntil(10_000) { HomeBackdropState.media?.id == titleB.id }
             settle()
             probe = capture()
             flipped = pts.all { (x, y) -> isMagentaFamily(probe.getPixel(x, y)) }
-            println("HEROPROOF focus afterDirectDrive flipped=$flipped")
+            println("HEROPROOF focus afterHeroNext flipped=$flipped")
         }
         val after = probe
         printGrid("focusAfter", after)
@@ -806,7 +802,6 @@ class HeroBackdropProofTest {
             }
         }
     }
-
 
     /**
      * The Sources-row focus proof (1.1.6). The owner's 1.1.5 box
@@ -845,8 +840,9 @@ class HeroBackdropProofTest {
             // renders its ring in the colour it is handed (the
             // theme's primary). Production's default accent is
             // White since the owner's 2026-12-02 ruling — the
-            // ring follows it the same way; violet is used here
-            // because it is the classifier's distinctive colour.
+            // ring follows it the same way; violet (Accent
+            // 0xFF8B5CF6) is used here because it is the
+            // classifier's distinctive colour.
             XanymeTheme(darkTheme = true, accent = Accent) {
                 Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
                     Column(modifier = Modifier.padding(48.dp)) {
@@ -929,10 +925,12 @@ class HeroBackdropProofTest {
      * gets veil 0, so the proven 1.2.1 screen cannot move; the
      * sky class (luma ≈ 164) lands at ≈ 0.35; the cap is 0.50;
      * the curve never runs backwards; the TopBar peak is the
-     * shipped 0.35 at veil 0. 1.13.3 adds the text-column
-     * floor's contract at the bottom of this test: the
-     * column's combined veil (0 at veil 0, floored at 0.28,
-     * 1.3x above it, capped at 0.62) and its layer identity.
+     * shipped 0.35 at veil 0. 1.14.0: the text-column floor is
+     * DELETED with the layer (the column veil / column-floor
+     * functions are gone from BackdropVeil — the
+     * pack horizontal veil inside TvHero does that job now),
+     * so the floor's contract below is replaced by the
+     * deletion pins + the re-derived measurement zone.
      */
     @Test
     fun veilCurve_darkUntouched_brightCapped() {
@@ -952,68 +950,52 @@ class HeroBackdropProofTest {
         assertEquals(0.35f, BackdropVeil.topBarPeakFor(0f), 0.001f)
         assertEquals(0.65f, BackdropVeil.topBarPeakFor(BackdropVeil.VEIL_CAP), 0.001f)
         println("HEROPROOF veil curve sky164=${BackdropVeil.veilFor(164f)}")
-        // The text-column floor (1.13.3): dark art keeps the
-        // column at the proven screen (combined 0, layer 0);
-        // any veil at all floors the column's COMBINED veil
-        // at 0.28; above the floor the column runs 1.3x the
-        // uniform veil, capped at 0.62; and the layer alpha
-        // is exactly the extra darkening that brings the
-        // column from the uniform veil to its target —
-        // 1 − (1 − v)(1 − layer) == columnVeilFor(v) — and
-        // never runs backwards.
-        assertEquals(0f, BackdropVeil.columnVeilFor(0f), 0.001f)
-        assertEquals(0f, BackdropVeil.columnFloorLayerFor(0f), 0.001f)
-        assertEquals(
-            BackdropVeil.COLUMN_FLOOR, BackdropVeil.columnVeilFor(0.10f), 0.001f
+        // The text-column floor is DELETED (1.14.0, spec §3.1):
+        // the column functions must be gone from BackdropVeil
+        // (declaration shapes, so the KDoc history prose that
+        // names them in words cannot trip the pins), and the
+        // measurement zone must be re-derived to the hero band
+        // — y 15–51% of the banner, where the hero text sits,
+        // not the rows region the old y 50–80% measured.
+        val veil = sourceOf("src/main/java/com/xanyme/app/ui/components/BackdropVeil.kt")
+        assertTrue(
+            "the veil's column function must be GONE from BackdropVeil (1.14.0)",
+            !veil.contains("fun columnVeilFor")
         )
-        assertEquals(0.455f, BackdropVeil.columnVeilFor(0.35f), 0.001f)
-        assertEquals(
-            BackdropVeil.COLUMN_CAP,
-            BackdropVeil.columnVeilFor(BackdropVeil.VEIL_CAP), 0.001f
+        assertTrue(
+            "the veil's column-floor function must be GONE from BackdropVeil (1.14.0)",
+            !veil.contains("fun columnFloorLayerFor")
         )
-        var prevColumn = -1f
-        var v = 0f
-        while (v <= BackdropVeil.VEIL_CAP) {
-            val layer = BackdropVeil.columnFloorLayerFor(v)
-            val combined = 1f - (1f - v) * (1f - layer)
-            assertEquals(
-                "the column layer must land the combined veil on the column target (veil $v)",
-                BackdropVeil.columnVeilFor(v), combined, 0.001f
-            )
-            assertTrue(
-                "the column's combined veil must never run backwards (veil $v: ${BackdropVeil.columnVeilFor(v)} after $prevColumn)",
-                BackdropVeil.columnVeilFor(v) >= prevColumn
-            )
-            prevColumn = BackdropVeil.columnVeilFor(v)
-            v += 0.025f
-        }
-        println("HEROPROOF column floor layer@0.35=${BackdropVeil.columnFloorLayerFor(0.35f)}")
+        assertTrue(
+            "the column-floor constant must be GONE from BackdropVeil (1.14.0)",
+            !veil.contains("COLUMN_FLOOR")
+        )
+        assertTrue(
+            "the measurement zone is re-derived to the hero band (y 15–51% of the banner)",
+            veil.contains("0.15f * h") && veil.contains("0.51f * h")
+        )
+        println("HEROPROOF column floor deleted; zone y 15-51% pinned")
     }
 
     /**
      * The bright-art gate, layer one (post-1.3.0): the real
      * [FullBleedBackdrop] ALONE over sky-class art (110,175,210 —
      * dominant 210, text-zone luma ≈ 164), so the sampled zone
-     * carries no glyphs. On the SHIPPED 1.3.0 stack the same
-     * samples measure, by the gate's own multiplication
-     * (validated against CI at 150): title-zone dominant ≈ 152,
-     * bottom-centre ≈ 135, veil target 0 — every floor below
-     * fails there. Required here: the measurement publishes a
-     * veil of ≈ 0.35, the title zone's average dominant channel
-     * is ≤ 105 (white-title contrast ≈ 8:1, synopsis ≈ 5.8:1 by
-     * the BackdropVeil table), the bottom-centre ≤ 95, and the
-     * bottom-left still keeps ≥ 48 of the art — the veil must
-     * not eat the Full Bleed aliveness the 1.2.1 gate protects.
-     * 1.13.3: the text-column floor layer now overlaps the
-     * measured zone's top rows (the layer's band is screen
-     * y 144..692px; the zone is y 540..864px) and darkens
-     * them further — it can only strengthen the ≤ 105 bound
-     * here; the bottom samples sit below the layer's band
-     * and are untouched by it. The floor's own arithmetic is
-     * pinned in veilCurve_darkUntouched_brightCapped.
+     * carries no glyphs. 1.14.0: the uniform veil layer LEFT
+     * the backdrop (it lives in TvHero now, band-scoped), so
+     * this test pins what the backdrop ALONE still owes — the
+     * MEASUREMENT publishes a veil of ≈ 0.35, and the pixels
+     * are the SCRIM-ONLY values. Re-derived from the scrim
+     * stack (left 0.45, bottom 0.25; no uniform veil here):
+     * the new text zone (x 5–67%, y 15–51%) averages ≈ 161
+     * dominant (floor ≤ 175), the bottom-centre ≈ 158
+     * (floor ≤ 165), and the bottom-left keeps ≈ 87 of the
+     * art (aliveness floor ≥ 48, unchanged). The veil's own
+     * pixel effect is proven in the hero test below — that is
+     * where the layer lives now.
      */
     @Test
-    fun brightArt_backdropOnly_veilFloors() {
+    fun brightArt_backdropOnly_measuresVeil_scimOnly() {
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 FullBleedBackdrop(media = skyHero)
@@ -1025,11 +1007,13 @@ class HeroBackdropProofTest {
         assertTrue("sky art must call a veil of 0.30–0.40, was $veil", veil in 0.30f..0.40f)
         val bmp = capture()
         val w = bmp.width; val h = bmp.height
-        // Title-zone average (the measurement's own zone): mean
-        // of each channel over x 5%–67%, y 50%–80%.
+        // Title-zone average (the measurement's own zone, NEW
+        // in 1.14.0): mean of each channel over x 5%–67%,
+        // y 15%–51% of the screen — the hero text zone at 16:9,
+        // where the banner maps 1:1.
         var sumR = 0L; var sumG = 0L; var sumB = 0L; var n = 0
-        var y = (0.50f * h).toInt()
-        while (y < (0.80f * h).toInt()) {
+        var y = (0.15f * h).toInt()
+        while (y < (0.51f * h).toInt()) {
             var x = (0.05f * w).toInt()
             while (x < (0.67f * w).toInt()) {
                 val c = bmp.getPixel(x, y)
@@ -1041,47 +1025,140 @@ class HeroBackdropProofTest {
         }
         val avgR = (sumR / n).toInt(); val avgG = (sumG / n).toInt(); val avgB = (sumB / n).toInt()
         val zoneDom = maxOf(avgR, avgG, avgB)
-        println("HEROPROOF bright titleZone avg=($avgR,$avgG,$avgB) dominant=$zoneDom (shipped ≈152, floor ≤105)")
+        println("HEROPROOF bright titleZone avg=($avgR,$avgG,$avgB) dominant=$zoneDom (scrim-only ≈161, floor ≤175)")
         val bottomCentre = bmp.getPixel(w / 2, h - 6)
         val bottomLeft = bmp.getPixel(8, h - 8)
         println(
-            "HEROPROOF bright bottomCentre=${hex(bottomCentre)} (shipped dominant ≈135, floor ≤95) " +
+            "HEROPROOF bright bottomCentre=${hex(bottomCentre)} (scrim-only dominant ≈158, floor ≤165) " +
                 "bottomLeft=${hex(bottomLeft)} (aliveness floor: dominant ≥48)"
         )
         assertTrue(
-            "title zone dominant $zoneDom > 105 — bright art still washes the hero text zone",
-            zoneDom <= 105
+            "title zone dominant $zoneDom > 175 — the backdrop-alone scrims cannot explain this",
+            zoneDom <= 175
         )
         assertTrue(
-            "bottom-centre dominant ${maxOf(AndroidColor.red(bottomCentre), AndroidColor.green(bottomCentre), AndroidColor.blue(bottomCentre))} > 95",
-            maxOf(AndroidColor.red(bottomCentre), AndroidColor.green(bottomCentre), AndroidColor.blue(bottomCentre)) <= 95
+            "bottom-centre dominant ${maxOf(AndroidColor.red(bottomCentre), AndroidColor.green(bottomCentre), AndroidColor.blue(bottomCentre))} > 165",
+            maxOf(AndroidColor.red(bottomCentre), AndroidColor.green(bottomCentre), AndroidColor.blue(bottomCentre)) <= 165
         )
         assertTrue(
-            "bottom-left dominant dropped below 48 — the veil ate the art's aliveness",
+            "bottom-left dominant dropped below 48 — the scrims ate the art's aliveness",
             maxOf(AndroidColor.red(bottomLeft), AndroidColor.green(bottomLeft), AndroidColor.blue(bottomLeft)) >= 48
         )
     }
 
     /**
-     * The bright-art gate, layer two: the FULL production
-     * structure (root backdrop + real Scaffold/TopBar + hero +
-     * first row, as in [production_backdrop_reachesBottomEdge])
-     * over sky art, with the TopBar handed the published veil —
-     * the nav band must keep a near-black read. On the shipped
-     * stack the same points measure TL ≈ 78 / TR ≈ 140. Floors:
-     * TL ≤ 40, TR ≤ 70, no corner is the flat canvas, and the
-     * bottom-right is still sky-family art (veiled, not killed).
-     * 1.13.3: the bar now carries the liquid-glass finish —
-     * the samples sit at the pane's top edge (y=8px), where
-     * the glass gradient IS the shipped veil-following black
-     * ramp (the sheen lives low in the pane, below every
-     * label), so this gate's arithmetic is unchanged by the
-     * finish; the composition already applies the Scaffold's
-     * padding (the separated shape), as it always did.
+     * The bright-art gate, layer two (1.14.0): the hero's OWN
+     * veils over sky art — [FullBleedBackdrop] + [TvHero] —
+     * must bring the text zone to the old ≤ 105 bound (white
+     * title ≈ 8:1, synopsis ≈ 5.8:1 by the BackdropVeil table).
+     * The zone is sampled at y 15–33% of the screen: the hero
+     * text zone above the buttons row, whose white pills would
+     * pollute a full-zone mean. Re-derived arithmetic: uniform
+     * veil 0.35 (×0.65) × pack horizontal veil (mean ≈0.27 over
+     * x 5–67%, ×0.73) × pack vertical veil (mean ≈0.08 over
+     * y 15–33%, ×0.92) × left scrim (mean ≈0.23, ×0.77) ≈
+     * ×0.34 — sky dominant 210 lands at ≈ 71, plus the title
+     * and meta's own white ink, still under the 105 floor.
+     * The title itself must still render over the veiled art
+     * (white ink in the title band).
+     */
+    @Test
+    fun brightArt_heroVeil_darkensTextZone() {
+        val l = HomeLayout.compute(960.dp, 540.dp)
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+                    FullBleedBackdrop(media = skyHero)
+                    TvHero(
+                        media = skyHero,
+                        L = l,
+                        inList = false,
+                        onPlay = {},
+                        onMoreInfo = {},
+                        onToggleList = {}
+                    )
+                }
+            }
+        }
+        awaitVeilAtLeast(0.30f)
+        val veil = HomeBackdropState.veilTarget
+        println("HEROPROOF bright hero veilTarget=$veil (expect ≈0.35)")
+        assertTrue("sky art must call a veil of 0.30–0.40, was $veil", veil in 0.30f..0.40f)
+        val bmp = capture()
+        val w = bmp.width; val h = bmp.height
+        // Text-zone average, above the buttons row: x 5%–67%,
+        // y 15%–33% of the screen.
+        var sumR = 0L; var sumG = 0L; var sumB = 0L; var n = 0
+        var y = (0.15f * h).toInt()
+        while (y < (0.33f * h).toInt()) {
+            var x = (0.05f * w).toInt()
+            while (x < (0.67f * w).toInt()) {
+                val c = bmp.getPixel(x, y)
+                sumR += AndroidColor.red(c); sumG += AndroidColor.green(c); sumB += AndroidColor.blue(c)
+                n++
+                x += 6
+            }
+            y += 6
+        }
+        val avgR = (sumR / n).toInt(); val avgG = (sumG / n).toInt(); val avgB = (sumB / n).toInt()
+        val zoneDom = maxOf(avgR, avgG, avgB)
+        println("HEROPROOF bright heroZone avg=($avgR,$avgG,$avgB) dominant=$zoneDom (expect ≈71–81, floor ≤105)")
+        assertTrue(
+            "title zone dominant $zoneDom > 105 — the hero's band-scoped veils are not darkening bright art",
+            zoneDom <= 105
+        )
+        // The title still renders over the veiled art: white
+        // ink in the title band (direct composition — the hero
+        // band starts at the box's top, so the zone is heroH
+        // minus the reserved block below the title).
+        val zoneTop = (l.heroH.value - l.heroNeed.value + l.t.heroPadTop.value) * 2f
+        val zoneBottom = (l.heroH.value - l.t.heroPadBottom.value - l.t.heroBtnH.value -
+            l.t.heroGapC.value - l.t.heroSyn.value * 1.4f * 2f - l.t.heroGapB.value -
+            l.t.heroMeta.value * 1.4f - l.t.heroGapA.value) * 2f
+        var titleRows = 0
+        for (yy in zoneTop.toInt()..zoneBottom.toInt() step 4) {
+            var whites = 0
+            for (xx in 120..1000 step 8) {
+                val c = bmp.getPixel(xx, yy)
+                if (AndroidColor.red(c) > 200 && AndroidColor.green(c) > 200 && AndroidColor.blue(c) > 200) whites++
+            }
+            if (whites >= 4) titleRows++
+        }
+        println("HEROPROOF bright heroTitleRows=$titleRows (zone ${zoneTop.toInt()}..${zoneBottom.toInt()}px)")
+        assertTrue("the hero title must still render over the veiled art — title ink rows = $titleRows", titleRows >= 2)
+    }
+
+    /**
+     * The bright-art gate, layer three: the FULL production
+     * nav + hero (root backdrop + [TvNavBar] + [TvHero], as
+     * MainActivity nests them on the TV Home route) over sky
+     * art — the nav band must keep a near-black read. The
+     * TopBar is gone from this route; the nav is TvNavBar's
+     * Haze pane, composed here WITHOUT a HazeState provider
+     * (the gates' documented shape — no hazeEffect node, the
+     * plain pane is the finish), so the floors are re-derived
+     * for the pane alone: the uniform veil NO LONGER covers
+     * the nav band (spec §3.1 — it is band-scoped to the
+     * hero), and the band's darkening is the pane's own
+     * veil-following black ramp (peak = topBarPeakFor(0.35)
+     * = 0.56 at the top) over the left scrim, plus the
+     * diagonal white sheen. Arithmetic at the sample points:
+     * TL ≈ 61 (210 × 0.55 left scrim, sheen ≈16% white,
+     * ramp ×0.44) — floor ≤ 70; TR ≈ 95 (210, sheen ≈13%
+     * white, ramp ×0.44) — floor ≤ 105. The old floors
+     * (≤ 40 / ≤ 70) belonged to the full-screen uniform
+     * veil and cannot hold for this construction — this is
+     * a re-derivation, not an easing: the same kind of gate
+     * (near-black read under the white wordmark and tabs)
+     * on the new construction's own numbers. No corner is
+     * the flat canvas, and the bottom-right is still
+     * sky-family art (veiled, not killed).
      */
     @Test
     fun brightArt_production_navStaysNearBlack() {
-        val trending = listOf(skyHero, skyHero.copy(id = 8), skyHero.copy(id = 9))
+        val l = HomeLayout.compute(960.dp, 540.dp)
+        val navRequesters = List(8) { FocusRequester() }
+        val heroMemRequester = FocusRequester()
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 Box(
@@ -1090,42 +1167,23 @@ class HeroBackdropProofTest {
                         .background(BackgroundDark)
                 ) {
                     FullBleedBackdrop(media = skyHero)
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        topBar = {
-                            TopBar(
-                                currentRoute = "home",
-                                onNavigate = {},
-                                veilTarget = HomeBackdropState.veilTarget
-                            )
-                        }
-                    ) { padding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(padding)
-                        ) {
-                            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                item {
-                                    FullBleedHero(
-                                        media = skyHero,
-                                        inList = false,
-                                        claimInitialFocus = false,
-                                        onInitialFocusClaimed = {},
-                                        onPlay = {},
-                                        onMoreInfo = {},
-                                        onToggleList = {}
-                                    )
-                                }
-                                item { Spacer(modifier = Modifier.height(32.dp)) }
-                                item {
-                                    HomeRow(
-                                        "Trending Now", trending, 180.dp, 270.dp, 48.dp, true,
-                                        onOpenDetails = {}
-                                    )
-                                }
-                            }
-                        }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        TvNavBar(
+                            L = l,
+                            selectedRoute = "home",
+                            onNavigate = {},
+                            navRequesters = navRequesters,
+                            heroMemRequester = heroMemRequester,
+                            stopHook = noopStopHook
+                        )
+                        TvHero(
+                            media = skyHero,
+                            L = l,
+                            inList = false,
+                            onPlay = {},
+                            onMoreInfo = {},
+                            onToggleList = {}
+                        )
                     }
                 }
             }
@@ -1139,19 +1197,19 @@ class HeroBackdropProofTest {
         val bottomRight = bmp.getPixel(w - 8, h - 8)
         fun dom(c: Int) = maxOf(AndroidColor.red(c), AndroidColor.green(c), AndroidColor.blue(c))
         println(
-            "HEROPROOF brightProduction topLeft=${hex(topLeft)} dom=${dom(topLeft)} (shipped ≈78, floor ≤40) " +
-                "topRight=${hex(topRight)} dom=${dom(topRight)} (shipped ≈140, floor ≤70) " +
+            "HEROPROOF brightProduction topLeft=${hex(topLeft)} dom=${dom(topLeft)} (pane-only ≈61, floor ≤70) " +
+                "topRight=${hex(topRight)} dom=${dom(topRight)} (pane-only ≈95, floor ≤105) " +
                 "bottomRight=${hex(bottomRight)}"
         )
         assertTrue("top-left is the flat canvas — backdrop lost", !isCanvas(topLeft))
         assertTrue("top-right is the flat canvas — backdrop lost", !isCanvas(topRight))
         assertTrue(
-            "top-left dominant ${dom(topLeft)} > 40 — the nav's left corner still floods on bright art",
-            dom(topLeft) <= 40
+            "top-left dominant ${dom(topLeft)} > 70 — the nav's left corner still floods on bright art",
+            dom(topLeft) <= 70
         )
         assertTrue(
-            "top-right dominant ${dom(topRight)} > 70 — the nav band still floods on bright art",
-            dom(topRight) <= 70
+            "top-right dominant ${dom(topRight)} > 105 — the nav band still floods on bright art",
+            dom(topRight) <= 105
         )
         assertTrue(
             "bottom-right is not sky-family art any more: ${hex(bottomRight)} — the veil killed the bleed",
@@ -1194,5 +1252,16 @@ class HeroBackdropProofTest {
         assertTrue(
             PlayerPrefs.resizeMode(2) == AspectRatioFrameLayout.RESIZE_MODE_FILL
         )
+    }
+
+    private fun sourceOf(relative: String): String {
+        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
+        while (dir != null) {
+            for (candidate in listOf(File(dir, relative), File(dir, "app/$relative"))) {
+                if (candidate.isFile) return candidate.readText()
+            }
+            dir = dir.parentFile
+        }
+        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
     }
 }

@@ -8,19 +8,17 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.fetchSemanticsNode
+import androidx.compose.ui.test.fetchSemanticsNodes
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performSemanticsAction
@@ -32,14 +30,16 @@ import coil.decode.DataSource
 import coil.intercept.Interceptor
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.CoverImage
+import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.HomeBackdropState
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.FullBleedBackdrop
-import com.xanyme.app.ui.screens.FullBleedHero
+import com.xanyme.app.ui.screens.HomeLayout
 import com.xanyme.app.ui.screens.HomeScreen
+import com.xanyme.app.ui.screens.TvHero
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import java.io.ByteArrayOutputStream
@@ -58,355 +58,165 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * GATE for the hero (1.13.0 — THE FIXED STAGE; this class's
- * 1.11.0 form gated the in-column hero and is replaced, with
- * the ledger below).
+ * GATE for the hero (1.14.0 — THE PACK HOME; this class's 1.13.3
+ * form gated the fixed stage and is replaced, with the ledger
+ * below).
  *
- * THE DESIGN UNDER GATE (owner's composite ruling,
- * 2026-12-04 — the outside redesign pack's structure at the
- * app's sizes, under the app's backdrop rules;
- * HERO-REDESIGN-SIFT-2026-12-04 §5/§7 and
- * TITLE-RESEARCH-ROUND4-2026-12-04): TV Home is a root Box —
- * the app-root backdrop (the only animated layer), the
- * FIXED hero stage as a plain sibling layer composed
- * directly against the current show, and the rows in their
- * own LazyColumn windowed beneath the stage. The hero is
- * NOT a lazy item any more: its seat, top spacer, the
- * sticky-title draw pass and the per-item dissolve are
- * DELETED, and nothing in the hero text animates (the
- * 1.12.4 meta/synopsis Crossfade is gone too). The stage is
- * laid out from RESERVED MAXIMUMS — title zone 112dp
- * (48sp, explicit 56sp line height, bottom-anchored,
- * step-down via onTextLayout, never an ellipsis), meta
- * 20dp, synopsis 44dp, buttons 56dp — 280dp of stage over
- * a 188dp rows window in the 468dp TV content box.
+ * THE DESIGN UNDER GATE (spec CRUNCHYROLL-HOME-SPEC-140.md):
+ * TV Home is three sibling bands in one Column over the root
+ * backdrop — the pack nav (TvNavBar, band 1), the hero (TvHero,
+ * band 2), the rows viewport (TvRows, band 3) — sized by the
+ * engine (HomeLayout) from the real canvas. The rows viewport is
+ * exactly one rowBlock tall and translates to the active block;
+ * rows 2–4 are not cut off, they are simply not in the viewport
+ * until focused. Nothing in the hero text animates (text cuts
+ * instantly; only the backdrop art crossfades, 420 ms). The hero
+ * title fits by MEASUREMENT (fitHeroTitleSize — TextMeasurer,
+ * 0.5dp steps from the engine's start size to 0.7x the floor),
+ * never truncates, never ellipsizes. Every crossing is an
+ * explicit focus link between always-composed nodes; nothing
+ * requests focus for a crossing except the opening Play claim.
+ * Top Rated leaves Home entirely (no load, no seam, no row).
  *
- * 1.13.1 — THE GEOMETRY CORRECTION (the owner's box
- * verdict on 1.13.0: the first row's posters stood half
- * cut — the 188dp window was shorter than one 270dp
- * poster, and the heading inside it ate 48dp more, so
- * 140dp of art showed at rest). The stage is compressed
- * by 34dp (inset deleted, gaps tightened, synopsis
- * reserve 40dp at a 20sp line height — the title zone
- * keeps its full 112dp) and the FIRST row's heading
- * moves into the stage's fixed bottom edge (a 56dp
- * band), so the window's first item is the poster rail
- * itself. The full account, pinned in production below:
- * 246dp hero + 56dp heading band + 166dp window = the
- * 468dp content box. Stated plainly in the ledger
- * because the arithmetic is the design: a 270dp window
- * would need the stage at 198dp, and the keeps alone —
- * title zone 112 + meta 20 + buttons 56 + the heading
- * band's 56 — already exceed that before a single gap
- * or synopsis line; the window therefore takes
- * everything the keeps leave, the art's visible height
- * at rest rises 140dp -> 166dp, and a 24dp bottom fade
- * (present only while the window can scroll forward)
- * makes the art's continuation below the window's edge
- * read as depth. The window's measured height and top
- * are pinned EXACTLY (test 2), so any future geometry
- * change must re-derive the account deliberately.
+ * The gate pins the NEW structure's properties:
  *
- * 1.13.2 — THE SETTLEMENT (the owner's Option A,
- * 2026-12-04): the keep 1.13.1 could not release is
- * released by the owner — the TopBar's 72dp reservation.
- * On TV Home the content composes full-bleed under the
- * TopBar (MainActivity takes no top inset on that
- * route; the bar floats over the backdrop art), so the
- * stage + window system gets the FULL 540dp canvas.
- * The gaps/padding trim by 16dp more (stage gaps 4->2,
- * buttons' top gap 10->6, heading gap 8->4, heading
- * bottom pad 16->12 — the title zone, synopsis and
- * buttons are NOT trimmed) and the TV Home posters step
- * down a touch (180x270 -> 160x240, aspect kept). The
- * settled account, pinned in production below:
- * 238dp hero + 48dp heading band = 286dp of stage, and
- * a 254dp window = one FULL 240dp poster row at rest +
- * a 14dp peek of the cards' title line under the 24dp
- * fade. THE PROPERTY PIN (test 2): the window's measured
- * height is >= the 240dp poster height — the property
- * that failed on the box in 1.13.0 and could not be met
- * in 1.13.1 — alongside the exact account (top 286dp,
- * height 254dp), so the settlement cannot drift either.
- * The replica below mirrors MainActivity's overlay
- * exactly (the same padding expression, its TV-Home
- * branch taken), and the zone samplers are re-based to
- * a content box that starts at the screen's top edge.
- *
- * 1.13.3 — THE SEPARATION (the owner's ruling on
- * 1.13.2's box photo, 2026-12-04: "Nav bar and below
- * are different — it's easy to separate them"): the
- * overlay is REVERTED — the nav bar keeps its own 72dp
- * band, the stage lives entirely below it — the gaps
- * trim 12dp more, and the TV Home posters step down to
- * 120x180 (the owner's word: 160x240 was "very big
- * posters, not good seeing on tv"). The settled
- * account, pinned in production below: 234dp hero +
- * 40dp heading band = 274dp of stage in the 468dp
- * content box below the bar, and a 194dp window = one
- * FULL 180dp poster row at rest + a 14dp peek under
- * the 24dp fade (the peek is banked, not spent — the
- * posters do not grow back into the taller window).
- * THE SEPARATION PROPERTY is this build's headline
- * pin, asserted in productionRest in the strong form:
- * the hero title's semantics node stands entirely
- * below the TopBar's band (its top >= the content box
- * top, 144px on this frame) AND both title lines
- * carry ink in bands that lie entirely below the band
- * (line 1 sampled at y 160..240, line 2 at y 272..352
- * — the 1.13.2 samplers' windows moved down by
- * exactly the bar's 144px, the title zone standing
- * first in the stage; the 1.13.2 x-window's "clear
- * of the nav band" rationale is retired, the bar no
- * longer overlaps the title at any x). The window's top in production
- * coordinates is 144 + 548 = 692px and its height
- * 388px; windowArtRows' band (y 1000..1060) is
- * UNCHANGED — the window's art now spans [692, 1052]px
- * and still reaches it. Pins whose numbers moved with
- * the frame, REPLACED not eased (same subjects, zero
- * moved): the CW heading's at-rest top (< 692, was
- * < 572), the sweep's Trending at-rest range
- * ([688, 700], was [568, 580]) and end-state bound
- * (< 692, was < 572), productionRest_travels' bound
- * (>= 684, was >= 564 — the same ~120dp of travel),
- * the source pins' card-size pair (120x180), and the
- * replica's content padding (the Scaffold's top
- * padding, unconditional). The MainActivity overlay
- * source pin is INVERTED: the overlay expression must
- * now be ABSENT and the plain reservation present —
- * the separation in source form. Two pins are ADDED:
- * the TopBar's liquid-glass finish (the owner's
- * "just use nav bar liquid glass" — its sheen stops
- * in MainActivity's source; the bar's elements stand
- * on the pane as the separate components they already
- * were) and the veil's text-column floor
- * (BackdropVeil.columnFloorLayerFor, applied in
- * FullBleedBackdrop — the legibility item from the
- * same photo: meta/synopsis washing over bright art).
- * No pin is dropped.
- *
- * WHY: four builds (1.12.1–1.12.4) failed to move the hero
- * title's missing first line, and research round 4 —
- * reading the shipped Compose 1.7.6 artifacts — cleared the
- * string, the layout and the recorded draw, leaving the
- * lazy item's own framework GraphicsLayer (first presented
- * damaged on the box's hardware pipeline when the title
- * swaps on-screen under the backdrop's animation) as the
- * surface the symptom lives on. This design deletes that
- * surface from the hero. The gate therefore pins the NEW
- * structure's properties:
- *
- *  1. SOURCE PINS (homeScreenSource_fixedStage_*): the
- *     deleted machinery cannot come back silently — no
- *     sticky draw pass, no dissolve, no seat/spacer
- *     constants, no "heroContent" Crossfade, no root key
- *     handler, no §5.4 dead ends (sibling title overlay,
- *     scroll-coupled title alpha, transparent-title
- *     wiring) — and the new shape's load-bearing pieces
- *     are present (the stage geometry, the focus links,
- *     the claim, the buttons, one scroll driver per row).
- *  2. PRODUCTION REST (productionRest_*): at rest the hero
- *     title is WHOLE in the fixed title zone (both line
- *     bands carry ink), Play stands displayed, the first
- *     row's heading stands in the stage's fixed bottom
- *     edge (1.13.1 — no longer inside the rows window),
- *     the rows window's measured top and height match
- *     the geometry account exactly (274dp / 194dp in
- *     the content box — 1.13.3, with the property pin:
- *     the window fits one full 180dp poster row plus
- *     its peek), and the first row's poster
- *     art stands whole in the window and reaches its
- *     lower band (softened only by the fade's own band,
- *     never cut by an internal gap).
- *  3. THE FIXED-STAGE PIN (productionRest_*): scrolling
- *     the rows window does NOT move Play (its semantics
- *     bounds are unchanged) and the title's ink stays in
- *     its zone — the exact inverse of the 1.11.0 pin (Play
- *     MUST move), true of this design by construction and
- *     false of every in-column build.
- *  4. SWEEP (sweep_*): at every scroll offset of the rows
- *     window, the stage is fully present — title ink in
- *     its zone AND Play-pill ink in its zone. (The retired
- *     nameless-hero property is subsumed: the stage never
- *     leaves, so there is no offset at which the hero
- *     could be nameless.)
- *  5. RESERVED MAXIMUMS (reservedMaximums_*): a one-line
+ *  1. SOURCE PINS (homeScreenSource_packBands_*): the deleted
+ *     machinery cannot come back silently — no fixed-stage
+ *     constants, no fixed-stage hero, no window fade, no title
+ *     steps, no rows-window state, no Top Rated load seam, no column
+ *     floor — and the new shape's load-bearing pieces are
+ *     present (TvHomeScreen / TvHero / TvRows, the engine, the
+ *     title fit, the 8 s rotation BACK, the BackHandler, the
+ *     opening claim, the five separate pills).
+ *  2. PRODUCTION REST (productionRest_*): at rest the hero title
+ *     is WHOLE in the hero band (both line bands carry ink),
+ *     Play stands displayed in the hero band, the nav band
+ *     carries no hero ink (THE SEPARATION PIN, in its 1.14.0
+ *     form: the title node stands entirely below the nav
+ *     band's bottom edge), the first row is WHOLE in the
+ *     viewport (heading + posters + captions), and the bands
+ *     account exactly (navH + heroH + rowBlock = H; each
+ *     heading stands one rowBlock below the previous).
+ *  3. THE PACK-BANDS PIN (sweep_*): the rows viewport
+ *     translates exactly one block when focus moves to the
+ *     next row — the hero never moves (Play's top is
+ *     unchanged, the title's ink stays in its zone) — the
+ *     exact analogue of the fixed-stage pin, true of this
+ *     design by construction: the hero is a sibling band,
+ *     not a list item, and the rows translate in their own
+ *     viewport instead of scrolling.
+ *  4. RESERVED MAXIMUMS (reservedMaximums_*): a one-line
  *     title and a two-line title put Play at the SAME
  *     position — nothing below the title moves — and the
  *     one-line title sits BOTTOM-anchored in its zone
  *     (ink in the lower band, none in the upper).
- *  6. STEP-DOWN (extremeTitle_*): a title far beyond two
- *     lines at 48sp still lands as ink inside the title
- *     zone (the onTextLayout step-down), with the action
- *     row displayed below it.
- *  7. NODE SURVIVAL (nextPress_*): carried over verbatim
+ *  5. STEP-DOWN (extremeTitle_*): a title far beyond two
+ *     lines at the start size still lands as ink inside
+ *     the title zone (the TextMeasurer fit), with the action
+ *     row displayed below it at the reserved offset.
+ *  6. NODE SURVIVAL (nextPress_*): carried over verbatim
  *     in substance from 1.11.0 — the five hero stops'
  *     semantics ids are unchanged across a Next and a
  *     Prev press (the disposal mechanism's direct
  *     negation), the hero's advance verified through
- *     HomeBackdropState.
- *  8. WIDTH BUDGET (heroActionRow_widthBudget_*): carried
+ *     HomeBackdropState. The My List pill's label change
+ *     (My List -> In My List, the seeded library entry)
+ *     is folded in: its NODE id must survive the label
+ *     change too.
+ *  7. WIDTH BUDGET (heroActionRow_widthBudget_*): carried
  *     over — at 960x540 and 854x480 the five stops stand
  *     at natural width.
  *
  * WHAT REMAINS BOX-ONLY, stated plainly: the focus
  * LANDINGS of the new explicit links (Down from a hero
- * button into the rows window, Up back to Play, the
- * chain through the banner/notice buttons, the first
- * row's remembered entry card). Focus delivery into lazy
- * rows is dead in this harness (recorded since 1.3.0), so
- * no off-box gate can convict a landing failure; the links
- * themselves are pinned in source (pin 1), their targets
- * are always-composed nodes, and the owner's remote is the
- * verdict — as it was for the stage crossings in
- * 1.8.0/1.9.0 and for intra-list travel in 1.11.0. The
- * title's wholeness on the box's hardware pipeline (the
- * round-4 surface) is likewise the box's verdict: this
+ * button into the rows viewport, Up back to the remembered
+ * hero button, the chain through the banner/notice
+ * buttons, the first row's remembered entry card). Focus
+ * delivery into rows is dead in this harness (recorded
+ * since 1.3.0), so the sweep drives focus through the
+ * semantics RequestFocus action and asserts the
+ * translation ONLY when the harness delivers focus — the
+ * same conditional form nextPress has always used for
+ * focus itself ("the harness delivered no focus ...
+ * node identity carries the survival proof; the focused
+ * case is the box's"). The deterministic proof the sweep
+ * carries regardless is the geometry: at rest each row
+ * heading stands exactly one rowBlock below the previous,
+ * so the viewport is one block and rows 2–4 are outside
+ * it by construction. The title's wholeness on the box's
+ * hardware pipeline is likewise the box's verdict: this
  * harness renders in software and cannot reproduce it.
  *
- * CHANGED IN 1.13.0 (ledger — no silent weakening):
- *  - productionRest_heroItemInColumn_* REPLACED by tests
- *    2+3: the hero-is-item-0 assertions invert — Play must
- *    now NOT move when the rows scroll, and the sticky's
- *    absence assertion is deleted with the sticky itself
- *    (the stage never scrolls away, so there is no
- *    hand-over to assert).
- *  - sweep_neverNamelessHero REPLACED by test 4's stronger
- *    form (the stage's full presence at every offset).
- *  - scrolledToFirstRowLanding_stickyNamesHero DELETED
- *    with the sticky: the settled scrolled state it gated
- *    no longer exists — the stage names the show at every
- *    scroll position, which test 4 asserts continuously.
- *  - homeScreenSource_boundaryDeleted_* REPLACED by pin 1
- *    (the deleted set is now the in-column machinery; the
- *    §5.4 dead-end assertions carry over verbatim).
- *  - nextPress_* and heroActionRow_widthBudget_* carry
- *    over (the button row is the shipped stops verbatim).
- *
- * CHANGED IN 1.13.1 (ledger — no silent weakening):
- *  - The zone samplers move with the compressed stage
- *    (title zone now content 0..112dp, the action row at
- *    content 190..246dp, the stage heading at content
- *    254..286dp, the window at content 302..468dp).
- *  - productionRest_fixedStage_*: the heading assertion
- *    INVERTS its layer — the first row's heading must
- *    stand in the STAGE (above the window's top edge),
- *    where 1.13.0 required it inside the window; the
- *    scroll-travel proof moves from that heading (now
- *    fixed — the test asserts it does NOT move, a
- *    stronger form of the stage pin) to the Trending
- *    heading arriving in the window, and the test gains
- *    the window-account pin (measured top/height) and
- *    the art-to-the-window's-edge pin. The test is
- *    renamed ...firstRowHeadingInStage... for the move.
- *  - sweep_*: the CW heading's travel assertion becomes
- *    a fixedness assertion (it stands in the stage now);
- *    the travel proof is the Trending heading's end
- *    position, its range re-based to the new window top.
- *  - rowsWindowColumnId: the window column is now found
- *    as the OUTERMOST scrollable ancestor of the first
- *    CW poster (the CW heading, its old anchor, no longer
- *    lives in the window), and the id is cached after
- *    the first derivation — the column node itself is
- *    never disposed, while the poster it was derived
- *    from scrolls out of composition during the sweep.
- *  - extremeTitle_*: Play's expected offset drops with
- *    the compressed gaps/synopsis (380px, was ~464px);
- *    the zone-ink assertion is unchanged.
- *  - Pin 1 gains the 1.13.1 load-bearing pieces (the
- *    heading band, the stage total, the stage heading,
- *    the window fade); the window-offset pin follows the
- *    new source shape (windowTop, not the inline
- *    HERO_STAGE_HEIGHT expression).
- *
- * CHANGED IN 1.13.2 (ledger — no silent weakening):
- *  - The replica's content Box takes MainActivity's
- *    TopBar-overlay padding (top inset 0 on TV Home);
- *    every screen-coordinate zone moves UP by the 72dp
- *    the Scaffold used to reserve: title zone now screen
- *    0..112dp, the action row at screen 182..238dp, the
- *    stage heading at screen 242..274dp, the window at
- *    screen 286..540dp.
- *  - productionRest_fixedStage_*: the window-account pin
- *    is re-derived (top 286dp / height 254dp) and gains
- *    THE PROPERTY PIN — window height >= the 240dp
- *    poster height, the property whose failure on the
- *    box opened the geometry line. The art pin's meaning
- *    shifts with the settlement: the first row's art now
- *    stands WHOLE in the window (it ends at 526dp, above
- *    the window's bottom edge) and reaches into the
- *    window's lower band under the fade — the sampler
- *    and its >= 2 threshold are unchanged.
- *  - The title line-1 sampler moves to a NAV-FREE
- *    x-window: since 1.13.2 the TopBar floats over the
- *    title zone's band — sampling the old x-range would
- *    let the bar's white wordmark and selected label
- *    impersonate title ink. The window settled at
- *    480..1280px: right of the bar's white ink (wordmark
- *    and the selected Home label end by ~390px), left of
- *    its white icon buttons (~1728px+), over only its
- *    grey unselected labels, which the near-white ink
- *    threshold rejects (the first 1.13.2 run proved that
- *    empirically — a window over two grey labels read
- *    exactly 0; that same run showed the fixture titles'
- *    first lines do not reach 1020px, which is why the
- *    window starts at 480, not further right). The
- *    assertion itself is unchanged (line 1 must carry
- *    real title ink), and the reserved-maximums one-line
- *    assertion (upper band EMPTY) stays exact: a
- *    one-line title's ink never reaches that band
- *    either. Line 2's band is below the bar's content
- *    and its sampler is unchanged but for the re-base.
- *  - sweep_*: the travel ranges re-base to the new
- *    window top (286dp = 572px); the CW heading's
- *    fixedness assertion is unchanged in form.
- *  - extremeTitle_*: the comment's arithmetic follows
- *    the trimmed gaps (Play at ~364px); the asserted
- *    range is unchanged.
- *  - Pin 1 gains the settlement's pieces in MainActivity
- *    (the onHomeTv top-inset release) and the TV card
- *    size (160x240) in HomeScreen.
- *
- * CHANGED IN 1.13.3 (ledger — no silent weakening):
- *  - The replica's content Box applies the Scaffold's
- *    top padding unconditionally (MainActivity's
- *    reverted padding); every screen-coordinate zone
- *    moves DOWN by the bar's 72dp, less the stage's
- *    4dp of extra trim: title zone now screen
- *    72..184dp, the action row at screen 250..306dp,
- *    the stage heading at screen 308..340dp, the
- *    window at screen 346..540dp.
- *  - productionRest_fixedStage_* gains THE SEPARATION
- *    PIN (the title's semantics node entirely below
- *    the bar's band) and its window-account pin is
- *    re-derived (top 346dp / height 194dp) with THE
- *    PROPERTY PIN re-based — window height >= the
- *    180dp poster height (the posters stepped down
- *    with the owner's ruling; the peek the taller
- *    window banks is pinned by the exact account, not
- *    the property). The art pin's meaning is unchanged
- *    (the art stands whole and reaches the lower band;
- *    the sampler and its threshold are untouched —
- *    the art now ends at 526dp of the frame, the same
- *    place it ended in 1.13.2's frame).
- *  - The title line-1 sampler keeps its proven
- *    x-window; its 1.13.2 rationale (dodging the
- *    floating bar's ink) is retired in its comment —
- *    the bar no longer overlaps the title at any x,
- *    and the y-band itself, entirely below 144px, is
- *    the separation in sampler form.
- *  - sweep_*: the travel ranges re-base to the new
- *    window top (346dp = 692px); the CW heading's
- *    fixedness assertion is unchanged in form.
- *  - extremeTitle_*: the comment's arithmetic follows
- *    the trimmed buttons gap (Play at ~356px); the
- *    asserted range is unchanged.
- *  - Pin 1: the MainActivity overlay pin INVERTS (the
- *    overlay expression must be absent; the plain
- *    reservation present), the TV card size moves to
- *    120x180, and two pins are added — the TopBar's
- *    liquid-glass sheen and the veil's text-column
- *    floor (BackdropVeil + FullBleedBackdrop).
+ * CHANGED IN 1.14.0 (ledger — no silent weakening):
+ *  - productionRest_fixedStage_* REPLACED by
+ *    productionRest_packBands_*: the stage/window account
+ *    (274dp / 194dp) is replaced by the BAND account
+ *    (navH + heroH + rowBlock = H, headings one rowBlock
+ *    apart); the window's measured top/height pins are
+ *    replaced by the heading-spacing pins and the
+ *    row-1-wholeness pins (heading + art + captions all
+ *    inside the viewport); the SEPARATION PIN is
+ *    re-based to the nav band's bottom edge (97px, the
+ *    engine's navH) instead of the TopBar's 144px; the
+ *    title-line samplers are re-derived from the engine
+ *    (bottom-anchored content, title zone = hero bottom
+ *    minus the reserved block) instead of the fixed
+ *    stage's 112dp zone; the 24dp window fade is deleted
+ *    with the window, so the art pin's "softened only by
+ *    the fade" clause is deleted too — the art stands
+ *    whole, period.
+ *  - sweep_stageAlwaysPresent REPLACED by
+ *    sweep_rowsTranslateOneBlock_heroNeverMoves: there is
+ *    no scrollable window any more (no ScrollToIndex, no
+ *    LazyColumn), so the sweep drives focus to a row-2
+ *    poster and asserts the viewport translated exactly
+ *    one block; the travel proof is the heading positions,
+ *    not a scroll offset.
+ *  - reservedMaximums_* KEPT in substance: the zone bands
+ *    are re-derived from the engine (same bottom-anchored
+ *    rule); the Next press drives the hero change as
+ *    before; labels are the pack's ("Next", no chevron
+ *    glyph in the text).
+ *  - extremeTitle_* KEPT in substance: the fixed-stage hero is
+ *    replaced by a direct TvHero composition; the zone
+ *    and the Play offset are re-derived from the engine
+ *    for the direct (nav-less) composition; the
+ *    step-down is the TextMeasurer fit now, not
+ *    onTextLayout.
+ *  - nextPress_* KEPT in substance: labels are the pack's
+ *    ("Prev" / "Play" / "Next" / "My List" /
+ *    "More Info"); the My List label change is asserted
+ *    as node survival across it.
+ *  - heroActionRow_widthBudget_* KEPT in substance: the
+ *    direct composition is TvHero now (no topSpacer); the
+ *    width thresholds are re-derived for the engine's
+ *    button font (11.34sp at 540p, 10.08sp at 480p)
+ *    instead of the old 16sp pills.
+ *  - homeScreenSource_fixedStage_* REPLACED by
+ *    homeScreenSource_packBands_*: the deleted set is now
+ *    the fixed-stage machinery (stage constants,
+ *    the fixed-stage hero, window fade, title steps,
+ *    rows-window state, Top Rated load seam, column floor) and the
+ *    present set is the pack shape (TvHomeScreen, TvHero,
+ *    TvRows, TvNavBar + Haze, HomeLayout, fitHeroTitleSize,
+ *    the 8 s rotation BACK, the BackHandler); the
+ *    MainActivity pins follow the 1.14.0 route shape (no
+ *    topBar, no top padding on TV Home; HazeState at the
+ *    root); the veil pins follow the band-scoped veil
+ *    (column functions deleted, zone y 15–51%).
+ *  - The replica mirrors MainActivity 1.14.0 exactly: the
+ *    root backdrop + the real HomeScreen, NO Scaffold, NO
+ *    TopBar, NO content padding — the pack nav is band 1
+ *    inside Home itself. The TopBar's 72dp band is gone
+ *    from this route; the nav band is the engine's navH.
+ *  - setUp GAINS library entries for the progress rows:
+ *    the 1.14.0 first frame paints from the Room join, so
+ *    a fixture with progress but no library entries is a
+ *    fresh install (case B) and the loading face covers
+ *    the frame until the lists land + 2 s. Seeding the
+ *    entries makes the fixture a returning user (case A)
+ *    and the frame paints immediately — the same shape
+ *    the owner's box is in.
  *
  * CI WIRING: hero-proof.yml enumerates its test classes
  * explicitly — this class replaces its previous form there.
@@ -471,9 +281,14 @@ class HeroStageContractTest {
         )
         TvFocusMemory.lastDetailsId = null
         HomeBackdropState.media = null
+        HomeBackdropState.veilTarget = 0f
         // The in-memory Room database (the standard Robolectric
         // construction). Two progress rows make Continue
-        // Watching the first row, media 2 its first card.
+        // Watching the first row, media 2 its first card — and
+        // the LIBRARY entries make it a returning user (case A):
+        // the 1.14.0 first frame paints from the Room join, so
+        // without them the loading face would cover the frame
+        // until the lists land + 2 s.
         db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -485,6 +300,12 @@ class HeroStageContractTest {
             db.progress().upsert(
                 WatchProgress(key = "3:5", mediaId = 3, episode = 5, positionMs = 600_000, durationMs = 1_440_000, updatedAt = 1_000)
             )
+            db.library().upsert(
+                LibraryEntry(mediaId = 2, title = "Reincarnated as a Sword Another Wish to Live a Carefree Life", coverUrl = "real://cover2", status = "PLANNING", totalEpisodes = 12, lastWatched = 2_000)
+            )
+            db.library().upsert(
+                LibraryEntry(mediaId = 3, title = "The Strongest Sage With the Weakest Crest Seeks a New Journey", coverUrl = "real://cover3", status = "PLANNING", totalEpisodes = 12, lastWatched = 1_000)
+            )
         }
     }
 
@@ -492,6 +313,7 @@ class HeroStageContractTest {
     fun tearDown() {
         TvFocusMemory.lastDetailsId = null
         HomeBackdropState.media = null
+        HomeBackdropState.veilTarget = 0f
         if (::db.isInitialized) db.close()
     }
 
@@ -523,61 +345,33 @@ class HeroStageContractTest {
     )
     private val airingFixture = listOf(media(7, "Seventh Show"), media(8, "Eighth Show"), media(9, "Ninth Show"))
     private val seasonFixture = listOf(media(10, "Tenth Show"), media(11, "Eleventh Show"))
-    private val ratedFixture = listOf(media(12, "Twelfth Show"), media(13, "Thirteenth Show"))
-    private val allFixture = trendingFixture + airingFixture + seasonFixture + ratedFixture
 
     /**
-     * MainActivity's nesting (root backdrop + transparent
-     * Scaffold + real TopBar + content Box) around the
-     * REAL HomeScreen, fed through the AniList seam.
-     * 1.13.3: the content Box applies the Scaffold's top
-     * padding unconditionally, exactly as production —
-     * the 1.13.2 overlay (top inset 0 on TV Home) is
-     * reverted, so the content box starts below the
-     * TopBar's 72dp band (y 144px on this frame) and the
-     * stage stands inside it.
+     * MainActivity's 1.14.0 nesting (root backdrop + real
+     * HomeScreen, fed through the AniList seam): NO Scaffold,
+     * NO TopBar, NO content padding on the TV Home route —
+     * the pack nav is band 1 inside Home itself, and Home
+     * owns the full W x H canvas from y=0. (The HazeState
+     * MainActivity provides is absent here, as in every
+     * gate's direct composition — TvNavBar then renders its
+     * plain translucent pane, no hazeEffect node.)
      */
     @androidx.compose.runtime.Composable
     private fun ProductionHomeReal(fullRows: Boolean, trending: List<Media> = trendingFixture) {
         Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
             FullBleedBackdrop(media = HomeBackdropState.media)
-            Scaffold(
-                containerColor = Color.Transparent,
-                topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
-            ) { padding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(
-                            start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
-                                padding.calculateRightPadding(LocalLayoutDirection.current)
-                            } else {
-                                padding.calculateLeftPadding(LocalLayoutDirection.current)
-                            },
-                            end = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
-                                padding.calculateLeftPadding(LocalLayoutDirection.current)
-                            } else {
-                                padding.calculateRightPadding(LocalLayoutDirection.current)
-                            },
-                            top = padding.calculateTopPadding(),
-                            bottom = padding.calculateBottomPadding()
-                        )
-                ) {
-                    HomeScreen(
-                        isTv = true,
-                        db = db,
-                        onOpenDetails = {},
-                        onPlay = { _, _ -> },
-                        onBrowseGenre = {},
-                        onOpenDiagnostics = {},
-                        loadTrending = { trending },
-                        loadTopAiring = { if (fullRows) airingFixture else emptyList() },
-                        loadPopularSeason = { if (fullRows) seasonFixture else emptyList() },
-                        loadTopRated = { if (fullRows) ratedFixture else emptyList() },
-                        loadMediaById = { id -> (trending + allFixture).firstOrNull { it.id == id } }
-                    )
-                }
-            }
+            HomeScreen(
+                isTv = true,
+                db = db,
+                onOpenDetails = {},
+                onPlay = { _, _ -> },
+                onBrowseGenre = {},
+                onOpenDiagnostics = {},
+                loadTrending = { trending },
+                loadTopAiring = { if (fullRows) airingFixture else emptyList() },
+                loadPopularSeason = { if (fullRows) seasonFixture else emptyList() },
+                loadMediaById = { id -> (trending + airingFixture + seasonFixture).firstOrNull { it.id == id } }
+            )
         }
     }
 
@@ -589,10 +383,12 @@ class HeroStageContractTest {
         }
     }
 
-    /** Wait until the seam load has landed and the hero's Play is composed. */
-    private fun awaitLoaded() {
+    /** Wait until the seam load has landed, the retarget has put
+     *  the hero on the expected trending show, and Play is composed. */
+    private fun awaitLoaded(expectedHeroId: Int = trendingFixture[0].id) {
         composeRule.waitUntil(15_000) {
-            composeRule.onAllNodesWithText("▶  Play").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty() &&
+                HomeBackdropState.media?.id == expectedHeroId
         }
         settle()
     }
@@ -623,6 +419,12 @@ class HeroStageContractTest {
         return bmp
     }
 
+    /** A draw with no canvas poll — for direct TvHero
+     *  compositions, which have no backdrop behind them and
+     *  would otherwise burn the whole bounded poll on a
+     *  dark corner that is dark by construction. */
+    private fun captureDirect(): Bitmap = drawFrame()
+
     private fun isCanvas(c: Int): Boolean =
         AndroidColor.red(c) <= 12 && AndroidColor.green(c) <= 12 && AndroidColor.blue(c) <= 14
 
@@ -642,58 +444,73 @@ class HeroStageContractTest {
         return rows
     }
 
-    // The fixed stage's zones (xhdpi: 1dp = 2px; since
-    // 1.13.3 the content box starts BELOW the TopBar's
-    // band — the bar keeps its own [0, 144]px and the
-    // content box is screen [144, 1080]px). Title zone =
-    // content 0..112dp = screen [144, 368]px, its two
-    // 56dp line bands at [144, 256] and [256, 368];
-    // sampled inside the bands, clear of their edges.
-    // THE SEPARATION, in sampler form: both line bands
-    // lie ENTIRELY below the bar's band — line 1's ink
-    // at y 160..240 cannot be nav ink (the bar ends at
-    // 144) and cannot be anything but the title's first
-    // line standing whole in its own territory (the
-    // 1.13.2 collision — the Home pill standing on the
-    // title's first line — is unrepresentable here).
-    // The x-window [480, 1280] is the 1.13.2-proven one,
-    // kept: every fixture title's first line spans from
-    // x=96px well past 480px, over backdrop art whose
-    // bands are not white. (In 1.13.2 the window's
-    // rationale was dodging the floating bar's white
-    // ink; that rationale is retired — the window now
-    // simply reads where line 1 provably stands.) Line 2
-    // keeps the full x-range, as before.
-    private fun titleLine1Ink(bmp: Bitmap): Int = inkRows(bmp, 160, 240, x0 = 480, x1 = 1280)
-    private fun titleLine2Ink(bmp: Bitmap): Int = inkRows(bmp, 272, 352)
+    // --- The pack bands' zones, derived from the engine (xhdpi:
+    // 1dp = 2px). At 540p: nav band [0, 97]px, hero band
+    // [97, 546]px, rows viewport [546, 1080]px. The hero content
+    // is bottom-anchored, so the title zone's bottom edge is the
+    // hero bottom minus the reserved block below the title
+    // (buttons + gaps + synopsis + meta), and its top edge is
+    // that bottom minus two lines at the start size — the
+    // reserve the engine holds for the worst case. A fitted
+    // title can only sit LOWER (smaller), never higher, so the
+    // zone bands below hold for every fitted size down to the
+    // 0.7x floor: at the floor the first line still starts
+    // inside the upper half.
+    private val L540 = HomeLayout.compute(960.dp, 540.dp)
+    private val navPx = L540.navH.value * 2f
+    private val heroBottomPx = (L540.navH.value + L540.heroH.value) * 2f
+    private val titleTopPx =
+        (L540.navH.value + L540.heroH.value - L540.heroNeed.value + L540.t.heroPadTop.value) * 2f
+    private val titleBottomPx =
+        (L540.navH.value + L540.heroH.value - L540.t.heroPadBottom.value - L540.t.heroBtnH.value -
+            L540.t.heroGapC.value - L540.t.heroSyn.value * 1.4f * 2f - L540.t.heroGapB.value -
+            L540.t.heroMeta.value * 1.4f - L540.t.heroGapA.value) * 2f
+    private val titleMidPx = (titleTopPx + titleBottomPx) / 2f
+    private val buttonsTopPx =
+        (L540.navH.value + L540.heroH.value - L540.t.heroPadBottom.value - L540.t.heroBtnH.value) * 2f
+    private val buttonsBottomPx =
+        (L540.navH.value + L540.heroH.value - L540.t.heroPadBottom.value) * 2f
+    private val viewportTopPx = heroBottomPx
+    private val rowTitleTopPx = viewportTopPx + L540.t.rowPadTop.value * 2f
+    private val posterTopPx =
+        rowTitleTopPx + L540.rowTitleBox.value * 2f + L540.t.rowTitleGap.value * 2f
+    private val posterBottomPx = posterTopPx + L540.posterH.value * 2f
+    private val rowBlockPx = L540.rowBlock.value * 2f
+
+    private fun titleLine1Ink(bmp: Bitmap): Int =
+        inkRows(bmp, titleTopPx.toInt(), titleMidPx.toInt(), x0 = 480, x1 = 1280)
+    private fun titleLine2Ink(bmp: Bitmap): Int =
+        inkRows(bmp, titleMidPx.toInt(), titleBottomPx.toInt())
     private fun titleInk(bmp: Bitmap): Int = titleLine1Ink(bmp) + titleLine2Ink(bmp)
 
     /** Play-pill ink (the white filled pill) in the action
-     *  row's zone: screen 250..306dp -> [500, 612]px;
-     *  Play stands after Prev, at roughly x [336, 582]px. */
-    private fun buttonsInk(bmp: Bitmap): Int = inkRows(bmp, 520, 590, x0 = 340, x1 = 580)
+     *  row's zone: Play stands second, at roughly
+     *  x [270, 435]px; the window covers it with room. */
+    private fun buttonsInk(bmp: Bitmap): Int =
+        inkRows(bmp, (buttonsTopPx + 8).toInt(), (buttonsBottomPx - 8).toInt(), x0 = 280, x1 = 600)
 
-    /** The first row's heading ink — since 1.13.1 it stands
-     *  in the STAGE's fixed bottom edge: screen
-     *  308..340dp -> [616, 680]px, above the window's top
-     *  edge (692px). */
-    private fun headingInk(bmp: Bitmap): Int = inkRows(bmp, 624, 672, x0 = 96, x1 = 700)
+    /** The first row's heading ink — it stands at the
+     *  viewport's top, in the row's own title box. */
+    private fun headingInk(bmp: Bitmap): Int =
+        inkRows(
+            bmp,
+            (rowTitleTopPx + 6).toInt(),
+            (rowTitleTopPx + L540.rowTitleBox.value * 2f - 6).toInt(),
+            x0 = 96, x1 = 700
+        )
 
-    /** Poster-art rows in the window's lower band: the
+    /** Poster-art rows in the first row's lower band: the
      *  fixture's cover colour (215,175,35), allowed to be
-     *  darkened by the window's bottom fade (its last 24dp
-     *  = screen [1032, 1080]px). The window spans screen
-     *  [692, 1080]px; the band sampled here is its last
-     *  ~40dp. The banner art's bands (red/green/blue) are
-     *  excluded by the matcher, so only card art counts.
-     *  Since 1.13.3 the first row's art stands WHOLE in
-     *  the window (180dp from its top at 692px, ending at
-     *  1052px) — the art must REACH this band: it is whole
-     *  and unfaded until the fade's own band, never cut
-     *  mid-poster by the window's edge as in 1.13.0/1.13.1. */
+     *  darkened by the root bottom scrim (0.25 at the screen's
+     *  bottom edge). The first row's art stands WHOLE in the
+     *  viewport (194.4dp from its top, ending inside the
+     *  viewport) — the art must REACH this band: it is whole,
+     *  never cut mid-poster by the viewport's edge. The
+     *  banner art's bands (red/green/blue) are excluded by
+     *  the matcher, so only card art counts. */
     private fun windowArtRows(bmp: Bitmap): Int {
         var rows = 0
-        for (y in 1000..1060 step 4) {
+        for (y in (posterBottomPx - 46).toInt()..(posterBottomPx - 6).toInt() step 4) {
             var hits = 0
             for (x in 120..1000 step 8) {
                 val c = bmp.getPixel(x, y)
@@ -707,68 +524,25 @@ class HeroStageContractTest {
         return rows
     }
 
-    private fun assertStagePresent(bmp: Bitmap, where: String) {
+    private fun assertBandsPresent(bmp: Bitmap, where: String) {
         val title = titleInk(bmp)
         val buttons = buttonsInk(bmp)
         println("STAGE $where titleInk=$title buttonsInk=$buttons")
         assertTrue(
-            "$where: the fixed stage must be FULLY present — hero title ink in its zone = $title, Play-pill ink = $buttons",
+            "$where: the pack bands must be FULLY present — hero title ink in its zone = $title, Play-pill ink = $buttons",
             title >= 4 && buttons > 0
         )
     }
 
-    private var cachedWindowColumnId: Int? = null
-
-    /** The rows window's column node id, identified
-     *  structurally: the OUTERMOST scrollable ancestor of
-     *  the first Continue Watching poster (its cover image
-     *  carries the show's title as its content description;
-     *  the inner scrollable ancestor is the row's own
-     *  LazyRow, the outer one is the window). Since 1.13.1
-     *  the CW heading — this derivation's 1.13.0 anchor —
-     *  stands in the stage, not in the window, so the
-     *  poster anchors it instead. The id is CACHED after
-     *  the first derivation (at rest): the column node
-     *  itself is never disposed, while the poster it was
-     *  derived from scrolls out of composition during the
-     *  sweep. */
-    private fun rowsWindowColumnId(): Int? {
-        cachedWindowColumnId?.let { return it }
-        val poster = composeRule
-            .onAllNodesWithContentDescription(
-                "Reincarnated as a Sword Another Wish to Live a Carefree Life"
-            )
-            .fetchSemanticsNodes().firstOrNull() ?: return null
-        var node = poster.parent
-        var outermost: Int? = null
-        while (node != null) {
-            if (runCatching { node.config[SemanticsActions.ScrollBy] }.isSuccess) {
-                outermost = node.id
-            }
-            node = node.parent
-        }
-        cachedWindowColumnId = outermost
-        return outermost
-    }
-
-    /** Scroll the rows window so item [index] stands at its
-     *  top. DRIVER LEDGER (three forms tried, CI evidence):
-     *  ScrollBy on every scroll node — 0px of travel; ScrollBy
-     *  on the column node itself (bounds 0,704→1920,1080,
-     *  identified two ways) — 0px, in merged and unmerged
-     *  trees, before and after settle: this harness does not
-     *  consume ScrollBy on the padded window column.
-     *  ScrollToIndex on the same node scrolls for real (the
-     *  diagnostic run watched the CW row leave composition).
-     *  The box's D-pad travel is unaffected — this is a
-     *  harness driver fact, recorded here so no one re-tries
-     *  the dead forms. */
-    private fun scrollWindowToIndex(index: Int) {
-        val columnId = rowsWindowColumnId() ?: return
-        val matcher = androidx.compose.ui.test.SemanticsMatcher("rows window column") { it.id == columnId }
-        composeRule.onNode(matcher)
-            .performSemanticsAction(SemanticsActions.ScrollToIndex) { it(index) }
-        settle()
+    /** A row heading's top in root px, or null when its node is
+     *  absent or zero-sized (a heading carried out of the
+     *  viewport is disposed only when it stands far above it;
+     *  headings below the viewport stay composed). */
+    private fun headingTop(text: String): Float? {
+        val nodes = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()
+        if (nodes.isEmpty()) return null
+        val b = nodes.first().boundsInRoot
+        return if (b.width == 0f && b.height == 0f) null else b.top
     }
 
     /** The focused node's text + content description, or null. */
@@ -790,208 +564,204 @@ class HeroStageContractTest {
         return parts.joinToString(" ").trim().ifEmpty { null }
     }
 
-    /** The rows window column's bounds in root (px), via
-     *  the cached structural derivation. */
-    private fun windowColumnBounds(): androidx.compose.ui.geometry.Rect? {
-        val columnId = rowsWindowColumnId() ?: return null
-        val matcher = androidx.compose.ui.test.SemanticsMatcher("rows window column") { it.id == columnId }
-        return composeRule.onNode(matcher).fetchSemanticsNode().boundsInRoot
-    }
-
     @Test
-    fun productionRest_fixedStage_titleWhole_firstRowHeadingInStage_stageDoesNotMove() {
+    fun productionRest_packBands_titleWhole_rowOneWhole_bandsSumToH() {
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
         awaitLoaded()
-        composeRule.onNodeWithText("▶  Play").assertIsDisplayed()
+        composeRule.onNodeWithText("Play").assertIsDisplayed()
         val bmp = capture()
-        // The hero title is present and WHOLE in the fixed
-        // title zone: both line bands carry ink.
+        // The hero title is present and WHOLE in the hero band:
+        // both line bands carry ink.
         val line1 = titleLine1Ink(bmp)
         val line2 = titleLine2Ink(bmp)
-        println("STAGE rest title line1=$line1 line2=$line2")
-        assertTrue("rest: hero title line 1 must render whole in the fixed zone — ink rows = $line1", line1 >= 2)
-        assertTrue("rest: hero title line 2 must render whole in the fixed zone — ink rows = $line2", line2 >= 2)
-        // THE SEPARATION PIN (1.13.3 — the build's headline
-        // property, the owner's ruling in assertion form):
-        // the hero title's semantics node stands ENTIRELY
-        // below the TopBar's band. The band is screen
-        // [0, 144]px (the bar's own 72dp); the title zone
-        // starts at the content box's top, 144px. (1px of
-        // tolerance for float dust in the bounds; the ink
-        // bands above — line 1 sampled at y 160..240,
-        // wholly below the band — carry the strict form.)
-        // In 1.13.2 this assertion was unrepresentable: the
-        // title's first line stood IN the band, under the
-        // bar's pills — the collision in the owner's photo.
+        println("STAGE rest title line1=$line1 line2=$line2 (zone ${titleTopPx.toInt()}..${titleBottomPx.toInt()}px)")
+        assertTrue("rest: hero title line 1 must render whole in the hero band — ink rows = $line1", line1 >= 2)
+        assertTrue("rest: hero title line 2 must render whole in the hero band — ink rows = $line2", line2 >= 2)
+        // THE SEPARATION PIN (1.14.0 — the build's headline
+        // property, the owner's ruling in assertion form): the
+        // hero title's semantics node stands ENTIRELY below
+        // the nav band. The band is screen [0, 97]px (the
+        // engine's navH); the title zone starts at the hero
+        // band, 97px. (1px of tolerance for float dust in the
+        // bounds; the ink bands above — line 1 sampled wholly
+        // below the band — carry the strict form.) In 1.13.3
+        // this assertion was against the TopBar's 144px; the
+        // TopBar is gone from this route and the nav band is
+        // the engine's own.
         val titleTop = composeRule.onAllNodesWithText("Laid-Off Cheat-Granting", substring = true)
-            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        println("STAGE rest title node top=$titleTop (TopBar band ends at 144px)")
+            .fetchSemanticsNodes()
+            .filter { it.boundsInRoot.top < viewportTopPx }
+            .firstOrNull()?.boundsInRoot?.top
+        println("STAGE rest title node top=$titleTop (nav band ends at ${navPx}px)")
         assertTrue(
-            "THE SEPARATION PIN (1.13.3): no hero title ink inside the TopBar's band — the title node's top must be at or below the content box top (144px) — top = $titleTop",
-            titleTop != null && titleTop >= 143f
+            "THE SEPARATION PIN (1.14.0): no hero title ink inside the nav band — the title node's top must be at or below the nav band's bottom edge (${navPx}px) — top = $titleTop",
+            titleTop != null && titleTop >= navPx - 1f
         )
-        // The first row's heading stands in the STAGE's
-        // fixed bottom edge (1.13.1): ink in the stage's
-        // heading band, and its semantics node stands ABOVE
-        // the rows window's top edge (692px) — it is drawn
-        // by the stage layer, not by the window.
+        // The nav band itself is exactly navH tall: the
+        // wordmark stands centred in it, so twice its centre
+        // is the band's height.
+        val wordmark = composeRule.onNodeWithText("XANYME").fetchSemanticsNode().boundsInRoot
+        println("STAGE rest wordmark bounds=$wordmark (navH = ${navPx}px)")
+        assertTrue(
+            "the nav band must be exactly navH tall — the wordmark's centre must sit at navH/2 — centre = ${wordmark.center.y}, navH/2 = ${navPx / 2f}",
+            kotlin.math.abs(wordmark.center.y - navPx / 2f) <= 2f
+        )
+        assertTrue(
+            "the wordmark must stand inside the nav band — bottom = ${wordmark.bottom}, navH = $navPx",
+            wordmark.bottom <= navPx + 1f
+        )
+        // THE BAND ACCOUNT (1.14.0 — the separation, pinned
+        // exactly): navH + heroH + rowBlock = H, and the row
+        // headings stand exactly one rowBlock apart — the
+        // viewport is one block tall by construction, and row
+        // 2 stands outside it until focused. Every dp
+        // accounted, so any future geometry change must
+        // re-derive it here deliberately rather than drift
+        // into another half-cut row.
+        assertEquals(
+            "the bands must sum to the canvas height — navH + heroH + rowBlock must be H (540dp)",
+            540f, L540.navH.value + L540.heroH.value + L540.rowBlock.value, 0.05f
+        )
+        val cwHeadingTop0 = headingTop("Continue Watching")
+        val airingHeadingTop0 = headingTop("Top Airing")
+        val trendingHeadingTop0 = headingTop("Trending")
+        println("STAGE rest headings CW=$cwHeadingTop0 airing=$airingHeadingTop0 trending=$trendingHeadingTop0 (rowBlock = ${rowBlockPx}px)")
+        assertTrue(
+            "rest: the first row's heading must stand in the viewport, at its top + rowPadTop — top = $cwHeadingTop0",
+            cwHeadingTop0 != null && cwHeadingTop0 >= viewportTopPx - 1f && cwHeadingTop0 <= viewportTopPx + 60f
+        )
+        assertTrue(
+            "rest: the second row's heading must stand exactly one rowBlock below the first — tops $cwHeadingTop0 -> $airingHeadingTop0, rowBlock = $rowBlockPx",
+            cwHeadingTop0 != null && airingHeadingTop0 != null &&
+                kotlin.math.abs((airingHeadingTop0 - cwHeadingTop0) - rowBlockPx) <= 3f
+        )
+        assertTrue(
+            "rest: the third row's heading must stand exactly one rowBlock below the second — tops $airingHeadingTop0 -> $trendingHeadingTop0, rowBlock = $rowBlockPx",
+            airingHeadingTop0 != null && trendingHeadingTop0 != null &&
+                kotlin.math.abs((trendingHeadingTop0 - airingHeadingTop0) - rowBlockPx) <= 3f
+        )
+        assertTrue(
+            "rest: rows 2–4 are NOT in the viewport until focused — the second heading must stand at or below the screen's bottom edge — top = $airingHeadingTop0",
+            airingHeadingTop0 != null && airingHeadingTop0 >= 1080f - 3f
+        )
+        // The first row's heading stands in the viewport: ink
+        // in its title box.
         val heading = headingInk(bmp)
         println("STAGE rest headingInk=$heading")
-        assertTrue("rest: the first row's heading must stand in the stage's bottom edge — ink rows = $heading", heading >= 1)
-        val cwHeadingTop0 = composeRule.onAllNodesWithText("Continue Watching")
-            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        println("STAGE rest CW heading top=$cwHeadingTop0 (window top = 692px)")
-        assertTrue(
-            "rest: the first row's heading node must stand in the stage, above the window's top edge — top = $cwHeadingTop0",
-            cwHeadingTop0 != null && cwHeadingTop0 < 692f
-        )
-        // THE WINDOW ACCOUNT (1.13.3 — the separation,
-        // pinned exactly, with THE PROPERTY PIN): the rows
-        // window's measured top and height in the
-        // production composition. Below the bar's 72dp
-        // band, 234dp hero + 40dp heading band puts the
-        // window's top at screen 346dp (692px) and leaves
-        // it 194dp (388px) of the 468dp content box —
-        // every dp accounted, so any future geometry
-        // change must re-derive it here deliberately
-        // rather than drift into another half-cut row.
-        // And the property itself, named separately
-        // because it is the one that failed on the box in
-        // 1.13.0 and could not be met in 1.13.1: the
-        // window's height must fit one FULL poster row —
-        // the TV Home posters are 180dp (360px) since the
-        // owner's 1.13.3 size ruling; the 14dp of peek
-        // the window banks beyond the poster is pinned by
-        // the exact account above it, not by this pin.
-        val window = windowColumnBounds()
-        println("STAGE rest window bounds=$window")
-        assertTrue(
-            "the rows window must start below the bar at the stage's total height (screen 346dp = 692px) — bounds = $window",
-            window != null && kotlin.math.abs(window.top - 692f) <= 3f
-        )
-        assertTrue(
-            "the rows window must be 194dp tall (388px) — the full remainder of the 468dp content box below the stage — bounds = $window",
-            window != null && kotlin.math.abs(window.height - 388f) <= 3f
-        )
-        assertTrue(
-            "THE PROPERTY PIN (1.13.3): the rows window must fit one FULL poster row plus its peek — height >= the 180dp poster height (360px) — bounds = $window",
-            window != null && window.height >= 360f
-        )
-        // The first row's poster art stands whole in the
-        // window and reaches its lower band (it ends at
-        // screen 1052px, inside the window, softened only
-        // by the fade's own band) — never cut mid-poster
-        // by the window's edge, never held short by an
-        // internal gap.
+        assertTrue("rest: the first row's heading must stand in the viewport's top — ink rows = $heading", heading >= 1)
+        // THE ROW-1-WHOLE PIN: the first row's poster art stands
+        // whole in the viewport and reaches its lower band —
+        // never cut mid-poster by the viewport's edge — and its
+        // caption stands displayed below the art, inside the
+        // screen.
         val art = windowArtRows(bmp)
-        println("STAGE rest windowArtRows=$art")
-        assertTrue("rest: the first row's poster art must reach the window's lower band — art rows in the lower band = $art", art >= 2)
-        assertStagePresent(bmp, "rest")
-        // THE FIXED-STAGE PIN (the 1.11.0 composition pin,
-        // inverted): Play is NOT an item of the rows column,
-        // so scrolling the rows window must NOT move it — and
-        // the title's ink must stay in its zone. (A sibling
-        // stage could never move Play in 1.11.0's world; an
-        // item of the column could never hold still. This
-        // assertion is true of this design by construction
-        // and false of every in-column build.)
-        val playTop0 = composeRule.onNodeWithText("▶  Play")
+        println("STAGE rest windowArtRows=$art (poster ${posterTopPx.toInt()}..${posterBottomPx.toInt()}px)")
+        assertTrue("rest: the first row's poster art must reach the viewport's lower band — art rows in the lower band = $art", art >= 2)
+        composeRule.onNodeWithText("Reincarnated as a Sword Another Wish to Live a Carefree Life")
+            .assertIsDisplayed()
+        // Play stands in the HERO band (never in the viewport):
+        // its top is between the hero band's top and the
+        // viewport's top.
+        val playTop = composeRule.onNodeWithText("Play")
             .fetchSemanticsNode().boundsInRoot.top
-        scrollWindowToIndex(2)
-        // The scroll must be REAL for the pins below to mean
-        // anything: the Trending heading — an in-window
-        // heading — has travelled into the window and stands
-        // inside it.
-        val trendingTop1 = composeRule.onAllNodesWithText("Trending Now")
-            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        println("STAGE pin travel: Trending heading top after scroll = $trendingTop1")
+        println("STAGE rest Play top=$playTop (hero band ${navPx}..${heroBottomPx}px)")
         assertTrue(
-            "the rows window must actually scroll for this pin — the Trending heading must stand in the window after scrolling to it, top = $trendingTop1",
-            trendingTop1 != null && trendingTop1 >= 684f && trendingTop1 <= 1080f
+            "rest: Play must stand in the hero band, above the rows viewport — top = $playTop",
+            playTop >= navPx && playTop < viewportTopPx
         )
-        // And the stage's own heading must NOT have moved:
-        // it belongs to the fixed stage, not to the window
-        // it names (1.13.1 — the heading's fixedness is part
-        // of the stage pin now).
-        val cwHeadingTop1 = composeRule.onAllNodesWithText("Continue Watching")
-            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        println("STAGE pin: CW heading top before=$cwHeadingTop0 after rows scroll=$cwHeadingTop1")
         assertTrue(
-            "the stage's heading must NOT move when the rows window scrolls (it is part of the fixed stage) — top $cwHeadingTop0 -> $cwHeadingTop1",
-            cwHeadingTop0 != null && cwHeadingTop1 != null && kotlin.math.abs(cwHeadingTop1 - cwHeadingTop0) < 2f
+            "rest: Play must stand at the reserved buttons offset — top = $playTop, expected $buttonsTopPx",
+            kotlin.math.abs(playTop - buttonsTopPx) <= 3f
         )
-        val playTop1 = composeRule.onAllNodesWithText("▶  Play")
-            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot?.top
-        println("STAGE pin: Play top before=$playTop0 after rows scroll=$playTop1")
-        assertTrue(
-            "the stage must NOT move when the rows window scrolls (it is a fixed sibling layer, not a list item) — Play top $playTop0 -> $playTop1",
-            playTop1 != null && kotlin.math.abs(playTop1 - playTop0) < 2f
-        )
-        assertStagePresent(capture(), "rest after rows scroll")
+        assertBandsPresent(bmp, "rest")
     }
 
     @Test
-    fun sweep_stageAlwaysPresent() {
-        // THE SWEEP: the rows window is scrolled through its
-        // items and the stage's FULL presence is asserted at
-        // EVERY stop — the stage never leaves, so the hero is
-        // named at every offset by construction. (Driver:
-        // ScrollToIndex — see scrollWindowToIndex's ledger.)
+    fun sweep_rowsTranslateOneBlock_heroNeverMoves() {
+        // THE SWEEP (1.14.0): there is no scrollable window any
+        // more, so the sweep drives FOCUS to a row-2 poster and
+        // asserts the viewport translated exactly one block —
+        // the hero never moves. Rows: CW + Trending only
+        // (fullRows = false); the Trending heading stands one
+        // rowBlock below the CW heading at rest.
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = false) } }
         awaitLoaded()
-        assertStagePresent(capture(), "sweep rest")
-        fun headingTop(text: String): Float? {
-            val nodes = composeRule.onAllNodesWithText(text).fetchSemanticsNodes()
-            if (nodes.isEmpty()) return null
-            val b = nodes.first().boundsInRoot
-            return if (b.width == 0f && b.height == 0f) null else b.top
-        }
+        assertBandsPresent(capture(), "sweep rest")
         val cwRest = headingTop("Continue Watching")
+        val trendingRest = headingTop("Trending")
         assertTrue("sweep rest: the 'Continue Watching' heading must be composed", cwRest != null)
-        // Item indices in the window (no banner/notice in
-        // this fixture): 0 = Continue Watching (the rail
-        // alone since 1.13.1 — its heading stands in the
-        // stage), 1 = spacer, 2 = Trending Now, 3 = trailing
-        // spacer.
-        val trendingTops = mutableMapOf<Int, Float?>()
-        for (index in listOf(1, 2, 3)) {
-            scrollWindowToIndex(index)
-            assertStagePresent(capture(), "sweep at item $index")
-            trendingTops[index] = headingTop("Trending Now")
-            println("STAGE sweep item $index: CW top=${headingTop("Continue Watching")} Trending top=${trendingTops[index]}")
+        assertTrue("sweep rest: the 'Trending' heading must be composed", trendingRest != null)
+        println("STAGE sweep rest CW=$cwRest Trending=$trendingRest (rowBlock = ${rowBlockPx}px)")
+        assertTrue(
+            "sweep rest: the Trending heading must stand exactly one rowBlock below the CW heading — tops $cwRest -> $trendingRest",
+            cwRest != null && trendingRest != null &&
+                kotlin.math.abs((trendingRest - cwRest) - rowBlockPx) <= 3f
+        )
+        assertTrue(
+            "sweep rest: the Trending heading must stand outside the viewport (at/below the screen's bottom edge) — top = $trendingRest",
+            trendingRest != null && trendingRest >= 1080f - 3f
+        )
+        val playTop0 = composeRule.onNodeWithText("Play")
+            .fetchSemanticsNode().boundsInRoot.top
+        // Drive: RequestFocus on the Trending row's second
+        // poster (trending[1], media 2). The poster nodes are
+        // located by the production focus proof's census: the
+        // clickable nodes whose width is a poster width
+        // (259px) are the posters, in composition order — CW's
+        // two first, then Trending's — so the target is index
+        // 3. Focus delivery into rows is dead in this harness
+        // (recorded since 1.3.0): if the drive cannot deliver
+        // focus, the translation is the box's and the rest
+        // geometry above carries the gate — the same
+        // conditional form nextPress has always used.
+        val clickables = composeRule.onAllNodes(hasClickAction())
+        val nodes = clickables.fetchSemanticsNodes()
+        val posterIdx = nodes.mapIndexed { i, n -> i to n.boundsInRoot }
+            .filter { (_, b) -> b.width >= 250f }
+            .map { (i, _) -> i }
+        println("STAGE sweep clickable poster-node indices=$posterIdx (want >= 4)")
+        var driveLanded = false
+        if (posterIdx.size >= 4) {
+            clickables[posterIdx[3]].performSemanticsAction(SemanticsActions.RequestFocus)
+            settle()
+            val focusedCount = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().size
+            driveLanded = focusedCount > 0 && HomeBackdropState.media?.id == trendingFixture[1].id
+            println("STAGE sweep drive landed=$driveLanded focusedNodes=$focusedCount heroMedia=${HomeBackdropState.media?.id}")
+        } else {
+            println("STAGE sweep: poster census found $posterIdx — the focus drive cannot run in this harness")
         }
-        // The CW heading stands in the STAGE (1.13.1): the
-        // sweep must NOT move it — its fixedness across the
-        // window's whole travel is the stage pin's strongest
-        // form.
-        val cwEnd = headingTop("Continue Watching")
-        assertTrue(
-            "sweep: the stage's CW heading must NOT move while the window travels — ($cwRest -> $cwEnd)",
-            cwEnd != null && cwRest != null && kotlin.math.abs(cwEnd - cwRest) < 2f
-        )
-        // The travel proof: scrolled to its own index, the
-        // Trending heading stands at the window's top edge
-        // (692px — the 1.13.3 window top; 572px in
-        // 1.13.2's geometry, 748px in 1.13.1's, where it
-        // was measured at 748.0); at the travel end (the
-        // trailing spacer) it has been carried UP out of
-        // the window — in this geometry the framework
-        // disposes its node once it stands far enough
-        // above the window (measured null on the first
-        // 1.13.1 run), so the end state accepts its
-        // departure or a position above the window's top.
-        // Either way the window demonstrably travelled its
-        // whole range.
-        val trendingAtOwnIndex = trendingTops[2]
-        assertTrue(
-            "sweep: scrolled to its index, the Trending heading must stand at the window's top — top = $trendingAtOwnIndex",
-            trendingAtOwnIndex != null && trendingAtOwnIndex >= 688f && trendingAtOwnIndex <= 700f
-        )
-        val trendingEnd = headingTop("Trending Now")
-        assertTrue(
-            "sweep: at the travel end the Trending heading must have been carried up out of the window — top = $trendingEnd",
-            trendingEnd == null || trendingEnd < 692f
-        )
+        if (driveLanded) {
+            // The viewport translated exactly one block: the
+            // Trending heading now stands at the viewport's top
+            // (+ rowPadTop), the CW heading has been carried one
+            // block up out of the viewport.
+            val trendingTop1 = headingTop("Trending")
+            val cwTop1 = headingTop("Continue Watching")
+            println("STAGE sweep after drive Trending=$trendingTop1 CW=$cwTop1 (viewport top $viewportTopPx, rowTitleTop $rowTitleTopPx)")
+            assertTrue(
+                "sweep: after focusing a row-2 poster, the Trending heading must stand at the viewport's top — top = $trendingTop1",
+                trendingTop1 != null && kotlin.math.abs(trendingTop1 - rowTitleTopPx) <= 5f
+            )
+            assertTrue(
+                "sweep: the CW heading must have been carried one block up out of the viewport — top = $cwTop1",
+                cwTop1 != null && cwTop1 < viewportTopPx
+            )
+            // THE PACK-BANDS PIN (the 1.11.0 composition pin,
+            // inverted for the new shape): the hero is a sibling
+            // band, not a list item, so moving the rows viewport
+            // must NOT move Play — and the title's ink must stay
+            // in its zone.
+            val playTop1 = composeRule.onNodeWithText("Play")
+                .fetchSemanticsNode().boundsInRoot.top
+            println("STAGE sweep Play top before=$playTop0 after rows translate=$playTop1")
+            assertTrue(
+                "the hero must NOT move when the rows viewport translates (it is a sibling band, not a list item) — Play top $playTop0 -> $playTop1",
+                kotlin.math.abs(playTop1 - playTop0) < 2f
+            )
+            assertBandsPresent(capture(), "sweep after rows translate")
+        } else {
+            println("STAGE sweep: the harness delivered no focus into the rows (recorded limit) — the viewport translation is the box's; the rest geometry above carries the gate")
+        }
     }
 
     @Test
@@ -1015,17 +785,16 @@ class HeroStageContractTest {
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true, trending = mixed) } }
         awaitLoaded()
         assertEquals("hero must start on the two-line title", mixed[0].id, HomeBackdropState.media?.id)
-        val playTopTwoLine = composeRule.onNodeWithText("▶  Play")
+        val playTopTwoLine = composeRule.onNodeWithText("Play")
             .fetchSemanticsNode().boundsInRoot.top
-        composeRule.onNodeWithText("Next  ›", useUnmergedTree = true)
-            .onParent()
+        composeRule.onNodeWithText("Next")
             .performClick()
         composeRule.waitUntil(10_000) {
             HomeBackdropState.media?.id == mixed[1].id
         }
         Thread.sleep(700)
         settle()
-        val playTopOneLine = composeRule.onNodeWithText("▶  Play")
+        val playTopOneLine = composeRule.onNodeWithText("Play")
             .fetchSemanticsNode().boundsInRoot.top
         println("STAGE reserved: Play top two-line=$playTopTwoLine one-line=$playTopOneLine")
         assertTrue(
@@ -1043,15 +812,29 @@ class HeroStageContractTest {
     @Test
     fun extremeTitle_stepDown_titleStaysInZone() {
         // The never-truncate safety valve: a title far beyond
-        // two lines at 48sp must still land INSIDE the title
-        // zone (the onTextLayout step-down shrinks it until
-        // two lines fit) — ink in the zone, and the action
-        // row displayed below it at the reserved offset.
+        // two lines at the start size must still land INSIDE
+        // the title zone (the TextMeasurer fit steps it down
+        // until two lines fit) — ink in the zone, and the
+        // action row displayed below it at the reserved
+        // offset. Direct TvHero composition (no nav above it,
+        // so the hero band starts at the box's top).
         val extreme = media(
             1,
             "The Incredibly Long and Winding Tale of the Wandering Knight Who " +
                 "Wandered Far Beyond Every Border of the Known and Mapped World"
         )
+        val l = HomeLayout.compute(960.dp, 540.dp)
+        // Direct-composition zones (same derivation as the
+        // production zones, minus the nav band above them):
+        // title zone top = heroH − heroNeed + heroPadTop,
+        // title zone bottom = heroH − heroPadBottom − buttons
+        // − gaps − synopsis − meta, Play top = heroH −
+        // heroPadBottom − button height (all ×2 px).
+        val zoneTop = (l.heroH.value - l.heroNeed.value + l.t.heroPadTop.value) * 2f
+        val zoneBottom = (l.heroH.value - l.t.heroPadBottom.value - l.t.heroBtnH.value -
+            l.t.heroGapC.value - l.t.heroSyn.value * 1.4f * 2f - l.t.heroGapB.value -
+            l.t.heroMeta.value * 1.4f - l.t.heroGapA.value) * 2f
+        val playTopExpected = (l.heroH.value - l.t.heroPadBottom.value - l.t.heroBtnH.value) * 2f
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 Box(
@@ -1059,38 +842,34 @@ class HeroStageContractTest {
                         .size(960.dp, 540.dp)
                         .background(BackgroundDark)
                 ) {
-                    FullBleedHero(
+                    TvHero(
                         media = extreme,
+                        L = l,
                         inList = false,
                         onPlay = {},
                         onMoreInfo = {},
                         onToggleList = {},
                         onPrevious = {},
-                        onNext = {},
-                        topSpacer = 0.dp
+                        onNext = {}
                     )
                 }
             }
         }
         settle()
-        composeRule.onNodeWithText("▶  Play").assertIsDisplayed()
-        val bmp = capture()
-        // Direct composition: no TopBar — the stage starts at
-        // the box's top, the title zone is [0, 224]px, the
-        // action row at [356, 468]px (1.13.3's trimmed
-        // buttons gap).
-        val zoneInk = inkRows(bmp, 8, 216)
-        println("STAGE extreme title zoneInk=$zoneInk")
+        composeRule.onNodeWithText("Play").assertIsDisplayed()
+        val bmp = captureDirect()
+        val zoneInk = inkRows(bmp, (zoneTop + 8).toInt(), (zoneBottom - 8).toInt())
+        println("STAGE extreme title zoneInk=$zoneInk (zone ${zoneTop.toInt()}..${zoneBottom.toInt()}px)")
         assertTrue(
-            "extreme title: the stepped-down title must still paint inside its zone — ink rows = $zoneInk",
+            "extreme title: the fitted-down title must still paint inside its zone — ink rows = $zoneInk",
             zoneInk >= 3
         )
-        val playTop = composeRule.onNodeWithText("▶  Play")
+        val playTop = composeRule.onNodeWithText("Play")
             .fetchSemanticsNode().boundsInRoot.top
-        println("STAGE extreme title Play top=$playTop")
+        println("STAGE extreme title Play top=$playTop (expected $playTopExpected)")
         assertTrue(
-            "extreme title: Play must stand at the reserved offset (zone 224 + gaps/meta/synopsis 132 = ~356px at topSpacer 0, within a line's tolerance) — top = $playTop",
-            playTop > 330f && playTop < 470f
+            "extreme title: Play must stand at the reserved offset (heroH − padBottom − buttonH = ~${playTopExpected.toInt()}px, within a line's tolerance) — top = $playTop",
+            playTop > playTopExpected - 30f && playTop < playTopExpected + 30f
         )
     }
 
@@ -1112,35 +891,47 @@ class HeroStageContractTest {
         // every button's id to be UNCHANGED. In the 1.9.0
         // shape this fails by construction (the incoming
         // show's buttons are new nodes); here the row stands
-        // in the fixed stage, outside any content keyed on
+        // in the hero band, outside any content keyed on
         // the show, so the nodes cannot die.
         composeRule.setContent { XanymeTheme(darkTheme = true) { ProductionHomeReal(fullRows = true) } }
         awaitLoaded()
         assertEquals("hero must start on the first trending show", trendingFixture[0].id, HomeBackdropState.media?.id)
         fun pillNodeId(label: String): Int =
-            composeRule.onNodeWithText(label, useUnmergedTree = true)
-                .onParent()
+            // Merged tree: the pill's clickable Box merges its
+            // label Text, so the node carrying the label IS the
+            // pill — its id is the survival proof.
+            composeRule.onNodeWithText(label)
                 .fetchSemanticsNode().id
-        val labels = listOf("‹  Prev", "▶  Play", "Next  ›", "+  My List", "More Info")
+        val labels = listOf("Prev", "Play", "Next", "More Info")
         val idsBefore = labels.associateWith { pillNodeId(it) }
+        // The My List pill changes its LABEL with membership
+        // (media 2 has a seeded library entry, so the hero's
+        // second show reads "In My List"): its node id must
+        // survive the label change too — a stronger form of
+        // the same survival proof.
+        val myListIdBefore = pillNodeId("My List")
         val focusedBefore = focusedLabel()
-        println("NODEPIN ids before=$idsBefore focused=$focusedBefore")
+        println("NODEPIN ids before=$idsBefore myList=$myListIdBefore focused=$focusedBefore")
         // Press Next: the hero advances to the second show.
-        composeRule.onNodeWithText("Next  ›", useUnmergedTree = true)
-            .onParent()
+        composeRule.onNodeWithText("Next")
             .performClick()
         composeRule.waitUntil(10_000) {
             HomeBackdropState.media?.id == trendingFixture[1].id
         }
-        // Let the 400 ms backdrop Crossfade fully settle — a
+        // Let the 420 ms backdrop Crossfade fully settle — a
         // disposal, if one existed, lands at fade end.
         Thread.sleep(700)
         settle()
         val idsAfterNext = labels.associateWith { pillNodeId(it) }
-        println("NODEPIN ids after Next=$idsAfterNext")
+        val myListIdAfterNext = pillNodeId("In My List")
+        println("NODEPIN ids after Next=$idsAfterNext myList=$myListIdAfterNext")
         assertEquals(
             "every hero button's node must SURVIVE the hero change (a disposed+recreated node gets a fresh id) — before=$idsBefore after=$idsAfterNext",
             idsBefore, idsAfterNext
+        )
+        assertEquals(
+            "the My List pill's node must survive its own label change (My List -> In My List) — before=$myListIdBefore after=$myListIdAfterNext",
+            myListIdBefore, myListIdAfterNext
         )
         if (focusedBefore != null) {
             assertEquals(
@@ -1152,8 +943,7 @@ class HeroStageContractTest {
         }
         // Back again: press Prev, the hero returns, the ids
         // must STILL be the originals.
-        composeRule.onNodeWithText("‹  Prev", useUnmergedTree = true)
-            .onParent()
+        composeRule.onNodeWithText("Prev")
             .performClick()
         composeRule.waitUntil(10_000) {
             HomeBackdropState.media?.id == trendingFixture[0].id
@@ -1161,14 +951,20 @@ class HeroStageContractTest {
         Thread.sleep(700)
         settle()
         val idsAfterPrev = labels.associateWith { pillNodeId(it) }
-        println("NODEPIN ids after Prev=$idsAfterPrev")
+        val myListIdAfterPrev = pillNodeId("My List")
+        println("NODEPIN ids after Prev=$idsAfterPrev myList=$myListIdAfterPrev")
         assertEquals(
             "every hero button's node must survive the return change too — before=$idsBefore after=$idsAfterPrev",
             idsBefore, idsAfterPrev
         )
+        assertEquals(
+            "the My List pill's node must survive the return label change too — before=$myListIdBefore after=$myListIdAfterPrev",
+            myListIdBefore, myListIdAfterPrev
+        )
     }
 
     private fun composeHeroRow(stageW: Int, stageH: Int) {
+        val l = HomeLayout.compute(stageW.dp, stageH.dp)
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 Box(
@@ -1176,15 +972,15 @@ class HeroStageContractTest {
                         .size(stageW.dp, stageH.dp)
                         .background(BackgroundDark)
                 ) {
-                    FullBleedHero(
+                    TvHero(
                         media = trendingFixture[0],
+                        L = l,
                         inList = false,
                         onPlay = {},
                         onMoreInfo = {},
                         onToggleList = {},
                         onPrevious = {},
-                        onNext = {},
-                        topSpacer = 0.dp
+                        onNext = {}
                     )
                 }
             }
@@ -1193,29 +989,44 @@ class HeroStageContractTest {
     }
 
     private fun assertRowBudget(stageWidthDp: Int) {
-        for (label in listOf("‹  Prev", "▶  Play", "Next  ›", "+  My List", "More Info")) {
+        for (label in listOf("Prev", "Play", "Next", "My List", "More Info")) {
             composeRule.onNodeWithText(label).assertIsDisplayed()
         }
-        // xhdpi qualifiers: 1dp = 2px. More Info's natural text
-        // width at 16sp is ≈76dp ≈ 152px; the 1.9.0 squash
-        // compressed it into ≈40dp ≈ 80px. 130px separates the
-        // two with room for font variance.
-        val moreInfo = composeRule.onNodeWithText("More Info")
+        // xhdpi qualifiers: 1dp = 2px. "More Info" at the
+        // engine's button font (11.34sp at 540p, 10.08sp at
+        // 480p) is ≈55dp ≈ 110px of text; the 1.9.0 squash
+        // compressed it into ≈40dp ≈ 80px at the old 16sp.
+        // 90px separates the two with room for font variance.
+        // The TEXT nodes (unmerged tree): the merged tree
+        // would hand back the pills themselves (clickable
+        // merges the label), and the squash this guards is a
+        // text squash.
+        val moreInfo = composeRule.onNodeWithText("More Info", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         println("WIDTH ${stageWidthDp}dp stage: More Info bounds=$moreInfo")
         assertTrue(
             "More Info must stand at its natural width, not squashed — width px = ${moreInfo.width}",
-            moreInfo.width >= 130f
+            moreInfo.width >= 90f
         )
         assertTrue(
             "More Info must end inside the row budget (stage width − 16dp end inset) — right = ${moreInfo.right}, limit = ${(stageWidthDp - 16) * 2f}",
             moreInfo.right <= (stageWidthDp - 16) * 2f + 1f
         )
-        val play = composeRule.onNodeWithText("▶  Play")
+        val play = composeRule.onNodeWithText("Play", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
+        println("WIDTH ${stageWidthDp}dp stage: Play bounds=$play")
         assertTrue(
             "Play must stand at its natural width — width px = ${play.width}",
-            play.width >= 110f
+            play.width >= 40f
+        )
+        // The pill itself (merged tree): the clickable Box
+        // merges its label, so the node carrying "Play" IS
+        // the pill.
+        val playPill = composeRule.onNodeWithText("Play")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Play's pill must stand at its natural width — width px = ${playPill.width}",
+            playPill.width >= 130f
         )
     }
 
@@ -1232,21 +1043,36 @@ class HeroStageContractTest {
     }
 
     @Test
-    fun homeScreenSource_fixedStage_unrepresentabilityPins() {
+    fun homeScreenSource_packBands_unrepresentabilityPins() {
         // The structural pins (source-scan precedent:
         // AccentSettingsContractTest): the deleted machinery
         // cannot come back silently, and the §5.4 dead ends
-        // stay shut.
+        // stay shut. All "absent" pins use declaration or
+        // call shapes, so the KDoc history prose that names
+        // the old machinery in words cannot trip them.
         val home = sourceOf("src/main/java/com/xanyme/app/ui/screens/HomeScreen.kt")
-        // The deleted in-column machinery (declarations, so
-        // the historical prose that names them in the title
-        // ledger cannot trip the pins):
+        // The deleted fixed-stage machinery:
+        assertTrue("the fixed-stage height constant must be GONE", !home.contains("HERO_STAGE_HEIGHT"))
+        assertTrue("the fixed-stage total constant must be GONE", !home.contains("HERO_STAGE_TOTAL"))
+        assertTrue("the stage heading-band constant must be GONE", !home.contains("HERO_HEADING_BAND"))
+        assertTrue("the hero seat constant must be GONE", !home.contains("val HERO_STAGE_SEAT"))
+        assertTrue("the hero top-spacer constant must be GONE", !home.contains("val HERO_STAGE_TOP_SPACER"))
+        assertTrue("no HERO_STAGE_ constant may remain", !home.contains("val HERO_STAGE_"))
+        assertTrue("the fixed-stage hero composable must be GONE", !home.contains("fun FullBleedHero"))
+        assertTrue("no call to the fixed-stage hero may remain", !home.contains("FullBleedHero("))
+        assertTrue("the window fade must be GONE with the window", !home.contains("HERO_WINDOW_FADE"))
+        assertTrue("the absolute title steps must be GONE (the TextMeasurer fit replaces them)", !home.contains("HERO_TITLE_STEPS"))
+        assertTrue("the rows window state must be GONE", !home.contains("tvWindowState"))
+        assertTrue("the window offset must be GONE with the window", !home.contains("windowTop"))
+        assertTrue("the stage heading must be GONE with the stage", !home.contains("stageHeading"))
+        // The deleted in-column machinery (carried over):
         assertTrue("the sticky-title draw pass must be GONE from HomeScreen", !home.contains("fun Modifier.heroStickyTitle"))
         assertTrue("the per-item dissolve must be GONE from HomeScreen", !home.contains("fun Modifier.rowTopDissolve"))
         assertTrue("the dissolve wrapper must be GONE from HomeScreen", !home.contains("fun RowDissolve"))
-        assertTrue("the hero seat constant must be GONE", !home.contains("val HERO_STAGE_SEAT"))
-        assertTrue("the hero top-spacer constant must be GONE", !home.contains("val HERO_STAGE_TOP_SPACER"))
         assertTrue("the meta/synopsis Crossfade must be GONE (nothing in the hero text animates)", !home.contains("\"heroContent\""))
+        // Top Rated leaves Home entirely (1.14.0, spec §4.2):
+        assertTrue("the Top Rated load seam must be GONE", !home.contains("loadTopRated"))
+        assertTrue("no Top Rated state may remain on Home", !home.contains("topRated"))
         // The boundary failure class (1.8.0/1.9.0) stays
         // unrepresentable:
         assertTrue("the stage machine's state must be GONE from HomeScreen", !home.contains("stageDismissed"))
@@ -1259,56 +1085,95 @@ class HeroStageContractTest {
         assertTrue("HomeScreen must not contain a hero title overlay", !home.contains("HeroTitleOverlay"))
         assertTrue("HomeScreen must not contain a scroll-coupled title alpha", !home.contains("heroTitleAlpha"))
         assertTrue("HomeScreen must not contain transparent-title wiring", !home.contains("titlePaintedExternally"))
+        // The column floor is deleted with the stage (its job
+        // is the pack horizontal veil's job, inside TvHero):
+        assertTrue("the column floor layer must be GONE from HomeScreen", !home.contains("columnFloorLayerFor"))
+        assertTrue("the column veil must be GONE from HomeScreen", !home.contains("columnVeilFor"))
         // The new shape's load-bearing pieces are present:
-        assertTrue("the hero still composes FullBleedHero (now the fixed stage block)", home.contains("FullBleedHero("))
-        assertTrue("the stage geometry stands in the tree", home.contains("val HERO_STAGE_HEIGHT"))
-        assertTrue("the rows window is offset by the stage total (1.13.1: hero + heading band when the stage carries the heading)", home.contains("val windowTop"))
-        assertTrue("the heading band stands in the tree (1.13.1)", home.contains("val HERO_HEADING_BAND"))
-        assertTrue("the stage total stands in the tree (1.13.1)", home.contains("val HERO_STAGE_TOTAL"))
-        assertTrue("the stage carries the first row's heading in its bottom edge (1.13.1)", home.contains("stageHeading"))
-        assertTrue("the window's bottom-edge fade stands in the tree (1.13.1)", home.contains("HERO_WINDOW_FADE"))
+        assertTrue("the TV Home composes its three bands in TvHomeScreen", home.contains("private fun TvHomeScreen("))
+        assertTrue("the pack hero stands in the tree", home.contains("fun TvHero("))
+        assertTrue("the rows viewport stands in the tree", home.contains("private fun TvRows("))
+        assertTrue("the pack nav is composed as band 1", home.contains("TvNavBar("))
+        assertTrue("the engine sizes the TV Home face", home.contains("HomeLayout.compute(maxWidth, maxHeight)"))
+        assertTrue("the title fit stands in the tree (measurement, not a recomposition loop)", home.contains("fun fitHeroTitleSize("))
+        assertTrue("the hero title clips rather than ellipsizing (the fit is the only shrink path)", home.contains("TextOverflow.Clip"))
         assertTrue("the explicit focus links stand in the tree", home.contains("fun Modifier.focusLink"))
-        assertTrue("the opening claim still requests Play's requester", home.contains("playRequester.requestFocus()"))
-        assertTrue("Previous button is in the hero row", home.contains("‹  Prev"))
-        assertTrue("Next button is in the hero row", home.contains("Next  ›"))
-        assertTrue("the 8 s rotation stays deleted", !home.contains("delay(8000)"))
+        assertTrue("the opening claim still requests Play's requester", home.contains("heroRequesters[1].requestFocus()"))
+        assertTrue("Previous button is in the hero row", home.contains("\"Prev\""))
+        assertTrue("Next button is in the hero row", home.contains("\"Next\""))
+        assertTrue("auto-advance is BACK: the 8 s rotation stands in the tree", home.contains("delay(8_000)"))
+        assertTrue("the phone's 7 s pager is untouched", home.contains("delay(7_000)"))
+        assertTrue("Back returns focus to Play (the 1.14.0 BackHandler)", home.contains("BackHandler("))
         assertTrue("Home's rows still opt out of PosterCard's explicit bring-into-view (one scroll driver)", home.contains("bringIntoViewOnFocus = false"))
-        assertTrue("the title step-down stands in the tree (never-truncate)", home.contains("HERO_TITLE_STEPS"))
-        assertTrue("the hero title clips rather than ellipsizing (the step-down is the only shrink path)", home.contains("TextOverflow.Clip"))
-        // The separation's pieces (1.13.3): the TV Home
-        // posters at the owner's ruled size in HomeScreen,
-        // the TopBar overlay REVERTED in MainActivity (the
-        // 1.13.2 pin inverts — the overlay expression must
-        // be GONE and the plain Scaffold reservation must
-        // stand), the bar's liquid-glass finish, and the
-        // veil's text-column floor.
-        assertTrue("the TV Home posters stand at the owner's ruled 120dp width (1.13.3)", home.contains("val cardW = 120.dp"))
-        assertTrue("the TV Home posters stand at the owner's ruled 180dp height (1.13.3)", home.contains("val cardH = 180.dp"))
+        assertTrue("the backdrop art crossfades in 420 ms (the pack's timing)", home.contains("tween(durationMillis = 420)"))
+        assertTrue("the hero veil tweens in 400 ms", home.contains("tween(durationMillis = 400)"))
+        assertTrue("the hero band reads the published veil target", home.contains("HomeBackdropState.veilTarget"))
+        assertTrue("the TV posters come from the engine (not a fixed size)", home.contains("L.posterW"))
+        // The phone's sizes stay the phone's (120x180, the
+        // owner's 1.13.3 ruling — the TV face no longer uses
+        // them; its poster size comes from the engine).
+        assertTrue("the phone rows keep the owner's ruled 120dp card width (1.13.3)", home.contains("val cardW = 120.dp"))
+        assertTrue("the phone rows keep the owner's ruled 180dp card height (1.13.3)", home.contains("val cardH = 180.dp"))
+        // MainActivity's 1.14.0 route shape: no topBar and no
+        // top padding on TV Home (the pack nav is band 1
+        // inside Home), the shared HazeState at the root.
         val main = sourceOf("src/main/java/com/xanyme/app/MainActivity.kt")
         assertTrue(
-            "MainActivity must NOT release the content's top inset on TV Home (the 1.13.2 TopBar overlay is reverted, 1.13.3)",
-            !main.contains("top = if (onHomeTv) 0.dp else padding.calculateTopPadding()")
+            "MainActivity must render NO topBar on the TV Home route (the pack nav inside Home IS the nav)",
+            main.contains("if (isTv && !isPlayer && !onHomeTv)")
         )
         assertTrue(
-            "MainActivity reserves the TopBar's band for the content on every route (the separation, 1.13.3)",
-            main.contains("top = padding.calculateTopPadding()")
+            "MainActivity must take NO top padding on the TV Home route (Home owns the full canvas from y=0)",
+            main.contains("top = if (onHomeTv) 0.dp else padding.calculateTopPadding()")
         )
         assertTrue(
-            "the TopBar carries the liquid-glass finish (1.13.3)",
+            "MainActivity must mark the root backdrop as the Haze source",
+            main.contains(".hazeSource(hazeState)")
+        )
+        assertTrue(
+            "MainActivity must provide the shared HazeState down the tree",
+            main.contains("LocalHazeState provides hazeState")
+        )
+        assertTrue(
+            "the TopBar keeps the liquid-glass finish for the other TV routes",
             main.contains("LIQUID-GLASS FINISH")
         )
         assertTrue(
-            "the glass pane's sheen stands in the TopBar's gradient (1.13.3)",
+            "the glass pane's sheen stands in the TopBar's gradient (other TV routes)",
             main.contains("sheen * 0.55f")
         )
+        // The pack nav's glass (TvNavBar.kt): Haze 1.5.1, the
+        // only hazeEffect in the app, over the Xanyme wordmark.
+        val nav = sourceOf("src/main/java/com/xanyme/app/ui/components/TvNavBar.kt")
+        assertTrue("the pack nav stands in TvNavBar", nav.contains("fun TvNavBar("))
+        assertTrue("the nav pane is the Haze glass (the only hazeEffect in the app)", nav.contains("hazeEffect(hazeState)"))
+        assertTrue("the glass blurs at the pack's 28dp", nav.contains("blurRadius = 28.dp"))
+        assertTrue("the glass carries the API-30 scrim fallback", nav.contains("fallbackTint"))
+        assertTrue("the nav carries the Xanyme wordmark, not the pack placeholder", nav.contains("\"XANYME\""))
+        assertTrue("the wordmark uses the production X mark", nav.contains("R.drawable.splash_mark"))
+        // The veil's new shape (BackdropVeil.kt): the column
+        // functions are deleted with the layer, the measurement
+        // zone is re-derived to the hero band (y 15–51%).
         val veil = sourceOf("src/main/java/com/xanyme/app/ui/components/BackdropVeil.kt")
         assertTrue(
-            "the veil's text-column floor stands in BackdropVeil (1.13.3)",
-            veil.contains("fun columnFloorLayerFor") && veil.contains("COLUMN_FLOOR")
+            "the veil's column function must be GONE from BackdropVeil",
+            !veil.contains("fun columnVeilFor")
         )
         assertTrue(
-            "the text-column floor is applied behind the hero column in FullBleedBackdrop (1.13.3)",
-            home.contains("columnFloorLayerFor")
+            "the veil's column-floor function must be GONE from BackdropVeil",
+            !veil.contains("fun columnFloorLayerFor")
+        )
+        assertTrue(
+            "the column-floor constant must be GONE from BackdropVeil",
+            !veil.contains("COLUMN_FLOOR")
+        )
+        assertTrue(
+            "the veil curve stands in BackdropVeil",
+            veil.contains("fun veilFor") && veil.contains("fun topBarPeakFor")
+        )
+        assertTrue(
+            "the measurement zone is re-derived to the hero band (y 15–51% of the banner)",
+            veil.contains("0.15f * h") && veil.contains("0.51f * h")
         )
     }
 

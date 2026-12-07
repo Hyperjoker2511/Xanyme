@@ -57,6 +57,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.xanyme.app.data.AppDatabase
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.firstOrNull
 import com.xanyme.app.ui.screens.BrowseScreen
 import com.xanyme.app.ui.screens.DetailsScreen
@@ -250,21 +251,45 @@ fun XanymeApp(db: AppDatabase) {
     // stayed black) — the parent-bounded shape behind the owner's
     // repeated "No bleed full". The pixel gate in
     // HeroBackdropProofTest now samples this exact root structure.
+    //
+    // Haze (1.14.0, spec §2.2): ONE shared HazeState, remembered
+    // here at the Activity root. The FullBleedBackdrop root Box
+    // below is marked as the haze source (source marking only,
+    // no glass); TvNavBar is the only file that applies
+    // hazeEffect. The state is provided to the tree through
+    // LocalHazeState (Xreader's shape); a composition without a
+    // provider (the gates' direct compositions) gets null and
+    // the nav renders its plain translucent pane.
+    val hazeState = remember { dev.chrisbanes.haze.HazeState() }
     val onHomeTv = isTv && currentRouteBase == "home"
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.xanyme.app.ui.components.LocalHazeState provides hazeState
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(com.xanyme.app.ui.theme.BackgroundDark)
     ) {
         if (onHomeTv) {
-            com.xanyme.app.ui.screens.FullBleedBackdrop(
-                media = com.xanyme.app.ui.components.HomeBackdropState.media
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeSource(hazeState)
+            ) {
+                com.xanyme.app.ui.screens.FullBleedBackdrop(
+                    media = com.xanyme.app.ui.components.HomeBackdropState.media
+                )
+            }
         }
         Scaffold(
             containerColor = androidx.compose.ui.graphics.Color.Transparent,
             topBar = {
-            if (isTv && !isPlayer) {
+            // 1.14.0 (spec §2.4): on the TV Home route the Scaffold
+            // renders NO topBar — the pack nav composed inside
+            // Home itself (band 1) IS the nav, and the Home column
+            // owns the full W x H canvas from y=0. Every other TV
+            // route keeps the shipped 72dp TopBar exactly.
+            if (isTv && !isPlayer && !onHomeTv) {
                 TopBar(
                     currentRoute = currentRouteBase,
                     onNavigate = { route ->
@@ -320,33 +345,17 @@ fun XanymeApp(db: AppDatabase) {
                             Modifier.background(MaterialTheme.colorScheme.background)
                         }
                     )
-                    // The nav band is the nav's own (1.13.3 —
-                    // the owner's ruling on 1.13.2's box
-                    // photo: "Nav bar and below are different —
-                    // it's easy to separate them"): the content
-                    // ALWAYS takes the Scaffold's top padding,
-                    // on TV Home exactly as everywhere else, so
-                    // the hero stage lives entirely below the
-                    // TopBar's 72dp band and no hero ink can
-                    // ever enter it. 1.13.2's overlay (TV Home
-                    // took NO top inset and composed full-bleed
-                    // under the bar, for the full 540dp canvas)
-                    // is reverted: the bar's reservation is
-                    // exactly its own measured height — the
-                    // TopBar is .height(72.dp) and the Scaffold
-                    // reserves precisely that, no slack — and
-                    // the hero system works in the 468dp
-                    // content box below (the geometry account
-                    // at HERO_STAGE_HEIGHT in HomeScreen). The
-                    // root backdrop still fills the whole
-                    // screen behind the band (1.2.0 stands);
-                    // the bar stands on it as a liquid-glass
-                    // pane in its own band (see TopBar).
-                    // (start/end are carried through the
-                    // Left/Right pair — this foundation's
-                    // PaddingValues exposes those members, and
-                    // they are the Scaffold's horizontal
-                    // insets in either direction.)
+                    // 1.14.0 (spec §2.4): on the TV Home route the
+                    // content takes NO top padding — the pack nav
+                    // is band 1 of Home's own column, and the
+                    // separation ruling is satisfied by
+                    // construction (the hero is band 2 and can
+                    // never enter band 1). Every other route keeps
+                    // the shipped reservation (1.13.3's separation:
+                    // the bar's reservation is exactly its own
+                    // measured height). The root backdrop still
+                    // fills the whole screen behind the band
+                    // (1.2.0 stands).
                     .padding(
                         start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
                             padding.calculateRightPadding(LocalLayoutDirection.current)
@@ -358,7 +367,7 @@ fun XanymeApp(db: AppDatabase) {
                         } else {
                             padding.calculateRightPadding(LocalLayoutDirection.current)
                         },
-                        top = padding.calculateTopPadding(),
+                        top = if (onHomeTv) 0.dp else padding.calculateTopPadding(),
                         bottom = padding.calculateBottomPadding()
                     )
                     // The phone top bar's content inset (1.11.0):
@@ -390,6 +399,16 @@ fun XanymeApp(db: AppDatabase) {
                         },
                         onPlay = { id, ep -> guardedPlay("player/$id/$ep") },
                         onOpenDiagnostics = { navController.navigate("diagnostics") },
+                        // 1.14.0 (spec §2.1): the pack nav's route
+                        // identity + its navigate lambda (the same
+                        // shape as the TopBar's, above).
+                        selectedRoute = currentRouteBase,
+                        onNavigate = { route ->
+                            navController.navigate(route) {
+                                popUpTo("home") { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        },
                         onBrowseGenre = { genre ->
                             // A hero genre chip (1.1.5) opens Browse
                             // filtered to that genre; "All" opens it
@@ -623,6 +642,7 @@ fun XanymeApp(db: AppDatabase) {
                 }
             )
         }
+    }
     }
 }
 

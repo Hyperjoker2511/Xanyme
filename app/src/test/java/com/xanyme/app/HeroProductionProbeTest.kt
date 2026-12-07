@@ -8,44 +8,58 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Scaffold
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberTextMeasurer
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.fetchSemanticsNode
+import androidx.compose.ui.test.fetchSemanticsNodes
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodes
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.room.Room
 import coil.Coil
 import coil.ImageLoader
 import coil.decode.DataSource
 import coil.intercept.Interceptor
+import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.CoverImage
+import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.HomeBackdropState
-import com.xanyme.app.ui.screens.ContinueWatchingRow
+import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.FullBleedBackdrop
-import com.xanyme.app.ui.screens.FullBleedHero
-import com.xanyme.app.ui.screens.HomeRow
+import com.xanyme.app.ui.screens.HomeLayout
+import com.xanyme.app.ui.screens.HomeScreen
+import com.xanyme.app.ui.screens.fitHeroTitleSize
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -56,18 +70,17 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * PROBE (investigation, not a gate): renders Home through the REAL
- * production composition — MainActivity's exact nesting (root Box,
- * FullBleedBackdrop fed by HomeBackdropState, transparent Scaffold,
- * real TopBar, padded content Box with NO background on the Home-TV
- * branch, HomeScreen's Box + LazyColumn with the real hero, the real
- * ContinueWatchingRow FIRST (the owner has progress), then the real
- * HomeRows) — with REAL encoded images at REAL AniList dimensions
- * served as real encoded JPEG bytes, really decoded, so the production request
- * (.size(1280,720)) and the real decoder run: a 1920x450 banner
- * (AniList's banner class) painted in three horizontal bands
- * (top RED / mid GREEN / bottom BLUE) so the Crop mapping is
- * measurable, and 460x690 portrait covers in amber.
+ * PROBE (investigation, not a gate): renders the REAL production
+ * composition — MainActivity's exact nesting on the TV Home route
+ * (root Box, FullBleedBackdrop fed by HomeBackdropState, the real
+ * HomeScreen with fixture loads, NO Scaffold, NO TopBar, NO
+ * content padding — the pack nav is band 1 inside Home itself) —
+ * with REAL encoded images at REAL AniList dimensions served as
+ * real encoded JPEG bytes, really decoded, so the production
+ * request (.size(1280,720)) and the real decoder run: a 1920x450
+ * banner (AniList's banner class) painted in three horizontal
+ * bands (top RED / mid GREEN / bottom BLUE) so the Crop mapping
+ * is measurable, and 460x690 portrait covers in amber.
  *
  * Under ContentScale.Crop, a 1920x450 source filling 1920x1080
  * scales by 2.4 and maps its FULL height onto the screen: screen
@@ -75,17 +88,42 @@ import org.robolectric.annotation.GraphicsMode
  * capped scrims, but present). Any bound, opaque layer or disposal
  * shows as canvas (#050507) or a truncated band map.
  *
- * 1.8.0 RE-SCOPE (hero stage — HERO-TITLE-RESEARCH §5.1/§5.3):
- * this probe's subject is the ROOT BACKDROP layer, whose
- * production structure (root layer fed by HomeBackdropState,
- * scrims, Crop mapping) is unchanged. Its ProductionHome replica
- * still seats the hero as the column's first item; production
- * no longer does — the hero is a fixed stage over the column
- * (HeroStageContractTest gates that shape, on the real
- * HomeScreen). Nothing here asserts anything about the hero
- * title, and the backdrop properties asserted below (coverage,
- * band map, scrolled stability, cover fallback) remain true
- * production properties.
+ * 1.14.0 RE-SCOPE (the pack Home): the replica is GONE — the
+ * probe composes the production HomeScreen itself, at the SIX
+ * canvases the pack's Report covers (480p 853x480, 540p 960x540,
+ * 720p 1280x720, 1080p 1920x1080, 1440p 2560x1440, 4K 3840x2160)
+ * in a fixed-size Box per canvas, and reports live measurements
+ * like the pack's Report: navH / heroH / rowBlock (measured from
+ * the wordmark's centre x2, the Continue Watching heading top
+ * minus rowPadTop, and the heading-to-heading spacing; the three
+ * bands must sum to H), poster size (measured from the first
+ * Continue Watching card's bounds; aspect 2:3), visible count
+ * (the Trending row carries 12 items; cards with left < W must
+ * be 7 = 6 full + 1 peek at every 16:9 canvas), and the hero
+ * title's fitted size + line count (via fitHeroTitleSize with a
+ * TextMeasurer stashed from the composition; the hero carries
+ * an 88-character title that must step down from the start size
+ * and land on exactly 2 lines, with the on-screen title node's
+ * height matching lines x fitted size x 1.1).
+ *
+ * The harness window is 1920x1080 px (the @Config qualifiers),
+ * so each canvas is rendered under a fitted LocalDensity —
+ * min(2, 1920/W, 1080/H) — which puts every canvas whole inside
+ * the window (480p/540p at xhdpi, 720p at 1.5, 1080p at 1.0,
+ * 1440p at 0.75, 4K at 0.5). Production measures the real window
+ * (the Box) at runtime through HomeLayout.compute, so the probe
+ * is a real measurement at each size, not a scaled screenshot.
+ * All dp measurements below divide pixel bounds by that
+ * canvas's density. Pixel checks run only for 480p/540p (the
+ * canvases whose art the window can show 1:1 or better); the
+ * 540p probe also carries the conditional focus-drive
+ * translation check (same conditional form as the stage gate:
+ * asserted only when the harness delivers focus).
+ *
+ * What this probe does NOT prove (box-only, stated plainly):
+ * D-pad focus delivery itself (dead in this harness since
+ * 1.3.0), and the title's wholeness on the box's hardware
+ * pipeline (this harness renders in software).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -155,13 +193,53 @@ class HeroProductionProbeTest {
         }
     }
 
+    private lateinit var db: AppDatabase
+
     @Before
-    fun realCoil() {
+    fun setUp() {
         Coil.setImageLoader(
             ImageLoader.Builder(RuntimeEnvironment.getApplication())
                 .components { add(RealBytesInterceptor()) }
                 .build()
         )
+        TvFocusMemory.lastDetailsId = null
+        HomeBackdropState.media = null
+        HomeBackdropState.veilTarget = 0f
+        // The in-memory Room database (the standard Robolectric
+        // construction). Two progress rows make Continue
+        // Watching the first row, media 2 its first card — and
+        // the LIBRARY entries make it a returning user (case A):
+        // the 1.14.0 first frame paints from the Room join, so
+        // without them the loading face would cover the frame
+        // until the lists land + 2 s. (Same seeds as the stage
+        // gate; the library titles are the local join's titles
+        // for the CW cards until the network load lands.)
+        db = Room.inMemoryDatabaseBuilder(
+            RuntimeEnvironment.getApplication(),
+            AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+        kotlinx.coroutines.runBlocking {
+            db.progress().upsert(
+                WatchProgress(key = "2:3", mediaId = 2, episode = 3, positionMs = 300_000, durationMs = 1_440_000, updatedAt = 2_000)
+            )
+            db.progress().upsert(
+                WatchProgress(key = "3:5", mediaId = 3, episode = 5, positionMs = 600_000, durationMs = 1_440_000, updatedAt = 1_000)
+            )
+            db.library().upsert(
+                LibraryEntry(mediaId = 2, title = "Reincarnated as a Sword Another Wish to Live a Carefree Life", coverUrl = "real://cover2", status = "PLANNING", totalEpisodes = 12, lastWatched = 2_000)
+            )
+            db.library().upsert(
+                LibraryEntry(mediaId = 3, title = "The Strongest Sage With the Weakest Crest Seeks a New Journey", coverUrl = "real://cover3", status = "PLANNING", totalEpisodes = 12, lastWatched = 1_000)
+            )
+        }
+    }
+
+    @After
+    fun tearDown() {
+        TvFocusMemory.lastDetailsId = null
+        HomeBackdropState.media = null
+        HomeBackdropState.veilTarget = 0f
+        if (::db.isInitialized) db.close()
     }
 
     private fun media(id: Int, title: String, banner: String?) = Media(
@@ -178,133 +256,47 @@ class HeroProductionProbeTest {
         seasonYear = 2026
     )
 
-    private val hero = media(1, "Cheat-Granting Mage", "real://banner")
+    // The hero title: exactly 88 characters, long enough to
+    // step down from the engine's start size at every canvas
+    // and land on exactly 2 lines (never 1, never 3).
+    private val longTitle =
+        "The Archmage Who Returned From the Demon King's Castle to Live a Quiet Life Again Today!"
+    private val heroLong = media(1, longTitle, "real://banner")
     private val heroNoBanner = media(1, "Cheat-Granting Mage", null).copy(
         coverImage = CoverImage(large = "real://portraitcover", extraLarge = "real://portraitcover")
     )
-    private val rowItems = listOf(
+    private val trendingRest = listOf(
         media(2, "Second Show", "real://banner"),
         media(3, "Third Show", "real://banner"),
-        media(4, "Fourth Show", "real://banner")
+        media(4, "Fourth Show", "real://banner"),
+        media(5, "Fifth Show", "real://banner"),
+        media(6, "Sixth Show", "real://banner"),
+        media(7, "Seventh Show", "real://banner"),
+        media(8, "Eighth Show", "real://banner"),
+        media(9, "Ninth Show", "real://banner"),
+        media(10, "Tenth Show", "real://banner"),
+        media(11, "Eleventh Show", "real://banner"),
+        media(12, "Twelfth Show", "real://banner")
     )
-    private val cwItems = rowItems.map {
-        it to WatchProgress(key = "${it.id}:3", mediaId = it.id, episode = 3, positionMs = 300_000, durationMs = 1_440_000)
-    }
+    private val trendingFixture = listOf(heroLong) + trendingRest
+    private val airingFixture = listOf(
+        media(13, "Airing One", "real://banner"),
+        media(14, "Airing Two", "real://banner"),
+        media(15, "Airing Three", "real://banner"),
+        media(16, "Airing Four", "real://banner")
+    )
+    private val popularFixture = listOf(
+        media(17, "Popular One", "real://banner"),
+        media(18, "Popular Two", "real://banner"),
+        media(19, "Popular Three", "real://banner"),
+        media(20, "Popular Four", "real://banner")
+    )
 
-    private val listStateRef = AtomicReference<LazyListState?>(null)
-    private val scopeRef = AtomicReference<CoroutineScope?>(null)
-
-    /** MainActivity's 1.2.0 nesting + HomeScreen's content structure, verbatim in shape. */
-    @androidx.compose.runtime.Composable
-    private fun ProductionHome(heroMedia: Media) {
-        // HomeScreen publishes the hero into HomeBackdropState.
-        LaunchedEffect(heroMedia) { HomeBackdropState.media = heroMedia }
-        val listState = rememberLazyListState()
-        val scope = rememberCoroutineScope()
-        listStateRef.set(listState)
-        scopeRef.set(scope)
-        Box(
-            modifier = Modifier.fillMaxSize().background(BackgroundDark)
-        ) {
-            // MainActivity: backdrop at the root, fed by the state.
-            FullBleedBackdrop(media = HomeBackdropState.media)
-            Scaffold(
-                containerColor = Color.Transparent,
-                topBar = { TopBar(currentRoute = "home", onNavigate = {}) }
-            ) { padding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        // onHomeTv branch: NO background of its own.
-                        // 1.13.3: MainActivity's padding stands
-                        // as shipped — the Scaffold's top
-                        // padding on every route (the 1.13.2
-                        // TopBar overlay is reverted; the bar
-                        // keeps its own band).
-                        .padding(
-                            start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
-                                padding.calculateRightPadding(LocalLayoutDirection.current)
-                            } else {
-                                padding.calculateLeftPadding(LocalLayoutDirection.current)
-                            },
-                            end = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
-                                padding.calculateLeftPadding(LocalLayoutDirection.current)
-                            } else {
-                                padding.calculateRightPadding(LocalLayoutDirection.current)
-                            },
-                            top = padding.calculateTopPadding(),
-                            bottom = padding.calculateBottomPadding()
-                        )
-                ) {
-                    // 1.13.0 LEDGER: this replica mirrored the
-                    // pre-1.13.0 structure (hero as the column's
-                    // item 0 inside a key-handler root Box). The
-                    // fixed-stage structure it now mirrors: the
-                    // rows in their own LazyColumn windowed
-                    // below the stage by the top padding, the
-                    // hero composed directly as the stage.
-                    // 1.13.1 LEDGER: the padding is now the
-                    // stage TOTAL (302dp — the compressed
-                    // 246dp hero + the 56dp heading band) and
-                    // the hero's top inset is 0dp (HomeScreen's
-                    // private HERO_STAGE_TOTAL /
-                    // HERO_STAGE_TOP_INSET, hardcoded here as
-                    // this replica hardcoded the old geometry);
-                    // the CW row renders without its heading,
-                    // as in production, where the stage carries
-                    // it (this replica does not draw the
-                    // stage's heading — the offset accounts
-                    // for its band).
-                    // 1.13.2 LEDGER: the padding is now the
-                    // settled stage total (286dp — the 238dp
-                    // hero + the 48dp heading band) and the
-                    // card sizes follow production's settled
-                    // TV Home size (160x240).
-                    // 1.13.3 LEDGER: the padding is now the
-                    // separated stage total (274dp — the 234dp
-                    // hero + the 40dp heading band) and the
-                    // card sizes follow the owner's ruled TV
-                    // Home size (120x180). The hero itself now
-                    // stands inside the content box (below the
-                    // bar's band, via the Scaffold padding
-                    // above) with its top inset still 0dp.
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().padding(top = 274.dp)
-                    ) {
-                        item {
-                            ContinueWatchingRow(
-                                items = cwItems,
-                                cardW = 120.dp, cardH = 180.dp, sidePad = 48.dp,
-                                isTv = true,
-                                onOpen = {},
-                                showHeading = false
-                            )
-                        }
-                        item { Spacer(modifier = Modifier.height(32.dp)) }
-                        item {
-                            HomeRow("Trending Now", rowItems, 120.dp, 180.dp, 48.dp, true, onOpenDetails = {})
-                        }
-                        item { Spacer(modifier = Modifier.height(32.dp)) }
-                        item {
-                            HomeRow("Top Airing", rowItems, 120.dp, 180.dp, 48.dp, true, onOpenDetails = {})
-                        }
-                        item { Spacer(modifier = Modifier.height(48.dp)) }
-                    }
-                    FullBleedHero(
-                        media = heroMedia,
-                        inList = false,
-                        claimInitialFocus = false,
-                        onInitialFocusClaimed = {},
-                        onPlay = {},
-                        onMoreInfo = {},
-                        onToggleList = {},
-                        topSpacer = 0.dp
-                    )
-                }
-            }
-        }
-    }
+    // The TextMeasurer stashed from the composition, so the
+    // probe can run the same fit the hero runs (fitHeroTitleSize
+    // takes the measurer as a parameter; TvHero's own is
+    // remembered inside TvHero and is not reachable).
+    private val measurerRef = AtomicReference<TextMeasurer?>(null)
 
     private fun settle() {
         composeRule.waitForIdle()
@@ -312,6 +304,30 @@ class HeroProductionProbeTest {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             composeRule.waitForIdle()
         }
+    }
+
+    /** Wait until the seam loads have landed, the retarget has put
+     *  the hero on the expected trending show, and Play is composed. */
+    private fun awaitLoaded(expectedHeroId: Int) {
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty() &&
+                HomeBackdropState.media?.id == expectedHeroId
+        }
+        settle()
+    }
+
+    private fun drawFrame(): Bitmap {
+        settle()
+        val root = composeRule.activity.window.decorView
+        if (root.width == 0 || root.height == 0) {
+            val w = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+            val h = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+            root.measure(w, h)
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        }
+        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bmp))
+        return bmp
     }
 
     private fun capture(): Bitmap {
@@ -334,20 +350,6 @@ class HeroProductionProbeTest {
         return bmp
     }
 
-    private fun drawFrame(): Bitmap {
-        settle()
-        val root = composeRule.activity.window.decorView
-        if (root.width == 0 || root.height == 0) {
-            val w = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
-            val h = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
-            root.measure(w, h)
-            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
-        }
-        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-        root.draw(Canvas(bmp))
-        return bmp
-    }
-
     private fun hex(c: Int): String = "#%06X".format(c and 0xFFFFFF)
 
     private fun classify(c: Int): Char {
@@ -363,29 +365,28 @@ class HeroProductionProbeTest {
         }
     }
 
-    private fun report(tag: String, bmp: Bitmap) {
-        val w = bmp.width; val h = bmp.height
-        println("PROBE $tag bitmap=${w}x$h")
+    private fun report(tag: String, bmp: Bitmap, canvasW: Int, canvasH: Int) {
+        println("PROBE $tag bitmap=${bmp.width}x${bmp.height} canvas=${canvasW}x$canvasH")
         println(
-            "PROBE $tag corners TL=${hex(bmp.getPixel(8, 8))} TR=${hex(bmp.getPixel(w - 8, 8))} " +
-                "BL=${hex(bmp.getPixel(8, h - 8))} BR=${hex(bmp.getPixel(w - 8, h - 8))} " +
-                "BC=${hex(bmp.getPixel(w / 2, h - 6))}"
+            "PROBE $tag corners TL=${hex(bmp.getPixel(8, 8))} TR=${hex(bmp.getPixel(canvasW - 8, 8))} " +
+                "BL=${hex(bmp.getPixel(8, canvasH - 8))} BR=${hex(bmp.getPixel(canvasW - 8, canvasH - 8))} " +
+                "BC=${hex(bmp.getPixel(canvasW / 2, canvasH - 6))}"
         )
-        val edge = (1..9).map { i -> hex(bmp.getPixel(w * i / 10, h - 6)) }
-        println("PROBE $tag bottomEdge y=${h - 6}: ${edge.joinToString(" ")}")
+        val edge = (1..9).map { i -> hex(bmp.getPixel(canvasW * i / 10, canvasH - 6)) }
+        println("PROBE $tag bottomEdge y=${canvasH - 6}: ${edge.joinToString(" ")}")
         val cols = 48; val rows = 27
         for (r in 0 until rows) {
-            val y = (r * h / rows).coerceIn(0, h - 1)
+            val y = (r * canvasH / rows).coerceIn(0, canvasH - 1)
             val sb = StringBuilder()
             for (c in 0 until cols) {
-                val x = (c * w / cols).coerceIn(0, w - 1)
+                val x = (c * canvasW / cols).coerceIn(0, canvasW - 1)
                 sb.append(classify(bmp.getPixel(x, y)))
             }
             println("PROBE $tag grid r$r y=$y $sb")
         }
         // Horizontal scans at fixed heights (the strip below rows).
-        for (y in listOf(h / 2, (h * 0.70).toInt(), (h * 0.80).toInt(), (h * 0.90).toInt(), h - 40)) {
-            val pts = (0..11).map { i -> hex(bmp.getPixel((w * i / 11).coerceIn(0, w - 1), y)) }
+        for (y in listOf(canvasH / 2, (canvasH * 0.70).toInt(), (canvasH * 0.80).toInt(), (canvasH * 0.90).toInt(), canvasH - 40)) {
+            val pts = (0..11).map { i -> hex(bmp.getPixel((canvasW * i / 11).coerceIn(0, canvasW - 1), y)) }
             println("PROBE $tag scan y=$y: ${pts.joinToString(" ")}")
         }
     }
@@ -394,61 +395,441 @@ class HeroProductionProbeTest {
         val px = bmp.getPixel(x, y)
         val got = classify(px)
         println("PROBE $tag assert ($x,$y)=${hex(px)} class=$got want=$want")
-        org.junit.Assert.assertTrue(
+        assertTrue(
             "$tag: pixel ($x,$y) is ${hex(px)} (class $got), expected band $want — " +
                 "the production backdrop does not visibly reach this point",
             got == want
         )
     }
 
-    @Test
-    fun production_realBanner_restAndScrolled() {
+    // One poster card's clickable node, with its index in the
+    // hasClickAction collection (so the focus drive can address
+    // the same node through the test API afterwards).
+    private data class CardEntry(val index: Int, val node: SemanticsNode)
+
+    /**
+     * The probe itself: one setContent per canvas (the harness
+     * forbids a second per test), then the live measurements.
+     * Every number below is MEASURED from the composed tree or
+     * the drawn frame and compared with the engine's own
+     * [HomeLayout.compute] output for the same canvas — the
+     * probe never hard-codes a canvas's sizes.
+     *
+     * @param pixelChecks band map + row-1 art edge + Next
+     *   stability (480p/540p only — the canvases the window
+     *   shows whole at 1:1 or better).
+     * @param focusDrive the conditional viewport-translation
+     *   check (540p only): focus a Trending poster through
+     *   semantics RequestFocus and assert the translation ONLY
+     *   when the harness delivers focus.
+     * @param useNoBannerHero the cover-fallback canvas: the
+     *   hero is the no-banner show, so the backdrop source is
+     *   its portrait cover and the pixel expectations are the
+     *   fallback's (centre GREEN, bottom BLUE).
+     */
+    private fun probeCanvas(
+        name: String,
+        W: Dp,
+        H: Dp,
+        pixelChecks: Boolean,
+        focusDrive: Boolean,
+        useNoBannerHero: Boolean = false
+    ) {
+        val L = HomeLayout.compute(W, H)
+        val t = L.t
+        // The fitted density: every canvas whole inside the
+        // 1920x1080 window (480p/540p xhdpi, 720p 1.5, 1080p
+        // 1.0, 1440p 0.75, 4K 0.5). Production measures the
+        // real window (this Box) at runtime, so the layout is
+        // a real measurement at this canvas, not a scale.
+        val density = minOf(2f, 1920f / W.value, 1080f / H.value)
+        val canvasWpx = (W.value * density).roundToInt()
+        val canvasHpx = (H.value * density).roundToInt()
+        val trending = if (useNoBannerHero) listOf(heroNoBanner) + trendingRest else trendingFixture
+        val heroTitle = trending[0].titleText()
+        val heroId = trending[0].id
+
         composeRule.setContent {
-            XanymeTheme(darkTheme = true) { ProductionHome(hero) }
+            XanymeTheme(darkTheme = true) {
+                CompositionLocalProvider(LocalDensity provides Density(density)) {
+                    Box(modifier = Modifier.size(W, H).background(BackgroundDark)) {
+                        measurerRef.set(rememberTextMeasurer())
+                        FullBleedBackdrop(media = HomeBackdropState.media)
+                        HomeScreen(
+                            isTv = true,
+                            db = db,
+                            onOpenDetails = {},
+                            onPlay = { _, _ -> },
+                            onBrowseGenre = {},
+                            onOpenDiagnostics = {},
+                            loadTrending = { trending },
+                            loadTopAiring = { airingFixture },
+                            loadPopularSeason = { popularFixture },
+                            loadMediaById = { id ->
+                                (trending + airingFixture + popularFixture).firstOrNull { it.id == id }
+                            }
+                        )
+                    }
+                }
+            }
         }
-        val rest = capture()
-        report("rest", rest)
-        val w = rest.width; val h = rest.height
-        // The band map under Crop: top of screen = banner's RED
-        // band, bottom = its BLUE band — VISIBLY, not just in
-        // family traces (the post-1.2.0 survival standard).
-        assertBand("rest", rest, 8, 8, 'R')
-        assertBand("rest", rest, w - 8, 8, 'R')
-        assertBand("rest", rest, 8, h - 8, 'B')
-        assertBand("rest", rest, w - 8, h - 8, 'B')
-        // 1.13.0: bottom-CENTRE is row content now (the rows
-        // window's first cards reach the screen's bottom edge);
-        // the bottom edge's backdrop coverage is sampled in
-        // the window's transparent left margin instead.
-        assertBand("rest", rest, 48, h - 6, 'B')
-        // Scroll the rows window's column.
-        // The backdrop is the root layer: its corners must not move.
-        composeRule.runOnIdle {
-            scopeRef.get()?.launch { listStateRef.get()?.scrollToItem(2) }
+        awaitLoaded(heroId)
+
+        // ---- Hero title fit (first, before the 8 s rotation
+        // can move the hero on). The fitted size is computed
+        // live with the stashed measurer; the on-screen title
+        // node must match it: same line count, same height
+        // (lines x fitted size x 1.1), standing whole inside
+        // the hero band.
+        val heroColPx = (L.heroCol.value * density).roundToInt()
+        val measurer = measurerRef.get()
+            ?: fail("$name: no TextMeasurer stashed from the composition")
+        val fitted = fitHeroTitleSize(
+            text = heroTitle,
+            heroColPx = heroColPx,
+            startSize = t.heroTitleMax.value.sp,
+            floorSize = t.heroTitleMin.value.sp,
+            measurer = measurer
+        )
+        val measured = measurer.measure(
+            text = heroTitle,
+            style = TextStyle(
+                fontSize = fitted,
+                fontWeight = FontWeight.Bold,
+                lineHeight = fitted * 1.1f
+            ),
+            constraints = Constraints(maxWidth = (heroColPx * 0.97f).toInt().coerceAtLeast(1)),
+            maxLines = 2
+        )
+        val lineCount = measured.lineCount
+        val heroBandBottomPx = (L.navH.value + L.heroH.value) * density
+        val titleNodes = composeRule.onAllNodesWithText(heroTitle).fetchSemanticsNodes()
+        val titleNode = titleNodes.firstOrNull { it.boundsInRoot.top < heroBandBottomPx }
+            ?: fail(
+                "$name: no hero title node in the hero band — " +
+                    "title nodes: ${titleNodes.map { it.boundsInRoot }}"
+            )
+        val titleTopDp = titleNode.boundsInRoot.top / density
+        val titleBottomDp = titleNode.boundsInRoot.bottom / density
+        val titleHdp = titleNode.boundsInRoot.height / density
+        println(
+            "PROBE $name heroTitle fitted=${fitted.value}sp (start ${t.heroTitleMax.value}sp, " +
+                "floor ${t.heroTitleMin.value}sp) lines=$lineCount nodeH=${"%.1f".format(titleHdp)}dp " +
+                "top=${"%.1f".format(titleTopDp)}dp bottom=${"%.1f".format(titleBottomDp)}dp"
+        )
+        if (useNoBannerHero) {
+            // A short title fits at the start size on one line:
+            // the fit working correctly is no step-down.
+            assertEquals("$name: short title must fit at the start size", t.heroTitleMax.value, fitted.value, 0.01f)
+            assertEquals("$name: short title must be one line", 1, lineCount)
+        } else {
+            assertTrue("$name: the 88-char title must step down from the start size", fitted.value < t.heroTitleMax.value)
+            assertTrue(
+                "$name: the fitted size must not go below the fit's own floor",
+                fitted.value >= t.heroTitleMin.value * 0.7f - 0.01f
+            )
+            assertEquals("$name: the 88-char title must land on exactly 2 lines", 2, lineCount)
         }
-        val scrolled = capture()
-        report("scrolled", scrolled)
-        assertBand("scrolled", scrolled, 8, scrolled.height - 8, 'B')
-        assertBand("scrolled", scrolled, scrolled.width - 8, scrolled.height - 8, 'B')
-        assertBand("scrolled", scrolled, 8, 8, 'R')
+        assertEquals(
+            "$name: title node height must be lines x fitted size x 1.1",
+            lineCount * fitted.value * 1.1f, titleHdp, 2f
+        )
+        assertTrue("$name: title node must stand below the nav band", titleTopDp >= L.navH.value - 1f)
+        assertTrue(
+            "$name: title node must stand inside the hero band",
+            titleBottomDp <= L.navH.value + L.heroH.value + 1f
+        )
+
+        // ---- The three bands, measured from the tree. The
+        // wordmark is centred in the nav band (TvNavBar's
+        // centred Row in a navH-tall Box), so navH is twice
+        // its centre; the Continue Watching heading stands at
+        // viewportTop + rowPadTop, so heroH is its top minus
+        // navH minus rowPadTop; each heading stands exactly
+        // one rowBlock below the previous.
+        val wordmark = composeRule.onNodeWithText("XANYME").fetchSemanticsNode()
+        val navHdp = 2f * wordmark.boundsInRoot.center.y / density
+        val cwTopDp = composeRule.onNodeWithText("Continue Watching").fetchSemanticsNode().boundsInRoot.top / density
+        val heroHdp = cwTopDp - navHdp - t.rowPadTop.value
+        val airingTopDp = composeRule.onNodeWithText("Top Airing").fetchSemanticsNode().boundsInRoot.top / density
+        val trendingTopDp = composeRule.onNodeWithText("Trending").fetchSemanticsNode().boundsInRoot.top / density
+        val popularTopDp = composeRule.onNodeWithText("Popular").fetchSemanticsNode().boundsInRoot.top / density
+        val viewportTopDp = navHdp + heroHdp
+        val viewportBottomDp = viewportTopDp + L.rowBlock.value
+        println(
+            "PROBE $name bands engine nav=${L.navH.value} hero=${L.heroH.value} rowBlock=${L.rowBlock.value} " +
+                "measured nav=${"%.1f".format(navHdp)} hero=${"%.1f".format(heroHdp)} " +
+                "spacings=${"%.1f".format(airingTopDp - cwTopDp)}/${"%.1f".format(trendingTopDp - airingTopDp)}/${"%.1f".format(popularTopDp - trendingTopDp)}"
+        )
+        assertEquals("$name: measured navH must match the engine", L.navH.value, navHdp, 2f)
+        assertEquals("$name: measured heroH must match the engine", L.heroH.value, heroHdp, 2f)
+        assertEquals("$name: CW->Airing heading spacing must be one rowBlock", L.rowBlock.value, airingTopDp - cwTopDp, 2f)
+        assertEquals("$name: Airing->Trending heading spacing must be one rowBlock", L.rowBlock.value, trendingTopDp - airingTopDp, 2f)
+        assertEquals("$name: Trending->Popular heading spacing must be one rowBlock", L.rowBlock.value, popularTopDp - trendingTopDp, 2f)
+        assertEquals(
+            "$name: the three bands must sum to H",
+            H.value, navHdp + heroHdp + L.rowBlock.value, 4f
+        )
+        // Rows 2–4 are not in the viewport until focused: each
+        // of their headings stands below the viewport's bottom
+        // edge (one rowBlock tall, ending at navH + heroH +
+        // rowBlock).
+        assertTrue("$name: Top Airing heading must stand below the viewport", airingTopDp > viewportBottomDp)
+        assertTrue("$name: Trending heading must stand below the viewport", trendingTopDp > viewportBottomDp)
+        assertTrue("$name: Popular heading must stand below the viewport", popularTopDp > viewportBottomDp)
+
+        // ---- Poster census: the clickable nodes whose width is
+        // a poster width, standing below the hero band — the
+        // poster cards, in composition order, grouped into rows
+        // by their top. (Nav tabs and hero pills are clickable
+        // too, but narrower than a poster and above the rows.)
+        val viewportTopPx = viewportTopDp * density
+        val posterWpx = L.posterW.value * density
+        val clickables = composeRule.onAllNodes(hasClickAction())
+        val allCardNodes = clickables.fetchSemanticsNodes()
+        val cardEntries = allCardNodes.mapIndexedNotNull { i, n ->
+            val b = n.boundsInRoot
+            if (abs(b.width - posterWpx) <= posterWpx * 0.15f && b.top >= viewportTopPx - 2f) {
+                CardEntry(i, n)
+            } else {
+                null
+            }
+        }.sortedWith(compareBy({ it.node.boundsInRoot.top }, { it.node.boundsInRoot.left }))
+        val rows = mutableListOf<MutableList<CardEntry>>()
+        for (entry in cardEntries) {
+            val top = entry.node.boundsInRoot.top
+            val last = rows.lastOrNull()
+            if (last == null || abs(top - last[0].node.boundsInRoot.top) > 4f) {
+                rows += mutableListOf(entry)
+            } else {
+                last += entry
+            }
+        }
+        println(
+            "PROBE $name poster rows=${rows.map { it.size }} " +
+                "(expect [2, 4, 12, 4]: CW, Airing, Trending, Popular)"
+        )
+        assertEquals("$name: expected 4 poster rows", 4, rows.size)
+        assertEquals("$name: CW row must carry 2 cards", 2, rows[0].size)
+        assertEquals("$name: Top Airing row must carry 4 cards", 4, rows[1].size)
+        assertEquals("$name: Trending row must carry 12 cards", 12, rows[2].size)
+        assertEquals("$name: Popular row must carry 4 cards", 4, rows[3].size)
+
+        // ---- Poster size, from the first CW card. Width is the
+        // card's own width; height comes from the caption title
+        // Text's top (art + capGap spacer above it) — a direct
+        // measurement, not the engine's capH. The first CW card
+        // is media 2: its caption reads the network title
+        // ("Second Show") once the load lands, or the library
+        // title while the local join still stands — try both.
+        val firstCard = rows[0][0].node.boundsInRoot
+        val posterWdp = firstCard.width / density
+        var captionTopPx: Float? = null
+        for (candidate in listOf("Second Show", "Reincarnated as a Sword Another Wish to Live a Carefree Life")) {
+            val found = composeRule.onAllNodesWithText(candidate).fetchSemanticsNodes()
+                .filter { it.boundsInRoot.top < viewportTopPx + L.rowBlock.value * density }
+            if (found.isNotEmpty()) {
+                captionTopPx = found.minOf { it.boundsInRoot.top }
+                break
+            }
+        }
+        val captionTop = captionTopPx
+            ?: fail("$name: no caption title node found in the CW row")
+        val posterHdp = (captionTop - firstCard.top) / density - t.capGap.value
+        // Cross-check: the whole card is art + captions.
+        val cardHdp = firstCard.height / density
+        println(
+            "PROBE $name poster engine=${L.posterW.value}x${L.posterH.value} " +
+                "measured=${"%.1f".format(posterWdp)}x${"%.1f".format(posterHdp)} " +
+                "cardH=${"%.1f".format(cardHdp)}dp capH=${L.capH.value}dp " +
+                "(cardH-capH=${"%.1f".format(cardHdp - L.capH.value)}dp)"
+        )
+        assertEquals("$name: measured posterW must match the engine", L.posterW.value, posterWdp, 2f)
+        assertEquals("$name: measured posterH must match the engine", L.posterH.value, posterHdp, 4f)
+        assertEquals(
+            "$name: poster aspect must be 2:3",
+            2f / 3f, posterWdp / posterHdp, 0.03f
+        )
+        // Row 1 is whole in the viewport: the first card ends
+        // at viewportTop + rowBlock - rowPadBottom.
+        assertEquals(
+            "$name: first card bottom must end one rowPadBottom above the viewport bottom",
+            viewportBottomDp - t.rowPadBottom.value, (firstCard.bottom / density), 4f
+        )
+
+        // ---- Visible count: the Trending row's cards with left
+        // < W. Expect 7 = 6 full + 1 peek at every 16:9 canvas
+        // (visibleFull 6 from the engine, visibleExact 6.6+).
+        val trendingCards = rows[2]
+        val visible = trendingCards.count { it.node.boundsInRoot.left / density < W.value }
+        val sixthRightDp = trendingCards[5].node.boundsInRoot.right / density
+        val seventhRightDp = trendingCards[6].node.boundsInRoot.right / density
+        println(
+            "PROBE $name visible trending=$visible/12 visibleFull=${L.visibleFull} " +
+                "visibleExact=${"%.2f".format(L.visibleExact)} limitedBy=${L.posterLimitedBy} " +
+                "heroFactor=${L.heroFactor} card6right=${"%.1f".format(sixthRightDp)}dp " +
+                "card7right=${"%.1f".format(seventhRightDp)}dp W=${W.value}dp"
+        )
+        assertEquals("$name: visibleFull must be 6", 6, L.visibleFull)
+        assertEquals("$name: 7 Trending cards must start left of the canvas edge (6 full + peek)", 7, visible)
+        assertTrue("$name: the 6th Trending card must be fully visible", sixthRightDp <= W.value + 1f)
+        assertTrue("$name: the 7th Trending card must peek past the canvas edge", seventhRightDp > W.value)
+
+        // ---- Pixels (480p/540p only).
+        if (pixelChecks) {
+            val bmp = capture()
+            report(name, bmp, canvasWpx, canvasHpx)
+            if (useNoBannerHero) {
+                // Portrait cover under Crop: scale 4.17, the
+                // visible window is the poster's centre slice
+                // (source y ≈ 215–474 of 690): screen centre =
+                // the GREEN band, screen bottom = just inside
+                // the BLUE band. Coverage is what is being
+                // asserted — every edge is poster, never canvas.
+                assertBand(name, bmp, canvasWpx / 2, canvasHpx / 2, 'G')
+                // Bottom-centre is a row card under the hero;
+                // the margin point carries the sample.
+                assertBand(name, bmp, 48, canvasHpx - 6, 'B')
+                assertBand(name, bmp, 8, canvasHpx - 8, 'B')
+            } else {
+                // The band map under Crop: top of screen =
+                // banner's RED band, bottom = its BLUE band —
+                // VISIBLY, not just in family traces (the
+                // post-1.2.0 survival standard).
+                assertBand(name, bmp, 8, 8, 'R')
+                assertBand(name, bmp, canvasWpx - 8, 8, 'R')
+                assertBand(name, bmp, 8, canvasHpx - 8, 'B')
+                assertBand(name, bmp, canvasWpx - 8, canvasHpx - 8, 'B')
+                // Bottom-centre is row content now (the rows
+                // viewport's first cards reach the screen's
+                // bottom edge); the bottom edge's backdrop
+                // coverage is sampled in the viewport's
+                // transparent left margin instead.
+                assertBand(name, bmp, 48, canvasHpx - 6, 'B')
+                // Row-1 bottom edge amber: the first CW card's
+                // art, sampled 6dp above its bottom edge —
+                // clear of the 3dp progress bar and the 1dp
+                // border — at the card's centre x.
+                val artBottomPx = firstCard.top + L.posterH.value * density
+                val sampleX = (firstCard.left + firstCard.width / 2f).toInt()
+                val sampleY = (artBottomPx - 6f * density).toInt()
+                assertBand(name, bmp, sampleX, sampleY, 'Y')
+
+                // Hero-change stability: Next walks the hero to
+                // trending[1] and the root backdrop must not
+                // move with it — same band map afterwards.
+                composeRule.onNodeWithText("Next").performClick()
+                Thread.sleep(300)
+                settle()
+                assertEquals(
+                    "$name: Next must advance the hero to trending[1]",
+                    trending[1].id, HomeBackdropState.media?.id
+                )
+                val heroTitleAfter = composeRule.onAllNodesWithText(trending[1].titleText())
+                    .fetchSemanticsNodes()
+                    .firstOrNull { it.boundsInRoot.top < heroBandBottomPx }
+                assertTrue(
+                    "$name: the new hero's title must stand in the hero band after Next",
+                    heroTitleAfter != null
+                )
+                val bmp2 = capture()
+                assertBand("$name-afterNext", bmp2, 8, 8, 'R')
+                assertBand("$name-afterNext", bmp2, 8, canvasHpx - 8, 'B')
+            }
+        }
+
+        // ---- Conditional focus-drive translation (540p only):
+        // focus the Trending row's second poster through the
+        // production focus system and assert the viewport
+        // translated exactly two blocks (Trending to the top)
+        // while the hero never moves — ONLY when the harness
+        // delivers focus (dead since 1.3.0; the deterministic
+        // geometry above carries the gate either way).
+        if (focusDrive) {
+            val playTopBefore = composeRule.onNodeWithText("Play")
+                .fetchSemanticsNode().boundsInRoot.top
+            val trendingCard = trendingCards[1]
+            clickables[trendingCard.index].performSemanticsAction(SemanticsActions.RequestFocus)
+            settle()
+            val focusedCount = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().size
+            val landed = focusedCount > 0 && HomeBackdropState.media?.id == trending[1].id
+            println(
+                "PROBE $name focusDrive nodesWithFocus=$focusedCount " +
+                    "media=${HomeBackdropState.media?.id} landed=$landed"
+            )
+            if (landed) {
+                val trendingTopAfterDp = composeRule.onNodeWithText("Trending")
+                    .fetchSemanticsNode().boundsInRoot.top / density
+                val cwTopAfterDp = composeRule.onNodeWithText("Continue Watching")
+                    .fetchSemanticsNode().boundsInRoot.top / density
+                val playTopAfter = composeRule.onNodeWithText("Play")
+                    .fetchSemanticsNode().boundsInRoot.top
+                println(
+                    "PROBE $name focusDrive trendingTop=${"%.1f".format(trendingTopAfterDp)}dp " +
+                        "(expect ${"%.1f".format(viewportTopDp + t.rowPadTop.value)}dp) " +
+                        "cwTop=${"%.1f".format(cwTopAfterDp)}dp playTopDelta=${playTopAfter - playTopBefore}px"
+                )
+                assertEquals(
+                    "$name: the Trending heading must stand at the viewport top after focus",
+                    viewportTopDp + t.rowPadTop.value, trendingTopAfterDp, 5f
+                )
+                assertTrue(
+                    "$name: the CW heading must have translated at least one block up",
+                    cwTopAfterDp < viewportTopDp - L.rowBlock.value
+                )
+                assertEquals(
+                    "$name: Play must not move when the viewport translates",
+                    playTopBefore, playTopAfter, 2f * density
+                )
+            } else {
+                println(
+                    "PROBE $name focusDrive: the harness delivered no focus " +
+                        "(nodesWithFocus=$focusedCount) — the translation check is skipped; " +
+                        "the heading-spacing geometry above carries the one-viewport proof."
+                )
+            }
+        }
     }
 
     @Test
+    fun probe_480p_853x480() {
+        probeCanvas("480p", 853.dp, 480.dp, pixelChecks = true, focusDrive = false)
+    }
+
+    @Test
+    fun probe_540p_960x540() {
+        probeCanvas("540p", 960.dp, 540.dp, pixelChecks = true, focusDrive = true)
+    }
+
+    @Test
+    fun probe_720p_1280x720() {
+        probeCanvas("720p", 1280.dp, 720.dp, pixelChecks = false, focusDrive = false)
+    }
+
+    @Test
+    fun probe_1080p_1920x1080() {
+        probeCanvas("1080p", 1920.dp, 1080.dp, pixelChecks = false, focusDrive = false)
+    }
+
+    @Test
+    fun probe_1440p_2560x1440() {
+        probeCanvas("1440p", 2560.dp, 1440.dp, pixelChecks = false, focusDrive = false)
+    }
+
+    @Test
+    fun probe_4k_3840x2160() {
+        probeCanvas("4K", 3840.dp, 2160.dp, pixelChecks = false, focusDrive = false)
+    }
+
+    /**
+     * The cover fallback, kept from the 1.13.3 probe in
+     * substance: with bannerImage null the backdrop source is
+     * the portrait cover, and the production composition must
+     * still cover the screen with it — centre GREEN, bottom
+     * BLUE — at the 540p canvas, through the real HomeScreen.
+     */
+    @Test
     fun production_coverFallback_rest() {
-        composeRule.setContent {
-            XanymeTheme(darkTheme = true) { ProductionHome(heroNoBanner) }
-        }
-        val rest = capture()
-        report("fallback", rest)
-        // Portrait cover under Crop: scale 4.17, the visible
-        // window is the poster's centre slice (source y ≈ 215–474
-        // of 690): screen centre = the GREEN band, screen bottom
-        // = just inside the BLUE band. Coverage is what is being
-        // asserted — every edge is poster, never canvas.
-        assertBand("fallback", rest, rest.width / 2, rest.height / 2, 'G')
-        // 1.13.0: bottom-centre is a row card under the
-        // fixed stage; the margin point carries the sample.
-        assertBand("fallback", rest, 48, rest.height - 6, 'B')
-        assertBand("fallback", rest, 8, rest.height - 8, 'B')
+        probeCanvas("fallback-540p", 960.dp, 540.dp, pixelChecks = true, focusDrive = false, useNoBannerHero = true)
     }
 }

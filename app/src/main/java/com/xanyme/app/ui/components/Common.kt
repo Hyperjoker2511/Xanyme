@@ -37,6 +37,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -257,6 +261,48 @@ fun Modifier.tvRowFocusRing(
             Modifier
         }
     )
+
+/**
+ * The pack focus ring (1.14.0, spec §2.1/§3.1/§4.1): the
+ * Crunchyroll pack's focus treatment — a white ring of
+ * [ring] drawn [ringOffset] OUTSIDE the element, plus an
+ * optional [focusedScale] (the pack's 1.06). Drawn, never
+ * laid out: the ring is painted outside the element's
+ * bounds with drawWithCache, so focus never shifts layout
+ * and the rail's gap check (§4.1) holds — the focused
+ * card's ring + growth stay inside the gap. The caller
+ * tracks [focused] via onFocusChanged on the focusable
+ * node and passes it in; this only draws. Where the pack
+ * animates the scale (the poster card's 140 ms), the
+ * caller animates it and passes focusedScale = 1f so this
+ * helper contributes the ring alone.
+ */
+fun Modifier.tvPackFocusRing(
+    focused: Boolean,
+    ring: Dp,
+    ringOffset: Dp,
+    shape: Shape,
+    focusedScale: Float = 1.06f
+): Modifier = this
+    .graphicsLayer {
+        scaleX = if (focused) focusedScale else 1f
+        scaleY = if (focused) focusedScale else 1f
+    }
+    .drawWithCache {
+        val off = ringOffset.toPx()
+        val stroke = ring.toPx()
+        val outline = shape.createOutline(
+            Size(size.width + off * 2, size.height + off * 2),
+            layoutDirection, this
+        )
+        onDrawBehind {
+            if (focused) {
+                translate(-off, -off) {
+                    drawOutline(outline, Color.White, style = Stroke(stroke))
+                }
+            }
+        }
+    }
 
 /**
  * The TV ambient backdrop: the focused title's artwork washes the

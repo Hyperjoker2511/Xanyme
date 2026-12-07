@@ -36,10 +36,13 @@ import java.util.Collections
  *
  *  ZONE — the sample is the TEXT zone, not the whole frame: the
  *  hero's title/meta/synopsis column (x 5%–67% of the width,
- *  y 50%–80% of the height, the band the 220dp spacer + text
- *  block occupy on the 16:9 screen the 16:9 banner fills).
- *  Luma is the Rec.709-weighted mean of the sRGB channels — the
- *  physical quantity that decides white-text contrast.
+ *  y 15%–51% of the height — the hero band's text block at 16:9,
+ *  re-derived in 1.14.0 for the new band geometry: the text
+ *  sits bottom-anchored in the hero band, y ≈ 9–51% of screen
+ *  height, so the old y 50%–80% zone measured the ROWS region,
+ *  where no hero text sits). Luma is the Rec.709-weighted mean
+ *  of the sRGB channels — the physical quantity that decides
+ *  white-text contrast.
  *
  *  CURVE — [veilFor]: 0 at or below luma 115 (dark art, including
  *  the 150-class gate art at 107, keeps the PROVEN 1.2.1 values
@@ -63,7 +66,14 @@ import java.util.Collections
  * White-title contrast over the veiled sky title zone ≈ 8.2:1,
  * synopsis (0.78 alpha) ≈ 5.8:1 — vs 4.4:1 / 3.3:1 shipped.
  *
- * THE TEXT-COLUMN FLOOR (1.13.3 — the owner's 1.13.2 box
+ * THE TEXT-COLUMN FLOOR (1.13.3 — DELETED in 1.14.0, spec §3.1;
+ * the paragraph below is history, kept so the deletion reads as
+ * a decision: the 1.14.0 hero carries the pack's own horizontal
+ * veil inside the hero band, so the column floor's job is the
+ * pack veil's job now; [columnVeilFor]/[columnFloorLayerFor]
+ * are deleted with the layer, the column-floor Box itself
+ * lived in HomeScreen.kt's FullBleedBackdrop, deleted there):
+ * the owner's 1.13.2 box
  * photo): over the Steel Ball Run banner the meta line and
  * the synopsis still thinned where they crossed a light
  * band, even with the veil answering — the table above is
@@ -115,48 +125,6 @@ object BackdropVeil {
         return VEIL_CAP * t
     }
 
-    /** The text column's combined-veil floor (1.13.3):
-     *  whenever any veil is called, the column's combined
-     *  darkening is at least this — art that is bright
-     *  where the hero text stands must not leave the
-     *  column at a token veil because the measured zone
-     *  averaged darker. */
-    const val COLUMN_FLOOR = 0.28f
-
-    /** The column's veil runs at this multiple of the
-     *  uniform veil above the floor (1.13.3). */
-    const val COLUMN_BOOST = 1.3f
-
-    /** The column's combined-veil cap (1.13.3): stronger
-     *  than the uniform [VEIL_CAP], still short of a flat
-     *  scrim — the art stays alive behind the text. */
-    const val COLUMN_CAP = 0.62f
-
-    /** The COMBINED veil over the hero text column for a
-     *  uniform veil of [veil] (1.13.3): 0 when the uniform
-     *  veil is 0 (dark art — the proven screen), otherwise
-     *  the uniform veil boosted, floored and capped as
-     *  above. */
-    fun columnVeilFor(veil: Float): Float =
-        if (veil <= 0f) {
-            0f
-        } else {
-            (veil * COLUMN_BOOST).coerceAtLeast(COLUMN_FLOOR).coerceAtMost(COLUMN_CAP)
-        }
-
-    /** The alpha of the ONE extra layer behind the text
-     *  column that brings its combined darkening from the
-     *  uniform [veil] to [columnVeilFor] (1.13.3): the
-     *  scrims multiply, so the layer solves
-     *  1 − (1 − veil)(1 − layer) = columnVeilFor(veil).
-     *  0 whenever the uniform veil already meets the
-     *  column target. */
-    fun columnFloorLayerFor(veil: Float): Float {
-        val target = columnVeilFor(veil)
-        if (target <= veil || veil >= 1f) return 0f
-        return (target - veil) / (1f - veil)
-    }
-
     fun topBarPeakFor(veil: Float): Float =
         TOPBAR_BASE + TOPBAR_BOOST * (veil / VEIL_CAP).coerceIn(0f, 1f)
 
@@ -201,10 +169,18 @@ object BackdropVeil {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 8 || h < 8) return null
+        // 1.14.0 (spec §3.1, B8): the hero text sits in the hero
+        // band (y ≈ 9–51% of screen height at 16:9), so the
+        // sampled zone is y 15–51% of the banner — the old
+        // y 50–80% measured the ROWS region, where no hero
+        // text sits in the new layout. x 5–67% unchanged; the
+        // 67% edge is authoritative (the column's layout bound
+        // is 68.5%, the 1.5% strip immaterial to a mean-luma
+        // decision — R2-N5).
         val x0 = (0.05f * w).toInt()
         val x1 = (0.67f * w).toInt().coerceAtLeast(x0 + 1)
-        val y0 = (0.50f * h).toInt()
-        val y1 = (0.80f * h).toInt().coerceAtLeast(y0 + 1)
+        val y0 = (0.15f * h).toInt()
+        val y1 = (0.51f * h).toInt().coerceAtLeast(y0 + 1)
         val zw = x1 - x0
         val zh = y1 - y0
         val pixels = IntArray(zw * zh)
