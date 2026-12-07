@@ -709,7 +709,12 @@ class HeroProductionProbeTest {
         var captionTopPx: Float? = null
         for (candidate in listOf("Second Show", "Reincarnated as a Sword Another Wish to Live a Carefree Life")) {
             val found = composeRule.onAllNodesWithText(candidate).fetchSemanticsNodes()
-                .filter { it.boundsInRoot.top < viewportTopPx + L.rowBlock.value * density }
+                // The caption must stand in the FIRST row block:
+                // rows 2–4 captions report zero bounds (top 0)
+                // in this harness, and 0 < viewportTop + rowBlock
+                // would admit them — the lower bound below keeps
+                // only the CW row's own caption.
+                .filter { it.boundsInRoot.top >= viewportTopPx - 2f && it.boundsInRoot.top < viewportTopPx + L.rowBlock.value * density }
             if (found.isNotEmpty()) {
                 captionTopPx = found.minOf { it.boundsInRoot.top }
                 break

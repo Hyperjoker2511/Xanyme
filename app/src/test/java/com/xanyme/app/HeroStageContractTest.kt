@@ -673,8 +673,24 @@ class HeroStageContractTest {
         val art = windowArtRows(bmp)
         println("STAGE rest windowArtRows=$art (poster ${posterTopPx.toInt()}..${posterBottomPx.toInt()}px)")
         assertTrue("rest: the first row's poster art must reach the viewport's lower band — art rows in the lower band = $art", art >= 2)
-        composeRule.onNodeWithText("Reincarnated as a Sword Another Wish to Live a Carefree Life")
-            .assertIsDisplayed()
+        // The caption stands displayed below the art, inside the
+        // screen. The title appears TWICE (the hero title AND
+        // this media's CW caption), so onNodeWithText's
+        // exactly-one rule fails — address the caption by
+        // position: the node whose top stands in the rows
+        // viewport (the hero title is above it).
+        val captionNodes = composeRule
+            .onAllNodesWithText("Reincarnated as a Sword Another Wish to Live a Carefree Life")
+            .fetchSemanticsNodes()
+            .filter { it.boundsInRoot.top >= viewportTopPx }
+        assertTrue(
+            "rest: the first row's caption must stand displayed below the art — caption nodes in the viewport = ${captionNodes.size}",
+            captionNodes.isNotEmpty()
+        )
+        assertTrue(
+            "rest: the first row's caption must stand displayed below the art",
+            captionNodes.any { it.boundsInRoot.height > 0f }
+        )
         // Play stands in the HERO band (never in the viewport):
         // its top is between the hero band's top and the
         // viewport's top.
