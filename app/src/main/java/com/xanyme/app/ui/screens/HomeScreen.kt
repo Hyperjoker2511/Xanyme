@@ -35,8 +35,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.relocation.BringIntoViewSpec
-import androidx.compose.foundation.relocation.LocalBringIntoViewSpec
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,7 +52,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -1260,35 +1257,23 @@ private fun TvHomeScreen(
     var probeHeroTopPx by remember { mutableStateOf(0) }
     var probeFocusLabel by remember { mutableStateOf("none yet") }
 
-    // The bring-into-view guard (1.17.4): the focus system's
-    // own bring-into-view is this column's ONLY scroll driver
-    // (the 1.9.0 one-driver rule — the rows' cards opt out of
-    // their explicit requester for exactly this reason). The
-    // column runs under a spec that returns ZERO scroll
-    // whenever the focused child is already fully visible
-    // inside the container, and delegates every other case to
-    // the platform default it captured: focusing anything
-    // inside the hero (or any fully-visible element) can
-    // never drag the page, by construction rather than by
-    // the default spec's path through the lazy list.
-    val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
-    val homeBringIntoViewSpec = remember(defaultBringIntoViewSpec) {
-        object : BringIntoViewSpec {
-            override val pivotFraction: Float
-                get() = defaultBringIntoViewSpec.pivotFraction
-
-            override fun calculateScrollDistance(
-                offset: Float,
-                size: Float,
-                containerSize: Float
-            ): Float {
-                if (offset >= 0f && offset + size <= containerSize) return 0f
-                return defaultBringIntoViewSpec.calculateScrollDistance(
-                    offset, size, containerSize
-                )
-            }
-        }
-    }
+    // The bring-into-view guard, as far as this Compose
+    // version allows (1.17.4): the intended mechanism — a
+    // LocalBringIntoViewSpec that returns zero scroll for an
+    // already-fully-visible child — does not exist in
+    // foundation 1.7.6 (BringIntoViewSpec arrives in 1.8),
+    // and 1.7.6 offers no interception point between a child
+    // and the column's own bring-into-view parent, so the
+    // spec is NOT provided here (the CI compile of this
+    // round proved the absence). What stands instead: the
+    // focus system's scroll is this column's only driver
+    // (the 1.9.0 one-driver rule), every hero focusable is
+    // fully visible at rest (the default bring-into-view is
+    // a no-op for a fully-visible rect), and the two
+    // mechanisms that could put focus below the hero at
+    // open — the claim's early stand-down and the stale
+    // focus memory — are fixed above. Revisit the spec if
+    // the Compose BOM ever moves to 1.8+.
 
     val listState = rememberLazyListState()
     // The probe's settle shot (1.17.4): once the hero exists
@@ -1404,12 +1389,6 @@ private fun TvHomeScreen(
                     }
                 }
                 else -> {
-                    // 1.17.4: the column runs under the
-                    // guarded bring-into-view spec (see
-                    // homeBringIntoViewSpec above).
-                    CompositionLocalProvider(
-                        LocalBringIntoViewSpec provides homeBringIntoViewSpec
-                    ) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -1714,7 +1693,6 @@ private fun TvHomeScreen(
                         item(key = "bottom-spacer") {
                             Spacer(modifier = Modifier.height(du(TvHomeSpec.BOTTOM_SPACER)))
                         }
-                    }
                     }
                 }
             }
