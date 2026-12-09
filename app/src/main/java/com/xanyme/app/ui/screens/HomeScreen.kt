@@ -75,8 +75,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -774,6 +776,21 @@ private fun TvHomeScreen(
     // the banner, a poster) writes false through the hooks
     // below; the hero container's own hook writes both ways.
     var heroFocusInside by remember { mutableStateOf(true) }
+    // Whether focus has genuinely been inside the hero on
+    // this visit (Play's claim delivered, or the viewer
+    // moved it there). The hero container's focus hook
+    // fires once at first composition with hasFocus=false —
+    // nothing is focused yet, the claim has not landed —
+    // and that transient write must not rewrite the landing
+    // state: if it did, rotation would be dead at rest
+    // until a real focus event, even though C-B9's landing
+    // state IS "inside" (and on a real box the same kill
+    // lands whenever the claim races the window's focus).
+    // Only a focus-out AFTER focus was truly inside counts
+    // as leaving the hero; the header / banner / notice /
+    // row hooks keep writing false on their own real focus
+    // gains, untouched.
+    var heroFocusClaimed by remember { mutableStateOf(false) }
     // The opening Play claim (kept shape): armed once per
     // visit, never on a Details return; stood down by the
     // first focus gain anywhere on Home.
@@ -999,8 +1016,19 @@ private fun TvHomeScreen(
                                     upTarget = tabRequesters[0],
                                     downTarget = heroDownTarget,
                                     onFocusChanged = { inside ->
-                                        heroFocusInside = inside
-                                        if (inside) onAnyFocusGain()
+                                        if (inside) {
+                                            heroFocusClaimed = true
+                                            heroFocusInside = true
+                                            onAnyFocusGain()
+                                        } else if (heroFocusClaimed) {
+                                            heroFocusInside = false
+                                        }
+                                        // else: the container's
+                                        // first-composition
+                                        // hasFocus=false, before
+                                        // any claim — the landing
+                                        // state stands (see
+                                        // heroFocusClaimed above).
                                     }
                                 )
                             } else {
@@ -1425,7 +1453,27 @@ fun TvHero(
                 fontWeight = FontWeight.W800,
                 letterSpacing = su(-0.8f),
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                // C-B4's "line height 1.0" made literal: with
+                // the platform defaults the 52u line box is
+                // NOT what renders — measured in the full
+                // Home composition (HeroProductionProbeTest,
+                // xhdpi) one line's node stood 122px =
+                // 52sp x 1.17, the platform font's natural
+                // line height including font padding added
+                // around the set lineHeight. Dropping font
+                // padding and trimming the first/last line
+                // boxes makes one line exactly 52u (104px)
+                // and two exactly 104u — dead centre of
+                // HeroTitleFitTest's 46..60 / 96..114dp
+                // windows, which keep passing unchanged.
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.Both
+                    )
+                )
             )
             Spacer(modifier = Modifier.height(du(TvHomeSpec.HERO_TITLE_TO_META_GAP)))
             val meta = heroMetaLine(media)

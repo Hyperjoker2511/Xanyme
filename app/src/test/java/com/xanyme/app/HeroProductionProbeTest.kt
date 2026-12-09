@@ -252,7 +252,7 @@ class HeroProductionProbeTest {
         // composition, so the row runs wider here; the
         // across-count pin itself lives in HomeLayoutTest).
         val fifthRightDp = (firstFive[4].positionInRoot.x + firstFive[4].size.width) / 2
-        assertEquals(826, fifthRightDp)
+        assertEquals(826f, fifthRightDp)
         println("PROBE posters=${posters.size} fifthRight=${fifthRightDp}dp")
     }
 

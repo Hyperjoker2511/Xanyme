@@ -188,7 +188,26 @@ class HeroBackdropProofTest {
             composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty()
         }
         settle()
-        val bmp = drawFrame()
+        // Coil's load completes OFF the main looper (its IO
+        // dispatcher runs the interceptor chain, the result
+        // is delivered back asynchronously), so main-looper
+        // idling alone can settle while the art has not
+        // painted yet — the frame then still shows the hero
+        // box's flat Surface2 fallback, which is exactly the
+        // ff20212a this gate caught. Poll real draws until
+        // the art pixel appears (the 1.14.0 form of this
+        // proof polled the same way), bounded by attempts —
+        // 100 x ~300 ms of real sleep, matching the old
+        // proof's 30 s patience. The four assertions below
+        // then run at full strength, same pixels, same
+        // predicates, on the final frame.
+        var bmp = drawFrame()
+        var attempts = 0
+        while (!isArt(bmp.getPixel(1800, 400)) && attempts < 100) {
+            Thread.sleep(300)
+            bmp = drawFrame()
+            attempts++
+        }
         // xhdpi: 1dp = 2px. Hero box: x 4..932dp, y 64..377dp
         // (header 56 + top pad 8 + height 313.2).
         // (1) INSIDE the box, right of the scrim's end
