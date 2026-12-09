@@ -122,10 +122,6 @@ class SafeFrameProofTest {
                             ) {
                                 TvRail(
                                     currentRoute = "home",
-                                    signedIn = false,
-                                    viewerName = null,
-                                    avatarUrl = null,
-                                    avatarRequester = FocusRequester(),
                                     itemRequesters = TV_RAIL_ITEMS.map { FocusRequester() },
                                     onNavigate = {}
                                 )

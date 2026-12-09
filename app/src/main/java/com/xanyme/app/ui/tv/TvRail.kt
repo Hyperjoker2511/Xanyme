@@ -1,26 +1,29 @@
 package com.xanyme.app.ui.tv
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryBooks
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.getValue
@@ -37,9 +40,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 
 /** One rail destination (spec §2 decision 1 / §3.1): the six
  *  items, in rail order. `library` is the My List route's
@@ -68,7 +70,13 @@ val TV_TAB_ROUTES: Set<String> = TV_RAIL_ITEMS.map { it.route }.toSet()
  *  radius du(26), gaps du(15), icons du(17), tiles
  *  du(32)). [FLOAT_MARGIN] is the air between the safe
  *  frame's left line and the bar (mockup: frame 96px,
- *  bar 120px → du(12)). */
+ *  bar 120px → du(12)).
+ *
+ *  1.17.4: the slim bar's width is no longer a fixed
+ *  number on the bar — it falls out of the tiles plus
+ *  [BAR_PAD_H] on both sides (10 + 32 + 10 = 52, the
+ *  same du(52)), so the bar can grow to fit an expanded
+ *  pill and settle back to exactly the same slim width. */
 internal object TvRailSpec {
     const val WIDTH = 52f
     const val TILE = 32f
@@ -77,7 +85,12 @@ internal object TvRailSpec {
     const val TILE_GAP = 15f
     const val BAR_RADIUS = 26f
     const val BAR_PAD_V = 13f
+    const val BAR_PAD_H = 10f
     const val FLOAT_MARGIN = 12f
+    // The focused item's word (1.17.4): text size and the
+    // air after it inside the pill.
+    const val LABEL_TEXT = 13f
+    const val PILL_END_PAD = 14f
 }
 
 /**
@@ -94,33 +107,38 @@ internal object TvRailSpec {
  * directly over poster art under a fading gradient) is
  * gone with the strip.
  *
- * Contents, top to bottom: the viewer avatar door (the
- * AniList avatar image when signed in with one, else the
- * person glyph — a focusable door to Settings/Account, as
- * before), then [TV_RAIL_ITEMS] in order, Settings last
- * in the column (the floating column is compact — no
- * weight spacer, no bottom pinning). Icons only, no
- * labels, no logo box, as locked since design v2.
+ * Contents: [TV_RAIL_ITEMS] in order, Settings last —
+ * and nothing else. 1.17.4 (owner ruling): the avatar
+ * tile that used to sit on top is GONE. It navigated to
+ * the same "settings" route as the Settings item below
+ * it — two doors to one place — and the tree has no
+ * separate profile/account route for it to own (the
+ * account lives inside Settings, in its Account & sync
+ * section). One settings door: the gear.
  *
- * Tiles are du(32). The CURRENT route's tile is a WHITE
- * CIRCLE with a black icon (the mockup's selected state);
- * a FOCUSED tile takes the same white circle; every other
- * icon is white 62% (the mockup's unselected colour).
+ * 1.17.4 (owner ruling): the FOCUSED item EXPANDS into
+ * a white pill carrying its word — "Home", "Search",
+ * every item the same — so the viewer can read where
+ * they are instead of guessing at icons. The expansion
+ * is the item's own focus state and nothing else: the
+ * moment focus leaves the rail for the page, no item is
+ * focused, every pill settles back and the bar returns
+ * to its slim icons-only width on the same calm spring.
+ * No lingering expanded bar over content, ever. The
+ * CURRENT route's tile at rest is the white circle (the
+ * mockup's selected state), as before; a focused tile
+ * takes the white treatment too (as the pill).
+ *
  * Focus totality is wired with explicit focus properties,
- * not left to spatial search: the avatar's Down is the Home
- * item; each item's Up/Down is its neighbour; Down from
- * Settings stays on Settings; Up from the avatar stays on
- * the avatar. Right leaves the bar by ordinary spatial
- * focus movement.
+ * not left to spatial search: each item's Up/Down is its
+ * neighbour; Up from Home and Down from Settings stay
+ * put (FocusRequester.Cancel). Right leaves the bar by
+ * ordinary spatial focus movement.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvRail(
     currentRoute: String,
-    signedIn: Boolean,
-    viewerName: String?,
-    avatarUrl: String?,
-    avatarRequester: FocusRequester,
     itemRequesters: List<FocusRequester>,
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -128,7 +146,12 @@ fun TvRail(
     val barShape = RoundedCornerShape(du(TvRailSpec.BAR_RADIUS))
     Box(
         modifier = modifier
-            .width(du(TvRailSpec.WIDTH))
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
             .shadow(du(18f), barShape)
             .clip(barShape)
             .background(Color(0xFF121218).copy(alpha = 0.78f))
@@ -137,18 +160,12 @@ fun TvRail(
     ) {
         Column(
             modifier = Modifier
-                .padding(vertical = du(TvRailSpec.BAR_PAD_V)),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(
+                    horizontal = du(TvRailSpec.BAR_PAD_H),
+                    vertical = du(TvRailSpec.BAR_PAD_V)
+                ),
+            horizontalAlignment = Alignment.Start
         ) {
-            RailAvatarTile(
-                signedIn = signedIn,
-                viewerName = viewerName,
-                avatarUrl = avatarUrl,
-                requester = avatarRequester,
-                downRequester = itemRequesters.first(),
-                onClick = { onNavigate("settings") }
-            )
-            Spacer(modifier = Modifier.height(du(TvRailSpec.TILE_GAP)))
             // The rail items, in order, Settings last.
             TV_RAIL_ITEMS.forEachIndexed { index, item ->
                 RailItem(
@@ -156,7 +173,7 @@ fun TvRail(
                     selected = currentRoute == item.route,
                     requester = itemRequesters[index],
                     upRequester = if (index == 0) {
-                        avatarRequester
+                        FocusRequester.Cancel
                     } else {
                         itemRequesters[index - 1]
                     },
@@ -176,79 +193,15 @@ fun TvRail(
 }
 
 /**
- * The avatar door (design v2): a du(32) tile at radius du(9)
- * — the AniList avatar image when signed in with one, else
- * the person glyph. Focusable; OK opens the Settings route
- * (Settings/Account, as before). Focus draws the white
- * treatment: a white-filled tile for the glyph form, a white
- * ring around the photo form.
- */
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-private fun RailAvatarTile(
-    signedIn: Boolean,
-    viewerName: String?,
-    avatarUrl: String?,
-    requester: FocusRequester,
-    downRequester: FocusRequester,
-    onClick: () -> Unit
-) {
-    var focused by remember { mutableStateOf(false) }
-    // 1.17.2: the avatar slot is a CIRCLE (the floating
-    // bar's selected/focused language) — photo clipped to
-    // the circle, focus ringed or filled in white.
-    val shape = RoundedCornerShape(percent = 50)
-    val hasPhoto = signedIn && !avatarUrl.isNullOrBlank()
-    Box(
-        modifier = Modifier
-            .size(du(TvRailSpec.TILE))
-            .focusRequester(requester)
-            .onFocusChanged { state ->
-                focused = state.isFocused || state.hasFocus
-            }
-            .focusProperties {
-                up = FocusRequester.Cancel
-                down = downRequester
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
-            .then(
-                when {
-                    hasPhoto && focused ->
-                        Modifier.border(du(2f), Color.White, shape)
-                    !hasPhoto && focused ->
-                        Modifier.background(Color.White, shape)
-                    else -> Modifier
-                }
-            )
-            .clip(shape),
-        contentAlignment = Alignment.Center
-    ) {
-        when {
-            hasPhoto -> AsyncImage(
-                model = avatarUrl,
-                contentDescription = viewerName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(du(TvRailSpec.TILE))
-            )
-            else -> Icon(
-                imageVector = Icons.Filled.Person,
-                contentDescription = "Sign in",
-                tint = if (focused) Color.Black else Color.White.copy(alpha = 0.62f),
-                modifier = Modifier.size(du(19f))
-            )
-        }
-    }
-}
-
-/**
- * One rail item: a du(32) tile, icon du(17). The current
- * route's tile and a focused tile are a WHITE CIRCLE with
- * a black icon (the hero-fix mockup's selected state);
- * otherwise the icon is white 62% on the bar's glass.
- * No label, ever.
+ * One rail item (1.17.4): a du(32) tile that is a white
+ * CIRCLE with a black icon when it is the current route
+ * or focused, an icon in white 62% otherwise — and, while
+ * FOCUSED, a white PILL: the circle grows rightward into
+ * the item's word (black, semibold, one line) on the calm
+ * spring, and settles back to the circle the moment focus
+ * moves off it. The icon's slot is a fixed du(32) box at
+ * the pill's start, so the icon never moves sideways as
+ * the pill grows — the word opens beside it.
  */
 @Composable
 private fun RailItem(
@@ -261,9 +214,10 @@ private fun RailItem(
 ) {
     var focused by remember { mutableStateOf(false) }
     val lit = focused || selected
-    Box(
+    val pillShape = RoundedCornerShape(percent = 50)
+    Row(
         modifier = Modifier
-            .size(du(TvRailSpec.TILE))
+            .height(du(TvRailSpec.TILE))
             .focusRequester(requester)
             .onFocusChanged { state ->
                 focused = state.isFocused || state.hasFocus
@@ -276,23 +230,41 @@ private fun RailItem(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onClick() }
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
             .then(
                 if (lit) {
-                    Modifier.background(
-                        Color.White,
-                        RoundedCornerShape(percent = 50)
-                    )
+                    Modifier.background(Color.White, pillShape)
                 } else {
                     Modifier
                 }
             ),
-        contentAlignment = Alignment.Center
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = item.icon,
-            contentDescription = item.label,
-            tint = if (lit) Color.Black else Color.White.copy(alpha = 0.62f),
-            modifier = Modifier.size(du(TvRailSpec.ICON))
-        )
+        Box(
+            modifier = Modifier.size(du(TvRailSpec.TILE)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = item.label,
+                tint = if (lit) Color.Black else Color.White.copy(alpha = 0.62f),
+                modifier = Modifier.size(du(TvRailSpec.ICON))
+            )
+        }
+        if (focused) {
+            Text(
+                text = item.label,
+                color = Color.Black,
+                fontSize = su(TvRailSpec.LABEL_TEXT),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.padding(end = du(TvRailSpec.PILL_END_PAD))
+            )
+        }
     }
 }

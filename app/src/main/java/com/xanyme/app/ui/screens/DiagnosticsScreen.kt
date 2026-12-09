@@ -126,6 +126,22 @@ fun DiagnosticsScreen(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
+                    // The Home-at-open probe (1.17.4): one
+                    // line per launch, recorded by the TV
+                    // Home screen after it first settles —
+                    // the hero's measured height and window
+                    // top, the column's resting scroll and
+                    // where focus landed. Absent until Home
+                    // has settled once this launch (and on
+                    // the phone, where there is no TV Home).
+                    com.xanyme.app.ui.tv.HomeOpenProbe.current?.let { probe ->
+                        Text(
+                            probe,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                 }
                 if (entries.isNotEmpty()) {
                     OutlinedButton(

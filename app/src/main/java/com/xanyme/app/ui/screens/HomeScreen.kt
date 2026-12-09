@@ -35,6 +35,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewSpec
+import androidx.compose.foundation.relocation.LocalBringIntoViewSpec
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,7 +76,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -109,6 +114,7 @@ import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.TextSecondary
+import com.xanyme.app.ui.tv.HomeOpenProbe
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.LocalTvWindow
 import com.xanyme.app.ui.tv.TvColors
@@ -955,6 +961,7 @@ internal fun heroMetaLine(media: Media): String {
  * the hero (C-B9); Play is autofocused on landing, so
  * rotation runs at rest on the landing screen.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun TvHomeScreen(
     db: AppDatabase,
@@ -1084,7 +1091,18 @@ private fun TvHomeScreen(
     // first focus gain anywhere on Home.
     var playClaimArmed by remember { mutableStateOf(TvFocusMemory.lastDetailsId == null) }
     fun onAnyFocusGain() {
-        playClaimArmed = false
+        // 1.17.4: the claim stands down only once focus has
+        // genuinely been inside the hero (its own delivery,
+        // or the viewer moved it there). Before 1.17.4, ANY
+        // focus gain anywhere on Home — including a framework
+        // default-focus landing on a row card in the first
+        // frames, before the hero even existed — cancelled
+        // the claim for the whole visit, leaving focus (and
+        // the bring-into-view scroll that answers it)
+        // wherever that default landing put it: Home could
+        // open already scrolled with no press from the
+        // viewer at all.
+        if (heroFocusClaimed) playClaimArmed = false
     }
 
     LaunchedEffect(playClaimArmed, hero != null, tab) {
@@ -1108,6 +1126,32 @@ private fun TvHomeScreen(
                     "The Play button's focus requester was still not attached after 90 frames."
                 )
             }
+        }
+    }
+
+    // The stale focus-memory sweep (1.17.4): TvFocusMemory
+    // is a process-lifetime value, set on every poster →
+    // Details hop and cleared only when the same poster
+    // recomposes on Home and reclaims focus. If that poster
+    // is not on this Home (the lists moved on) or sits in a
+    // row the column never composes at rest, the memory is
+    // never cleared — and because playClaimArmed reads it at
+    // entry, every later Home entry starts with the Play
+    // claim suppressed and no reclaim coming: the framework's
+    // default focus decides the landing, and its
+    // bring-into-view can open Home already scrolled, on
+    // every open, with zero viewer input. Once this visit's
+    // data has settled, a memory STILL standing was never
+    // reclaimed: clear it and give Play its claim for this
+    // visit. A poster that did reclaim cleared the memory
+    // itself at composition, long before this runs, so the
+    // designed return-to-poster path is untouched.
+    LaunchedEffect(cwLoaded, loading) {
+        if (cwLoaded && !loading &&
+            TvFocusMemory.lastDetailsId != null && !heroFocusClaimed
+        ) {
+            TvFocusMemory.lastDetailsId = null
+            playClaimArmed = true
         }
     }
 
@@ -1205,7 +1249,68 @@ private fun TvHomeScreen(
         label = "homeContentAlpha"
     )
 
+    // The Home-at-open probe state (1.17.4): the hero item's
+    // measured height and window top, written by the layout
+    // hook on the hero item below; the focus label, written
+    // by the same focus hooks that already track gains for
+    // the Play claim. The settle effect under listState
+    // publishes all of it (plus the column's resting scroll)
+    // to HomeOpenProbe, once per launch, for Diagnostics.
+    var probeHeroHeightPx by remember { mutableStateOf(0) }
+    var probeHeroTopPx by remember { mutableStateOf(0) }
+    var probeFocusLabel by remember { mutableStateOf("none yet") }
+
+    // The bring-into-view guard (1.17.4): the focus system's
+    // own bring-into-view is this column's ONLY scroll driver
+    // (the 1.9.0 one-driver rule — the rows' cards opt out of
+    // their explicit requester for exactly this reason). The
+    // column runs under a spec that returns ZERO scroll
+    // whenever the focused child is already fully visible
+    // inside the container, and delegates every other case to
+    // the platform default it captured: focusing anything
+    // inside the hero (or any fully-visible element) can
+    // never drag the page, by construction rather than by
+    // the default spec's path through the lazy list.
+    val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
+    val homeBringIntoViewSpec = remember(defaultBringIntoViewSpec) {
+        object : BringIntoViewSpec {
+            override val pivotFraction: Float
+                get() = defaultBringIntoViewSpec.pivotFraction
+
+            override fun calculateScrollDistance(
+                offset: Float,
+                size: Float,
+                containerSize: Float
+            ): Float {
+                if (offset >= 0f && offset + size <= containerSize) return 0f
+                return defaultBringIntoViewSpec.calculateScrollDistance(
+                    offset, size, containerSize
+                )
+            }
+        }
+    }
+
     val listState = rememberLazyListState()
+    // The probe's settle shot (1.17.4): once the hero exists
+    // and Continue Watching has settled, give the opening
+    // state a beat to finish (the Play claim's retry window
+    // runs 90 frames) and record the resting picture ONCE
+    // per launch. HomeOpenProbe.claim() is the process-level
+    // guard, so tab switches and Details returns within the
+    // launch never overwrite the launch's own numbers.
+    LaunchedEffect(hero != null, cwLoaded) {
+        if (hero != null && cwLoaded && HomeOpenProbe.current == null) {
+            delay(700)
+            if (HomeOpenProbe.claim()) {
+                val idx = listState.firstVisibleItemIndex
+                val off = listState.firstVisibleItemScrollOffset
+                val scrollText = if (idx == 0) "$off" else "item $idx + $off px"
+                HomeOpenProbe.current =
+                    "Home at open: hero $probeHeroHeightPx px · top $probeHeroTopPx · " +
+                        "scroll $scrollText · focus $probeFocusLabel"
+            }
+        }
+    }
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -1252,6 +1357,17 @@ private fun TvHomeScreen(
         // like ~213dpi against the harness's assumptions,
         // and his 1.17.2 photo showed the hero at ~48%.)
         val heroH = maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION
+        // The probe's layout hook (1.17.4), shared by the
+        // hero and its skeleton: the hero item's measured
+        // height and its top edge in the window, captured
+        // until the probe's one shot is recorded — after
+        // that the hook writes nothing.
+        val heroProbeModifier = Modifier.onGloballyPositioned { coords ->
+            if (HomeOpenProbe.current == null) {
+                probeHeroHeightPx = coords.size.height
+                probeHeroTopPx = coords.positionInWindow().y.toInt()
+            }
+        }
         // 1.17.0 (Home design v2): no header row — the switch
         // pill floats over the content at the top-right (see
         // the TvHomeHeader call after the when), and the hero
@@ -1288,6 +1404,12 @@ private fun TvHomeScreen(
                     }
                 }
                 else -> {
+                    // 1.17.4: the column runs under the
+                    // guarded bring-into-view spec (see
+                    // homeBringIntoViewSpec above).
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides homeBringIntoViewSpec
+                    ) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -1341,12 +1463,14 @@ private fun TvHomeScreen(
                                         null
                                     },
                                     requesters = heroRequesters,
+                                    probeModifier = heroProbeModifier,
                                     upTarget = tabRequesters[0],
                                     downTarget = heroDownTarget,
                                     onFocusChanged = { inside ->
                                         if (inside) {
                                             heroFocusClaimed = true
                                             heroFocusInside = true
+                                            probeFocusLabel = "Play"
                                             onAnyFocusGain()
                                         } else if (heroFocusClaimed) {
                                             heroFocusInside = false
@@ -1370,6 +1494,7 @@ private fun TvHomeScreen(
                                         .height(heroH)
                                         .background(TvColors.Surface2)
                                         .tvHomeShimmer()
+                                        .then(heroProbeModifier)
                                 )
                             }
                         }
@@ -1420,6 +1545,7 @@ private fun TvHomeScreen(
                                                 if (state.isFocused) {
                                                     onAnyFocusGain()
                                                     heroFocusInside = false
+                                                    probeFocusLabel = "Diagnostics banner"
                                                 }
                                             }
                                             .padding(horizontal = du(22f)),
@@ -1470,6 +1596,7 @@ private fun TvHomeScreen(
                                                 if (state.isFocused) {
                                                     onAnyFocusGain()
                                                     heroFocusInside = false
+                                                    probeFocusLabel = "Update notice"
                                                 }
                                             }
                                             .padding(horizontal = du(16f), vertical = du(8f)),
@@ -1543,6 +1670,7 @@ private fun TvHomeScreen(
                                     onFocusGain = {
                                         onAnyFocusGain()
                                         heroFocusInside = false
+                                        probeFocusLabel = "Poster"
                                     },
                                     onOpenDetails = onOpenDetails,
                                     onPosterLongClick = { onPosterLongClick(it, true) }
@@ -1571,6 +1699,7 @@ private fun TvHomeScreen(
                                         onFocusGain = {
                                             onAnyFocusGain()
                                             heroFocusInside = false
+                                            probeFocusLabel = "Poster"
                                         },
                                         onOpenDetails = onOpenDetails,
                                         onPosterLongClick = { onPosterLongClick(it, false) }
@@ -1585,6 +1714,7 @@ private fun TvHomeScreen(
                         item(key = "bottom-spacer") {
                             Spacer(modifier = Modifier.height(du(TvHomeSpec.BOTTOM_SPACER)))
                         }
+                    }
                     }
                 }
             }
@@ -1604,6 +1734,7 @@ private fun TvHomeScreen(
             onFocusGain = {
                 onAnyFocusGain()
                 heroFocusInside = false
+                probeFocusLabel = "Anime / Source switch"
             },
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -1779,7 +1910,11 @@ fun TvHero(
     downTarget: FocusRequester? = null,
     onFocusChanged: (Boolean) -> Unit = {},
     claimInitialFocus: Boolean = false,
-    onInitialFocusClaimed: () -> Unit = {}
+    onInitialFocusClaimed: () -> Unit = {},
+    // 1.17.4: the Home-at-open probe's layout hook, applied
+    // to the hero's root so Diagnostics can read the hero's
+    // measured height and window position off the box.
+    probeModifier: Modifier = Modifier
 ) {
     val internalPlayRequester = remember { FocusRequester() }
     if (claimInitialFocus) {
@@ -1805,6 +1940,7 @@ fun TvHero(
             .background(TvColors.Surface2)
             .testTag("tvHero")
             .onFocusChanged { state -> onFocusChanged(state.hasFocus) }
+            .then(probeModifier)
     ) {
         // The stage (1.16.0, Part B): backdrop + copy swap
         // on rotation through TvHeroStage. The scrims ride

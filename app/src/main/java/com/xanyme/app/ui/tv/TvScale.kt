@@ -81,6 +81,28 @@ object TvWindowInfo {
 }
 
 /**
+ * The Home-at-open probe (1.17.4): ONE line per app launch,
+ * written by TvHomeScreen after Home first settles — the
+ * hero's measured height and window position, the column's
+ * resting scroll offset and where focus landed — read by
+ * the Diagnostics screen beside the Window line. Three
+ * builds in a row were judged by photographs of a screen
+ * whose scroll position nobody could see; this line makes
+ * every future size report from any box arrive with its own
+ * verdict attached. Process-level once-guard, exactly like
+ * [TvWindowInfo]'s: one shot per launch, no per-frame work.
+ */
+object HomeOpenProbe {
+    @Volatile var current: String? = null
+
+    private val claimed =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True exactly once per process, for the first caller. */
+    fun claim(): Boolean = claimed.compareAndSet(false, true)
+}
+
+/**
  * The OVERSCAN-SAFE frame (1.17.1, Defect 1): the part of the
  * window a cropping TV actually shows. The 1.17.0 Home v2
  * shell exempted Home from every inset and drew the rail,

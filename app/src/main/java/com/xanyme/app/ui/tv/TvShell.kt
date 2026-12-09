@@ -26,10 +26,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.ui.components.SafeMargins
-import com.xanyme.app.data.AniListAuthClient
-import com.xanyme.app.data.AniListViewerState
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Diagnostics
 import kotlinx.coroutines.delay
@@ -93,10 +90,11 @@ import kotlinx.coroutines.delay
  * scrolled posters can never slide under the bar again.
  *
  * Back (C-B10 + nit N6), tab routes only:
- *  - (1.17.0: the rail never expands — the old "rail
- *    expanded → Back collapses it" branch is gone with the
- *    expansion state machine; the rail is a fixed slim
- *    icons-only strip.)
+ *  - (1.17.0: the old "rail expanded → Back collapses it"
+ *    branch is gone with the expansion state machine.
+ *    1.17.4's focus expansion is not a Back state either:
+ *    the focused item's pill follows focus alone and
+ *    retracts the moment focus leaves the rail.)
  *  - a non-Home tab route → Back goes Home;
  *  - Home → the first Back shows a plain "Press Back again to
  *    exit" line (bottom-centre, composed here); a second Back
@@ -114,32 +112,13 @@ fun TvShell(
     var exitHintVisible by remember { mutableStateOf(false) }
     var exitHintAtMs by remember { mutableStateOf(0L) }
 
-    val avatarRequester = remember { FocusRequester() }
     val itemRequesters = remember { TV_RAIL_ITEMS.map { FocusRequester() } }
 
-    // The AniList identity for the rail's avatar block: the
-    // name is read live from the auth store (it recomposes on
-    // every route change, and sign-in returns through Settings);
-    // the avatar URL is in-memory only (AniListViewerState —
-    // the auth store's non-secret compartment deliberately
-    // holds no avatar field), refreshed by one Viewer call per
-    // shell composition while signed in. AniListAuthClient
-    // .viewer() itself publishes the result to that state.
-    val signedIn = AniListAuth.isSignedIn(context)
-    val storedName = AniListAuth.username(context)
-    LaunchedEffect(signedIn) {
-        if (signedIn) {
-            runCatching {
-                AniListAuthClient(
-                    tokenProvider = { AniListAuth.token(context.applicationContext) }
-                ).viewer()
-            }
-        } else {
-            AniListViewerState.clear()
-        }
-    }
-    val viewerName = AniListViewerState.viewerName ?: storedName
-    val avatarUrl = AniListViewerState.avatarUrl
+    // 1.17.4: the shell no longer reads the AniList identity
+    // at all. Its only consumer was the rail's avatar tile,
+    // removed this round (it duplicated the Settings door —
+    // see TvRail); the account lives in Settings, which runs
+    // its own sign-in panel and viewer reads.
 
     BackHandler(enabled = isTabRoute) {
         when {
@@ -310,10 +289,6 @@ fun TvShell(
                     ) {
                         TvRail(
                             currentRoute = currentRoute,
-                            signedIn = signedIn,
-                            viewerName = viewerName,
-                            avatarUrl = avatarUrl,
-                            avatarRequester = avatarRequester,
                             itemRequesters = itemRequesters,
                             onNavigate = onNavigate
                         )
