@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.SemanticsNode
@@ -18,7 +19,9 @@ import com.xanyme.app.ui.theme.XanymeTheme
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.TV_RAIL_ITEMS
 import com.xanyme.app.ui.tv.TvRail
+import com.xanyme.app.ui.tv.TvRailSpec
 import com.xanyme.app.ui.tv.TvSafeFrame
+import com.xanyme.app.ui.tv.du
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -39,21 +42,24 @@ import java.io.File
  *
  * What is proven here:
  *  1. Pure frame math at TWO window sizes: the frame is
- *     the window minus twice the inset on each axis, and
- *     the hero takes its 70% of the FRAME height (310.8dp
- *     at the reference 960x540 window; 436.8dp at
- *     1280x720) — never of the raw window.
+ *     the window minus twice the inset on each axis. The
+ *     hero's height basis moved OFF the frame in 1.17.2
+ *     (780/1080 of the WINDOW — the frame-basis year was
+ *     the small-hero defect); the frame still bounds the
+ *     hero's CONTENT. The default frame carries the
+ *     hero-fix mockup's insets: 48 horizontal, 32 vertical.
  *  2. Composed: the production rail, arranged exactly as
- *     TvShell arranges it (a full-size box padded by the
- *     frame's insets), stands with every tile FULLY inside
- *     the safe frame — no tile crosses the inset on any
- *     side. (The arrangement is replicated because TvShell
- *     itself needs the app's nav/auth/db graph; the shell's
- *     own wiring is pinned by the source assertions in
- *     test 3, so a shell change that dropped the padding
- *     would fail there.)
+ *     TvShell arranges it since 1.17.2 (a FLOATING glass
+ *     column, centred vertically at the frame's left line
+ *     + the float margin), stands with every tile fully
+ *     inside the frame with air — the bar is one object,
+ *     never bare icons over art. (The arrangement is
+ *     replicated because TvShell itself needs the app's
+ *     nav/auth/db graph; the shell's own wiring is pinned
+ *     by the source assertions in test 3, so a shell
+ *     change that dropped the placement would fail there.)
  *  3. Source pins: TvShell provides LocalTvSafeFrame and
- *     pads the rail by the frame's insets.
+ *     places the floating bar by the frame.
  */
 @RunWith(RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [30], qualifiers = "w960dp-h540dp-xhdpi")
@@ -71,10 +77,10 @@ class SafeFrameProofTest {
         assertEquals(444f, frame.heightDp, 0.01f)
         assertEquals(48f, frame.insetHDp, 0.01f)
         assertEquals(48f, frame.insetVDp, 0.01f)
-        // The hero's 70% is of the FRAME: 310.8dp, not the
-        // 378dp the raw window gave in 1.17.0.
-        assertEquals(310.8f, TvHomeSpec.heroHeightDp(frame.heightDp), 0.05f)
-        assertEquals(310.8f, TvHomeSpec.heroHeightDp(444f), 0.05f)
+        // 1.17.2: the hero's 780/1080 is of the WINDOW
+        // (390dp at the reference window) — the frame-basis
+        // 310.8dp of 1.17.1 was the small-hero defect.
+        assertEquals(390f, TvHomeSpec.heroHeightDp(540f), 0.05f)
     }
 
     @Test
@@ -82,15 +88,17 @@ class SafeFrameProofTest {
         val frame = TvSafeFrame.of(1280f, 720f, 48f)
         assertEquals(1184f, frame.widthDp, 0.01f)
         assertEquals(624f, frame.heightDp, 0.01f)
-        assertEquals(436.8f, TvHomeSpec.heroHeightDp(frame.heightDp), 0.05f)
+        assertEquals(520f, TvHomeSpec.heroHeightDp(720f), 0.05f)
     }
 
     @Test
     fun safeFrameMath_defaultIsTheReferenceFrame() {
-        assertEquals(TvSafeFrame.of(960f, 540f, 48f), TvSafeFrame.DEFAULT)
+        // The mockup's frame: 48 horizontal, 32 vertical.
+        assertEquals(TvSafeFrame.of(960f, 540f, 48f, 32f), TvSafeFrame.DEFAULT)
+        assertEquals(476f, TvSafeFrame.DEFAULT.heightDp, 0.01f)
     }
 
-    // ---- 2. The rail stands fully inside the frame ----
+    // ---- 2. The floating bar stands inside the frame ----
 
     @Test
     fun railTilesStandFullyInsideTheSafeFrame() {
@@ -99,27 +107,29 @@ class SafeFrameProofTest {
             XanymeTheme(darkTheme = true) {
                 CompositionLocalProvider(LocalTvSafeFrame provides frame) {
                     Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
-                        // TvShell's arrangement, verbatim in
-                        // shape: a full-size box padded by the
-                        // frame's insets, the rail inside it.
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(
-                                    start = frame.insetHDp.dp,
-                                    top = frame.insetVDp.dp,
-                                    bottom = frame.insetVDp.dp
+                        // TvShell's arrangement since 1.17.2,
+                        // verbatim in shape: the bar floats,
+                        // centred vertically, at the frame's
+                        // left line + the float margin.
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(
+                                        start = frame.insetHDp.dp +
+                                            du(TvRailSpec.FLOAT_MARGIN)
+                                    )
+                            ) {
+                                TvRail(
+                                    currentRoute = "home",
+                                    signedIn = false,
+                                    viewerName = null,
+                                    avatarUrl = null,
+                                    avatarRequester = FocusRequester(),
+                                    itemRequesters = TV_RAIL_ITEMS.map { FocusRequester() },
+                                    onNavigate = {}
                                 )
-                        ) {
-                            TvRail(
-                                currentRoute = "home",
-                                signedIn = false,
-                                viewerName = null,
-                                avatarUrl = null,
-                                avatarRequester = FocusRequester(),
-                                itemRequesters = TV_RAIL_ITEMS.map { FocusRequester() },
-                                onNavigate = {}
-                            )
+                            }
                         }
                     }
                 }
@@ -127,23 +137,27 @@ class SafeFrameProofTest {
         }
         composeRule.waitForIdle()
         // xhdpi harness: 1dp = 2px; the window is 960x540dp.
-        val insetPx = 48f * 2
+        // The bar's left edge is at (48 + 12) x 2 = 120px;
+        // its tiles are centred in the 104px-wide bar, so
+        // no tile may start left of 120px, and every tile
+        // must clear the frame's vertical lines (64px top,
+        // (540 - 32) x 2 = 1016px bottom).
         val tiles: List<SemanticsNode> =
             composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes()
         assertTrue("the rail must compose its tiles (found ${tiles.size})", tiles.size >= 4)
         for (tile in tiles) {
             val b = tile.boundsInRoot
             assertTrue(
-                "tile left ${b.left}px must not cross the safe inset ${insetPx}px",
-                b.left >= insetPx - 2f
+                "tile left ${b.left}px must not cross the bar's left edge 120px",
+                b.left >= 120f - 2f
             )
             assertTrue(
-                "tile top ${b.top}px must not cross the safe inset ${insetPx}px",
-                b.top >= insetPx - 2f
+                "tile top ${b.top}px must not cross the frame's top 64px",
+                b.top >= 64f - 2f
             )
             assertTrue(
-                "tile bottom ${b.bottom}px must not cross the frame's bottom ${(540f - 48f) * 2}px",
-                b.bottom <= (540f - 48f) * 2 + 2f
+                "tile bottom ${b.bottom}px must not cross the frame's bottom 1016px",
+                b.bottom <= 1016f + 2f
             )
             assertTrue(
                 "tile right ${b.right}px must stay inside the window",
@@ -171,10 +185,10 @@ class SafeFrameProofTest {
                 shell.contains("SafeMargins.storedDp(context)")
         )
         assertTrue(
-            "the rail must be padded by the frame's insets",
-            shell.contains("start = safeFrame.insetHDp.dp") &&
-                shell.contains("top = safeFrame.insetVDp.dp") &&
-                shell.contains("bottom = safeFrame.insetVDp.dp")
+            "the bar must float at the frame's left line + the float margin",
+            shell.contains("Alignment.CenterStart") &&
+                shell.contains("start = safeFrame.insetHDp.dp +") &&
+                shell.contains("TvRailSpec.FLOAT_MARGIN")
         )
     }
 

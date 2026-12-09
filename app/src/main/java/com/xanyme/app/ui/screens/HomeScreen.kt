@@ -61,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -107,6 +108,7 @@ import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.TextSecondary
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
+import com.xanyme.app.ui.tv.LocalTvWindow
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.TvHeroStage
 import com.xanyme.app.ui.tv.du
@@ -599,23 +601,31 @@ fun HomeScreen(
  * bounds and pixels.
  */
 internal object TvHomeSpec {
-    // The floating switch pill (1.17.0, Home design v2 —
-    // LOCKED): overlaid at the top-right of Home's root,
-    // top du(21) / end du(28); container black 55% + 1dp
-    // white 22% border, radius full; segment text su(10.5)
-    // (the design's 21px ÷ 2), segment padding 13 x 5.5u,
-    // container padding 2.5u.
-    const val SWITCH_TOP = 21f
-    const val SWITCH_END = 28f
-    const val SWITCH_PAD = 2.5f
-    const val TAB_TEXT = 10.5f
-    const val TAB_PAD_H = 13f
-    const val TAB_PAD_V = 5.5f
+    // The floating switch pill (1.17.0, Home design v2;
+    // 1.17.2 — the approved hero-fix mockup): overlaid at
+    // the top-right of Home's root, INSIDE the safe frame
+    // with the mockup's 12-unit float margin on both axes
+    // (mockup: right 120px = frame 96 + 24, top 88px =
+    // frame 64 + 24); container black 55% + 1dp white 22%
+    // border, radius full; segment text su(13) (the
+    // mockup's 26px ÷ 2), segment padding 15 x 6.5u,
+    // container padding 3u.
+    const val SWITCH_TOP = 12f
+    const val SWITCH_END = 12f
+    const val SWITCH_PAD = 3f
+    const val TAB_TEXT = 13f
+    const val TAB_PAD_H = 15f
+    const val TAB_PAD_V = 6.5f
 
     /** Hero height as a fraction of the WINDOW height
-     *  (1.17.0, design v2: the full-bleed hero stands 70%
-     *  of the window — the design's 760 of 1080). */
-    const val HERO_HEIGHT_FRACTION = 0.70f
+     *  (1.17.2 — the approved hero-fix mockup: the
+     *  full-bleed hero stands 780px of the 1080 reference
+     *  = 72.2% of the SCREEN. 1.17.1 took 70% of the safe
+     *  FRAME's height instead — 57.6% of the screen — and
+     *  the hero read small and cluttered on the owner's
+     *  TV, his photo vs the mockup. The frame constrains
+     *  the hero's CONTENT, never its height or its art.) */
+    const val HERO_HEIGHT_FRACTION = 780f / 1080f
 
     /**
      * The hero's height in dp for a window [windowHeightDp]
@@ -628,47 +638,81 @@ internal object TvHomeSpec {
         windowHeightDp * HERO_HEIGHT_FRACTION
 
     /**
-     * The first row's top pad (1.17.0): the full-bleed hero
-     * has no pads of its own any more, so the whole gap from
-     * the hero's bottom edge to the FIRST row's title is
-     * this one pad, 22u. Inter-row spacing is untouched —
+     * The first row's top pad (hero-fix mockup: Continue
+     * Watching's heading starts 36px below the hero's
+     * bottom edge — 816px against the hero's 780 — so the
+     * gap from the hero's bottom edge to the FIRST row's
+     * title is 18u). Inter-row spacing is untouched —
      * every later row keeps ROW_TOP_PAD 26u.
      */
-    const val FIRST_ROW_TOP_PAD = 22f
-    /** Hero content's start inset (design v2): the rail
-     *  (59u) plus its breathing room — the copy block, the
-     *  buttons row and every section row share du(98). */
-    const val HERO_CONTENT_START = 98f
-    const val HERO_COPY_BOTTOM = 32f
-    const val HERO_TITLE = 44f
-    const val EYEBROW_TEXT = 10f
+    const val FIRST_ROW_TOP_PAD = 18f
+    /** Hero content's start, relative to the safe frame
+     *  (hero-fix mockup: content at 288px of 1920 = frame
+     *  96px + 192px, so du(96) inside the frame — clear of
+     *  the floating nav bar, whose right edge stands at
+     *  frame + 12 + 52 = 112px-equivalent with 32u of air
+     *  after it). The copy block, the buttons row and
+     *  every section row share this start. */
+    const val HERO_CONTENT_START = 96f
+    /** The hero content's bottom line (mockup: the
+     *  actions' bottom edge ~70px above the hero's bottom
+     *  edge = 35u; the pager's rounds end on the same
+     *  line). */
+    const val HERO_COPY_BOTTOM = 35f
+    /** The hero title (mockup: 104px type = su(52), one
+     *  line — ~10% of the screen height). */
+    const val HERO_TITLE = 52f
+    const val EYEBROW_TEXT = 12.5f
     const val EYEBROW_BAR_W = 17f
     const val EYEBROW_BAR_H = 2.5f
-    const val EYEBROW_TO_TITLE_GAP = 10f
-    const val HERO_TITLE_TO_META_GAP = 11f
-    const val HERO_META = 13f
-    const val HERO_META_TO_BUTTONS_GAP = 18f
-    const val HERO_BTN_H = 33f
-    const val HERO_BTN_GAP = 8f
-    const val HERO_BTN_RADIUS = 7f
-    const val PLAY_PAD_H = 18f
-    const val OTHER_PAD_H = 18f
-    /** Prev/Next round glass buttons + dots (design v2),
-     *  bottom-right of the hero. */
+    const val EYEBROW_TO_TITLE_GAP = 7f
+    const val HERO_TITLE_TO_META_GAP = 10f
+    /** The hero meta line (mockup: 29px = su(14.5)). */
+    const val HERO_META = 14.5f
+    const val HERO_META_TO_BUTTONS_GAP = 17f
+    /** Hero buttons (mockup: ~76px tall = du(38), text
+     *  30px = su(15), radius 16px = du(8), gap 20px =
+     *  du(10), side padding 40px = du(20)). */
+    const val HERO_BTN_H = 38f
+    const val HERO_BTN_GAP = 10f
+    const val HERO_BTN_RADIUS = 8f
+    const val PLAY_PAD_H = 20f
+    const val OTHER_PAD_H = 20f
+    /** Prev/Next round glass buttons + dots (mockup:
+     *  rounds 62px = du(31); dots 11px = du(5.5), the
+     *  active dot a 34px = du(17) pill; cluster gap 22px
+     *  = du(11)), bottom-right of the hero, inside the
+     *  frame. */
     const val PN_SIZE = 31f
-    const val DOT_SIZE = 4.5f
-    const val DOT_ACTIVE_W = 15f
+    const val DOT_SIZE = 5.5f
+    const val DOT_ACTIVE_W = 17f
 
-    const val POSTER_W = 124f
-    const val POSTER_H = 186f
+    /** Row posters (1.17.2, owner ruling: "the poster
+     *  should be big — it's home page"): 137x206u — the
+     *  height is 38.1% of the 540-unit screen height, the
+     *  size at which the design's 834u content area shows
+     *  ~5.5 across (5 whole + ~half a peek). Size wins
+     *  over count: inside the safe frame fewer fit, and
+     *  that is the accepted trade. (1.17.0–1.17.1 stood
+     *  them at 124x186 for a ~6-across count; the owner
+     *  called them small on his TV.) */
+    const val POSTER_W = 137f
+    const val POSTER_H = 206f
     const val POSTER_RADIUS = 12f
     const val POSTER_GAP = 16f
     const val POSTER_TITLE_GAP = 10f
     const val POSTER_TITLE = 14f
-    const val SECTION_TITLE = 20f
-    /** Rows' horizontal padding (design v2): start du(98) —
-     *  aligned with the hero content — end du(28). */
-    const val SECTION_TITLE_PAD_L = 98f
+    /** Section titles (mockup: the CW heading at 38px =
+     *  su(19)). */
+    const val SECTION_TITLE = 19f
+    /** Rows' horizontal padding, relative to the safe
+     *  frame: start du(96) — aligned with the hero
+     *  content — end du(28). The rows' LazyRow VIEWPORTS
+     *  begin and end at these lines (1.17.2): the padding
+     *  is on the row container, so a scrolled poster clips
+     *  at the content-start line and can never slide
+     *  under the floating nav bar. */
+    const val SECTION_TITLE_PAD_L = 96f
     const val SECTION_TITLE_PAD_R = 28f
     const val SECTION_TITLE_GAP = 14f
     const val ROW_TOP_PAD = 26f
@@ -676,13 +720,18 @@ internal object TvHomeSpec {
     const val BADGE_TEXT = 9f
     const val BADGE_STAR = 10f
 
+    /** Continue Watching cards (hero-fix mockup: 430x200px
+     *  = 215x100u, radius 18px = du(9), row gap 26px =
+     *  du(13), title 25px = su(12.5), sub 22px = su(11),
+     *  progress bar 6px = du(3)). */
     const val CW_W = 215f
-    const val CW_H = 121f
-    const val CW_RADIUS = 10f
-    const val CW_PROGRESS_H = 5f
-    const val CW_TITLE_GAP = 8f
-    const val CW_TITLE = 15f
-    const val CW_SUB = 13f
+    const val CW_H = 100f
+    const val CW_RADIUS = 9f
+    const val CW_GAP = 13f
+    const val CW_PROGRESS_H = 3f
+    const val CW_TITLE_GAP = 6f
+    const val CW_TITLE = 12.5f
+    const val CW_SUB = 11f
 
     const val BOTTOM_SPACER = 48f
 
@@ -698,11 +747,15 @@ internal object TvHomeSpec {
 
     /**
      * How many posters fit WHOLE in [contentWidth] design units
-     * at [posterScale] (C-B1, sizes 1.17.0): posters are 124
-     * wide, gaps 16. At the standard content width (960 − 98 −
-     * 28 = 834, the design v2 row insets) and Standard scale
-     * this is 6 whole (6×124 + 5×16 = 824) — the locked
-     * design's ~6-across. Small fits 7 whole; Large fits 5.
+     * at [posterScale] (C-B1, sizes 1.17.2): posters are 137
+     * wide, gaps 16. At the design's content width (960 − 96 −
+     * 28 = 836, the hero-fix row insets) and Standard scale
+     * this is 5 whole (5×137 + 4×16 = 749) with ~half of the
+     * sixth peeking — the design's ~5.5-across. Inside the
+     * safe frame the visible width is narrower and 4 stand
+     * whole with the fifth nearly whole: size wins over
+     * count (the owner's ruling). Small fits 6 whole at the
+     * design width; Large fits 4.
      */
     fun fullPostersAcross(contentWidth: Float, posterScale: Float): Int {
         val w = POSTER_W * posterScale
@@ -720,18 +773,18 @@ internal object TvHomeSpec {
     }
 
     /** C-B2 derived poster-row height: top pad 26 + title line
-     *  ≈25 + gap 14 + card + title gap 10 + title line ≈18
-     *  (card 186 at Standard since 1.17.0 → 279). */
+     *  ≈23 + gap 14 + card + title gap 10 + title line ≈18
+     *  (card 206 at Standard since 1.17.2 → 297). */
     fun posterRowHeight(posterScale: Float): Float =
-        ROW_TOP_PAD + 25f + SECTION_TITLE_GAP +
+        ROW_TOP_PAD + 23f + SECTION_TITLE_GAP +
             POSTER_H * posterScale + POSTER_TITLE_GAP + 18f
 
     /** C-B2 derived Continue Watching row height: top pad 26 +
-     *  title line ≈23 + gap 14 + card 121 + title gap 8 + title
-     *  line ≈19 + sub line ≈17 ≈ 228 (1.17.0 CW size). */
+     *  title line ≈23 + gap 14 + card 100 + title gap 6 + title
+     *  line ≈15 + sub line ≈13 ≈ 197 (hero-fix CW size). */
     fun cwRowHeight(): Float =
         ROW_TOP_PAD + 23f + SECTION_TITLE_GAP + CW_H +
-            CW_TITLE_GAP + 19f + 17f
+            CW_TITLE_GAP + 15f + 13f
 }
 
 /**
@@ -1157,22 +1210,27 @@ private fun TvHomeScreen(
             .background(TvColors.Bg)
     ) {
         // D2 (1.16.0): the hero's height is a fraction of
-        // the REAL window height from LocalTvWindow (0.70
-        // since 1.17.0) — the 1.15.0
+        // the REAL window height from LocalTvWindow (780 of
+        // 1080 since 1.17.2) — the 1.15.0
         // content-box fraction (maxHeight inside this screen's
         // own BoxWithConstraints, already shrunk by the shell
         // insets) is deleted; no BoxWithConstraints remains
         // here. The 960×540 default keeps direct test
         // compositions on the reference frame.
-        // 1.17.1 (Defect 1): the fraction's basis is the
-        // SAFE frame's height (LocalTvSafeFrame), not the
-        // raw window — the design proportion stands inside
-        // the part of the screen a cropping TV shows. The
-        // hero's ART still spans the full window width and
-        // starts at the window's top edge (it is a picture);
-        // its height is the safe-frame proportion.
+        // 1.17.2 (owner's photo vs the approved hero-fix
+        // mockup): the fraction's basis is the WINDOW's
+        // height again — 780 of 1080, 72.2% of the SCREEN.
+        // 1.17.1 took the fraction of the SAFE FRAME's
+        // height (444dp → a 310.8dp hero, 57.6% of the
+        // screen) and the hero read small with Continue
+        // Watching crowding in under the buttons. The
+        // frame constrains the hero's CONTENT (copy,
+        // buttons, pill, pager — all inside it below and
+        // in TvHero), never the hero's height or its art:
+        // the art spans the full window width from the
+        // window's top edge at the mockup's scale.
         val safeFrame = LocalTvSafeFrame.current
-        val heroH = TvHomeSpec.heroHeightDp(safeFrame.heightDp).dp
+        val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
         // 1.17.0 (Home design v2): no header row — the switch
         // pill floats over the content at the top-right (see
         // the TvHomeHeader call after the when), and the hero
@@ -1563,8 +1621,8 @@ private fun TvHomeScreen(
 /**
  * The floating switch pill (1.17.0, Home design v2 —
  * LOCKED): a glass pill overlaid at the top-right of
- * TvHomeScreen's root Box (the caller applies end du(28) /
- * top du(21)) — container black 55% + 1dp white 22% border,
+ * TvHomeScreen's root Box (the caller applies end du(12) /
+ * top du(12), both inside the safe frame) — container black 55% + 1dp white 22% border,
  * radius full, holding the existing 2-tab state: "Anime" /
  * "Source Catalogue" (tab 1 still swaps in SourcesScreen in
  * place, and the pill stays visible above that surface).
@@ -1656,27 +1714,28 @@ private fun TvHeaderTab(
 }
 
 /**
- * The hero (1.17.0, Home design v2 — LOCKED): FULL-BLEED,
- * 70% of the window height, art spanning the full window
- * width (banner else cover, Crop, top-centre; flat
- * Surface2 when a show has no art) — no card, no radius,
- * no pads. The copy block at start du(98) / bottom du(32):
- * the FEATURED eyebrow, the 44u w800 title (max 2 lines,
- * ellipsis) and the uppercase meta line; the three glass
- * buttons (Play white, My List / More Info glass) at the
- * same bottom line, and Prev/Next + rotation dots at the
- * bottom-right.
+ * The hero (1.17.0, Home design v2; 1.17.2 — the approved
+ * hero-fix mockup): FULL-BLEED, 780/1080 of the window
+ * height, art spanning the full window width (banner else
+ * cover, Crop, top-centre; flat Surface2 when a show has
+ * no art) — no card, no radius, no pads. The copy block
+ * inside the safe frame at start du(96) past it / bottom
+ * du(35): the FEATURED eyebrow, the 52u w800 title (ONE
+ * line, ellipsis) and the uppercase meta line; the three
+ * glass buttons (Play white, My List / More Info glass)
+ * at the same bottom line, and Prev/Next + rotation dots
+ * at the bottom-right, inside the frame.
  *
  * 1.16.0: the backdrop and the copy swap through
  * TvHeroStage on rotation (Part B); the buttons, the step
  * buttons and the dots stay OUTSIDE the stage as siblings
  * in this box — anything focusable inside an AnimatedContent
  * loses focus when the hero rotates. The scrims ride with
- * the backdrop: the design's three gradients (left Bg
- * 0.88 → 0.45 → 0; bottom fading to solid Bg at the hero's
- * bottom edge; top Bg 0.45 → 0), so the title/meta stay
- * legible on a near-white backdrop while the art's right
- * side stays clear.
+ * the backdrop: the hero-fix mockup's two gradients (left
+ * Bg 0.72 → 0.38 → 0 at 0.46/0.75; bottom fading to solid
+ * Bg at the hero's bottom edge from 0.66; no top scrim),
+ * so the title/meta stay legible on a near-white backdrop
+ * while the art's right side stays clear.
  *
  * [claimInitialFocus] is the gates' direct-composition
  * seam (the FullBleedHero seam, kept): production claims
@@ -1749,23 +1808,26 @@ fun TvHero(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    // The design v2 scrims (1.17.0 — the
-                    // locked home.html set): left Bg 0.88 →
-                    // 0.45 → 0 at 0 / 0.34 / 0.62; bottom
-                    // fading up to solid Bg at the hero's
-                    // bottom edge (0.55 at 16% up, clear by
-                    // 42% up — stated top-down below); top
-                    // Bg 0.45 → 0 by 14% (under the rail and
-                    // the switch pill).
+                    // The hero-fix mockup's scrims (1.17.2 —
+                    // the approved mockup supersedes design
+                    // v2's stops for the hero): left black
+                    // 0.72 → 0.38 at 46% → 0 at 75%; bottom
+                    // fading up to solid at the hero's
+                    // bottom edge, clear by 34% up (stated
+                    // top-down below). No top scrim — the
+                    // floating bar and the switch pill carry
+                    // their own glass. The mockup's black is
+                    // stated on the app's Bg so the hero's
+                    // bottom edge lands on the page colour.
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
                                     colorStops = arrayOf(
-                                        0f to TvColors.Bg.copy(alpha = 0.88f),
-                                        0.34f to TvColors.Bg.copy(alpha = 0.45f),
-                                        0.62f to TvColors.Bg.copy(alpha = 0f)
+                                        0f to TvColors.Bg.copy(alpha = 0.72f),
+                                        0.46f to TvColors.Bg.copy(alpha = 0.38f),
+                                        0.75f to TvColors.Bg.copy(alpha = 0f)
                                     )
                                 )
                             )
@@ -1776,21 +1838,8 @@ fun TvHero(
                             .background(
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
-                                        0.58f to Color.Transparent,
-                                        0.84f to TvColors.Bg.copy(alpha = 0.55f),
+                                        0.66f to Color.Transparent,
                                         1f to TvColors.Bg
-                                    )
-                                )
-                            )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0f to TvColors.Bg.copy(alpha = 0.45f),
-                                        0.14f to Color.Transparent
                                     )
                                 )
                             )
@@ -1800,11 +1849,12 @@ fun TvHero(
             content = { stageMedia ->
                 Box(modifier = Modifier.fillMaxSize()) {
                     // The copy block (1.17.0, design v2):
-                    // start du(98) — clear of the rail, aligned
+                    // start du(96) past the frame — clear of
+                    // the floating nav bar, aligned
                     // with the rows below; its bottom edge
                     // rests HERO_BTN_H +
                     // HERO_META_TO_BUTTONS_GAP above the
-                    // buttons row's own bottom line (32u), so
+                    // buttons row's own bottom line (35u), so
                     // eyebrow/title/meta/buttons keep the
                     // design's stack with the buttons outside
                     // the stage.
@@ -1823,7 +1873,7 @@ fun TvHero(
                     ) {
                         // The FEATURED eyebrow (design v2):
                         // a small white bar + the letterspaced
-                        // word at su(10) bold, white 85%.
+                        // word at su(12.5) bold, white 85%.
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(du(7f))
@@ -1840,7 +1890,7 @@ fun TvHero(
                                 color = Color.White.copy(alpha = 0.85f),
                                 fontSize = su(TvHomeSpec.EYEBROW_TEXT),
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = su(1.75f),
+                                letterSpacing = su(3f),
                                 maxLines = 1
                             )
                         }
@@ -1852,19 +1902,21 @@ fun TvHero(
                             lineHeight = su(TvHomeSpec.HERO_TITLE),
                             fontWeight = FontWeight.W800,
                             letterSpacing = su(-0.8f),
-                            maxLines = 2,
+                            // The hero-fix mockup's title is
+                            // ONE line (104px, nowrap) — a
+                            // longer title ellipsises on that
+                            // line rather than wrapping.
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             // C-B4's "line height 1.0": the style below
-                            // centres the glyphs in the set 44u line box
-                            // (no font padding, trimmed line edges). The
-                            // node's LAYOUT height in the app's themed
-                            // composition still follows the theme font's
-                            // natural line box (~103px at xhdpi by the
-                            // 52u era's ratio, pinned as such in
-                            // HeroProductionProbeTest); the exact 44u
-                            // line contract is measured unthemed by
-                            // HeroTitleFitTest, whose windows this style
-                            // keeps passing.
+                            // centres the glyphs in the set line box
+                            // (no font padding, trimmed line edges).
+                            // The node's LAYOUT height in the app's
+                            // themed composition still follows the
+                            // theme font's natural line box (pinned
+                            // as such in HeroProductionProbeTest);
+                            // the exact line contract is measured
+                            // unthemed by HeroTitleFitTest.
                             style = TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false),
                                 lineHeightStyle = LineHeightStyle(
@@ -1899,7 +1951,7 @@ fun TvHero(
                                 color = Color.White.copy(alpha = 0.90f),
                                 fontSize = su(TvHomeSpec.HERO_META),
                                 fontWeight = FontWeight.W700,
-                                letterSpacing = su(1.6f),
+                                letterSpacing = su(1.5f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1909,8 +1961,8 @@ fun TvHero(
             }
         )
         // The buttons row: a sibling of the stage, at the
-        // copy block's bottom line (start du(98), bottom
-        // 32u) — focusable, so it never enters the
+        // copy block's bottom line (start du(96), bottom
+        // 35u) — focusable, so it never enters the
         // AnimatedContent. THREE buttons only since 1.17.0:
         // Prev/Next moved to the bottom-right cluster below.
         Row(
@@ -1951,7 +2003,8 @@ fun TvHero(
                 )
         }
         // Prev/Next + dots (1.17.0, design v2): the hero's
-        // bottom-right cluster (end du(28), bottom du(32)) —
+        // bottom-right cluster (end du(12) past the
+        // frame, bottom du(35)) —
         // the rotation dots first (inactive = du(4.5) circles
         // white 38%; active = an elongated white pill
         // du(15) x du(4.5)), then two round glass step
@@ -1967,14 +2020,13 @@ fun TvHero(
                         end = du(TvHomeSpec.SWITCH_END) + safeH,
                         bottom = du(TvHomeSpec.HERO_COPY_BOTTOM)
                     ),
-                horizontalArrangement = Arrangement.spacedBy(du(9f)),
+                horizontalArrangement = Arrangement.spacedBy(du(11f)),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (count > 1) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(du(4.5f)),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(end = du(3f))
+                        horizontalArrangement = Arrangement.spacedBy(du(5f)),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         repeat(count) { i ->
                             Box(
@@ -2108,18 +2160,20 @@ private fun TvHeroButton(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(du(8f))
+            horizontalArrangement = Arrangement.spacedBy(du(6f))
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (primary) TvColors.Bg else Color.White,
-                modifier = Modifier.size(du(if (primary) 17f else 15f))
+                modifier = Modifier.size(du(19f))
             )
             Text(
                 text = label,
                 color = if (primary) TvColors.Bg else Color.White,
-                fontSize = su(if (primary) 13f else 12f),
+                // The mockup's buttons all speak at 30px =
+                // su(15); Play is bold, the ghosts semibold.
+                fontSize = su(15f),
                 fontWeight = if (primary) FontWeight.W700 else FontWeight.W600,
                 maxLines = 1
             )
@@ -2177,15 +2231,26 @@ internal fun TvPosterRow(
     val cardW = TvHomeSpec.POSTER_W * posterScale
     // 1.17.1 (Defect 1): row content sits inside the safe
     // frame — the design pads stack on its insets.
+    // 1.17.2: the pads moved from the LazyRow's
+    // contentPadding to the row CONTAINER (the modifier
+    // padding below). contentPadding only ever set the
+    // REST position of the first poster — the row's
+    // viewport still spanned the full window, so a
+    // focus-scrolled row dragged its posters left through
+    // the pad zone and under the nav strip (the owner's
+    // photo: rail icons printed over the first poster,
+    // its title's first letter covered). As container
+    // padding, the same values bound the VIEWPORT: items
+    // clip at the content-start line, physically unable
+    // to reach the floating nav bar.
     val safeH = LocalTvSafeFrame.current.insetHDp.dp
     // Hoisted out of the focus callback: du() is @Composable, the
     // onFocused lambda is not — the px width is computed here, in
     // composition scope, and captured by the callback.
     val cardPx = with(density) { du(cardW).roundToPx() }
-    // The first row rides FIRST_ROW_TOP_PAD 22u under the
-    // full-bleed hero (1.17.0 — the hero has no bottom pad
-    // of its own any more); every later row keeps
-    // ROW_TOP_PAD (see TvHomeSpec).
+    // The first row rides FIRST_ROW_TOP_PAD 18u under the
+    // full-bleed hero (the mockup's 36px); every later row
+    // keeps ROW_TOP_PAD (see TvHomeSpec).
     val topPad = if (isFirstRow) TvHomeSpec.FIRST_ROW_TOP_PAD else TvHomeSpec.ROW_TOP_PAD
     Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle(title)
@@ -2194,11 +2259,17 @@ internal fun TvPosterRow(
             state = rowState,
             modifier = Modifier
                 .fillMaxWidth()
+                // Start only: the viewport begins at the
+                // content-start line and bleeds to the
+                // window's right edge, exactly as the
+                // hero-fix mockup draws its rows (posters
+                // run off the right rim; only the left
+                // start is framed).
+                .padding(
+                    start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH
+                )
                 .onSizeChanged { viewportW = it.width },
-            contentPadding = PaddingValues(
-                start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH,
-                end = du(TvHomeSpec.ROW_PAD_END) + safeH
-            ),
+            contentPadding = PaddingValues(0.dp),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
             items(items, key = { it.id }) { media ->
@@ -2406,9 +2477,9 @@ private fun TvContinueWatchingRow(
     val safeH = LocalTvSafeFrame.current.insetHDp.dp
     // Hoisted: du() is @Composable, the onFocused lambda is not.
     val cwCardPx = with(density) { du(TvHomeSpec.CW_W).roundToPx() }
-    // The first-row gap split applies here too (see
-    // TvPosterRow / TvHomeSpec): 12u + 22u = 34u under the
-    // hero box when Continue Watching leads the list.
+    // The first-row gap applies here too (see TvPosterRow /
+    // TvHomeSpec): FIRST_ROW_TOP_PAD under the hero when
+    // Continue Watching leads the list.
     val topPad = if (isFirstRow) TvHomeSpec.FIRST_ROW_TOP_PAD else TvHomeSpec.ROW_TOP_PAD
     Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle("Continue Watching")
@@ -2417,12 +2488,15 @@ private fun TvContinueWatchingRow(
             state = rowState,
             modifier = Modifier
                 .fillMaxWidth()
+                // Start only — the right edge bleeds to
+                // the window's rim, as in the mockup (see
+                // TvPosterRow).
+                .padding(
+                    start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH
+                )
                 .onSizeChanged { viewportW = it.width },
-            contentPadding = PaddingValues(
-                start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH,
-                end = du(TvHomeSpec.ROW_PAD_END) + safeH
-            ),
-            horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
+            contentPadding = PaddingValues(0.dp),
+            horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.CW_GAP))
         ) {
             items(items, key = { it.first.id }) { (media, progress) ->
                 val index = items.indexOfFirst { it.first.id == media.id }
@@ -2589,13 +2663,20 @@ private fun TvSkeletonRow(
         TvSectionTitle(title)
         Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
         Row(
-            modifier = Modifier.padding(
-                start = du(TvHomeSpec.SECTION_TITLE_PAD_L) +
-                    LocalTvSafeFrame.current.insetHDp.dp
-            ),
+            // 1.17.2: the skeleton stands inside the same
+            // clipped container as the real rows (start at
+            // the content-start line, bleeding to the
+            // window's right edge) so the loading face and
+            // the landed rows share one geometry.
+            modifier = Modifier
+                .padding(
+                    start = du(TvHomeSpec.SECTION_TITLE_PAD_L) +
+                        LocalTvSafeFrame.current.insetHDp.dp
+                )
+                .clipToBounds(),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
-            repeat(6) { index ->
+            repeat(5) { index ->
                 Box(
                     modifier = Modifier
                         .size(du(cardW), du(cardH))
@@ -2621,9 +2702,9 @@ fun TvHomeLoading(modifier: Modifier = Modifier) {
     Box(modifier = modifier.background(TvColors.Bg)) {
         // D2 (1.16.0): the skeleton hero stands at the same
         // height as the real hero (see TvHomeScreen) — no
-        // content-box fraction here either. 1.17.1: the
-        // basis is the safe frame, like the real hero's.
-        val heroH = TvHomeSpec.heroHeightDp(LocalTvSafeFrame.current.heightDp).dp
+        // content-box fraction here either. 1.17.2: the
+        // basis is the WINDOW height, like the real hero's.
+        val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
         Column(modifier = Modifier.fillMaxSize()) {
             // The hero skeleton with the lockup centred
             // (1.17.0: full-bleed like the hero itself — no

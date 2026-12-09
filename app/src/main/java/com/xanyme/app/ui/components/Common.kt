@@ -857,17 +857,69 @@ fun Modifier.tvRestoreFocus(id: Int): Modifier {
 object SafeMargins {
     private const val PREFS = "xanyme_ui"
     private const val KEY = "safe_margin_dp"
-    const val DEFAULT_TV_DP = 48
-    const val MIN_DP = 24
+    private const val EXTRA_KEY = "safe_margin_extra_dp"
+
+    /** The design minimum (1.17.2): the approved frame's
+     *  horizontal inset (the hero-fix mockup's 96px at the
+     *  1920-wide reference). The effective TV margin NEVER
+     *  goes below this, whatever is stored — 1.17.1's frame
+     *  trusted the raw stored value, whose clamp floor was
+     *  24dp, so a box that had ever saved a small calibration
+     *  ran its "safe" frame at half the design minimum and
+     *  the crop ate the difference (the owner's photos). */
+    const val DESIGN_MIN_DP = 48
+
+    /** The no-calibration total: the floor itself. */
+    const val DEFAULT_TV_DP = DESIGN_MIN_DP
+
+    /** The minimum EFFECTIVE total — the floor again, kept
+     *  under the name the settings band has always used. */
+    const val MIN_DP = DESIGN_MIN_DP
     const val MAX_DP = 96
 
-    fun storedDp(context: android.content.Context): Int =
-        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-            .getInt(KEY, DEFAULT_TV_DP).coerceIn(MIN_DP, MAX_DP)
+    /** How far the Screen-edges calibration may ADD on top
+     *  of the floor (1.17.2): the calibration is an extra,
+     *  never a replacement — the most a viewer can confirm
+     *  is floor + this, which is the old MAX_DP. */
+    const val MAX_EXTRA_DP = MAX_DP - DESIGN_MIN_DP
 
-    fun save(context: android.content.Context, dp: Int) {
+    private fun prefs(context: android.content.Context) =
         context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-            .edit().putInt(KEY, dp.coerceIn(MIN_DP, MAX_DP)).apply()
+
+    /**
+     * The stored calibration EXTRA (0..[MAX_EXTRA_DP]).
+     * A box that ran 1.17.1 or earlier holds a TOTAL under
+     * [KEY] instead: the first read migrates it — the part
+     * above the floor becomes the extra, anything at or
+     * below the floor becomes 0 — and persists the extra
+     * under [EXTRA_KEY], so the migration runs once.
+     */
+    fun extraDp(context: android.content.Context): Int {
+        val p = prefs(context)
+        if (p.contains(EXTRA_KEY)) {
+            return p.getInt(EXTRA_KEY, 0).coerceIn(0, MAX_EXTRA_DP)
+        }
+        val extra = if (p.contains(KEY)) {
+            (p.getInt(KEY, DEFAULT_TV_DP) - DESIGN_MIN_DP).coerceIn(0, MAX_EXTRA_DP)
+        } else {
+            0
+        }
+        p.edit().putInt(EXTRA_KEY, extra).apply()
+        return extra
+    }
+
+    /** The EFFECTIVE TV margin: the design floor plus the
+     *  stored calibration extra. Never below [DESIGN_MIN_DP],
+     *  whatever an earlier version or a raw write stored. */
+    fun storedDp(context: android.content.Context): Int =
+        DESIGN_MIN_DP + extraDp(context)
+
+    /** Persist a confirmed TOTAL margin (the calibration
+     *  overlay works in totals); only the part above the
+     *  floor is stored, as the extra. */
+    fun save(context: android.content.Context, dp: Int) {
+        val extra = (dp - DESIGN_MIN_DP).coerceIn(0, MAX_EXTRA_DP)
+        prefs(context).edit().putInt(EXTRA_KEY, extra).apply()
     }
 
     fun margin(context: android.content.Context, isTv: Boolean): Dp =

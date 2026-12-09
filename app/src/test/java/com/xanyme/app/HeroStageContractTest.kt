@@ -370,15 +370,17 @@ class HeroStageContractTest {
         // from the WINDOW (LocalTvWindow through the spec's
         // pure function) — the content-box fraction is gone
         // from BOTH hero-height sites (screen + loading face).
-        // 1.17.1 (Defect 1): the basis is now the SAFE FRAME
-        // derived from the window (LocalTvSafeFrame) — the
-        // hero takes its 70% of the frame the overscan crop
-        // cannot touch, at both sites.
-        assertTrue(home.contains("TvHomeSpec.heroHeightDp(safeFrame.heightDp)"))
-        assertTrue(home.contains("TvHomeSpec.heroHeightDp(LocalTvSafeFrame.current.heightDp)"))
+        // 1.17.1 (Defect 1): the basis was the SAFE FRAME —
+        // 1.17.2 reverts that: the frame basis shrank the
+        // hero to 57.6% of the screen (the owner's "small,
+        // cluttered" verdict), so the height is 780/1080 of
+        // the WINDOW again at both sites; the frame bounds
+        // the hero's CONTENT only.
+        assertTrue(home.contains("TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp)"))
         assertFalse(
-            "the window-height basis is superseded by the safe frame",
-            home.contains("TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp)")
+            "the frame must not size the hero (1.17.1's small-hero defect)",
+            home.contains("TvHomeSpec.heroHeightDp(safeFrame.heightDp)") ||
+                home.contains("TvHomeSpec.heroHeightDp(LocalTvSafeFrame.current.heightDp)")
         )
         assertFalse(
             "no content-box hero fraction anywhere",

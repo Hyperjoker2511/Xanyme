@@ -80,6 +80,18 @@ import kotlinx.coroutines.delay
  * content never do. Screens that read SafeMargins for their
  * OWN padding (Details, the player) are untouched.
  *
+ * 1.17.2 (owner's box photos of 1.17.1 + the approved
+ * hero-fix mockup): three corrections. (a) The frame's
+ * horizontal inset is the EFFECTIVE SafeMargins value —
+ * the 48dp design floor plus the calibration extra; the
+ * raw stored value it replaced could sit at the old 24dp
+ * clamp floor. The vertical inset is the mockup's 32dp.
+ * (b) The rail is a FLOATING glass bar (owner: "floating
+ * nav bar just like Xreader"), vertically centred inside
+ * the frame — no longer a full-height strip. (c) Home's
+ * rows clip their viewports at the content-start line, so
+ * scrolled posters can never slide under the bar again.
+ *
  * Back (C-B10 + nit N6), tab routes only:
  *  - (1.17.0: the rail never expands — the old "rail
  *    expanded → Back collapses it" branch is gone with the
@@ -227,15 +239,20 @@ fun TvShell(
                 )
             }
         }
-        // The overscan-safe frame (1.17.1, Defect 1): the
-        // real window shrunk by the owner's stored
-        // SafeMargins value on every edge. Provided to the
-        // whole TV tree; the rail padding and the content
-        // inset below are stated against it.
+        // The overscan-safe frame (1.17.1, Defect 1; 1.17.2:
+        // the horizontal inset is the owner's EFFECTIVE
+        // SafeMargins value — the 48dp design floor plus
+        // his calibration extra, never the raw stored value
+        // whose 24dp clamp floor let the 1.17.1 frame
+        // collapse — and the vertical inset is the approved
+        // hero-fix mockup's frame line, 32dp). Provided to
+        // the whole TV tree; the rail placement and the
+        // content inset below are stated against it.
         val safeFrame = remember(window) {
             TvSafeFrame.of(
                 window.widthDp, window.heightDp,
-                SafeMargins.storedDp(context).toFloat()
+                SafeMargins.storedDp(context).toFloat(),
+                TvSafeFrame.FRAME_V_INSET_DP
             )
         }
         CompositionLocalProvider(
@@ -270,29 +287,37 @@ fun TvShell(
                 content()
             }
             if (isTabRoute) {
-                // The rail sits INSIDE the safe frame on
-                // every tab route, Home included — 1.17.0
-                // drew it at the window's absolute left edge
-                // and the box's overscan crop sliced its
-                // icons (the owner's photo).
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(
-                            start = safeFrame.insetHDp.dp,
-                            top = safeFrame.insetVDp.dp,
-                            bottom = safeFrame.insetVDp.dp
+                // The FLOATING NAV BAR (1.17.2, owner
+                // direction: "floating nav bar just like
+                // Xreader" — the approved hero-fix mockup):
+                // a glass column floating over the page,
+                // vertically centred, its left edge inside
+                // the safe frame plus the mockup's 12-unit
+                // float margin (mockup: frame at 96px, bar
+                // at 120px, 104px wide, radius 52px). It is
+                // ONE backed object with air around it —
+                // never bare icons over art (the 1.17.1
+                // strip's fading gradient let scrolled rows
+                // print through it, the owner's photo).
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(
+                                start = safeFrame.insetHDp.dp +
+                                    du(TvRailSpec.FLOAT_MARGIN)
+                            )
+                    ) {
+                        TvRail(
+                            currentRoute = currentRoute,
+                            signedIn = signedIn,
+                            viewerName = viewerName,
+                            avatarUrl = avatarUrl,
+                            avatarRequester = avatarRequester,
+                            itemRequesters = itemRequesters,
+                            onNavigate = onNavigate
                         )
-                ) {
-                    TvRail(
-                        currentRoute = currentRoute,
-                        signedIn = signedIn,
-                        viewerName = viewerName,
-                        avatarUrl = avatarUrl,
-                        avatarRequester = avatarRequester,
-                        itemRequesters = itemRequesters,
-                        onNavigate = onNavigate
-                    )
+                    }
                 }
             }
             if (exitHintVisible && currentRoute == "home") {

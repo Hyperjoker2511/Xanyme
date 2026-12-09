@@ -92,12 +92,18 @@ object TvWindowInfo {
  * it costs nothing — but every control, the rail and all
  * row content compose INSIDE this frame.
  *
- * The inset is the owner's persisted SafeMargins value
- * (the same machinery the Details page and the player have
- * used since 1.1.9; default 48dp, adjustable 24–96dp in
- * Settings), read by TvShell from the real window and
- * provided here, so Home, Details and the shell all share
- * ONE safe frame instead of each inventing its own margin.
+ * The horizontal inset is the owner's effective
+ * SafeMargins value (the same machinery the Details page
+ * and the player have used since 1.1.9; since 1.17.2 it is
+ * the 48dp design floor plus the Screen-edges calibration
+ * extra — never below the floor), read by TvShell from
+ * the real window and provided here, so Home, Details and
+ * the shell all share ONE safe frame instead of each
+ * inventing its own margin. The vertical inset is the
+ * approved hero-fix mockup's frame line: 64px at the
+ * 1920×1080 reference = 32dp (the mockup's dashed frame
+ * is 96px in from the sides, 64px from the top and
+ * bottom).
  */
 data class TvSafeFrame(
     val widthDp: Float,
@@ -106,19 +112,31 @@ data class TvSafeFrame(
     val insetVDp: Float
 ) {
     companion object {
-        /** The reference frame at the default 48dp margin —
+        /** The approved frame's vertical inset (hero-fix
+         *  mockup: 64px of 1080 at the reference scale). */
+        const val FRAME_V_INSET_DP = 32f
+
+        /** The reference frame at the default margin —
          *  what harness compositions that never pass through
          *  TvShell see. */
-        val DEFAULT = TvSafeFrame(864f, 444f, 48f, 48f)
+        val DEFAULT = of(960f, 540f, 48f, FRAME_V_INSET_DP)
 
-        /** The safe frame inside a [windowW]×[windowH] window
-         *  for a uniform [insetDp] overscan margin. */
+        /** The safe frame inside a [windowW]×[windowH]
+         *  window for a uniform [insetDp] overscan margin. */
         fun of(windowW: Float, windowH: Float, insetDp: Float): TvSafeFrame =
+            of(windowW, windowH, insetDp, insetDp)
+
+        /** The safe frame inside a [windowW]×[windowH]
+         *  window, horizontal and vertical insets apart. */
+        fun of(
+            windowW: Float, windowH: Float,
+            insetHDp: Float, insetVDp: Float
+        ): TvSafeFrame =
             TvSafeFrame(
-                widthDp = (windowW - insetDp * 2f).coerceAtLeast(0f),
-                heightDp = (windowH - insetDp * 2f).coerceAtLeast(0f),
-                insetHDp = insetDp,
-                insetVDp = insetDp
+                widthDp = (windowW - insetHDp * 2f).coerceAtLeast(0f),
+                heightDp = (windowH - insetVDp * 2f).coerceAtLeast(0f),
+                insetHDp = insetHDp,
+                insetVDp = insetVDp
             )
     }
 }
