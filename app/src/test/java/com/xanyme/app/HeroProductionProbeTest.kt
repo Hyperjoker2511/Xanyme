@@ -433,17 +433,20 @@ class HeroProductionProbeTest {
     }
 
     @Test
-    fun heroHeightFollowsTheWindow_notTheContentBox() {
-        // 1.16.0, brief D2: the hero's height follows the
-        // WINDOW. 1.17.2 (fraction 780/1080): with a
-        // 720dp-tall window provided (the composition
-        // itself stays 960x540 — only the provided values
-        // change), the hero stands 720 x 780/1080 = 520dp
-        // and the first row's title lands at 520 +
-        // first-row top pad 18 = 538dp = 1076px at xhdpi.
-        // On the 1.17.1 frame basis the same title sat at
-        // 458.8dp — the pin below separates the two well
-        // outside tolerance.
+    fun heroHeightFollowsTheMeasuredWindow_notAProvidedOne() {
+        // 1.17.3: the hero's height follows the MEASURED
+        // window — the maxHeight of TvHomeScreen's own
+        // bounded root — never a provided value. This
+        // composition's canvas stays 960x540dp while the
+        // provided TvWindow claims 720dp tall: the claim is
+        // a lie the hero must ignore. The hero stands at
+        // 540 x 780/1080 = 390dp and the first row's title
+        // lands at 390 + first-row top pad 18 = 408dp =
+        // 816px at xhdpi. (In 1.16.0–1.17.2 the hero obeyed
+        // the provided value — title at 1076px here — which
+        // is exactly how a box whose provided/default
+        // window understates its real one shrank the hero
+        // on the owner's TV: his 1.17.2 photo showed ~48%.)
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 ProductionHome(tvWindow = TvWindow(1280f, 720f, 1f, 1280, 720))
@@ -451,13 +454,14 @@ class HeroProductionProbeTest {
         }
         awaitFaceGone()
         val title = nodeWithText("Top Airing")
-        val expectedPx = 538f * 2
+        val expectedPx = 408f * 2
         assertTrue(
-            "first row title must sit at ~${expectedPx}px under a 720dp window " +
-                "(was ${title.positionInRoot.y}) — the hero must follow the window, D2/1.17.2",
+            "first row title must sit at ~${expectedPx}px — the hero follows the " +
+                "MEASURED window (540dp canvas), not the provided 720dp claim " +
+                "(was ${title.positionInRoot.y}), 1.17.3",
             kotlin.math.abs(title.positionInRoot.y - expectedPx) <= 10f
         )
-        println("PROBE windowBasis titleY=${title.positionInRoot.y} expected=$expectedPx")
+        println("PROBE measuredBasis titleY=${title.positionInRoot.y} expected=$expectedPx")
     }
 
     @Test
