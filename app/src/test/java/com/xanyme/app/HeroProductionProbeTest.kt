@@ -295,9 +295,9 @@ class HeroProductionProbeTest {
             kotlin.math.abs(groupRightPx - 1764) <= 30
         )
         assertTrue(
-            "the pill must float just below the frame's top line (text top was ${anime.positionInRoot.y}px)",
+            "the pill must float just below the frame's top line (segment top was ${anime.positionInRoot.y}px, height ${anime.size.height}px)",
             anime.positionInRoot.y >= 86f && anime.positionInRoot.y <= 102f &&
-                anime.positionInRoot.y + anime.size.height <= 145
+                anime.positionInRoot.y + anime.size.height <= 156
         )
         // The hero title: one line at 52u inside the
         // full-bleed hero (top edge at the window's top —

@@ -288,7 +288,16 @@ class Round1172ProofTest {
         // TITLE alone can be its skeleton's. Wait until the
         // real poster cards stand composed — the screenshot
         // must show the landed Home, not the loading face.
-        composeRule.waitUntil(20_000) { posterRects().size >= 4 }
+        try {
+            composeRule.waitUntil(20_000) { posterRects().size >= 4 }
+        } catch (e: Throwable) {
+            val all = composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes()
+            println(
+                "ROUND1172DBG clickNodes=${all.size} " +
+                    all.joinToString(" ") { "${it.boundsInRoot}" }
+            )
+            throw e
+        }
         settle()
 
         // ---- Hero state: the mockup's lines (px, xhdpi) ----
