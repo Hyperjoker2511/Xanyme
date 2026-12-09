@@ -284,6 +284,11 @@ class Round1172ProofTest {
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodesWithText("Upcoming").fetchSemanticsNodes().isNotEmpty()
         }
+        // The rows land STAGED (HomeLoads): the first row's
+        // TITLE alone can be its skeleton's. Wait until the
+        // real poster cards stand composed — the screenshot
+        // must show the landed Home, not the loading face.
+        composeRule.waitUntil(20_000) { posterRects().size >= 4 }
         settle()
 
         // ---- Hero state: the mockup's lines (px, xhdpi) ----
@@ -366,7 +371,7 @@ class Round1172ProofTest {
             .indexOfFirst { it.boundsInRoot.height > 800f }
         assertTrue("the vertical list must compose", columnIndex >= 0)
         var mashle: Rect? = null
-        for (idx in 2..6) {
+        for (idx in 2..8) {
             composeRule.onAllNodes(hasScrollAction())[columnIndex]
                 .performScrollToIndex(idx)
             settle()

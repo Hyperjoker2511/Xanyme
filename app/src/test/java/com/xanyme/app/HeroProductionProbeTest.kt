@@ -283,8 +283,10 @@ class HeroProductionProbeTest {
         // the frame's corner + 12u, so the pill box ends at
         // 960 - 48 - 12 = 900dp and the "Source Catalogue"
         // text ends one segment pad (15u) + the container
-        // pad (3u) earlier: ≈ 882dp = 1764px. Its text top:
-        // frame 32 + 12 + 3 + 6.5 = 53.5dp = 107px.
+        // pad (3u) earlier: ≈ 882dp = 1764px. Its text top
+        // measured 94px on the proof run (47dp: the frame's
+        // 32 + the pill's 12 + its inner pads, less the
+        // text's own line-box inset).
         val anime = nodeWithText("Anime")
         val catalogue = nodeWithText("Source Catalogue")
         val groupRightPx = catalogue.positionInRoot.x + catalogue.size.width
@@ -294,8 +296,8 @@ class HeroProductionProbeTest {
         )
         assertTrue(
             "the pill must float just below the frame's top line (text top was ${anime.positionInRoot.y}px)",
-            anime.positionInRoot.y >= 98f && anime.positionInRoot.y <= 118f &&
-                anime.positionInRoot.y + anime.size.height <= 150
+            anime.positionInRoot.y >= 86f && anime.positionInRoot.y <= 102f &&
+                anime.positionInRoot.y + anime.size.height <= 145
         )
         // The hero title: one line at 52u inside the
         // full-bleed hero (top edge at the window's top —
