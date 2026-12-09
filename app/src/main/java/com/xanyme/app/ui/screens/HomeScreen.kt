@@ -288,11 +288,12 @@ fun HomeScreen(
                     { loadTopAiring() },
                     { loadPopularSeason() }
                 ),
-                deferred = listOf(
+                deferred = listOf<Pair<String, suspend () -> List<Media>>>(
                     HomeLoads.KEY_UPCOMING to { loadUpcoming() },
                     HomeLoads.KEY_RECOMMEND to { loadRecommendations() }
                 ) + HOME_GENRES.map { genre ->
-                    HomeLoads.genreRowKey(genre) to { loadGenre(genre) }
+                    val genreLoad: suspend () -> List<Media> = { loadGenre(genre) }
+                    HomeLoads.genreRowKey(genre) to genreLoad
                 },
                 onPrimary = { index, items ->
                     when (index) {
