@@ -294,7 +294,7 @@ class HeroProductionProbeTest {
         )
         assertTrue(
             "the pill must float just below the frame's top line (text top was ${anime.positionInRoot.y}px)",
-            anime.positionInRoot.y in 98..118 &&
+            anime.positionInRoot.y >= 98f && anime.positionInRoot.y <= 118f &&
                 anime.positionInRoot.y + anime.size.height <= 150
         )
         // The hero title: one line at 52u inside the
