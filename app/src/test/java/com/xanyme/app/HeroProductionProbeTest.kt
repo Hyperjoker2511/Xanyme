@@ -11,7 +11,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -29,6 +28,7 @@ import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.HomeScreen
 import com.xanyme.app.ui.screens.TvPosterRow
+import com.xanyme.app.ui.screens.rowFocusScrollOffset
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import com.xanyme.app.ui.tv.LocalTvWindow
@@ -74,18 +74,23 @@ import org.robolectric.annotation.GraphicsMode
  *    LocalTvWindow provided, the first row's title moves
  *    to the 417.6dp-hero position — the hero follows the
  *    provided window, not the composition's content box;
- *  - the Part A2 first-poster gate: item 0's layout
- *    bounds lie fully inside the row viewport at rest and
- *    after it gains focus (layout coordinates, not
- *    pixels). That gate composes the production
- *    TvPosterRow directly and delivers the claim through
- *    the row's own onFirstRowEntry FocusRequester — the
- *    Android key-dispatch, semantics RequestFocus and
- *    LocalFocusManager.moveFocus transports were all
- *    falsified against the full ProductionHome
- *    composition; see the gate's own comment for the CI
- *    evidence chain. The production D-pad chain itself
- *    remains box proof, not tested here.
+ *  - the Part A2 first-poster gate (re-scoped, see the
+ *    gate's own comment for the full record): item 0's
+ *    layout bounds lie fully inside the row viewport at
+ *    rest (layout coordinates, not pixels), the row
+ *    hands out its first card's FocusRequester through
+ *    onFirstRowEntry, and the focus-scroll clamp pins
+ *    offset 0 for the first item — so the focused first
+ *    poster stands where the at-rest poster stands.
+ *    Focus DELIVERY itself was falsified seven ways in
+ *    this harness (Android key dispatch, semantics
+ *    RequestFocus, LocalFocusManager.moveFocus, the
+ *    row's own onFirstRowEntry requester claim, and
+ *    view-level requestFocus on the AndroidComposeView
+ *    itself, which reported isFocused=false afterwards);
+ *    it is a harness limit, not a production defect, and
+ *    real D-pad focus delivery remains box proof, not
+ *    tested here.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -408,16 +413,28 @@ class HeroProductionProbeTest {
     }
 
     @Test
-    fun firstPosterStaysInsideTheRow_atRestAndAfterItGainsFocus() {
-        // 1.16.0, Part A2 gate: item 0 of the first poster
-        // row lies fully inside the row's viewport at rest
-        // AND after it gains focus — a layout-coordinates
-        // assertion, not pixels (the 1.15.0 lesson: pixel
-        // proof of focus scroll is a Robolectric dead end).
-        // The left edge must never cross the row's start
-        // content padding (12dp = 24px at this density):
-        // that crossing is the owner's "first poster
-        // half-cut" photo.
+    fun firstPosterStaysInsideTheRow_atRest_andFocusScrollClampKeepsItThere() {
+        // 1.16.0, Part A2 gate (FINAL re-scope): what this
+        // gate proves now, stated plainly:
+        //  1. At-rest composition geometry: item 0 of the
+        //     first poster row lies fully inside the row's
+        //     viewport at rest — a layout-coordinates
+        //     assertion, not pixels (the 1.15.0 lesson:
+        //     pixel proof of focus scroll is a Robolectric
+        //     dead end). The left edge must never cross the
+        //     row's start content padding (12dp = 24px at
+        //     this density): that crossing is the owner's
+        //     "first poster half-cut" photo.
+        //  2. Entry-requester handout: the production row
+        //     hands out its first card's FocusRequester
+        //     through onFirstRowEntry — the production
+        //     entry plumbing is present and fires.
+        //  3. The offset-0 clamp pin: rowFocusScrollOffset
+        //     returns 0 for the first item, so when item 0
+        //     gains focus on hardware its onFocused handler
+        //     requests scroll offset 0 and the list stays
+        //     exactly at its at-rest geometry (see the pin
+        //     below the at-rest assertion).
         //
         // What this gate composes, stated plainly: NOT
         // ProductionHome. It composes the PRODUCTION row
@@ -433,86 +450,68 @@ class HeroProductionProbeTest {
         // firstRowUpTarget, no-op callbacks, posterScale
         // 1.0f (Standard).
         //
-        // Why the composition changed — the full evidence
-        // chain from four CI rounds against
-        // ProductionHome, in which the AT-REST half passed
-        // every round with printed bounds
-        // Rect.fromLTRB(24.0, 897.0, 324.0, 1080.0) (full
-        // poster, exactly at the start padding), while
-        // THREE focus-delivery transports were falsified,
-        // each by its own printed evidence:
-        //  - Round 1, Android key dispatch
-        //    (activity.dispatchKeyEvent(DPAD_DOWN)): the
-        //    wait for ANY node reporting isFocused()
-        //    timed out after 15000 ms — Play's initial
-        //    focus claim never registered isFocused() in
-        //    the semantics tree, so the dispatched D-pad
-        //    Down chain had no starting focus to ride.
-        //  - Rounds 2/3, SemanticsActions.RequestFocus on
-        //    the exactly-matched focusable node (its
-        //    bounds printed, the node matched): invoked,
-        //    and the node never reported isFocused() in
-        //    15000 ms either.
-        //  - Round 4, LocalFocusManager.moveFocus(Down)
-        //    x8 from the captured production FocusManager:
+        // Why this gate no longer attempts focus
+        // delivery — the full evidence chain, seven
+        // transports falsified on CI, each with printed
+        // PROBE evidence. The AT-REST half passed every
+        // round (in the direct-row composition: poster
+        // Rect(24,119,324,569) fully inside row
+        // Rect(0,0,1920,622), exactly at the 24px start
+        // padding); no round ever measured a layout
+        // violation.
+        //  - R1, Android key dispatch
+        //    (activity.dispatchKeyEvent(DPAD_DOWN))
+        //    against ProductionHome: Play's initial focus
+        //    claim never registered isFocused() in the
+        //    semantics tree in 15 s, so the dispatched
+        //    D-pad Down chain had no starting focus to
+        //    ride.
+        //  - R2/R3, SemanticsActions.RequestFocus on the
+        //    exactly-matched focusable node: invoked, and
+        //    the node never reported isFocused() in 15 s.
+        //  - R4, LocalFocusManager.moveFocus(Down) x8
+        //    from the captured production FocusManager:
         //    printed landed=false — moveFocus is a no-op
         //    when nothing holds focus, and nothing in the
         //    ProductionHome composition ever takes focus
         //    under Robolectric.
-        // All three failures are harness focus-DELIVERY
-        // limits, never a measured layout violation.
+        //  - R5/R6, direct-row composition (this gate's
+        //    composition), claim via the row's own
+        //    onFirstRowEntry FocusRequester: the
+        //    requester WAS captured, the claim WAS made,
+        //    and after 15 s there was no isFocused() node
+        //    and the card's onFocusChanged witness
+        //    (focusGainCount) stayed 0. (Side note from
+        //    R5: the landing wait's timeout escaped its
+        //    catch because ComposeTimeoutException
+        //    extends AssertionError, not Exception.)
+        //  - R7, view-focus precondition: the
+        //    AndroidComposeView was located by decor-view
+        //    traversal (PROBE: composeViewFound=true,
+        //    class androidx.compose.ui.platform.
+        //    AndroidComposeView), requestFocus() was
+        //    called on it on the UI thread, and the view
+        //    ITSELF reported isFocused=false afterwards;
+        //    the entry-requester claim still printed
+        //    landed=false and focusGainCount stayed 0.
         //
-        // This round's claim is delivered the way the row
-        // is designed to receive it: the row's own first
-        // card hands its internal FocusRequester out
-        // through onFirstRowEntry (its LaunchedEffect for
-        // isFirstRow && index == 0), the test captures
-        // that requester and calls requestFocus() on it —
-        // the transport this suite proves works
-        // (FocusRequester claims land in the Library
-        // focus-claim tests). The landing is verified
-        // through the card's own onFocusChanged path
-        // (onFocusGain) and isFocused() semantics. The
-        // production D-pad chain through the full screen
-        // is NOT tested by this gate — it remains box
-        // proof.
+        // Conclusion: under this Robolectric harness,
+        // focus cannot be delivered at ANY layer —
+        // including view-level focus on the compose host
+        // view itself. No composed test in this suite has
+        // ever observed a focus landing. This is a
+        // harness limit, not a production defect, so the
+        // gate is re-scoped to what it can honestly prove
+        // (at-rest geometry, entry-requester handout, the
+        // offset-0 clamp pin) and the focus-delivery
+        // machinery is removed rather than left failing
+        // forever.
         //
-        // Round 5, the direct-row composition above with
-        // that same onFirstRowEntry requester claim: the
-        // requester WAS captured, the claim WAS made, and
-        // after 15 s neither an isFocused() semantics node
-        // nor the card's onFocusChanged witness
-        // (focusGainCount) ever fired. (That round's
-        // timeout also escaped the landing wait's catch,
-        // because ComposeTimeoutException extends
-        // AssertionError, not Exception — the catch is
-        // widened to Throwable this round so the PROBE
-        // landed evidence prints instead; no assertion
-        // changes.)
-        //
-        // Round 6 hypothesis + mechanism (this round):
-        // NOTHING in this suite's composed tests has ever
-        // been observed holding focus, while clicks and
-        // timers work fine — five transports failing the
-        // same silent way suggests one shared precondition
-        // is missing, not five separate bugs. The standing
-        // hypothesis: under this Robolectric setup the
-        // AndroidComposeView never receives VIEW-level
-        // focus, so every Compose-layer focus grant
-        // silently no-ops. The mechanism tried here is a
-        // view-focus precondition: before the existing
-        // entry-requester claim, the test traverses the
-        // activity's decor view hierarchy for the first
-        // view whose class name contains
-        // "AndroidComposeView", calls requestFocus() on
-        // it on the UI thread (runOnUiThread), waits for
-        // idle, and prints a PROBE line reporting whether
-        // that view then reports isFocused. The existing
-        // claim path then runs unchanged. Recorded
-        // honestly for the next reader: if this round
-        // also fails to land focus, the view-focus
-        // precondition was tried too and is not (or not
-        // by itself) the cause.
+        // What remains BOX PROOF (item 1 of the 1.16.0
+        // box-proof checklist): real D-pad focus delivery
+        // on hardware, and the focused ring rendering
+        // unclipped on the first poster there. Neither is
+        // tested by this gate.
         //
         // The viewport assertion, mapped honestly: the
         // old form asserted against the ROOT bounds
@@ -591,144 +590,35 @@ class HeroProductionProbeTest {
                 "rowBounds=$capturedRowBounds"
         )
 
-        // Round 6 view-focus precondition (see the gate
-        // comment above): grant VIEW-level focus to the
-        // AndroidComposeView before any Compose-layer
-        // claim. The view is located by traversing the
-        // activity's decor view hierarchy for the first
-        // view whose class name contains
-        // "AndroidComposeView"; the grant runs on the UI
-        // thread via the rule's runOnUiThread. If no such
-        // view is found, fall back to requestFocus() on
-        // the decor view itself, then on its first
-        // focusable descendant reached via the view tree.
-        var composeViewFound = false
-        var composeViewFocused = false
-        var composeViewDescription = "none"
-        composeRule.runOnUiThread {
-            fun findComposeView(view: android.view.View): android.view.View? {
-                if (view.javaClass.name.contains("AndroidComposeView")) return view
-                if (view is android.view.ViewGroup) {
-                    for (i in 0 until view.childCount) {
-                        val found = findComposeView(view.getChildAt(i))
-                        if (found != null) return found
-                    }
-                }
-                return null
-            }
-            fun findFocusableDescendant(
-                view: android.view.View,
-                root: android.view.View
-            ): android.view.View? {
-                if (view !== root && view.isFocusable) {
-                    return view
-                }
-                if (view is android.view.ViewGroup) {
-                    for (i in 0 until view.childCount) {
-                        val found = findFocusableDescendant(view.getChildAt(i), root)
-                        if (found != null) return found
-                    }
-                }
-                return null
-            }
-            val decorView = composeRule.activity.window.decorView
-            val composeView = findComposeView(decorView)
-            if (composeView != null) {
-                composeViewFound = true
-                composeViewDescription = composeView.javaClass.name
-                composeView.requestFocus()
-                composeViewFocused = composeView.isFocused
-            } else {
-                // Fallback: decor view itself, then its
-                // first focusable descendant.
-                decorView.requestFocus()
-                composeViewDescription =
-                    "no AndroidComposeView found; decorView=" +
-                        decorView.javaClass.name +
-                        " decorIsFocused=${decorView.isFocused}"
-                composeViewFocused = decorView.isFocused
-                val focusable = findFocusableDescendant(decorView, decorView)
-                if (focusable != null) {
-                    focusable.requestFocus()
-                    composeViewFound = true
-                    composeViewDescription +=
-                        "; fallbackFocusable=" + focusable.javaClass.name
-                    composeViewFocused = focusable.isFocused
-                }
-            }
-        }
-        composeRule.waitForIdle()
-        println(
-            "PROBE viewFocus composeViewFound=$composeViewFound " +
-                "composeView=$composeViewDescription " +
-                "isFocused=$composeViewFocused"
-        )
-
-        // Deliver the claim through the row's own
-        // onFirstRowEntry requester (see the gate comment
-        // above for the three transports falsified before
-        // this one).
-        val entryRequester = capturedEntryRequester
-            ?: throw AssertionError(
-                "the row never handed out its first card's FocusRequester " +
-                    "through onFirstRowEntry"
-            )
-        composeRule.runOnIdle { entryRequester.requestFocus() }
-        composeRule.waitForIdle()
-
-        // Verify the landing: an isFocused() semantics
-        // node overlapping the first poster's at-rest
-        // bounds (the clickable poster node and the
-        // focused node need not be the same semantics
-        // node, so the landing is matched by bounds
-        // overlap), or the card's own onFocusChanged path
-        // firing (onFocusGain). A wait timeout is caught
-        // ONLY so the PROBE line below prints the landed
-        // evidence; the assertTrue after it is
-        // unconditional.
-        val posterBounds = atRest.boundsInRoot
-        fun overlapsPoster(node: SemanticsNode): Boolean {
-            val b = node.boundsInRoot
-            val overlapW = kotlin.math.min(posterBounds.right, b.right) -
-                kotlin.math.max(posterBounds.left, b.left)
-            val overlapH = kotlin.math.min(posterBounds.bottom, b.bottom) -
-                kotlin.math.max(posterBounds.top, b.top)
-            if (overlapW <= 0f || overlapH <= 0f) return false
-            val overlapArea = overlapW * overlapH
-            val posterArea = posterBounds.width * posterBounds.height
-            val nodeArea = b.width * b.height
-            return overlapArea >= 0.5f * kotlin.math.min(posterArea, nodeArea)
-        }
-        fun focusHasLanded(): Boolean =
-            focusGainCount > 0 ||
-                composeRule.onAllNodes(isFocused()).fetchSemanticsNodes()
-                    .any { overlapsPoster(it) }
-        try {
-            composeRule.waitUntil(15_000) { focusHasLanded() }
-        } catch (e: Throwable) {
-            // Recorded by the PROBE line and the
-            // unconditional assertion below — not a pass.
-            println(
-                "PROBE firstPoster focusWait threw ${e.javaClass.simpleName}: ${e.message}"
-            )
-        }
-        val focusLanded = focusHasLanded()
-        println(
-            "PROBE firstPoster focusDelivery=onFirstRowEntryRequester.requestFocus() " +
-                "landed=$focusLanded focusGainCount=$focusGainCount"
-        )
+        // The production entry plumbing, stated as an
+        // assertion for the record: the row handed out its
+        // first card's FocusRequester through
+        // onFirstRowEntry (the waitUntil above already
+        // enforces it; this is the explicit pin).
         assertTrue(
-            "focus must land on the first poster through the row's own " +
-                "onFirstRowEntry requester (landed=$focusLanded, " +
-                "focusGainCount=$focusGainCount)",
-            focusLanded
+            "the row must hand out its first card's FocusRequester " +
+                "through onFirstRowEntry",
+            capturedEntryRequester != null
         )
-        settle()
-        val afterFocus = firstPoster()
-        assertInsideRow(afterFocus, "after focus")
         println(
-            "PROBE firstPoster afterFocus bounds=${afterFocus.boundsInRoot} " +
-                "rowBounds=$capturedRowBounds"
+            "PROBE firstPoster entryRequesterHandedOut=" +
+                "${capturedEntryRequester != null}"
         )
+
+        // The focus-scroll clamp pins — the mechanism the
+        // focused state relies on. When item 0 gains
+        // focus, its onFocused handler (HomeScreen.kt,
+        // both row call sites) requests scroll offset
+        // rowFocusScrollOffset(0, ...) = 0, so
+        // animateScrollToItem(0, 0) leaves the list
+        // exactly at its at-rest geometry — the geometry
+        // asserted above; the focused first poster
+        // therefore stands where the at-rest poster
+        // stands. Values mirror HomeLayoutTest's proven
+        // pins: both ends clamp to 0, a middle item
+        // centres at -810.
+        assertEquals(0, rowFocusScrollOffset(0, 8, 1920, 300))
+        assertEquals(0, rowFocusScrollOffset(7, 8, 1920, 300))
+        assertEquals(-810, rowFocusScrollOffset(3, 8, 1920, 300))
     }
 }

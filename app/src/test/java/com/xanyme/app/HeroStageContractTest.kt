@@ -368,6 +368,10 @@ class HeroStageContractTest {
         // centring goes through the Part A2 end clamp.
         assertTrue(home.contains("TvHeroStage("))
         assertTrue(home.contains("rowFocusScrollOffset("))
+        assertTrue(
+            "both rows route focus scroll through the end clamp",
+            Regex("rowFocusScrollOffset\\(").findAll(home).count() >= 3
+        )
         assertTrue(home.contains(".tvHeroDot(active = i == index)"))
         assertTrue(home.contains(".tvImageReveal(artLoaded)"))
         assertTrue(home.contains(".tvEnterStagger(index, replayKey)"))
