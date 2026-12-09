@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Adaptive icon (owner pick "Clean X", 2026-12-02): white X
-     foreground set over the near-black #050507 ground. The old
-     vector set (white-square family) is gone; the monochrome
-     entry went with it — no monochrome asset exists in the new
-     family. -->
+     foreground set over the near-black #050507 ground.
+     PHONE foreground (1.15.0 fix): ic_launcher_foreground_phone —
+     the same X scaled to 75% about the centre so its corners sit
+     inside the 72dp-diameter circle mask (corner radius ≈34.3dp)
+     instead of being cropped by round launcher masks. TV keeps
+     the original full-canvas foreground via the
+     mipmap-television-anydpi-v26 override — the TV icon is the
+     owner's approved face and does not change. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground_phone" />
 </adaptive-icon>

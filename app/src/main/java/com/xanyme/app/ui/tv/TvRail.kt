@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,6 +95,7 @@ val TV_TAB_ROUTES: Set<String> = TV_RAIL_ITEMS.map { it.route }.toSet()
  *   labels (the shell's animated width past the midpoint), so a
  *   collapsing panel sheds its labels before they can clip.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvRail(
     expanded: Boolean,
@@ -175,6 +177,7 @@ private fun Modifier.railRightKey(onCollapseToContent: () -> Unit): Modifier =
  * "Sign in" when signed out. Focusable; OK opens the Settings
  * route. Focus draws the spec's 2-wide white border.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun RailAvatarBlock(
     signedIn: Boolean,

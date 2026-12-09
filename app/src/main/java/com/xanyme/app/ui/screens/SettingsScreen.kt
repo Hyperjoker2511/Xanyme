@@ -1211,7 +1211,7 @@ private class TvPickerRequest(
 
 @Composable
 private fun TvSettingsHub(
-    dnsMode: Int,
+    dnsMode: String,
     autoplay: Boolean,
     subtitlesOn: Boolean,
     audioLang: String,
@@ -1220,7 +1220,7 @@ private fun TvSettingsHub(
     backupStatus: String?,
     aniListAuthTick: Int,
     onOpenDiagnostics: () -> Unit,
-    onDnsModeChange: (Int) -> Unit,
+    onDnsModeChange: (String) -> Unit,
     onAutoplayChange: (Boolean) -> Unit,
     onSubtitlesChange: (Boolean) -> Unit,
     onAudioLangChange: (String) -> Unit,
@@ -1619,15 +1619,13 @@ private fun TvSettingsHub(
                                             TvPickerRequest(
                                                 title = "DNS-over-HTTPS",
                                                 options = listOf(
-                                                    eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE.toString() to "Cloudflare",
-                                                    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE.toString() to "Google",
-                                                    eu.kanade.tachiyomi.network.DNS_MODE_OFF.toString() to "Off"
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE to "Cloudflare",
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE to "Google",
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_OFF to "Off"
                                                 ),
-                                                current = dnsMode.toString(),
+                                                current = dnsMode,
                                                 onPick = { value ->
-                                                    value.toIntOrNull()?.let { mode ->
-                                                        onDnsModeChange(mode)
-                                                    }
+                                                    onDnsModeChange(value)
                                                 }
                                             )
                                         )
@@ -1741,7 +1739,7 @@ private fun TvSettingsHub(
 }
 
 /** The DNS mode's plain label (the phone list's wording). */
-private fun tvDnsLabel(dnsMode: Int): String = when (dnsMode) {
+private fun tvDnsLabel(dnsMode: String): String = when (dnsMode) {
     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE -> "Google"
     eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Off"
     else -> "Cloudflare"

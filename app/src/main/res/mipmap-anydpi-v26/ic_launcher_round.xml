@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Round adaptive icon: same Clean X family as ic_launcher
      (white X over near-black #050507); the launcher's mask
-     supplies the round crop. -->
+     supplies the round crop. Phone uses the safe-zone-scaled
+     foreground (see ic_launcher.xml); TV keeps the original via
+     the television override. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground_phone" />
 </adaptive-icon>

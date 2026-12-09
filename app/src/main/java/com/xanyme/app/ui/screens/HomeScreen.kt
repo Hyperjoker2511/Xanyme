@@ -99,6 +99,7 @@ import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
+import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.BackgroundDark
@@ -1624,6 +1625,10 @@ private fun TvPosterRow(
     val density = androidx.compose.ui.platform.LocalDensity.current
     var viewportW by remember { mutableStateOf(0) }
     val cardW = TvHomeSpec.POSTER_W * posterScale
+    // Hoisted out of the focus callback: du() is @Composable, the
+    // onFocused lambda is not — the px width is computed here, in
+    // composition scope, and captured by the callback.
+    val cardPx = with(density) { du(cardW).roundToPx() }
     Column(modifier = Modifier.padding(top = du(TvHomeSpec.ROW_TOP_PAD))) {
         TvSectionTitle(title)
         Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
@@ -1659,7 +1664,6 @@ private fun TvPosterRow(
                         // half the slack; the list clamps at
                         // its ends by itself.
                         if (viewportW > 0) {
-                            val cardPx = with(density) { du(cardW).roundToPx() }
                             scope.launch {
                                 rowState.animateScrollToItem(
                                     index,
@@ -1806,6 +1810,8 @@ private fun TvContinueWatchingRow(
     val scope = rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
     var viewportW by remember { mutableStateOf(0) }
+    // Hoisted: du() is @Composable, the onFocused lambda is not.
+    val cwCardPx = with(density) { du(TvHomeSpec.CW_W).roundToPx() }
     Column(modifier = Modifier.padding(top = du(TvHomeSpec.ROW_TOP_PAD))) {
         TvSectionTitle("Continue Watching")
         Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
@@ -1835,7 +1841,7 @@ private fun TvContinueWatchingRow(
                         onFocusGain()
                         if (isFirstRow) onFirstRowEntry(cardRequester)
                         if (viewportW > 0) {
-                            val cardPx = with(density) { du(TvHomeSpec.CW_W).roundToPx() }
+                            val cardPx = cwCardPx
                             scope.launch {
                                 rowState.animateScrollToItem(
                                     index,

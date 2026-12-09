@@ -35,9 +35,9 @@ data class ViewerAvatarDto(val large: String? = null)
  * of stored. Compose snapshot state, like HomeBackdropState.
  */
 object AniListViewerState {
-    var viewerName: String? by androidx.compose.runtime.mutableStateOf(null)
+    var viewerName: String? by androidx.compose.runtime.mutableStateOf<String?>(null)
         private set
-    var avatarUrl: String? by androidx.compose.runtime.mutableStateOf(null)
+    var avatarUrl: String? by androidx.compose.runtime.mutableStateOf<String?>(null)
         private set
 
     fun update(viewer: ViewerDto) {
