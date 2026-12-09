@@ -1,5 +1,8 @@
 package com.xanyme.app.data
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.google.gson.Gson
 import okhttp3.OkHttpClient
 import retrofit2.Response
@@ -35,9 +38,9 @@ data class ViewerAvatarDto(val large: String? = null)
  * of stored. Compose snapshot state, like HomeBackdropState.
  */
 object AniListViewerState {
-    var viewerName: String? by androidx.compose.runtime.mutableStateOf<String?>(null)
+    var viewerName: String? by mutableStateOf<String?>(null)
         private set
-    var avatarUrl: String? by androidx.compose.runtime.mutableStateOf<String?>(null)
+    var avatarUrl: String? by mutableStateOf<String?>(null)
         private set
 
     fun update(viewer: ViewerDto) {
