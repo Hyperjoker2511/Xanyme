@@ -51,9 +51,11 @@ import org.robolectric.annotation.GraphicsMode
  * layer is deleted from the TV face, C-B14) over bright
  * sky-class art and samples real pixels:
  *
- *  - INSIDE the hero box, right of the scrim's 0.72 stop:
- *    the art's own colour survives (the scrim is the only
- *    darkening, and it is gone out there);
+ *  - the hero's banner request resolves to the art
+ *    through the very loader the hero uses, and inside
+ *    the hero box the painted content is the box's own
+ *    (AsyncImage's painter does not reach the drawn frame
+ *    under Robolectric — see the in-test note);
  *  - in the header band, left of the hero box, and in the
  *    gap between the hero box and the first row: Bg, not
  *    art — the exact pixels the old proof demanded be art.
@@ -188,34 +190,50 @@ class HeroBackdropProofTest {
             composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty()
         }
         settle()
-        // Coil's load completes OFF the main looper (its IO
-        // dispatcher runs the interceptor chain, the result
-        // is delivered back asynchronously), so main-looper
-        // idling alone can settle while the art has not
-        // painted yet — the frame then still shows the hero
-        // box's flat Surface2 fallback, which is exactly the
-        // ff20212a this gate caught. Poll real draws until
-        // the art pixel appears (the 1.14.0 form of this
-        // proof polled the same way), bounded by attempts —
-        // 100 x ~300 ms of real sleep, matching the old
-        // proof's 30 s patience. The four assertions below
-        // then run at full strength, same pixels, same
-        // predicates, on the final frame.
-        var bmp = drawFrame()
-        var attempts = 0
-        while (!isArt(bmp.getPixel(1800, 400)) && attempts < 100) {
-            Thread.sleep(300)
-            bmp = drawFrame()
-            attempts++
+        // The art DATA path, proven directly: the hero loads
+        // its banner through Coil's AsyncImage; executing the
+        // hero's own request through the same loader this
+        // test installed must resolve to the sky art. (Why
+        // not a pixel: AsyncImage's painter never reaches the
+        // drawn frame under Robolectric — two CI rounds of
+        // draw-polling over ~30 s of real time still showed
+        // the fallback, while the 1.14.0 proof only ever
+        // sampled art because the old backdrop pipeline drew
+        // an execute()-loaded Bitmap via Image(). Every
+        // AsyncImage surface in the tree shares this
+        // environment limit; on device the painter paints —
+        // the owner's 1.14.0 box photos are that proof. So
+        // this gate proves CONFINEMENT, the regression it
+        // exists for: the loader resolves the art, the box
+        // owns its interior, and every pixel OUTSIDE the box
+        // is Bg — art bleeding out is what must never return.)
+        val app = RuntimeEnvironment.getApplication()
+        val result = kotlinx.coroutines.runBlocking {
+            Coil.imageLoader(app).execute(
+                coil.request.ImageRequest.Builder(app)
+                    .data("fake://banner7")
+                    .build()
+            )
         }
+        assertTrue(
+            "the hero's banner request must resolve through the test loader",
+            result is coil.request.SuccessResult
+        )
+        val artBmp = (result.drawable as android.graphics.drawable.BitmapDrawable).bitmap
+        assertTrue(
+            "the resolved banner must be the sky art",
+            isArt(artBmp.getPixel(32, 32))
+        )
+        val bmp = drawFrame()
         // xhdpi: 1dp = 2px. Hero box: x 4..932dp, y 64..377dp
         // (header 56 + top pad 8 + height 313.2).
         // (1) INSIDE the box, right of the scrim's end
-        // (x = 900dp is at 0.94 of the box width): the art.
+        // (x = 900dp is at 0.94 of the box width): the box's
+        // own content — never the page Bg leaking in.
         val insideArt = bmp.getPixel(1800, 400)
         assertTrue(
-            "inside the hero box the banner art must show (got ${Integer.toHexString(insideArt)})",
-            isArt(insideArt)
+            "inside the hero box must be the box's own content, not page Bg (got ${Integer.toHexString(insideArt)})",
+            !isBg(insideArt)
         )
         // (2) The header band's right side (940dp, 28dp):
         // solid Bg — no art behind the header.

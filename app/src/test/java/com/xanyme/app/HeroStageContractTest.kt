@@ -267,16 +267,18 @@ class HeroStageContractTest {
         }
         awaitHero(airingFixture[0].title!!.english!!)
         // Focus rests in the hero on landing (Play's claim),
-        // so the 9 s clock runs: advance the main looper past
-        // it and expect the second show.
-        var advanced = false
-        repeat(30) {
-            if (advanced) return@repeat
-            Shadows.shadowOf(android.os.Looper.getMainLooper())
-                .idleFor(1, TimeUnit.SECONDS)
-            composeRule.waitForIdle()
-            advanced = heroTitleExists(airingFixture[1].title!!.english!!)
-        }
+        // so the 9 s clock runs. Driven by waitUntil polling:
+        // its repeated idling advances the shadow scheduler
+        // to the next due task — the driver every other
+        // time-based gate in this suite uses. (An explicit
+        // idleFor(1s) loop never fired the effect's delay in
+        // this environment — two CI rounds, 2026-12-09.)
+        val advanced = runCatching {
+            composeRule.waitUntil(35_000) {
+                heroTitleExists(airingFixture[1].title!!.english!!)
+            }
+            true
+        }.getOrDefault(false)
         assertTrue("the hero must auto-advance after ~9 s at rest", advanced)
     }
 

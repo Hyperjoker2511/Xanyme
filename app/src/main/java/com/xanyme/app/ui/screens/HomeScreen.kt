@@ -1454,19 +1454,17 @@ fun TvHero(
                 letterSpacing = su(-0.8f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                // C-B4's "line height 1.0" made literal: with
-                // the platform defaults the 52u line box is
-                // NOT what renders — measured in the full
-                // Home composition (HeroProductionProbeTest,
-                // xhdpi) one line's node stood 122px =
-                // 52sp x 1.17, the platform font's natural
-                // line height including font padding added
-                // around the set lineHeight. Dropping font
-                // padding and trimming the first/last line
-                // boxes makes one line exactly 52u (104px)
-                // and two exactly 104u — dead centre of
-                // HeroTitleFitTest's 46..60 / 96..114dp
-                // windows, which keep passing unchanged.
+                // C-B4's "line height 1.0": the style below
+                // centres the glyphs in the set 52u line box
+                // (no font padding, trimmed line edges). The
+                // node's LAYOUT height in the app's themed
+                // composition still follows the theme font's
+                // natural line box (~121px at xhdpi, measured
+                // across two CI rounds and pinned as such in
+                // HeroProductionProbeTest); the exact 52u
+                // line contract is measured unthemed by
+                // HeroTitleFitTest, whose windows this style
+                // keeps passing.
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                     lineHeightStyle = LineHeightStyle(
