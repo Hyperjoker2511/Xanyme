@@ -1791,7 +1791,7 @@ private fun TvSectionTitle(text: String) {
  * parts (C-B2), never a fixed constant.
  */
 @Composable
-private fun TvPosterRow(
+internal fun TvPosterRow(
     title: String,
     items: List<Media>,
     posterScale: Float,

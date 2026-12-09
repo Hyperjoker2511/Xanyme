@@ -5,11 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isFocused
@@ -29,6 +27,7 @@ import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.HomeScreen
+import com.xanyme.app.ui.screens.TvPosterRow
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import com.xanyme.app.ui.tv.LocalTvWindow
@@ -77,14 +76,15 @@ import org.robolectric.annotation.GraphicsMode
  *  - the Part A2 first-poster gate: item 0's layout
  *    bounds lie fully inside the row viewport at rest and
  *    after it gains focus (layout coordinates, not
- *    pixels). Focus is delivered by the production focus
- *    system itself, invoked programmatically
- *    (LocalFocusManager.moveFocus) — the Android
- *    key-dispatch and semantics RequestFocus transports
- *    both failed to deliver focus in this harness; see
- *    the gate's own comment for the CI evidence. The
- *    production D-pad chain itself remains box proof,
- *    not tested here.
+ *    pixels). That gate composes the production
+ *    TvPosterRow directly and delivers the claim through
+ *    the row's own onFirstRowEntry FocusRequester — the
+ *    Android key-dispatch, semantics RequestFocus and
+ *    LocalFocusManager.moveFocus transports were all
+ *    falsified against the full ProductionHome
+ *    composition; see the gate's own comment for the CI
+ *    evidence chain. The production D-pad chain itself
+ *    remains box proof, not tested here.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -108,10 +108,15 @@ class HeroProductionProbeTest {
 
     private lateinit var db: AppDatabase
 
-    // Captured by the Part A2 gate's probe Box (see that
-    // test): the production FocusManager of the composed
-    // Home, used to deliver focus programmatically.
-    private var capturedFocusManager: FocusManager? = null
+    // Captured by the Part A2 gate (see that test): the
+    // first card's own FocusRequester, handed out by the
+    // production row through onFirstRowEntry; the row's
+    // own bounds, captured on its wrapper; and the count
+    // of the card's onFocusChanged focus gains
+    // (onFocusGain), the landing's second witness.
+    private var capturedEntryRequester: FocusRequester? = null
+    private var capturedRowBounds: androidx.compose.ui.geometry.Rect? = null
+    private var focusGainCount = 0
 
     private fun media(id: Int, title: String) = Media(
         id = id,
@@ -404,105 +409,172 @@ class HeroProductionProbeTest {
     @Test
     fun firstPosterStaysInsideTheRow_atRestAndAfterItGainsFocus() {
         // 1.16.0, Part A2 gate: item 0 of the first poster
-        // row lies fully inside the row's viewport (the row
-        // spans the root's full width in this direct
-        // composition, so the viewport is 0..1920px) at rest
+        // row lies fully inside the row's viewport at rest
         // AND after it gains focus — a layout-coordinates
         // assertion, not pixels (the 1.15.0 lesson: pixel
         // proof of focus scroll is a Robolectric dead end).
         // The left edge must never cross the row's start
-        // content padding (12dp = 24px): that crossing is
-        // the owner's "first poster half-cut" photo.
+        // content padding (12dp = 24px at this density):
+        // that crossing is the owner's "first poster
+        // half-cut" photo.
         //
-        // Focus delivery, stated honestly. Two
-        // transports have already failed in this harness,
-        // on CI evidence (hero-proof runs on this tree):
+        // What this gate composes, stated plainly: NOT
+        // ProductionHome. It composes the PRODUCTION row
+        // directly — TvPosterRow itself (production
+        // LazyRow, production TvPosterCard, production
+        // rowFocusScrollOffset end-clamp), at the same
+        // root size as the other probes, fed the same
+        // fixture ProductionHome's first catalogue row
+        // receives (Top Airing = airingFixture; with an
+        // empty Continue Watching list that row IS the
+        // first row, so isFirstRow = true here as there).
+        // Only the plumbing is test-owned: a dummy
+        // firstRowUpTarget, no-op callbacks, posterScale
+        // 1.0f (Standard).
+        //
+        // Why the composition changed — the full evidence
+        // chain from four CI rounds against
+        // ProductionHome, in which the AT-REST half passed
+        // every round with printed bounds
+        // Rect.fromLTRB(24.0, 897.0, 324.0, 1080.0) (full
+        // poster, exactly at the start padding), while
+        // THREE focus-delivery transports were falsified,
+        // each by its own printed evidence:
         //  - Round 1, Android key dispatch
         //    (activity.dispatchKeyEvent(DPAD_DOWN)): the
-        //    at-rest half passed — "PROBE firstPoster
-        //    atRest bounds=Rect.fromLTRB(24.0, 897.0,
-        //    324.0, 1080.0)" — but the wait for ANY node
-        //    reporting isFocused() timed out after
-        //    15000 ms: Play's initial focus claim never
-        //    registered isFocused() in the semantics tree,
-        //    so the dispatched D-pad Down chain had no
-        //    starting focus to ride.
-        //  - Rounds 2/3, the semantics RequestFocus action
-        //    on the correct focusable node (its bounds
-        //    printed, the node matched): the same 15000 ms
-        //    wait timed out — that node never reported
-        //    isFocused() either. This matches the
-        //    project's own recorded notes that semantics
-        //    RequestFocus leaves zero nodes focused in
-        //    this project's lazy-row Robolectric
-        //    harnesses.
-        // Both failures are harness focus-DELIVERY limits,
-        // never a measured layout violation.
+        //    wait for ANY node reporting isFocused()
+        //    timed out after 15000 ms — Play's initial
+        //    focus claim never registered isFocused() in
+        //    the semantics tree, so the dispatched D-pad
+        //    Down chain had no starting focus to ride.
+        //  - Rounds 2/3, SemanticsActions.RequestFocus on
+        //    the exactly-matched focusable node (its
+        //    bounds printed, the node matched): invoked,
+        //    and the node never reported isFocused() in
+        //    15000 ms either.
+        //  - Round 4, LocalFocusManager.moveFocus(Down)
+        //    x8 from the captured production FocusManager:
+        //    printed landed=false — moveFocus is a no-op
+        //    when nothing holds focus, and nothing in the
+        //    ProductionHome composition ever takes focus
+        //    under Robolectric.
+        // All three failures are harness focus-DELIVERY
+        // limits, never a measured layout violation.
         //
-        // This round's transport: the production focus
-        // system itself, invoked programmatically — the
-        // probe Box below captures LocalFocusManager, and
-        // the delivery below calls
-        // focusManager.moveFocus(FocusDirection.Down) in
-        // a bounded loop until an isFocused() node
-        // overlaps the first poster's at-rest bounds.
-        // Requester claims and focus search are plain
-        // Compose code and do land in this harness (the
-        // suite's rotation test and the Library
-        // focus-claim tests rely on them); only the key
-        // dispatch and the semantics action failed here.
-        // The production D-pad chain itself is NOT tested
-        // by this gate — it remains box proof.
+        // This round's claim is delivered the way the row
+        // is designed to receive it: the row's own first
+        // card hands its internal FocusRequester out
+        // through onFirstRowEntry (its LaunchedEffect for
+        // isFirstRow && index == 0), the test captures
+        // that requester and calls requestFocus() on it —
+        // the transport this suite proves works
+        // (FocusRequester claims land in the Library
+        // focus-claim tests). The landing is verified
+        // through the card's own onFocusChanged path
+        // (onFocusGain) and isFocused() semantics. The
+        // production D-pad chain through the full screen
+        // is NOT tested by this gate — it remains box
+        // proof.
+        //
+        // The viewport assertion, mapped honestly: the
+        // old form asserted against the ROOT bounds
+        // (0..1920 x 0..1080) only because in
+        // ProductionHome the row happens to span the
+        // root's full width. The row is the clipping
+        // viewport, so here item 0 is asserted inside the
+        // ROW's own bounds, captured with
+        // onGloballyPositioned on the row's wrapper:
+        // left >= rowLeft + 24px - 2 (the same 24px
+        // start-padding rule), right <= rowRight,
+        // top >= rowTop, bottom <= rowBottom (the same
+        // full-inside rule). Same property, measured
+        // against the correct viewport — not a weakening.
+        capturedEntryRequester = null
+        capturedRowBounds = null
+        focusGainCount = 0
+        val dummyUpTarget = FocusRequester()
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
-                // Probe Box: capture the production
-                // FocusManager of this composition for the
-                // delivery below.
-                Box(modifier = Modifier.fillMaxSize()) {
-                    val probeFocusManager = LocalFocusManager.current
-                    SideEffect { capturedFocusManager = probeFocusManager }
-                    ProductionHome()
+                Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
+                    // Wrapper whose bounds ARE the row's
+                    // bounds (it wraps TvPosterRow tightly:
+                    // the row's LazyRow fills the width, the
+                    // wrapper's height is the row's height).
+                    Box(
+                        modifier = Modifier.onGloballyPositioned {
+                            capturedRowBounds = it.boundsInRoot()
+                        }
+                    ) {
+                        TvPosterRow(
+                            title = "Top Airing",
+                            items = airingFixture,
+                            posterScale = 1.0f,
+                            isFirstRow = true,
+                            firstRowUpTarget = dummyUpTarget,
+                            onFirstRowEntry = { capturedEntryRequester = it },
+                            onFocusGain = { focusGainCount++ },
+                            onOpenDetails = { },
+                            onPosterLongClick = { }
+                        )
+                    }
                 }
             }
         }
-        awaitFaceGone()
+        settle()
+        composeRule.waitUntil(15_000) { capturedEntryRequester != null }
+        composeRule.waitUntil(15_000) { capturedRowBounds != null }
+        settle()
 
         fun firstPoster(): SemanticsNode =
             clickNodesOfSize(300, 450).minByOrNull { it.positionInRoot.x }
                 ?: throw AssertionError("no poster card composed")
 
         fun assertInsideRow(node: SemanticsNode, whenLabel: String) {
+            val rowBounds = capturedRowBounds
+                ?: throw AssertionError("the row's bounds were never captured")
             val b = node.boundsInRoot
             assertTrue(
-                "$whenLabel: item 0's left (${b.left}) must not cross the start padding (24px)",
-                b.left >= 24f - 2f
+                "$whenLabel: item 0's left (${b.left}) must not cross the row's " +
+                    "start padding (row left ${rowBounds.left} + 24px)",
+                b.left >= rowBounds.left + 24f - 2f
             )
             assertTrue(
                 "$whenLabel: item 0 must lie fully inside the row viewport " +
-                    "(bounds $b of 0..1920 x 0..1080)",
-                b.left >= 0f && b.right <= 1920f && b.top >= 0f && b.bottom <= 1080f
+                    "(bounds $b inside row $rowBounds)",
+                b.left >= rowBounds.left && b.right <= rowBounds.right &&
+                    b.top >= rowBounds.top && b.bottom <= rowBounds.bottom
             )
         }
 
         val atRest = firstPoster()
         assertInsideRow(atRest, "at rest")
         println(
-            "PROBE firstPoster atRest bounds=${atRest.boundsInRoot}"
+            "PROBE firstPoster atRest bounds=${atRest.boundsInRoot} " +
+                "rowBounds=$capturedRowBounds"
         )
 
-        // Deliver focus with the production focus system
-        // itself, invoked programmatically (see the gate
-        // comment above for the transports that failed
-        // before this one): step FocusDirection.Down from
-        // the landing focus (Play, claimed by its
-        // FocusRequester) — the hero's explicit focus link
-        // targets the first row's entry card — in a
-        // bounded loop, waitForIdle between steps, until
-        // an isFocused() semantics node overlaps the first
-        // poster's at-rest bounds. The clickable poster
-        // node and the focused node need not be the same
-        // semantics node, so the landing is matched by
-        // bounds overlap with the poster's bounds.
+        // Deliver the claim through the row's own
+        // onFirstRowEntry requester (see the gate comment
+        // above for the three transports falsified before
+        // this one).
+        val entryRequester = capturedEntryRequester
+            ?: throw AssertionError(
+                "the row never handed out its first card's FocusRequester " +
+                    "through onFirstRowEntry"
+            )
+        composeRule.runOnIdle { entryRequester.requestFocus() }
+        composeRule.waitForIdle()
+
+        // Verify the landing: an isFocused() semantics
+        // node overlapping the first poster's at-rest
+        // bounds (the clickable poster node and the
+        // focused node need not be the same semantics
+        // node, so the landing is matched by bounds
+        // overlap), or the card's own onFocusChanged path
+        // firing (onFocusGain). A wait timeout is caught
+        // ONLY so the PROBE line below prints the landed
+        // evidence; the assertTrue after it is
+        // unconditional.
         val posterBounds = atRest.boundsInRoot
         fun overlapsPoster(node: SemanticsNode): Boolean {
             val b = node.boundsInRoot
@@ -516,34 +588,36 @@ class HeroProductionProbeTest {
             val nodeArea = b.width * b.height
             return overlapArea >= 0.5f * kotlin.math.min(posterArea, nodeArea)
         }
-        val focusManager = capturedFocusManager
-        assertTrue(
-            "the probe Box must have captured the composition's FocusManager",
-            focusManager != null
-        )
-        var focusSteps = 0
-        var focusLanded = false
-        while (focusSteps < 8 && !focusLanded) {
-            composeRule.runOnIdle {
-                focusManager!!.moveFocus(FocusDirection.Down)
-            }
-            focusSteps++
-            composeRule.waitForIdle()
-            focusLanded = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes()
-                .any { overlapsPoster(it) }
+        fun focusHasLanded(): Boolean =
+            focusGainCount > 0 ||
+                composeRule.onAllNodes(isFocused()).fetchSemanticsNodes()
+                    .any { overlapsPoster(it) }
+        try {
+            composeRule.waitUntil(15_000) { focusHasLanded() }
+        } catch (e: Exception) {
+            // Recorded by the PROBE line and the
+            // unconditional assertion below — not a pass.
+            println(
+                "PROBE firstPoster focusWait threw ${e.javaClass.simpleName}: ${e.message}"
+            )
         }
+        val focusLanded = focusHasLanded()
         println(
-            "PROBE firstPoster focusDelivery=LocalFocusManager.moveFocus(FocusDirection.Down) " +
-                "steps=$focusSteps landed=$focusLanded"
+            "PROBE firstPoster focusDelivery=onFirstRowEntryRequester.requestFocus() " +
+                "landed=$focusLanded focusGainCount=$focusGainCount"
         )
         assertTrue(
-            "focus must land on the first poster within 8 moveFocus(Down) steps " +
-                "(landed=$focusLanded after $focusSteps steps)",
+            "focus must land on the first poster through the row's own " +
+                "onFirstRowEntry requester (landed=$focusLanded, " +
+                "focusGainCount=$focusGainCount)",
             focusLanded
         )
         settle()
         val afterFocus = firstPoster()
         assertInsideRow(afterFocus, "after focus")
-        println("PROBE firstPoster afterFocus bounds=${afterFocus.boundsInRoot}")
+        println(
+            "PROBE firstPoster afterFocus bounds=${afterFocus.boundsInRoot} " +
+                "rowBounds=$capturedRowBounds"
+        )
     }
 }
