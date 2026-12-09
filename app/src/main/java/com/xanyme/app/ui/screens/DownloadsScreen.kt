@@ -43,6 +43,9 @@ import com.xanyme.app.data.DownloadStore
 import com.xanyme.app.data.LocalEpisode
 import com.xanyme.app.data.LocalPlaybackRequest
 import com.xanyme.app.data.LocalPlaybackStore
+import com.xanyme.app.ui.components.FocusAttachGate
+import com.xanyme.app.ui.components.claimWhenAttached
+import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.du
@@ -160,19 +163,20 @@ private fun DownloadsTv(
 ) {
     val context = LocalContext.current
     val pageFocus = remember { FocusRequester() }
+    val pageGate = remember { FocusAttachGate() }
     // With no rows there is no action to land on: the page
     // itself takes focus (the placeholder's discipline), so
     // Back — handled by the shell — always has somewhere to be
     // pressed from.
     LaunchedEffect(items.isEmpty()) {
-        if (items.isEmpty()) runCatching { pageFocus.requestFocus() }
+        if (items.isEmpty()) pageFocus.claimWhenAttached(pageGate)
     }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .then(
                 if (items.isEmpty()) {
-                    Modifier.focusRequester(pageFocus).focusable()
+                    Modifier.focusRequester(pageFocus).trackFocusAttach(pageGate).focusable()
                 } else {
                     Modifier
                 }

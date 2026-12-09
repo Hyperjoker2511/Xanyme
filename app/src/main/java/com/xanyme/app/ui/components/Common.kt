@@ -44,7 +44,9 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -57,6 +59,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,7 +69,9 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.xanyme.app.data.Media
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import com.xanyme.app.ui.theme.SurfaceFill
 
 /**
@@ -747,6 +752,55 @@ object TvFocusMemory {
 }
 
 /**
+ * 1.17.5 — THE FOCUS FIX. The owner's box convicted the old
+ * claims in 1.17.4's own Diagnostics: "Last crash: 9 Dec
+ * 2026, 22:13 — IllegalStateException: FocusRequester is
+ * not initialized", beside the hero claim's failure note
+ * ("The Play button's focus requester was still not
+ * attached after 90 frames"). [FocusRequester.requestFocus]
+ * THROWS when the requester is not attached to a composed
+ * node, and a claim that races composition against a frame
+ * counter loses that race on a slow box. Every focus claim
+ * in the app now goes through this gate instead: the TARGET
+ * records its own attachment (placed in the layout, cleared
+ * on dispose) and a claim may only invoke requestFocus once
+ * the target has actually attached — event-driven, never a
+ * frame race. A claim whose target never attaches expires
+ * silently; the belt-and-braces runCatching inside
+ * [claimWhenAttached] means no IllegalStateException can
+ * escape any focus path even if a node detaches mid-claim.
+ */
+class FocusAttachGate {
+    var attached by mutableStateOf(false)
+}
+
+/** Records [gate] as attached while this node is placed. */
+@Composable
+fun Modifier.trackFocusAttach(gate: FocusAttachGate): Modifier {
+    DisposableEffect(gate) {
+        onDispose { gate.attached = false }
+    }
+    return this.onGloballyPositioned { gate.attached = true }
+}
+
+/**
+ * The one legal way to claim focus (1.17.5): wait until
+ * [gate] reports the target attached, then request. Returns
+ * true when the request was issued without throwing; false
+ * when the target never attached within [timeoutMs] — the
+ * caller decides whether that deserves a Diagnostics note.
+ * Never throws.
+ */
+suspend fun FocusRequester.claimWhenAttached(
+    gate: FocusAttachGate,
+    timeoutMs: Long = 10_000L
+): Boolean =
+    withTimeoutOrNull(timeoutMs) {
+        snapshotFlow { gate.attached }.first { it }
+        runCatching { requestFocus() }.isSuccess
+    } ?: false
+
+/**
  * Attach to a focusable element identified by [key]; if that key is
  * the one remembered in [TvFocusMemory] (the viewer is returning to
  * the list they left), it takes focus once and clears the memory.
@@ -755,13 +809,14 @@ object TvFocusMemory {
 @Composable
 fun Modifier.tvRestoreFocusKey(key: String): Modifier {
     val requester = remember { FocusRequester() }
+    val gate = remember { FocusAttachGate() }
     LaunchedEffect(key) {
         if (TvFocusMemory.lastFocusKey == key) {
             TvFocusMemory.lastFocusKey = null
-            runCatching { requester.requestFocus() }
+            requester.claimWhenAttached(gate)
         }
     }
-    return this.focusRequester(requester)
+    return this.focusRequester(requester).trackFocusAttach(gate)
 }
 
 /**
@@ -776,10 +831,11 @@ fun Modifier.tvInitialFocusIf(condition: Boolean): Modifier {
     // first start-here row changing after an install — can never
     // break composition.
     val requester = remember { FocusRequester() }
+    val gate = remember { FocusAttachGate() }
     LaunchedEffect(condition) {
-        if (condition) runCatching { requester.requestFocus() }
+        if (condition) requester.claimWhenAttached(gate)
     }
-    return this.focusRequester(requester)
+    return this.focusRequester(requester).trackFocusAttach(gate)
 }
 
 /**
@@ -799,12 +855,17 @@ fun Modifier.tvInitialFocusIf(condition: Boolean): Modifier {
 @Composable
 fun Modifier.tvClaimFocusUntilDelivered(condition: Boolean): Modifier {
     val requester = remember { FocusRequester() }
+    val gate = remember { FocusAttachGate() }
     var delivered by remember { mutableStateOf(false) }
     LaunchedEffect(condition, delivered) {
         if (condition && !delivered) {
+            // 1.17.5: attach-gated attempts instead of the
+            // 90-frame blind retry — each attempt first waits
+            // for the node's own attach signal, then the loop
+            // re-checks the node's own focus report.
             var attempts = 0
-            while (!delivered && attempts < 90) {
-                runCatching { requester.requestFocus() }
+            while (!delivered && attempts < 5) {
+                requester.claimWhenAttached(gate, timeoutMs = 5_000L)
                 if (!delivered) {
                     attempts++
                     withFrameNanos { }
@@ -814,6 +875,7 @@ fun Modifier.tvClaimFocusUntilDelivered(condition: Boolean): Modifier {
     }
     return this
         .focusRequester(requester)
+        .trackFocusAttach(gate)
         .onFocusChanged { if (it.isFocused || it.hasFocus) delivered = true }
 }
 
@@ -824,8 +886,9 @@ fun Modifier.tvClaimFocusUntilDelivered(condition: Boolean): Modifier {
 @Composable
 fun Modifier.tvInitialFocus(): Modifier {
     val requester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { requester.requestFocus() } }
-    return this.focusRequester(requester)
+    val gate = remember { FocusAttachGate() }
+    LaunchedEffect(Unit) { requester.claimWhenAttached(gate) }
+    return this.focusRequester(requester).trackFocusAttach(gate)
 }
 
 /**
@@ -836,13 +899,14 @@ fun Modifier.tvInitialFocus(): Modifier {
 @Composable
 fun Modifier.tvRestoreFocus(id: Int): Modifier {
     val requester = remember { FocusRequester() }
+    val gate = remember { FocusAttachGate() }
     LaunchedEffect(id) {
         if (TvFocusMemory.lastDetailsId == id) {
             TvFocusMemory.lastDetailsId = null
-            runCatching { requester.requestFocus() }
+            requester.claimWhenAttached(gate)
         }
     }
-    return this.focusRequester(requester)
+    return this.focusRequester(requester).trackFocusAttach(gate)
 }
 
 /**

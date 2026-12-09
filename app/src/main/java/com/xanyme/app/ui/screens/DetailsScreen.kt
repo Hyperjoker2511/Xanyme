@@ -96,6 +96,9 @@ import com.xanyme.app.data.SyncUiState
 import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.ErrorView
+import com.xanyme.app.ui.components.FocusAttachGate
+import com.xanyme.app.ui.components.claimWhenAttached
+import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
@@ -267,6 +270,7 @@ fun DetailsScreen(
     }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val autoRowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val autoRowGate = remember { FocusAttachGate() }
     val healthStatuses by SourceHealth.statuses.collectAsState()
     // AniList sync state for the TV Tracking sheet (1.15.0) —
     // the same flow Settings' Account section renders.
@@ -483,7 +487,11 @@ fun DetailsScreen(
         // this list and requester are not composed on TV.
         if (focusPickerTick > 0 && !isTv) {
             listState.animateScrollToItem(watchFromItemIndex)
-            autoRowFocus.requestFocus()
+            // 1.17.5: this was the tree's one BARE
+            // requestFocus — an unattached throw here had
+            // no guard at all. Attach-gated like every
+            // other claim now.
+            autoRowFocus.claimWhenAttached(autoRowGate)
         }
     }
 
@@ -725,6 +733,9 @@ fun DetailsScreen(
         val tvPlayFocus = remember { androidx.compose.ui.focus.FocusRequester() }
         val tvPickerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
         val tvFirstRowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        val tvPlayGate = remember { FocusAttachGate() }
+        val tvPickerGate = remember { FocusAttachGate() }
+        val tvFirstRowGate = remember { FocusAttachGate() }
         // Downloads (1.16.0): the engine's live item list — the
         // episode rows' download-state lines and the select
         // mode's Downloaded locks read it, keyed by (mediaId,
@@ -758,7 +769,7 @@ fun DetailsScreen(
         LaunchedEffect(Unit) {
             if (!tvFocusClaimed) {
                 tvFocusClaimed = true
-                runCatching { tvPlayFocus.requestFocus() }
+                tvPlayFocus.claimWhenAttached(tvPlayGate)
             }
         }
         // "See sources" (the Episodes empty states): the
@@ -769,7 +780,7 @@ fun DetailsScreen(
         LaunchedEffect(focusPickerTick) {
             if (focusPickerTick > 0) {
                 tab = 2
-                runCatching { tvPickerFocus.requestFocus() }
+                tvPickerFocus.claimWhenAttached(tvPickerGate)
             }
         }
         // Download pressed: the Episodes tab is showing in
@@ -777,9 +788,9 @@ fun DetailsScreen(
         // once it has composed (the two-frame latch).
         LaunchedEffect(tvSelectFocusTick) {
             if (tvSelectFocusTick > 0) {
-                androidx.compose.runtime.withFrameNanos { }
-                androidx.compose.runtime.withFrameNanos { }
-                runCatching { tvFirstRowFocus.requestFocus() }
+                // 1.17.5: the two-frame hope is replaced by
+                // the first row's own attach signal.
+                tvFirstRowFocus.claimWhenAttached(tvFirstRowGate)
             }
         }
         // Jump-to-episode scroll against this list: chrome
@@ -1095,6 +1106,7 @@ fun DetailsScreen(
                                 .background(Color.White)
                                 .tvBoxFocus(RoundedCornerShape(du(8f)))
                                 .focusRequester(tvPlayFocus)
+                                .trackFocusAttach(tvPlayGate)
                                 .clickable { playEpisode(nextEp) }
                                 .padding(horizontal = du(16f)),
                             verticalAlignment = Alignment.CenterVertically
@@ -1538,6 +1550,7 @@ fun DetailsScreen(
                                     isJumpTarget = pendingJumpEp == aep.number,
                                     onJumpTargetReady = { pendingJumpEp = null },
                                     rowFocusRequester = if (rowIdx == 0) tvFirstRowFocus else null,
+                                    rowFocusGate = if (rowIdx == 0) tvFirstRowGate else null,
                                     onMain = {
                                         if (selectMode) {
                                             if (aep.sourceEpisode != null &&
@@ -1674,7 +1687,7 @@ fun DetailsScreen(
                                         },
                                         selected = pickChoice == "auto" || pickChoice == null,
                                         good = autoResolvedMatch != null,
-                                        modifier = Modifier.focusRequester(tvPickerFocus),
+                                        modifier = Modifier.focusRequester(tvPickerFocus).trackFocusAttach(tvPickerGate),
                                         onClick = { setPick("auto") }
                                     )
                                 }
@@ -2065,10 +2078,11 @@ fun DetailsScreen(
     // behaviour; it stays.)
     var initialFocusClaimed by remember { mutableStateOf(false) }
     val playFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val detailsPlayGate = remember { FocusAttachGate() }
     LaunchedEffect(media?.id) {
         if (isTv && !initialFocusClaimed && media != null) {
             initialFocusClaimed = true
-            runCatching { playFocusRequester.requestFocus() }
+            playFocusRequester.claimWhenAttached(detailsPlayGate)
         }
     }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
@@ -2243,7 +2257,7 @@ fun DetailsScreen(
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
                         .height(56.dp)
-                        .then(if (isTv) Modifier.focusRequester(playFocusRequester) else Modifier)
+                        .then(if (isTv) Modifier.focusRequester(playFocusRequester).trackFocusAttach(detailsPlayGate) else Modifier)
                         .onFocusChanged { playFocused = it.isFocused || it.hasFocus }
                         .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                         // The focused primary's ring must NOT be
@@ -2471,6 +2485,7 @@ fun DetailsScreen(
                             }
                         )
                         .focusRequester(autoRowFocus)
+                        .trackFocusAttach(autoRowGate)
                         .clickable {
                             pickChoice = "auto"
                             scope.launch {
@@ -4202,12 +4217,13 @@ internal fun DetailsEpisodeRow(
     }
     val isNext = epNum == watchedEp + 1
     val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val rowGate = remember { FocusAttachGate() }
     // Go-to-episode landing: once the jump target's row is
     // composed (its range made active and the list scrolled to
     // it first), focus moves to it and the target clears.
     if (isJumpTarget) {
         LaunchedEffect(isJumpTarget) {
-            runCatching { rowFocus.requestFocus() }
+            rowFocus.claimWhenAttached(rowGate)
             onJumpTargetReady()
         }
     }
@@ -4244,6 +4260,7 @@ internal fun DetailsEpisodeRow(
             .weight(1f)
             .clip(RoundedCornerShape(8.dp))
             .focusRequester(rowFocus)
+            .trackFocusAttach(rowGate)
             // Episode actions (1.2.0, R2): the remote Menu key,
             // or a long-press of OK, opens this episode's
             // actions (Play / Mark watched).
@@ -5356,6 +5373,7 @@ internal fun TvDetailsEpRow(
     isJumpTarget: Boolean,
     onJumpTargetReady: () -> Unit,
     rowFocusRequester: androidx.compose.ui.focus.FocusRequester? = null,
+    rowFocusGate: FocusAttachGate? = null,
     onMain: () -> Unit,
     onToggleWatched: () -> Unit,
     onActions: () -> Unit
@@ -5366,12 +5384,13 @@ internal fun TvDetailsEpRow(
     val downloaded = downloadItem?.state == DownloadState.DONE
     val locked = selectMode && downloaded
     val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val rowGate = remember { FocusAttachGate() }
     // Go-to-episode landing, the shared row's discipline:
     // once the jump target's row is composed, focus moves to
     // it and the target clears.
     if (isJumpTarget) {
         LaunchedEffect(isJumpTarget) {
-            runCatching { rowFocus.requestFocus() }
+            rowFocus.claimWhenAttached(rowGate)
             onJumpTargetReady()
         }
     }
@@ -5407,9 +5426,11 @@ internal fun TvDetailsEpRow(
                 .then(if (locked) Modifier.alpha(0.6f) else Modifier)
                 .tvRowFocus(true, RoundedCornerShape(du(8f)))
                 .focusRequester(rowFocus)
+                .trackFocusAttach(rowGate)
                 .then(
                     if (rowFocusRequester != null) {
                         Modifier.focusRequester(rowFocusRequester)
+                            .then(if (rowFocusGate != null) Modifier.trackFocusAttach(rowFocusGate) else Modifier)
                     } else {
                         Modifier
                     }

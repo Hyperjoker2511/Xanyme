@@ -99,7 +99,10 @@ import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvRowFocus as tvFrameRowFocus
+import com.xanyme.app.ui.components.FocusAttachGate
 import com.xanyme.app.ui.components.SafeMargins
+import com.xanyme.app.ui.components.claimWhenAttached
+import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRowFocus
@@ -204,10 +207,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // screen entry.
     var initialFocusClaimed by remember { mutableStateOf(false) }
     val firstRowFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val firstRowGate = remember { FocusAttachGate() }
     LaunchedEffect(Unit) {
         if (isTv && !initialFocusClaimed) {
             initialFocusClaimed = true
-            runCatching { firstRowFocusRequester.requestFocus() }
+            firstRowFocusRequester.claimWhenAttached(firstRowGate)
         }
     }
 
@@ -336,7 +340,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             SettingSwitch(
                 "Autoplay next episode", "Start the next episode automatically", autoplay,
                 isTv = isTv,
-                modifier = if (isTv) Modifier.focusRequester(firstRowFocusRequester) else Modifier
+                modifier = if (isTv) Modifier.focusRequester(firstRowFocusRequester).trackFocusAttach(firstRowGate) else Modifier
             ) {
                 autoplay = it
                 playerPrefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
@@ -1258,12 +1262,14 @@ private fun TvSettingsHub(
 
     val hubFocusRequester = remember { FocusRequester() }
     val pageFocusRequester = remember { FocusRequester() }
+    val hubGate = remember { FocusAttachGate() }
+    val pageGate = remember { FocusAttachGate() }
     LaunchedEffect(Unit) {
-        runCatching { hubFocusRequester.requestFocus() }
+        hubFocusRequester.claimWhenAttached(hubGate)
     }
     LaunchedEffect(page) {
         if (page != null) {
-            runCatching { pageFocusRequester.requestFocus() }
+            pageFocusRequester.claimWhenAttached(pageGate)
         }
         if (page == TvSettingsPage.ABOUT && !updateChecked) {
             updateChecked = true
@@ -1314,7 +1320,7 @@ private fun TvSettingsHub(
                             icon = Icons.Filled.Sync,
                             title = "Account & sync",
                             subtitle = "AniList sign-in, sync and your backup",
-                            modifier = Modifier.focusRequester(hubFocusRequester)
+                            modifier = Modifier.focusRequester(hubFocusRequester).trackFocusAttach(hubGate)
                         ) { page = TvSettingsPage.ACCOUNT }
                         TvSettingDivider()
                         TvSettingRow(
@@ -1365,7 +1371,7 @@ private fun TvSettingsHub(
                                 TvSettingsCard {
                                     TvAniListRows(
                                         authTick = aniListAuthTick,
-                                        firstRowModifier = Modifier.focusRequester(pageFocusRequester),
+                                        firstRowModifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate),
                                         onOpenSignIn = onOpenAniListPanel,
                                         onAuthChanged = onAniListAuthChanged
                                     )
@@ -1428,7 +1434,7 @@ private fun TvSettingsHub(
                                                 value = words.first,
                                                 showChevron = false,
                                                 modifier = if (index == 0) {
-                                                    Modifier.focusRequester(pageFocusRequester)
+                                                    Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
                                                 } else {
                                                     Modifier
                                                 }
@@ -1469,7 +1475,7 @@ private fun TvSettingsHub(
                                         title = "Autoplay next episode",
                                         subtitle = "Start the next episode automatically",
                                         checked = autoplay,
-                                        modifier = Modifier.focusRequester(pageFocusRequester)
+                                        modifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
                                     ) { onAutoplayChange(it) }
                                     TvSettingDivider()
                                     TvSettingRow(
@@ -1571,7 +1577,7 @@ private fun TvSettingsHub(
                                         title = "Accent colour",
                                         subtitle = "The colour used for buttons, focus and progress",
                                         value = AccentStore.current.name,
-                                        modifier = Modifier.focusRequester(pageFocusRequester)
+                                        modifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
                                     ) { onOpenAccent() }
                                     TvSettingDivider()
                                     TvSettingRow(
@@ -1613,7 +1619,7 @@ private fun TvSettingsHub(
                                         title = "DNS-over-HTTPS",
                                         subtitle = "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites",
                                         value = tvDnsLabel(dnsMode),
-                                        modifier = Modifier.focusRequester(pageFocusRequester)
+                                        modifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
@@ -1686,7 +1692,7 @@ private fun TvSettingsHub(
                                         value = updateAvailable?.let { version -> "$version available" }
                                             ?: "Up to date",
                                         showChevron = false,
-                                        modifier = Modifier.focusRequester(pageFocusRequester)
+                                        modifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
                                     ) {
                                         updateChecked = false
                                         hubScope.launch {
@@ -2198,8 +2204,9 @@ private fun TvOptionPicker(
 ) {
     val accent = AccentStore.current.color
     val currentRequester = remember { FocusRequester() }
+    val currentGate = remember { FocusAttachGate() }
     LaunchedEffect(Unit) {
-        runCatching { currentRequester.requestFocus() }
+        currentRequester.claimWhenAttached(currentGate)
     }
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -2227,7 +2234,7 @@ private fun TvOptionPicker(
                         .fillMaxWidth()
                         .tvFrameRowFocus(accent)
                         .then(
-                            if (selected) Modifier.focusRequester(currentRequester)
+                            if (selected) Modifier.focusRequester(currentRequester).trackFocusAttach(currentGate)
                             else Modifier
                         )
                         .clickable { onPick(value) }

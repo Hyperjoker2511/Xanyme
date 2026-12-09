@@ -100,6 +100,9 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.ErrorView
+import com.xanyme.app.ui.components.FocusAttachGate
+import com.xanyme.app.ui.components.claimWhenAttached
+import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.LoadingRow
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
@@ -1087,6 +1090,11 @@ private fun TvHomeScreen(
     // visit, never on a Details return; stood down by the
     // first focus gain anywhere on Home.
     var playClaimArmed by remember { mutableStateOf(TvFocusMemory.lastDetailsId == null) }
+    // 1.17.5: Play's attach gate (fed by the button's own
+    // placement, via TvHero) and the claim's delivery flag
+    // (the scroll-back after listState keys on it).
+    val playAttachGate = remember { FocusAttachGate() }
+    var playClaimDelivered by remember { mutableStateOf(false) }
     fun onAnyFocusGain() {
         // 1.17.4: the claim stands down only once focus has
         // genuinely been inside the hero (its own delivery,
@@ -1104,23 +1112,28 @@ private fun TvHomeScreen(
 
     LaunchedEffect(playClaimArmed, hero != null, tab) {
         if (playClaimArmed && hero != null && tab == 0) {
-            var delivered = false
-            var attempts = 0
-            while (!delivered && attempts < 90) {
-                delivered = try {
-                    heroRequesters[0].requestFocus()
-                    true
-                } catch (e: Exception) {
-                    attempts++
-                    withFrameNanos { }
-                    false
-                }
-            }
-            if (!delivered) {
+            // 1.17.5: event-driven and attach-gated — the
+            // claim waits for the Play button's OWN attach
+            // signal (playAttachGate, fed by the button's
+            // placement in TvHero) instead of racing a
+            // 90-frame counter. On the owner's box the hero
+            // composes later than that race lasted, so the
+            // old claim lost it on every open — and calling
+            // requestFocus on the unattached requester is
+            // what threw the 22:13 IllegalStateException
+            // ("FocusRequester is not initialized") that
+            // crashed the app on Settings → Home. The claim
+            // state is remembered per Home composition, which
+            // Navigation Compose disposes on navigate-away,
+            // so every Home entry re-arms and re-fires it.
+            val delivered = heroRequesters[0].claimWhenAttached(playAttachGate)
+            if (delivered) {
+                playClaimDelivered = true
+            } else {
                 com.xanyme.app.data.Diagnostics.record(
                     db, "Home hero", "home", "Focus claim",
                     "Play could not take focus when the hero appeared.",
-                    "The Play button's focus requester was still not attached after 90 frames."
+                    "The Play button never attached while the opening claim was armed (10 s)."
                 )
             }
         }
@@ -1276,6 +1289,20 @@ private fun TvHomeScreen(
     // the Compose BOM ever moves to 1.8+.
 
     val listState = rememberLazyListState()
+    // The claim's scroll-back (1.17.5): when the opening
+    // Play claim delivers, the column must be at scroll 0.
+    // A framework default-focus landing in the first frames
+    // can drag the column down before Play even exists, and
+    // Play becoming visible again does not by itself return
+    // the column to the exact top — so the delivery itself
+    // pulls the column back to item 0.
+    LaunchedEffect(playClaimDelivered) {
+        if (playClaimDelivered &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
+            listState.scrollToItem(0)
+        }
+    }
     // The probe's settle shot (1.17.4): once the hero exists
     // and Continue Watching has settled, give the opening
     // state a beat to finish (the Play claim's retry window
@@ -1443,6 +1470,7 @@ private fun TvHomeScreen(
                                     },
                                     requesters = heroRequesters,
                                     probeModifier = heroProbeModifier,
+                                    playAttachGate = playAttachGate,
                                     upTarget = tabRequesters[0],
                                     downTarget = heroDownTarget,
                                     onFocusChanged = { inside ->
@@ -1892,12 +1920,22 @@ fun TvHero(
     // 1.17.4: the Home-at-open probe's layout hook, applied
     // to the hero's root so Diagnostics can read the hero's
     // measured height and window position off the box.
-    probeModifier: Modifier = Modifier
+    probeModifier: Modifier = Modifier,
+    // 1.17.5: the opening claim's attach gate — Play records
+    // its own attachment here, and TvHomeScreen's claim waits
+    // on it instead of racing frames.
+    playAttachGate: FocusAttachGate? = null
 ) {
     val internalPlayRequester = remember { FocusRequester() }
+    val internalPlayGate = remember { FocusAttachGate() }
+    // The gate Play tracks: the caller's (TV Home's opening
+    // claim) when external requesters ride in, this hero's
+    // own otherwise — either way the button's placement is
+    // what every claim on it waits for (1.17.5).
+    val effectivePlayGate = (if (requesters != null) playAttachGate else null) ?: internalPlayGate
     if (claimInitialFocus) {
         LaunchedEffect(Unit) {
-            runCatching { internalPlayRequester.requestFocus() }
+            internalPlayRequester.claimWhenAttached(effectivePlayGate)
             onInitialFocusClaimed()
         }
     }
@@ -2115,6 +2153,7 @@ fun TvHero(
                     label = "Play",
                     primary = true,
                     requester = playRequester,
+                    attachGate = effectivePlayGate,
                     upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onPlay
@@ -2266,6 +2305,7 @@ private fun TvHeroButton(
     label: String,
     primary: Boolean,
     requester: FocusRequester?,
+    attachGate: FocusAttachGate? = null,
     upTarget: FocusRequester?,
     downTarget: FocusRequester?,
     onClick: () -> Unit
@@ -2285,6 +2325,7 @@ private fun TvHeroButton(
             )
             .tvBoxFocus()
             .then(if (requester != null) Modifier.focusRequester(requester) else Modifier)
+            .then(if (attachGate != null) Modifier.trackFocusAttach(attachGate) else Modifier)
             .focusLink(upTarget = upTarget, downTarget = downTarget)
             .clickable(onClick = onClick)
             .padding(

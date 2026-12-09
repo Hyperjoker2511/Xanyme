@@ -136,6 +136,9 @@ import com.xanyme.app.ui.tv.TvPlayerChrome
 import com.xanyme.app.ui.tv.TvSwap
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.components.FocusAttachGate
+import com.xanyme.app.ui.components.claimWhenAttached
+import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvClaimFocusUntilDelivered
@@ -1503,6 +1506,7 @@ private fun PlayerCore(
     // interval (the live value is already null by then).
     var lastSkip by remember { mutableStateOf<com.xanyme.app.data.SkipInterval?>(null) }
     val seekFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val seekGate = remember { FocusAttachGate() }
     // Stream failover (1.1.7): when a merged separate-audio playback
     // dies, it gets ONE automatic retry as the plain video before
     // anything is shown as an error; when a video link itself dies,
@@ -1638,6 +1642,7 @@ private fun PlayerCore(
     // Settings-panel focus discipline (1.2.0, hygiene item 1):
     // closing the panel returns focus to the gear that opened it.
     val gearFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val gearGate = remember { FocusAttachGate() }
     // The root anchor's requester (1.2.1 player-focus fix): the
     // player root is always composed and focusable, and focus is
     // parked on it whenever the controls hide, so the remote
@@ -1646,7 +1651,7 @@ private fun PlayerCore(
     var settingsWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(settingsOpen) {
         if (!settingsOpen && settingsWasOpen && isTv) {
-            runCatching { gearFocusRequester.requestFocus() }
+            gearFocusRequester.claimWhenAttached(gearGate)
         }
         settingsWasOpen = settingsOpen
     }
@@ -3030,7 +3035,7 @@ private fun PlayerCore(
         if (activeSkip != null) lastSkip = activeSkip
         if (activeSkip == null && skipPillFocused) {
             skipPillFocused = false
-            runCatching { seekFocusRequester.requestFocus() }
+            seekFocusRequester.claimWhenAttached(seekGate)
         }
     }
 
@@ -3647,6 +3652,7 @@ private fun PlayerCore(
                     onClick = { settingsSection = null; settingsOpen = true },
                     modifier = Modifier
                         .focusRequester(gearFocusRequester)
+                        .trackFocusAttach(gearGate)
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(Icons.Filled.Settings, contentDescription = "Playback settings", tint = Color.White)
@@ -3699,6 +3705,7 @@ private fun PlayerCore(
                             // when the chrome appears over a playing
                             // episode, focus lands here.
                             .focusRequester(seekFocusRequester)
+                            .trackFocusAttach(seekGate)
                             .tvClaimFocusUntilDelivered(isTv)
                     )
                     // Seek-bar markers (1.3.0, C3): the episode's
@@ -4793,12 +4800,14 @@ private fun PlayerSettingsSummaryRow(
     focusRequester: androidx.compose.ui.focus.FocusRequester? = null
 ) {
     // Focus restoration (1.2.0): if this row's key is the pending
-    // one, claim focus back and clear the key.
+    // one, claim focus back and clear the key. (1.17.5: the
+    // claim is attach-gated — FocusAttachGate in Common.kt.)
+    val focusGate = remember { FocusAttachGate() }
     if (focusKey != null && focusRestore != null && focusRequester != null) {
         val pending = focusRestore.pendingKey
         LaunchedEffect(pending) {
             if (pending == focusKey) {
-                runCatching { focusRequester.requestFocus() }
+                focusRequester.claimWhenAttached(focusGate)
                 focusRestore.onRowFocused(focusKey)
             }
         }
@@ -4813,7 +4822,7 @@ private fun PlayerSettingsSummaryRow(
             // single-shot race left focus on the scrim,
             // whose OK dismisses the panel.
             .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester).trackFocusAttach(focusGate) else Modifier)
             .onFocusChanged { state ->
                 if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
             }
@@ -4921,12 +4930,14 @@ private fun PlayerSettingsRow(
     focusRequester: androidx.compose.ui.focus.FocusRequester? = null
 ) {
     // Focus restoration (1.2.0): if this row's key is the pending
-    // one, claim focus back and clear the key.
+    // one, claim focus back and clear the key. (1.17.5: the
+    // claim is attach-gated — FocusAttachGate in Common.kt.)
+    val focusGate = remember { FocusAttachGate() }
     if (focusKey != null && focusRestore != null && focusRequester != null) {
         val pending = focusRestore.pendingKey
         LaunchedEffect(pending) {
             if (pending == focusKey) {
-                runCatching { focusRequester.requestFocus() }
+                focusRequester.claimWhenAttached(focusGate)
                 focusRestore.onRowFocused(focusKey)
             }
         }
@@ -4939,7 +4950,7 @@ private fun PlayerSettingsRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
-                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester).trackFocusAttach(focusGate) else Modifier)
                 .onFocusChanged { state ->
                     tvFocused = state.isFocused
                     if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
@@ -5815,9 +5826,10 @@ internal fun PlayerRootBox(
     onAnyKeyDown: () -> Unit,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
+    val anchorGate = remember { FocusAttachGate() }
     LaunchedEffect(anchorParked) {
         if (anchorParked) {
-            runCatching { anchorRequester.requestFocus() }
+            anchorRequester.claimWhenAttached(anchorGate)
         }
     }
     Box(
@@ -5831,6 +5843,7 @@ internal fun PlayerRootBox(
                 false
             }
             .focusRequester(anchorRequester)
+            .trackFocusAttach(anchorGate)
             .clickable { onToggleControls() },
         content = content
     )
