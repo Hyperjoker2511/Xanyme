@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -30,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,8 +44,10 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -64,28 +69,22 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.xanyme.app.R
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.CoverImage
@@ -95,20 +94,22 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.ErrorView
-import com.xanyme.app.ui.components.FocusedStop
-import com.xanyme.app.ui.components.HomeBackdropState
 import com.xanyme.app.ui.components.LoadingRow
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
-import com.xanyme.app.ui.components.TvNavBar
-import com.xanyme.app.ui.components.tvFocus
-import com.xanyme.app.ui.components.tvPackFocusRing
 import com.xanyme.app.ui.components.tvRestoreFocus
+import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.TextSecondary
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.tv.tvBoxFocus
+import com.xanyme.app.ui.tv.tvFloatFocus
+import com.xanyme.app.ui.tv.tvPillFocus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -117,6 +118,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
 
 /**
  * The defensive focus link (1.13.0, kept in 1.14.0): an
@@ -143,35 +145,17 @@ private fun Modifier.focusLink(
     }
 
 /**
- * Home (1.14.0 — THE PACK HOME): the TV face is a 100% copy of
- * the approved Crunchyroll-style pack, rebuilt on the engine
- * (see CRUNCHYROLL-HOME-SPEC-140.md). The Home column owns
- * the full W x H canvas from y=0 in three bands — the pack
- * nav (TvNavBar), the hero (TvHero), the rows viewport
- * (TvRows) — over the root backdrop MainActivity composes
- * (FullBleedBackdrop, art + scrims only — the uniform veil
- * moved into TvHero's band; the nav's glass is in
- * TvNavBar). The phone face is ONE LazyColumn exactly as
- * shipped — the moving pager hero first, the shared rows
- * after — and is untouched by this build except that Top
- * Rated leaves Home entirely (spec §4.2/§10: the load, the
- * seam and the row are gone on BOTH faces) and the hero
- * state moved into TvHomeScreen (the phone never read it).
- *
- * HISTORY (the fixed stage is gone): 1.13.0–1.13.3 built the
- * TV face as a fixed stage (HERO_STAGE_*) over a LazyColumn
- * window, with the first row's heading in the stage's bottom
- * edge and a bottom-edge fade. Every one of those constants,
- * the stage block, the window, the fade and the stage's own
- * focus hook are deleted in 1.14.0 — the pack's three bands
- * replace them, and the rows translate in their own viewport
- * instead of scrolling. The sentences in the notes below
- * that describe the stage, its seat, the sticky and the
- * dissolve are history. The kept behaviours stand: the
- * all-sources-down banner, the update notice, the opening
- * Play claim, the focus links, the My List toggle, poster
- * long-press actions, Diagnostics plain-words recording,
- * the hero floor.
+ * Home (1.15.0 — the Zangetsu frame on TV): the TV face is
+ * TvHomeScreen below — a fixed header row (logo mark + the
+ * Anime / Source Catalogue pills) over a free-scroll list:
+ * the hero box (art confined to it), Continue Watching, Top
+ * Airing, Trending, Popular, on flat TvColors.Bg. The 1.14.0
+ * pack Home (TvNavBar bands, the HomeLayout engine, the
+ * root FullBleedBackdrop feed) is gone from the TV face.
+ * The phone face is ONE LazyColumn exactly as shipped —
+ * the moving pager hero first, the shared rows after —
+ * untouched by this build except where the TV rebuild
+ * shares this function's data loads.
  *
  * The load effects below feed BOTH faces: the three
  * catalogue lists (Trending, Top Airing, Popular This
@@ -530,28 +514,164 @@ fun HomeScreen(
 
 
 /**
- * The TV Home (1.14.0, spec §2–§6): three bands over the
- * root backdrop — TvNavBar, TvHero, TvRows — sized by the
- * engine (HomeLayout) from the real canvas. No TopBar, no
- * LazyColumn, no stage, no window fade. ONE focus world:
- * every crossing is an explicit focus link between
- * always-composed nodes; nothing here ever REQUESTS focus
- * for a crossing — the only request on Home is the opening
- * Play claim below.
+ * 1.15.0 — the Zangetsu frame's numbers (ZANGETSU-UI-SPEC-150,
+ * corrections C-B1/C-B2/C-B4/C-B9/C-B12 applied). Every value is
+ * in 540-height design units; the composables below apply them
+ * through the foundation's du()/su(), so at the owner's box
+ * (960x540 logical) 1 unit = 1 dp. This object is the pure,
+ * composition-free surface of the frame: the gates pin the
+ * numbers here and observe the same numbers on screen through
+ * bounds and pixels.
+ */
+internal object TvHomeSpec {
+    const val HEADER_H = 56f
+    const val LOGO_SIZE = 42f
+    const val TAB_TEXT = 17f
+    const val TAB_PAD_H = 18f
+    const val TAB_PAD_V = 10f
+    const val TAB_RADIUS = 24f
+
+    /** Hero height as a fraction of the WINDOW height (§3.2). */
+    const val HERO_HEIGHT_FRACTION = 0.58f
+    const val HERO_RADIUS = 28f
+    const val HERO_PAD_L = 4f
+    const val HERO_PAD_T = 8f
+    const val HERO_PAD_R = 28f
+    const val HERO_PAD_B = 16f
+    const val HERO_COPY_SIDE = 24f
+    const val HERO_COPY_BOTTOM = 32f
+    const val HERO_TITLE = 52f
+    const val HERO_TITLE_TO_META_GAP = 14f
+    const val HERO_META = 13f
+    const val HERO_META_TO_BUTTONS_GAP = 22f
+    const val HERO_BTN_H = 50f
+    const val HERO_BTN_GAP = 14f
+    const val HERO_BTN_RADIUS = 10f
+    const val PLAY_PAD_H = 28f
+    const val OTHER_PAD_H = 22f
+    const val DOTS_BOTTOM = 14f
+
+    const val POSTER_W = 150f
+    const val POSTER_H = 225f
+    const val POSTER_RADIUS = 12f
+    const val POSTER_GAP = 16f
+    const val POSTER_TITLE_GAP = 10f
+    const val POSTER_TITLE = 14f
+    const val SECTION_TITLE = 20f
+    const val SECTION_TITLE_PAD_L = 12f
+    const val SECTION_TITLE_PAD_R = 48f
+    const val SECTION_TITLE_GAP = 14f
+    const val ROW_TOP_PAD = 26f
+    const val BADGE_TEXT = 9f
+    const val BADGE_STAR = 10f
+
+    const val CW_W = 300f
+    const val CW_H = 176f
+    const val CW_RADIUS = 10f
+    const val CW_PROGRESS_H = 5f
+    const val CW_TITLE_GAP = 8f
+    const val CW_TITLE = 15f
+    const val CW_SUB = 13f
+
+    const val BOTTOM_SPACER = 48f
+
+    /** Auto-rotation (C-B9): 9 s, first 6 of the hero list. */
+    const val ROTATE_MS = 9_000L
+    const val HERO_COUNT = 6
+
+    /** Poster-size knob factors (C-B1/C-N5) — delegated to
+     *  the setting's own store so Home and Settings can
+     *  never disagree. */
+    fun posterScaleFactor(name: String): Float =
+        PosterSizeSetting.scaleFactor(name)
+
+    /**
+     * How many posters fit WHOLE in [contentWidth] design units
+     * at [posterScale] (C-B1): posters are 150 wide, gaps 16.
+     * At the standard content width (960 − 78 − 24 = 858) and
+     * Standard scale this is 5 — the 6th poster peeks in the
+     * remaining 44. Small fits 6 whole; Large fits 4 + peek.
+     */
+    fun fullPostersAcross(contentWidth: Float, posterScale: Float): Int {
+        val w = POSTER_W * posterScale
+        var count = 0
+        var used = 0f
+        while (true) {
+            val add = if (count == 0) w else POSTER_GAP + w
+            if (used + add <= contentWidth + 0.01f) {
+                used += add
+                count++
+            } else {
+                return count
+            }
+        }
+    }
+
+    /** C-B2 derived poster-row height: top pad 26 + title line
+     *  ≈25 + gap 14 + card + title gap 10 + title line ≈18. */
+    fun posterRowHeight(posterScale: Float): Float =
+        ROW_TOP_PAD + 25f + SECTION_TITLE_GAP +
+            POSTER_H * posterScale + POSTER_TITLE_GAP + 18f
+
+    /** C-B2 derived Continue Watching row height: top pad 26 +
+     *  title line ≈23 + gap 14 + card 176 + title gap 8 + title
+     *  line ≈19 + sub line ≈17 ≈ 283. */
+    fun cwRowHeight(): Float =
+        ROW_TOP_PAD + 23f + SECTION_TITLE_GAP + CW_H +
+            CW_TITLE_GAP + 19f + 17f
+}
+
+/**
+ * The Poster size setting (C-N5) is ONE store for the whole
+ * app: [PosterSizeSetting] in SettingsScreen.kt — the
+ * default SharedPreferences, key "poster_size", values
+ * SMALL / STANDARD / LARGE, default STANDARD, factors
+ * 0.85 / 1.0 / 1.15. Home reads the scale through it
+ * (see TvHomeScreen); it keeps no second read of its own,
+ * so the Settings row and the Home rows share the one key
+ * by construction.
+ */
+
+/**
+ * The hero list (C-B9 — the ONLY hero source): the first 6 of
+ * Top Airing; if Top Airing is empty, Trending's first 6.
+ * Continue Watching NEVER feeds the hero.
+ */
+internal fun heroListFor(topAiring: List<Media>, trending: List<Media>): List<Media> =
+    (topAiring.ifEmpty { trending }).take(TvHomeSpec.HERO_COUNT)
+
+/**
+ * The hero meta line (§3.2 as corrected by C-B4): up to 3
+ * genres + the episode count (or the year when no count is
+ * known), joined " · ", drawn uppercase at 13 w700 ls 1.6.
+ */
+internal fun heroMetaLine(media: Media): String {
+    val parts = mutableListOf<String>()
+    media.genres?.take(3)?.let { parts += it }
+    val tail = media.episodes?.let { "$it episodes" } ?: media.seasonYear?.toString()
+    if (tail != null) parts += tail
+    return parts.joinToString(" · ").uppercase()
+}
+
+/**
+ * The TV Home (1.15.0 — the Zangetsu frame,
+ * ZANGETSU-UI-SPEC-150 with the Goldfish corrections):
+ * a FIXED header row (logo mark + the centred Anime /
+ * Source Catalogue pills, C-B12) over a FREE-SCROLL vertical
+ * list on flat TvColors.Bg. The hero's art is confined to
+ * its box (§3.2) — nothing outside the box sits over art,
+ * and Home publishes nothing to any root backdrop layer.
+ * The Source Catalogue tab swaps hero+rows for the tree's
+ * Sources surface, composed in place; the tab is a content
+ * switch on Home, never a navigation away.
  *
- * Focus memory (1.13.0, kept): when the viewer opens a
- * show and comes back, focus returns to the poster they
- * came from (tvRestoreFocus on the cards) instead of
- * resetting to the top; the claim stays disarmed and
- * rotation stays stopped on that return.
- *
- * The shared focus-gain hook (spec §3.3/§6) is the ONLY
- * focus hook on Home: nav tabs, hero buttons, banner,
- * notice and posters all report through it, in source
- * order — (1) the viewer's first move stops rotation,
- * (2) a hero button stands the opening claim down,
- * (3) the stop is recorded. The hero Box's separate
- * stand-down hook (1.13.3) is deleted with the stage.
+ * Data is the shipped Home data (Room first-frame join,
+ * the AniList seam lists, Continue Watching from progress +
+ * library) — this is a presentation rebuild, not a data
+ * rewrite. The hero cycles the first 6 of Top Airing
+ * (fallback Trending) every 9 s ONLY while focus is inside
+ * the hero (C-B9); Play is autofocused on landing, so
+ * rotation runs at rest on the landing screen.
  */
 @Composable
 private fun TvHomeScreen(
@@ -574,76 +694,29 @@ private fun TvHomeScreen(
     updateCurrentLabel: String,
     onDismissUpdate: () -> Unit,
     dialogOpen: Boolean,
-    // Poster long-press (1.14.0): TvHomeScreen owns no
-    // dialog — the press reports up to HomeScreen, whose
-    // PosterActionsDialog is the one surface for both
-    // faces (the same seam the phone rows use).
     onPosterLongClick: (Media, Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // The nav's eight requesters (1.14.0, spec §2.1): tabs
-    // 0..5 in TOP_NAV order, then search (6) and profile (7).
-    // Held here so the hero and the head blocks can link
-    // Up to the nav; TvNavBar takes them and wires them.
-    val navRequesters = remember { List(8) { FocusRequester() } }
-    // The hero's five button requesters, in the pack's
-    // button order: Prev, Play, Next, My List, More Info.
-    // Held here so the opening claim, the head blocks and
-    // Back can address them; TvHero takes them and wires
-    // them to the buttons.
+    val posterScale = PosterSizeSetting.scaleFactor(PosterSizeSetting.current(context))
+
+    // Header tabs (C-B12): 0 = Anime, 1 = Source Catalogue.
+    var tab by remember { mutableStateOf(0) }
+    val tabRequesters = remember { List(2) { FocusRequester() } }
+    // Hero buttons, in the spec's order: Play, My List,
+    // More Info, Prev, Next.
     val heroRequesters = remember { List(5) { FocusRequester() } }
-    // The head blocks' requesters (banner / notice), held
-    // here so the hero and the first row can link to them.
     val bannerRequester = remember { FocusRequester() }
     val noticeRequester = remember { FocusRequester() }
-    // The first poster's entry requester (1.13.0 entry
-    // memory, kept): the first row reports the requester
-    // of the card that last held focus, so Down re-enters
-    // the row where the viewer left it.
+    // The notice Dismiss pill's own focus, for the pill
+    // treatment's caller half (white fill → black content).
+    var noticeDismissFocused by remember { mutableStateOf(false) }
     var firstRowEntryRequester by remember { mutableStateOf<FocusRequester?>(null) }
 
-    // The hero's show (1.14.0): ONE state drives both the
-    // hero block and the full-bleed backdrop. A poster's
-    // focus callback writes it directly, auto-advance
-    // writes it, and the hero buttons walk it — no
-    // intermediate state, no debounce. The floor is the
-    // first show of the fullest list (see below).
-    var heroMedia by remember { mutableStateOf<Media?>(null) }
-    // Auto-advance (1.14.0, spec §3.3 — RETURNED after
-    // 1.9.0 removed it for fighting focus): the hero
-    // rotates through Trending every ~8 s until the
-    // viewer's first move, which stops it permanently for
-    // this visit. It also starts stopped on a Details
-    // return (lastDetailsId set — see the R3-N1 note in
-    // spec §3.3: rotationStopped inherits lastDetailsId's
-    // cross-screen staleness, one visit's loss of
-    // auto-advance, self-healing — the same staleness as
-    // the opening claim in 1.13.3).
-    var rotationStopped by remember { mutableStateOf(TvFocusMemory.lastDetailsId != null) }
-    // The opening Play claim (1.11.0 shape, kept): armed
-    // once per visit, never on a Details return.
-    var playClaimArmed by remember { mutableStateOf(TvFocusMemory.lastDetailsId == null) }
-    // The focused stop, for the rows viewport's active
-    // block and for Back (spec §6). Written ONLY by the
-    // shared hook below — never by a key handler.
-    var focusedStop by remember { mutableStateOf(FocusedStop.None) }
-    // The hero button that last held focus (1.13.0
-    // heroMem, kept): Down from the head blocks returns
-    // to this button, never to a default. Play (1) is
-    // the opening value.
-    var heroMem by remember { mutableStateOf(1) }
-
-    // The local first frame (1.14.0, spec §5.2): a Room
-    // join — recent progress, one entry per show, the
-    // library row per id — painted the moment Home opens,
-    // before any network list lands. The partial Media it
-    // builds carries only what Room knows (id, title,
-    // cover); everything else is null, and the hero that
-    // paints from it shows the cover art as its backdrop
-    // (the banner is not stored locally — a compromise
-    // the box judges; the fallback is the loading lockup
-    // if it reads badly). localLoaded keeps a face flash
-    // out of the picture while the join is in flight.
+    // The local first frame (kept from 1.14.0, spec §5.2's
+    // case A): a Room join — recent progress, one entry per
+    // show, the library row per id — painted the moment Home
+    // opens, before any network list lands.
     var localContinueItems by remember { mutableStateOf<List<Pair<Media, WatchProgress>>>(emptyList()) }
     var localLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -677,49 +750,44 @@ private fun TvHomeScreen(
     }
     val localHero = localContinueItems.firstOrNull()?.first
     val hasLocalContent = localHero != null || localContinueItems.isNotEmpty()
+    val cwItems = if (cwLoaded) continueItems else localContinueItems
 
-    // The hero's floor (1.13.0, kept; Top Rated gone in
-    // 1.14.0): the focused / rotating show, else the
-    // local hero, else the first show of the fullest list.
-    val hero = heroMedia ?: localHero
-        ?: trending.firstOrNull()
-        ?: topAiring.firstOrNull()
-        ?: popularSeason.firstOrNull()
-
-    // Publish the hero to the app-root backdrop layer
-    // (1.2.0, hygiene item 9): MainActivity composes
-    // FullBleedBackdrop at the screen's ROOT — behind the
-    // top nav and every content row, sized by the screen
-    // itself.
-    LaunchedEffect(hero?.id, hero?.bannerImage, hero?.coverUrl()) {
-        HomeBackdropState.media = hero
+    // The hero (C-B9): the first 6 of Top Airing, Trending
+    // as fallback, the local hero only while both are empty.
+    val heroList = heroListFor(topAiring, trending)
+    var heroIndex by remember { mutableStateOf(0) }
+    LaunchedEffect(heroList) {
+        if (heroIndex >= heroList.size) heroIndex = 0
     }
+    val hero: Media? = heroList.getOrNull(heroIndex) ?: localHero
 
-    // My List state for the hero's show, re-checked whenever it changes.
+    // My List state for the hero's show, re-checked on change.
     var heroInList by remember { mutableStateOf(false) }
     LaunchedEffect(hero?.id) {
         heroInList = hero?.let { db.library().get(it.id) != null } ?: false
     }
 
-    // The opening Play claim (1.11.0 shape): claim-until-
-    // confirmed, armed once per visit (never on a Details
-    // return — TvFocusMemory carries that), stood down by
-    // the shared focus hook when focus arrives anywhere on
-    // Home. The effect is ALSO keyed on the hero's
-    // presence: at screen entry the hero has not loaded,
-    // Play is not composed, and a claim that burns its 90
-    // frames before the hero lands would leave Home
-    // focusless on a slow connection — the keying re-runs
-    // the claim the moment the hero appears, while the
-    // stand-down means a hero CHANGE under a focused user
-    // can never re-fire it.
-    LaunchedEffect(playClaimArmed, hero != null) {
-        if (playClaimArmed && hero != null) {
+    // Focus inside the hero (C-B9): Play is autofocused on
+    // landing, so the landing state is "inside" — rotation
+    // runs at rest. Any focus gain outside the hero (a tab,
+    // the banner, a poster) writes false through the hooks
+    // below; the hero container's own hook writes both ways.
+    var heroFocusInside by remember { mutableStateOf(true) }
+    // The opening Play claim (kept shape): armed once per
+    // visit, never on a Details return; stood down by the
+    // first focus gain anywhere on Home.
+    var playClaimArmed by remember { mutableStateOf(TvFocusMemory.lastDetailsId == null) }
+    fun onAnyFocusGain() {
+        playClaimArmed = false
+    }
+
+    LaunchedEffect(playClaimArmed, hero != null, tab) {
+        if (playClaimArmed && hero != null && tab == 0) {
             var delivered = false
             var attempts = 0
             while (!delivered && attempts < 90) {
                 delivered = try {
-                    heroRequesters[1].requestFocus()
+                    heroRequesters[0].requestFocus()
                     true
                 } catch (e: Exception) {
                     attempts++
@@ -737,106 +805,50 @@ private fun TvHomeScreen(
         }
     }
 
-    // Retarget (1.14.0, spec §5.2): when the lists land,
-    // an unfocused hero takes trending[0] — the floor
-    // moves from the local hero to the network hero. The
-    // guard keeps a focused hero (a poster the viewer
-    // already landed on) from being overridden.
-    LaunchedEffect(trending) {
-        if (heroMedia == null && trending.isNotEmpty()) heroMedia = trending.first()
-    }
-
-    // Auto-advance (1.14.0, spec §3.3): every ~8 s the
-    // hero walks Trending with wrap-around, while the
-    // lists have settled, rotation is not stopped, and
-    // there is more than one title to walk. The re-check
-    // before every advance is the 1.9.0 lesson: a stop
-    // that lands mid-countdown must not fire one more
-    // advance. A hero that is no longer in Trending
-    // (a list reload) restarts from trending[0].
-    LaunchedEffect(trending, rotationStopped, loading) {
-        if (loading || rotationStopped || trending.size <= 1) return@LaunchedEffect
+    // Rotation (C-B9 — the only rule): every 9 s, only while
+    // focus is inside the hero. Manual Prev/Next bumps
+    // [heroResetKey], which restarts this effect and with it
+    // the 9 s clock.
+    var heroResetKey by remember { mutableStateOf(0) }
+    LaunchedEffect(heroFocusInside, heroList, heroResetKey) {
+        if (!heroFocusInside || heroList.size <= 1) return@LaunchedEffect
         while (true) {
-            delay(8_000)
-            if (rotationStopped || loading || trending.size <= 1) break
-            val idx = trending.indexOfFirst { it.id == heroMedia?.id }
-            heroMedia = if (idx < 0) trending[0] else trending[(idx + 1) % trending.size]
+            delay(TvHomeSpec.ROTATE_MS)
+            heroIndex = (heroIndex + 1) % heroList.size
+        }
+    }
+    fun stepHero(delta: Int) {
+        if (heroList.size > 1) {
+            heroIndex = (heroIndex + delta + heroList.size) % heroList.size
+            heroResetKey++
         }
     }
 
-    // The viewer's first move (spec §3.3): the first
-    // D-pad move anywhere on Home stops rotation for
-    // this visit — but never while the opening claim is
-    // still armed (the claim's own focus delivery is not
-    // a viewer move).
-    fun onViewerFirstMove() {
-        if (!playClaimArmed) rotationStopped = true
+    // Back (C-N6): the first press shows the plain line, a
+    // second press within 2 s exits. Disabled while the
+    // poster-actions dialog is open (it dismisses first).
+    var exitHintAt by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(exitHintAt) {
+        if (exitHintAt != null) {
+            delay(2_000)
+            exitHintAt = null
+        }
     }
-
-    // THE shared focus-gain hook (spec §3.3/§6): the ONLY
-    // focus hook on Home. Every focusable stop on the
-    // screen reports through it, in source order: (1) the
-    // viewer's first move stops rotation, (2) a hero
-    // button stands the opening claim down and records
-    // itself as the hero's memory, (3) the stop is
-    // recorded for the rows viewport and Back. Applied
-    // as a Modifier extension so each stop wires it into
-    // its own chain.
-    val stopHook: Modifier.(FocusedStop) -> Modifier = { stop ->
-        this.onFocusChanged { state ->
-            if (state.isFocused) {
-                onViewerFirstMove()
-                if (stop == FocusedStop.HeroPrev || stop == FocusedStop.HeroPlay ||
-                    stop == FocusedStop.HeroNext || stop == FocusedStop.HeroMyList ||
-                    stop == FocusedStop.HeroMoreInfo
-                ) {
-                    playClaimArmed = false
-                    heroMem = when (stop) {
-                        FocusedStop.HeroPrev -> 0
-                        FocusedStop.HeroPlay -> 1
-                        FocusedStop.HeroNext -> 2
-                        FocusedStop.HeroMyList -> 3
-                        FocusedStop.HeroMoreInfo -> 4
-                        else -> heroMem
-                    }
-                }
-                focusedStop = stop
-            }
+    BackHandler(enabled = !dialogOpen) {
+        val now = System.currentTimeMillis()
+        val first = exitHintAt
+        if (first != null && now - first < 2_000) {
+            (context as? android.app.Activity)?.finish()
+        } else {
+            exitHintAt = now
         }
     }
 
-    // The TV focus wiring (1.13.0, kept in shape; the
-    // stage's playRequester is now heroRequesters[1]):
-    //  - DOWN from any hero button lands on the rows
-    //    viewport's FIRST focusable, in the viewport's own
-    //    order: the all-sources-down banner's Diagnostics
-    //    button if it is composed, else the update notice's
-    //    Dismiss if it is composed, else the first poster
-    //    row's entry card (heroDownTarget, handed to
-    //    TvHero as its buttons' down link).
-    //  - The first poster row REMEMBERS its entry card:
-    //    the row reports the requester of the card that
-    //    last held focus (its first card before any focus)
-    //    through onFirstRowEntry, so Down re-enters the row
-    //    where the viewer left it.
-    //  - UP from the first poster row's cards walks the
-    //    same chain back (notice, then banner, then the
-    //    hero button the viewer last used — heroMem, not
-    //    a default Play); the banner's and notice's own
-    //    buttons carry the matching up/down links, so no
-    //    press in the chain is ever left to traversal luck.
-    //  - Every link is applied ONLY while its target is
-    //    composed (focusLink with a null target is a no-op),
-    //    so a link can never point at a detached requester.
-    //  - Nothing here ever REQUESTS focus for a crossing:
-    //    the links steer the focus system's own search,
-    //    they do not move focus themselves. The one request
-    //    on Home remains the opening Play claim above.
-    //  - Next/Prev cannot strand focus: the five stops are
-    //    a stable subtree outside any content keyed on the
-    //    show — a show change recomposes text and art
-    //    around nodes that never die, so focus stays on the
-    //    pressed button.
+    // Focus-link chain (kept discipline): Down from the hero
+    // lands on the first focusable below it — the banner's
+    // Diagnostics button if composed, else the notice's
+    // Dismiss, else the first row's entry card. Up from the
+    // first row walks the same chain back to Play.
     val heroDownTarget: FocusRequester? = when {
         allSourcesDown -> bannerRequester
         updateAvailable != null -> noticeRequester
@@ -845,41 +857,19 @@ private fun TvHomeScreen(
     val firstRowUpTarget: FocusRequester = when {
         updateAvailable != null -> noticeRequester
         allSourcesDown -> bannerRequester
-        else -> heroRequesters[heroMem]
+        else -> heroRequesters[0]
     }
     val bannerDownTarget: FocusRequester? = when {
         updateAvailable != null -> noticeRequester
         else -> firstRowEntryRequester
     }
     val noticeUpTarget: FocusRequester =
-        if (allSourcesDown) bannerRequester else heroRequesters[heroMem]
+        if (allSourcesDown) bannerRequester else heroRequesters[0]
 
-    // Back (1.14.0, spec §6): from anywhere on Home,
-    // Back returns focus to Play — EXCEPT on Play itself
-    // (disabled there, so Back exits Home as the system
-    // default) and while the poster-actions dialog is
-    // open (the dialog dismisses first). The hero memory
-    // is reset to Play (1) so the next Up from the rows
-    // lands where Back just put the viewer.
-    BackHandler(enabled = !dialogOpen && focusedStop != FocusedStop.HeroPlay) {
-        heroMem = 1
-        heroRequesters[1].requestFocus()
-    }
-
-    // Continue Watching, network first, local while it
-    // loads (spec §5.2): the row's cards are the network
-    // items once they land, the local join's cards before
-    // that — the row never waits for the network to show.
-    val cwItems = if (cwLoaded) continueItems else localContinueItems
-
-    // The loading face (1.14.0, spec §5.1): case A — local
-    // content — paints the frame immediately, no face at
-    // all. Case B — a fresh install with nothing local —
-    // shows the lockup face until the first list lands
-    // AND 2 s have passed since the face first painted,
-    // then a 450 ms crossfade out. The face never hides
-    // frame one: the content sits under it at alpha 0 and
-    // crossfades in as the face lifts.
+    // The loading face (kept behaviour, new geometry): with
+    // local content the frame paints immediately; a fresh
+    // install shows the composed face until the first list
+    // lands AND 2 s have passed, then a 450 ms crossfade out.
     var faceFirstPaintedAt by remember { mutableStateOf<Long?>(null) }
     var faceGone by remember { mutableStateOf(false) }
     val showFace = localLoaded && !hasLocalContent && !faceGone
@@ -909,208 +899,462 @@ private fun TvHomeScreen(
         label = "homeContentAlpha"
     )
 
-    // Error (1.14.0, spec §5.2 — a judgment call, not spec
-    // text): with no local frame at all, the shipped
-    // ErrorView with its retry stands in for the bands.
-    // With local content, the local frame stands and the
-    // empty catalogue rows simply don't render — the spec
-    // defines no error line there.
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val L = remember(maxWidth, maxHeight) { HomeLayout.compute(maxWidth, maxHeight) }
-        if (error && !hasLocalContent) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                ErrorView("Couldn't load anime. Check your connection.") { onRetry() }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = contentAlpha }
-            ) {
-                TvNavBar(
-                    L = L,
-                    selectedRoute = selectedRoute,
-                    onNavigate = onNavigate,
-                    navRequesters = navRequesters,
-                    heroMemRequester = heroRequesters[heroMem],
-                    stopHook = stopHook
-                )
-                if (hero != null) {
-                    val h = hero
-                    TvHero(
-                        media = h,
-                        L = L,
-                        inList = heroInList,
-                        onPlay = { onPlay(h.id, 1) },
-                        onMoreInfo = { onOpenDetails(h.id) },
-                        onToggleList = {
-                            scope.launch {
-                                if (heroInList) {
-                                    LibraryStore(db).delete(h.id)
-                                    heroInList = false
-                                } else {
-                                    LibraryStore(db).upsert(
-                                        LibraryEntry(
-                                            mediaId = h.id,
-                                            title = h.titleText(),
-                                            coverUrl = h.coverUrl(),
-                                            status = "PLANNING",
-                                            totalEpisodes = h.episodes,
-                                            lastWatched = System.currentTimeMillis()
+    val listState = rememberLazyListState()
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvColors.Bg)
+    ) {
+        val heroH = maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION
+        Column(modifier = Modifier.fillMaxSize()) {
+            TvHomeHeader(
+                selected = tab,
+                onSelect = { picked ->
+                    tab = picked
+                    onAnyFocusGain()
+                    heroFocusInside = false
+                },
+                tabRequesters = tabRequesters,
+                downTarget = if (tab == 0) heroRequesters[0] else null,
+                onFocusGain = {
+                    onAnyFocusGain()
+                    heroFocusInside = false
+                }
+            )
+            when {
+                tab == 1 -> {
+                    // Source Catalogue (C-B12): the tree's
+                    // Sources surface, composed in place with
+                    // its own data path — a content switch on
+                    // Home, not a navigation away. A source
+                    // tap still opens that source's page.
+                    SourcesScreen(
+                        isTv = true,
+                        db = db,
+                        onOpenSourcePage = { sourceId -> onNavigate("source/$sourceId") }
+                    )
+                }
+                error && !hasLocalContent -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ErrorView("Couldn't load anime. Check your connection.") { onRetry() }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = contentAlpha }
+                    ) {
+                        // The hero box (§3.2): art confined
+                        // to the box; before any show exists
+                        // the box holds its flat Surface2
+                        // skeleton at the same height.
+                        item(key = "hero") {
+                            if (hero != null) {
+                                val h = hero
+                                TvHero(
+                                    media = h,
+                                    heroHeight = heroH,
+                                    inList = heroInList,
+                                    index = heroIndex,
+                                    count = heroList.size,
+                                    onPlay = { onPlay(h.id, 1) },
+                                    onMoreInfo = { onOpenDetails(h.id) },
+                                    onToggleList = {
+                                        scope.launch {
+                                            if (heroInList) {
+                                                LibraryStore(db).delete(h.id)
+                                                heroInList = false
+                                            } else {
+                                                LibraryStore(db).upsert(
+                                                    LibraryEntry(
+                                                        mediaId = h.id,
+                                                        title = h.titleText(),
+                                                        coverUrl = h.coverUrl(),
+                                                        status = "PLANNING",
+                                                        totalEpisodes = h.episodes,
+                                                        lastWatched = System.currentTimeMillis()
+                                                    )
+                                                )
+                                                heroInList = true
+                                            }
+                                        }
+                                    },
+                                    onPrevious = if (heroList.size > 1) {
+                                        { stepHero(-1) }
+                                    } else {
+                                        null
+                                    },
+                                    onNext = if (heroList.size > 1) {
+                                        { stepHero(1) }
+                                    } else {
+                                        null
+                                    },
+                                    requesters = heroRequesters,
+                                    upTarget = tabRequesters[0],
+                                    downTarget = heroDownTarget,
+                                    onFocusChanged = { inside ->
+                                        heroFocusInside = inside
+                                        if (inside) onAnyFocusGain()
+                                    }
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            start = du(TvHomeSpec.HERO_PAD_L),
+                                            top = du(TvHomeSpec.HERO_PAD_T),
+                                            end = du(TvHomeSpec.HERO_PAD_R),
+                                            bottom = du(TvHomeSpec.HERO_PAD_B)
                                         )
+                                        .height(heroH)
+                                        .clip(RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS)))
+                                        .background(TvColors.Surface2)
+                                        .tvHomeShimmer()
+                                )
+                            }
+                        }
+                        // The all-sources-down banner (kept
+                        // wording + Diagnostics door), on the
+                        // solid background below the hero.
+                        if (allSourcesDown) {
+                            item(key = "banner") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = du(12f), vertical = du(8f))
+                                        .clip(RoundedCornerShape(du(16f)))
+                                        .background(TvColors.Surface)
+                                        .padding(du(20f))
+                                ) {
+                                    Text(
+                                        "Your sources aren't answering right now",
+                                        color = Color.White,
+                                        fontSize = su(19f),
+                                        fontWeight = FontWeight.Bold
                                     )
-                                    heroInList = true
+                                    Text(
+                                        "Every installed source failed its last check. You can see what each one said in Diagnostics.",
+                                        color = TvColors.Secondary,
+                                        fontSize = su(15f),
+                                        modifier = Modifier.padding(top = du(6f))
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = du(14f))
+                                            .height(du(48f))
+                                            .clip(RoundedCornerShape(du(10f)))
+                                            .background(Color.White.copy(alpha = 0.16f))
+                                            .border(
+                                                1.dp,
+                                                Color.White.copy(alpha = 0.16f),
+                                                RoundedCornerShape(du(10f))
+                                            )
+                                            .tvBoxFocus()
+                                            .focusRequester(bannerRequester)
+                                            .focusLink(
+                                                upTarget = heroRequesters[0],
+                                                downTarget = bannerDownTarget
+                                            )
+                                            .clickable { onOpenDiagnostics() }
+                                            .onFocusChanged { state ->
+                                                if (state.isFocused) {
+                                                    onAnyFocusGain()
+                                                    heroFocusInside = false
+                                                }
+                                            }
+                                            .padding(horizontal = du(22f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "See Diagnostics",
+                                            color = Color.White,
+                                            fontSize = su(15f),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
-                        },
-                        onPrevious = if (trending.size > 1) {
-                            {
-                                val idx = trending.indexOfFirst { it.id == h.id }.coerceAtLeast(0)
-                                heroMedia = trending[(idx - 1 + trending.size) % trending.size]
+                        }
+                        // The new-version notice (kept): one
+                        // slim dismissible line.
+                        if (updateAvailable != null) {
+                            item(key = "notice") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = du(12f), vertical = du(6f))
+                                        .clip(RoundedCornerShape(du(12f)))
+                                        .background(TvColors.Surface)
+                                        .padding(horizontal = du(20f), vertical = du(10f)),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Xanyme $updateAvailable is available — you have $updateCurrentLabel",
+                                        color = Color.White,
+                                        fontSize = su(15f),
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(du(20f)))
+                                            .tvPillFocus()
+                                            .focusRequester(noticeRequester)
+                                            .focusLink(
+                                                upTarget = noticeUpTarget,
+                                                downTarget = firstRowEntryRequester
+                                            )
+                                            .clickable { onDismissUpdate() }
+                                            .onFocusChanged { state ->
+                                                noticeDismissFocused = state.isFocused
+                                                if (state.isFocused) {
+                                                    onAnyFocusGain()
+                                                    heroFocusInside = false
+                                                }
+                                            }
+                                            .padding(horizontal = du(16f), vertical = du(8f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "Dismiss",
+                                            color = if (noticeDismissFocused) Color.Black else Color.White,
+                                            fontSize = su(15f),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
-                        } else {
-                            null
-                        },
-                        onNext = if (trending.size > 1) {
-                            {
-                                val idx = trending.indexOfFirst { it.id == h.id }.coerceAtLeast(0)
-                                heroMedia = trending[(idx + 1) % trending.size]
+                        }
+                        // Rows (§3.3 order): Continue
+                        // Watching, Top Airing, Trending,
+                        // Popular. A row whose list is still
+                        // in flight shows its skeleton; a list
+                        // that settled empty doesn't render.
+                        val firstRowKey = when {
+                            cwItems.isNotEmpty() -> "cw"
+                            topAiring.isNotEmpty() -> "airing"
+                            trending.isNotEmpty() -> "trending"
+                            popularSeason.isNotEmpty() -> "season"
+                            else -> null
+                        }
+                        if (cwItems.isNotEmpty()) {
+                            item(key = "row-cw") {
+                                TvContinueWatchingRow(
+                                    items = cwItems,
+                                    isFirstRow = firstRowKey == "cw",
+                                    firstRowUpTarget = firstRowUpTarget,
+                                    onFirstRowEntry = { firstRowEntryRequester = it },
+                                    onFocusGain = {
+                                        onAnyFocusGain()
+                                        heroFocusInside = false
+                                    },
+                                    onOpenDetails = onOpenDetails,
+                                    onPosterLongClick = { onPosterLongClick(it, true) }
+                                )
                             }
-                        } else {
-                            null
-                        },
-                        heroRequesters = heroRequesters,
-                        heroDownTarget = heroDownTarget,
-                        navHomeRequester = navRequesters[0],
-                        stopHook = stopHook
-                    )
-                } else {
-                    // No show anywhere yet: the hero band
-                    // keeps its engine height so the rows
-                    // viewport never shifts when the hero
-                    // lands.
-                    Box(modifier = Modifier.fillMaxWidth().height(L.heroH))
+                        } else if (!cwLoaded || !localLoaded) {
+                            item(key = "row-cw-skeleton") {
+                                TvSkeletonRow(title = "Continue Watching", posterScale = posterScale, landscape = true)
+                            }
+                        }
+                        val catalogue = listOf(
+                            Triple("airing", "Top Airing", topAiring),
+                            Triple("trending", "Trending", trending),
+                            Triple("season", "Popular", popularSeason)
+                        )
+                        for ((key, title, items) in catalogue) {
+                            if (items.isNotEmpty()) {
+                                item(key = "row-$key") {
+                                    TvPosterRow(
+                                        title = title,
+                                        items = items,
+                                        posterScale = posterScale,
+                                        isFirstRow = firstRowKey == key,
+                                        firstRowUpTarget = firstRowUpTarget,
+                                        onFirstRowEntry = { firstRowEntryRequester = it },
+                                        onFocusGain = {
+                                            onAnyFocusGain()
+                                            heroFocusInside = false
+                                        },
+                                        onOpenDetails = onOpenDetails,
+                                        onPosterLongClick = { onPosterLongClick(it, false) }
+                                    )
+                                }
+                            } else if (loading) {
+                                item(key = "row-$key-skeleton") {
+                                    TvSkeletonRow(title = title, posterScale = posterScale, landscape = false)
+                                }
+                            }
+                        }
+                        item(key = "bottom-spacer") {
+                            Spacer(modifier = Modifier.height(du(TvHomeSpec.BOTTOM_SPACER)))
+                        }
+                    }
                 }
-                TvRows(
-                    L = L,
-                    cwItems = cwItems,
-                    cwLoaded = cwLoaded,
-                    localLoaded = localLoaded,
-                    topAiring = topAiring,
-                    trending = trending,
-                    popularSeason = popularSeason,
-                    loading = loading,
-                    allSourcesDown = allSourcesDown,
-                    updateAvailable = updateAvailable,
-                    updateCurrentLabel = updateCurrentLabel,
-                    onOpenDiagnostics = onOpenDiagnostics,
-                    onDismissUpdate = onDismissUpdate,
-                    onOpenDetails = onOpenDetails,
-                    onPosterFocused = { heroMedia = it },
-                    onPosterLongClick = onPosterLongClick,
-                    bannerRequester = bannerRequester,
-                    noticeRequester = noticeRequester,
-                    bannerDownTarget = bannerDownTarget,
-                    noticeUpTarget = noticeUpTarget,
-                    firstRowUpTarget = firstRowUpTarget,
-                    heroMemRequester = heroRequesters[heroMem],
-                    firstRowEntryRequester = firstRowEntryRequester,
-                    onFirstRowEntry = { firstRowEntryRequester = it },
-                    focusedStop = focusedStop,
-                    stopHook = stopHook
-                )
             }
-            if (showFace) {
-                TvHomeLoading(
-                    L = L,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = faceAlpha }
+        }
+        if (showFace) {
+            TvHomeLoading(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = faceAlpha }
+            )
+        }
+        if (exitHintAt != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = du(24f))
+                    .clip(RoundedCornerShape(du(20f)))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = du(20f), vertical = du(10f))
+            ) {
+                Text(
+                    "Press Back again to exit",
+                    color = Color.White,
+                    fontSize = su(15f),
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
     }
 }
 
+/**
+ * The fixed header row (§3.1 as corrected by C-B12): height
+ * 56u, the app's own splash_mark at 42x42 on the left, and
+ * the centred tab pills — Anime / Source Catalogue (padding
+ * 18x10u, radius 24u, text 17u; selected = white fill +
+ * black text, unselected = transparent + secondary). The
+ * row never scrolls away.
+ */
+@Composable
+private fun TvHomeHeader(
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    tabRequesters: List<FocusRequester>,
+    downTarget: FocusRequester?,
+    onFocusGain: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(du(TvHomeSpec.HEADER_H)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(R.drawable.splash_mark),
+            contentDescription = null,
+            modifier = Modifier.size(du(TvHomeSpec.LOGO_SIZE))
+        )
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(du(12f))) {
+                TvHeaderTab(
+                    label = "Anime",
+                    selected = selected == 0,
+                    requester = tabRequesters[0],
+                    downTarget = downTarget,
+                    onFocusGain = onFocusGain,
+                    onClick = { onSelect(0) }
+                )
+                TvHeaderTab(
+                    label = "Source Catalogue",
+                    selected = selected == 1,
+                    requester = tabRequesters[1],
+                    downTarget = downTarget,
+                    onFocusGain = onFocusGain,
+                    onClick = { onSelect(1) }
+                )
+            }
+        }
+        // Balances the logo so the pills sit at the centre.
+        Spacer(modifier = Modifier.width(du(TvHomeSpec.LOGO_SIZE)))
+    }
+}
+
+@Composable
+private fun TvHeaderTab(
+    label: String,
+    selected: Boolean,
+    requester: FocusRequester,
+    downTarget: FocusRequester?,
+    onFocusGain: () -> Unit,
+    onClick: () -> Unit
+) {
+    // The pill focus (§3.4) paints the white fill; the
+    // content turning black is the caller's half of that
+    // treatment, so the tab tracks its own focus here.
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(du(TvHomeSpec.TAB_RADIUS)))
+            .background(if (selected) Color.White else Color.Transparent)
+            .tvPillFocus()
+            .focusRequester(requester)
+            .focusLink(downTarget = downTarget)
+            .clickable(onClick = onClick)
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) onFocusGain()
+            }
+            .padding(
+                horizontal = du(TvHomeSpec.TAB_PAD_H),
+                vertical = du(TvHomeSpec.TAB_PAD_V)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected || focused) Color.Black else TvColors.Secondary,
+            fontSize = su(TvHomeSpec.TAB_TEXT),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
 
 /**
- * The pack hero (1.14.0, spec §3): the show's title,
- * meta, synopsis and five action pills, bottom-anchored
- * in the engine's hero band over the root backdrop.
- * Nothing in it animates on a show change — text cuts
- * instantly; the backdrop's Crossfade is the only
- * motion on Home. The five buttons are a stable subtree
- * outside any content keyed on the show (1.11.0), so a
- * show change can never dispose a focused stop.
+ * The hero (§3.2 as corrected by C-B4/C-B9): a box 58% of
+ * the window height, radius 28u, art confined inside it
+ * (banner else cover, Crop, top-centre; flat Surface2 when
+ * a show has no art). The ONLY darkening is the left→right
+ * scrim (#0B0B0F 90% → 30% → 0% at 0 / 0.44 / 0.72). The
+ * copy block is TEXT ONLY — the 52u w800 title (max 2
+ * lines, ellipsis), the uppercase meta line, and the five
+ * buttons at 50u. Rotation dots sit bottom-centre.
  *
- * The veils are the pack's own, band-scoped: a
- * horizontal veil (left 42% → 0), a vertical veil
- * (bottom 55% → 0 over the bottom 45% of the band),
- * and the uniform veil layer reading
- * HomeBackdropState.veilTarget on its own 400 ms tween
- * (the same signal FullBleedBackdrop measures — the
- * hero's band gets the bright-art wash the backdrop
- * gets, so the text column never reads thinner than
- * the backdrop's own treatment). The root backdrop's
- * left/bottom scrims (FullBleedBackdrop) still stand
- * under these — the hero's veils are additional, in
- * the hero's band only.
- *
- * [heroRequesters] is null in the gates' direct
- * compositions (they claim Play through
- * [claimInitialFocus] instead, the FullBleedHero seam
- * kept); TvHomeScreen passes its five.
+ * [claimInitialFocus] is the gates' direct-composition
+ * seam (the FullBleedHero seam, kept): production claims
+ * Play through TvHomeScreen's requesters instead.
  */
 @Composable
 fun TvHero(
     media: Media,
-    L: HomeLayout,
+    heroHeight: Dp,
     inList: Boolean,
+    index: Int,
+    count: Int,
     onPlay: () -> Unit,
     onMoreInfo: () -> Unit,
     onToggleList: () -> Unit,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
-    heroRequesters: List<FocusRequester>? = null,
-    heroDownTarget: FocusRequester? = null,
-    navHomeRequester: FocusRequester? = null,
-    stopHook: (Modifier.(FocusedStop) -> Modifier)? = null,
+    requesters: List<FocusRequester>? = null,
+    upTarget: FocusRequester? = null,
+    downTarget: FocusRequester? = null,
+    onFocusChanged: (Boolean) -> Unit = {},
     claimInitialFocus: Boolean = false,
     onInitialFocusClaimed: () -> Unit = {}
 ) {
-    val t = L.t
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val title = media.titleText()
-    // The title fit (spec §3.2, the pack's fitTitle):
-    // a MEASUREMENT, not a recomposition loop — the
-    // size steps down 0.5dp from the engine's start
-    // size until the title fits in 2 lines at 0.97 of
-    // the hero column, and never below 0.7x the floor.
-    // Remembered per title + column: a show change
-    // re-measures once, recomposition never does.
-    val titleSize = remember(title, L.heroCol, measurer) {
-        fitHeroTitleSize(
-            text = title,
-            heroColPx = with(density) { L.heroCol.roundToPx() },
-            startSize = t.heroTitleMax.value.sp,
-            floorSize = t.heroTitleMin.value.sp,
-            measurer = measurer
-        )
-    }
-    val veilTarget = HomeBackdropState.veilTarget
-    val veil by animateFloatAsState(
-        targetValue = veilTarget,
-        animationSpec = tween(durationMillis = 400),
-        label = "heroVeil"
-    )
-    // Play's own requester (1.9.0, A5): held here so the
-    // direct-composition claim seam works without
-    // TvHomeScreen; the production claim uses the same
-    // node through heroRequesters[1].
     val internalPlayRequester = remember { FocusRequester() }
     if (claimInitialFocus) {
         LaunchedEffect(Unit) {
@@ -1118,192 +1362,155 @@ fun TvHero(
             onInitialFocusClaimed()
         }
     }
-    val meta = heroMetaAnnotated(media)
-    val synopsis = media.description?.trim().orEmpty()
-
-    Box(modifier = Modifier.fillMaxWidth().height(L.heroH)) {
-        // The uniform veil layer (band-scoped): the
-        // bright-art wash, over the art, under the
-        // pack's own veils.
-        if (veil > 0.001f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = veil))
+    val playRequester = requesters?.getOrNull(0) ?: internalPlayRequester
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = du(TvHomeSpec.HERO_PAD_L),
+                top = du(TvHomeSpec.HERO_PAD_T),
+                end = du(TvHomeSpec.HERO_PAD_R),
+                bottom = du(TvHomeSpec.HERO_PAD_B)
+            )
+            .height(heroHeight)
+            .clip(RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS)))
+            .background(TvColors.Surface2)
+            .onFocusChanged { state -> onFocusChanged(state.hasFocus) }
+    ) {
+        val artUrl = media.bannerImage ?: media.coverUrl()
+        if (artUrl != null) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(artUrl)
+                    .size(1280, 720)
+                    .crossfade(false)
+                    .build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
             )
         }
-        // The pack's horizontal veil: left 42% fading
-        // to transparent at the band's right edge.
+        // The one scrim (§3.2): left → right, Bg at
+        // 90% → 30% → 0%, stops 0 / 0.44 / 0.72.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.42f),
-                            1f to Color.Transparent
+                            0f to TvColors.Bg.copy(alpha = 0.90f),
+                            0.44f to TvColors.Bg.copy(alpha = 0.30f),
+                            0.72f to Color.Transparent
                         )
                     )
                 )
         )
-        // The pack's vertical veil: transparent above
-        // the bottom 45% of the band, 55% black at the
-        // band's bottom edge.
-        Box(
+        // The copy block: left/right 24u, bottom 32u.
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0f to Color.Transparent,
-                            0.55f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.55f)
-                        )
-                    )
+                .align(Alignment.BottomStart)
+                .padding(
+                    start = du(TvHomeSpec.HERO_COPY_SIDE),
+                    end = du(TvHomeSpec.HERO_COPY_SIDE),
+                    bottom = du(TvHomeSpec.HERO_COPY_BOTTOM)
                 )
-        )
-        // The content: bottom-anchored, so a one-line
-        // title's slack goes ABOVE it (the pack's
-        // answer to "what moves below the title" —
-        // nothing: meta, synopsis and buttons never
-        // move).
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.BottomStart
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(start = t.side, bottom = t.heroPadBottom)
-                    .width(L.heroCol)
-            ) {
+            Text(
+                text = media.titleText(),
+                color = Color.White,
+                fontSize = su(TvHomeSpec.HERO_TITLE),
+                lineHeight = su(TvHomeSpec.HERO_TITLE),
+                fontWeight = FontWeight.W800,
+                letterSpacing = su(-0.8f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(du(TvHomeSpec.HERO_TITLE_TO_META_GAP)))
+            val meta = heroMetaLine(media)
+            if (meta.isNotEmpty()) {
                 Text(
-                    text = title,
-                    color = Color.White,
-                    fontSize = titleSize,
-                    lineHeight = titleSize * 1.1f,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    // NO ellipsis ever — a title that
-                    // overflows two lines steps down
-                    // (see fitHeroTitleSize above) before
-                    // ever truncating.
-                    overflow = TextOverflow.Clip,
-                    style = TextStyle(
-                        shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.55f),
-                            offset = androidx.compose.ui.geometry.Offset(0f, 2f),
-                            blurRadius = 18f
-                        )
-                    )
+                    text = meta,
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontSize = su(TvHomeSpec.HERO_META),
+                    fontWeight = FontWeight.W700,
+                    letterSpacing = su(1.6f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(t.heroGapA))
-                // The meta line in a FIXED-HEIGHT box
-                // (one line at the engine's meta size):
-                // an absent meta leaves the gap exactly
-                // where a present one would be.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(t.heroMeta * 1.4f),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (meta.text.isNotEmpty()) {
-                        Text(
-                            text = meta,
-                            fontSize = t.heroMeta.value.sp,
-                            lineHeight = (t.heroMeta * 1.4f).value.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(t.heroGapB))
-                // The synopsis in a FIXED-HEIGHT box (two
-                // lines at the engine's synopsis size): an
-                // absent synopsis leaves the buttons exactly
-                // where a present one would.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(t.heroSyn * 1.4f * 2f),
-                    contentAlignment = Alignment.TopStart
-                ) {
-                    if (synopsis.isNotBlank()) {
-                        Text(
-                            text = synopsis,
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = t.heroSyn.value.sp,
-                            lineHeight = (t.heroSyn * 1.4f).value.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(t.heroGapC))
-                Row(horizontalArrangement = Arrangement.spacedBy(t.heroBtnGap)) {
-                    if (onPrevious != null) {
-                        HeroPillButton(
-                            icon = Icons.Filled.ChevronLeft,
-                            label = "Prev",
-                            L = L,
-                            primary = false,
-                            requester = heroRequesters?.getOrNull(0),
-                            upTarget = navHomeRequester,
-                            downTarget = heroDownTarget,
-                            stop = FocusedStop.HeroPrev,
-                            stopHook = stopHook,
-                            onClick = onPrevious
-                        )
-                    }
-                    HeroPillButton(
-                        icon = Icons.Filled.PlayArrow,
-                        label = "Play",
-                        L = L,
-                        primary = true,
-                        requester = heroRequesters?.getOrNull(1) ?: internalPlayRequester,
-                        upTarget = navHomeRequester,
-                        downTarget = heroDownTarget,
-                        stop = FocusedStop.HeroPlay,
-                        stopHook = stopHook,
-                        onClick = onPlay
-                    )
-                    if (onNext != null) {
-                        HeroPillButton(
-                            icon = Icons.Filled.ChevronRight,
-                            label = "Next",
-                            L = L,
-                            primary = false,
-                            requester = heroRequesters?.getOrNull(2),
-                            upTarget = navHomeRequester,
-                            downTarget = heroDownTarget,
-                            stop = FocusedStop.HeroNext,
-                            stopHook = stopHook,
-                            onClick = onNext
-                        )
-                    }
-                    HeroPillButton(
-                        icon = if (inList) Icons.Filled.Check else Icons.Filled.Add,
-                        label = if (inList) "In My List" else "My List",
-                        L = L,
+            }
+            Spacer(modifier = Modifier.height(du(TvHomeSpec.HERO_META_TO_BUTTONS_GAP)))
+            Row(horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.HERO_BTN_GAP))) {
+                TvHeroButton(
+                    icon = Icons.Filled.PlayArrow,
+                    label = "Play",
+                    primary = true,
+                    requester = playRequester,
+                    upTarget = upTarget,
+                    downTarget = downTarget,
+                    onClick = onPlay
+                )
+                TvHeroButton(
+                    icon = if (inList) Icons.Filled.Check else Icons.Filled.Add,
+                    label = "My List",
+                    primary = false,
+                    requester = requesters?.getOrNull(1),
+                    upTarget = upTarget,
+                    downTarget = downTarget,
+                    onClick = onToggleList
+                )
+                TvHeroButton(
+                    icon = Icons.Filled.Info,
+                    label = "More Info",
+                    primary = false,
+                    requester = requesters?.getOrNull(2),
+                    upTarget = upTarget,
+                    downTarget = downTarget,
+                    onClick = onMoreInfo
+                )
+                if (onPrevious != null) {
+                    TvHeroButton(
+                        icon = Icons.Filled.ChevronLeft,
+                        label = "Prev",
                         primary = false,
-                        requester = heroRequesters?.getOrNull(3),
-                        upTarget = navHomeRequester,
-                        downTarget = heroDownTarget,
-                        stop = FocusedStop.HeroMyList,
-                        stopHook = stopHook,
-                        onClick = onToggleList
+                        requester = requesters?.getOrNull(3),
+                        upTarget = upTarget,
+                        downTarget = downTarget,
+                        onClick = onPrevious
                     )
-                    HeroPillButton(
-                        icon = Icons.Filled.Info,
-                        label = "More Info",
-                        L = L,
+                }
+                if (onNext != null) {
+                    TvHeroButton(
+                        icon = Icons.Filled.ChevronRight,
+                        label = "Next",
                         primary = false,
-                        requester = heroRequesters?.getOrNull(4),
-                        upTarget = navHomeRequester,
-                        downTarget = heroDownTarget,
-                        stop = FocusedStop.HeroMoreInfo,
-                        stopHook = stopHook,
-                        onClick = onMoreInfo
+                        requester = requesters?.getOrNull(4),
+                        upTarget = upTarget,
+                        downTarget = downTarget,
+                        onClick = onNext
+                    )
+                }
+            }
+        }
+        // Rotation dots (C-B9): bottom 14u, centred; 7x7u,
+        // the active one widened to 20u at radius 4u.
+        if (count > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = du(TvHomeSpec.DOTS_BOTTOM)),
+                horizontalArrangement = Arrangement.spacedBy(du(6f)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(count) { i ->
+                    Box(
+                        modifier = Modifier
+                            .width(du(if (i == index) 20f else 7f))
+                            .height(du(7f))
+                            .clip(RoundedCornerShape(du(4f)))
+                            .background(
+                                if (i == index) Color.White else Color.White.copy(alpha = 0.35f)
+                            )
                     )
                 }
             }
@@ -1312,659 +1519,197 @@ fun TvHero(
 }
 
 /**
- * One hero pill (1.14.0, spec §3.1): the pack's pill —
- * white 17% fill, 1dp white 22% border, white 88% label
- * and icon at the engine's button size; focused it goes
- * solid white with a black label, the pack ring and the
- * 1.06 scale. Play is the primary: solid white at rest
- * with a black label.
+ * One hero button (§3.2/§3.4): height 50u, radius 10u.
+ * Play is the white primary (padding-x 28u, icon 24 dark,
+ * label 16u w700 dark); the others are white-16% boxes
+ * (fill + border, padding-x 22u, icon 20, label 15u w600
+ * white). Focus is the foundation's box treatment.
  */
 @Composable
-private fun HeroPillButton(
+private fun TvHeroButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    L: HomeLayout,
     primary: Boolean,
     requester: FocusRequester?,
     upTarget: FocusRequester?,
     downTarget: FocusRequester?,
-    stop: FocusedStop,
-    stopHook: (Modifier.(FocusedStop) -> Modifier)?,
     onClick: () -> Unit
 ) {
-    val t = L.t
-    var focused by remember { mutableStateOf(false) }
-    // The pack's 1.06 scale, animated (140 ms) like the
-    // poster card's — the ring helper below contributes
-    // the ring alone (focusedScale = 1f).
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(durationMillis = 140),
-        label = "pillScale"
-    )
-    val btnH = t.heroBtnH
-    val btnPad = if (primary) t.heroBtnPad * 1.35f else t.heroBtnPad
-    val btnF = t.heroBtnF
-    val shape = CircleShape
+    val shape = RoundedCornerShape(du(TvHomeSpec.HERO_BTN_RADIUS))
     Box(
         modifier = Modifier
-            .height(btnH)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .height(du(TvHomeSpec.HERO_BTN_H))
             .clip(shape)
-            .background(
-                if (primary) Color.White
-                else if (focused) Color.White
-                else Color.White.copy(alpha = 0.17f)
+            .background(if (primary) Color.White else Color.White.copy(alpha = 0.16f))
+            .then(
+                if (primary) {
+                    Modifier
+                } else {
+                    Modifier.border(1.dp, Color.White.copy(alpha = 0.16f), shape)
+                }
             )
-            .border(
-                width = 1.dp,
-                color = if (primary || focused) Color.Transparent else Color.White.copy(alpha = 0.22f),
-                shape = shape
-            )
-            .tvPackFocusRing(focused = focused, ring = t.ring, ringOffset = t.ringOffset, shape = shape, focusedScale = 1f)
+            .tvBoxFocus()
             .then(if (requester != null) Modifier.focusRequester(requester) else Modifier)
-            .then(stopHook?.invoke(Modifier, stop) ?: Modifier)
             .focusLink(upTarget = upTarget, downTarget = downTarget)
             .clickable(onClick = onClick)
-            .onFocusChanged { focused = it.isFocused }
-            .padding(horizontal = btnPad),
+            .padding(
+                horizontal = du(
+                    if (primary) TvHomeSpec.PLAY_PAD_H else TvHomeSpec.OTHER_PAD_H
+                )
+            ),
         contentAlignment = Alignment.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(btnF * 0.45f)
+            horizontalArrangement = Arrangement.spacedBy(du(8f))
         ) {
-            androidx.compose.material3.Icon(
+            Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (primary || focused) Color.Black else Color.White.copy(alpha = 0.88f),
-                modifier = Modifier.size(btnF * 1.2f)
+                tint = if (primary) TvColors.Bg else Color.White,
+                modifier = Modifier.size(du(if (primary) 24f else 20f))
             )
             Text(
                 text = label,
-                color = if (primary || focused) Color.Black else Color.White.copy(alpha = 0.88f),
-                fontSize = btnF.value.sp,
-                fontWeight = FontWeight.Bold,
+                color = if (primary) TvColors.Bg else Color.White,
+                fontSize = su(if (primary) 16f else 15f),
+                fontWeight = if (primary) FontWeight.W700 else FontWeight.W600,
                 maxLines = 1
             )
         }
     }
 }
 
-/**
- * The pack's title fit (spec §3.2): step the size down
- * 0.5dp from [startSize] until the title fits in 2 lines
- * at 0.97 of the hero column (the pack's usable width),
- * line height 1.1, Roboto Bold — and never below 0.7x
- * the floor. A MEASUREMENT (TextMeasurer), not a
- * recomposition loop: the size is computed once per
- * title + column and remembered by the caller.
- */
-internal fun fitHeroTitleSize(
-    text: String,
-    heroColPx: Int,
-    startSize: androidx.compose.ui.unit.TextUnit,
-    floorSize: androidx.compose.ui.unit.TextUnit,
-    measurer: androidx.compose.ui.text.TextMeasurer
-): androidx.compose.ui.unit.TextUnit {
-    val usable = (heroColPx * 0.97f).toInt().coerceAtLeast(1)
-    val floor = floorSize.value * 0.7f
-    var size = startSize.value
-    while (size >= floor) {
-        val result = measurer.measure(
-            text = text,
-            style = TextStyle(
-                fontSize = size.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = (size * 1.1f).sp
-            ),
-            constraints = Constraints(maxWidth = usable),
-            maxLines = 2
+/** The section title (§3.3): 20u w700 white, padding
+ *  L12 / R48u. */
+@Composable
+private fun TvSectionTitle(text: String) {
+    Text(
+        text = text,
+        color = Color.White,
+        fontSize = su(TvHomeSpec.SECTION_TITLE),
+        fontWeight = FontWeight.W700,
+        letterSpacing = su(-0.2f),
+        maxLines = 1,
+        modifier = Modifier.padding(
+            start = du(TvHomeSpec.SECTION_TITLE_PAD_L),
+            end = du(TvHomeSpec.SECTION_TITLE_PAD_R)
         )
-        if (result.lineCount <= 2 && !result.hasVisualOverflow) return size.sp
-        size -= 0.5f
-    }
-    return floor.sp
-}
-
-/**
- * The hero's meta line (spec §3.2): bold white star +
- * score, 55%-white separators, white facts — the same
- * facts as [mediaMetaLine] (the phone's plain string),
- * restyled as an AnnotatedString at the engine's meta
- * size with the engine's meta spacing.
- */
-private fun heroMetaAnnotated(media: Media): AnnotatedString {
-    val score = media.scoreText()
-    val facts = listOfNotNull(
-        media.genres?.firstOrNull(),
-        media.seasonYear?.toString(),
-        media.episodes?.let { "$it episodes" }
     )
-    return buildAnnotatedString {
-        if (score != null) {
-            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) {
-                append("★ $score")
-            }
-        }
-        val separator = " · "
-        for ((index, fact) in facts.withIndex()) {
-            if (score != null || index > 0) {
-                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.55f))) {
-                    append(separator)
-                }
-            }
-            withStyle(SpanStyle(color = Color.White)) { append(fact) }
-        }
-    }
 }
 
-
 /**
- * One row in the TV viewport (1.14.0, spec §4.2):
- * its key (the order is the pack's — Continue Watching,
- * Top Airing, Trending, Popular), its heading, its
- * items, and — for Continue Watching — each show's
- * saved progress, so the card can draw the progress
- * bar and the "E{n} · {time left}" line.
- */
-private data class TvRowBlock(
-    val key: String,
-    val title: String,
-    val items: List<Media>,
-    val progressById: Map<Int, WatchProgress>? = null
-)
-
-/**
- * The rows viewport (1.14.0, spec §4): a translating
- * Column inside a Box exactly rowBlock tall (clip on).
- * The rows do NOT scroll — the viewport translates so
- * the ACTIVE block (the one holding focus) sits at the
- * viewport's top, and the rail translates so the
- * focused card is fully visible. Rows 2–4 are not cut,
- * they are simply not in the viewport until focused.
- *
- * The head blocks — the all-sources-down banner and the
- * update notice — are the viewport's first blocks, above
- * the rows, in the shipped order and wording; they are
- * focusable stops in the same chain (banner ▲ Play,
- * banner ▼ notice / first row; notice ▲ banner / Play,
- * notice ▼ first row).
- *
- * A catalogue row whose list has not landed yet shows a
- * skeleton row at engine geometry (spec §5.2, case A);
- * a list that settled empty simply doesn't render.
+ * One portrait poster row (§3.3 as corrected by C-B1/C-B2):
+ * a horizontal LazyRow (posters 150x225u at the Poster size
+ * setting's scale, radius 12u, gap 16u) under its section
+ * title. Focus scroll CENTRES the focused poster (alignment
+ * 0.5, clamped by the list's own ends — no end padding is
+ * added, C-N9). The row's height is the derived sum of its
+ * parts (C-B2), never a fixed constant.
  */
 @Composable
-private fun TvRows(
-    L: HomeLayout,
-    cwItems: List<Pair<Media, WatchProgress>>,
-    cwLoaded: Boolean,
-    localLoaded: Boolean,
-    topAiring: List<Media>,
-    trending: List<Media>,
-    popularSeason: List<Media>,
-    loading: Boolean,
-    allSourcesDown: Boolean,
-    updateAvailable: String?,
-    updateCurrentLabel: String,
-    onOpenDiagnostics: () -> Unit,
-    onDismissUpdate: () -> Unit,
-    onOpenDetails: (Int) -> Unit,
-    onPosterFocused: (Media) -> Unit,
-    onPosterLongClick: (Media, Boolean) -> Unit,
-    bannerRequester: FocusRequester,
-    noticeRequester: FocusRequester,
-    bannerDownTarget: FocusRequester?,
-    noticeUpTarget: FocusRequester,
-    firstRowUpTarget: FocusRequester,
-    // The hero button the viewer last used (1.13.0
-    // heroMem): the banner's Up link — the banner is
-    // the first head block, and above it is the hero.
-    heroMemRequester: FocusRequester,
-    // The first poster row's entry card (1.13.0 entry
-    // memory): the notice's Down link.
-    firstRowEntryRequester: FocusRequester?,
-    onFirstRowEntry: (FocusRequester) -> Unit,
-    focusedStop: FocusedStop,
-    stopHook: Modifier.(FocusedStop) -> Modifier
-) {
-    val t = L.t
-    // The head blocks' measured heights (spec §4.4):
-    // the viewport's translate accounts for them, so a
-    // banner or notice standing above the rows never
-    // pushes a row's heading under the hero.
-    var bannerH by remember { mutableStateOf(0) }
-    var noticeH by remember { mutableStateOf(0) }
-    // The block holding focus (spec §4.3): a poster
-    // focus reports its row's key; the banner / notice
-    // report theirs. The viewport translates to bring
-    // the active block to its top.
-    var focusedRowKey by remember { mutableStateOf<String?>(null) }
-    // Each row's first-visible index (spec §4.3): the
-    // rail translates so the focused card is fully
-    // visible, by the firstFor rule.
-    var rowFirst by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-
-    // The blocks, in order: head blocks, then the rows
-    // (real, or skeleton while their list is in flight).
-    // Continue Watching's skeleton shows while either
-    // its network load or the local join is still in
-    // flight and neither has produced a card.
-    val cwBlock: TvRowBlock? = if (cwItems.isNotEmpty()) {
-        TvRowBlock(
-            key = "cw",
-            title = "Continue Watching",
-            items = cwItems.map { it.first },
-            progressById = cwItems.associate { it.first.id to it.second }
-        )
-    } else {
-        null
-    }
-    val showCwSkeleton = cwBlock == null && (!cwLoaded || !localLoaded)
-    val catalogue = listOf(
-        Triple("airing", "Top Airing", topAiring),
-        Triple("trending", "Trending", trending),
-        Triple("season", "Popular", popularSeason)
-    )
-    // The block offsets: the banner / notice heights
-    // (measured) + rowBlock per row block, in order.
-    // The active block's offset is what the viewport
-    // translates by.
-    val density = LocalDensity.current
-    val blockOffsets = remember(allSourcesDown, updateAvailable, cwBlock, showCwSkeleton, catalogue, bannerH, noticeH, density) {
-        val offsets = mutableListOf<Pair<String, Int>>()
-        var y = 0
-        if (allSourcesDown) {
-            offsets += "banner" to y
-            y += bannerH
-        }
-        if (updateAvailable != null) {
-            offsets += "notice" to y
-            y += noticeH
-        }
-        val rowBlockPx = with(density) { L.rowBlock.roundToPx() }
-        if (cwBlock != null) {
-            offsets += "cw" to y
-            y += rowBlockPx
-        } else if (showCwSkeleton) {
-            offsets += "cw-skeleton" to y
-            y += rowBlockPx
-        }
-        for ((key, _, items) in catalogue) {
-            if (items.isNotEmpty()) {
-                offsets += key to y
-                y += rowBlockPx
-            } else if (loading) {
-                offsets += "$key-skeleton" to y
-                y += rowBlockPx
-            }
-        }
-        offsets
-    }
-    val activeKey = when (focusedStop) {
-        FocusedStop.Banner -> "banner"
-        FocusedStop.Notice -> "notice"
-        else -> focusedRowKey
-    }
-    // At rest — focus on the nav or the hero having never
-    // touched a row (activeKey null) — the viewport sits
-    // at the top (offset 0): the banner and notice stay
-    // visible, they are never scrolled away before the
-    // viewer has even entered the rows. Once a row has
-    // held focus, the viewport stays on that row while
-    // the viewer goes up to the hero, so Down returns
-    // to the same row. A focused row that no longer
-    // exists (a list reload) also falls back to the top.
-    val activeOffset = activeKey?.let { key ->
-        blockOffsets.firstOrNull { it.first == key }?.second
-    } ?: 0
-    val translatePx by animateFloatAsState(
-        targetValue = -activeOffset.toFloat(),
-        animationSpec = tween(
-            durationMillis = 300,
-            easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
-        ),
-        label = "rowsViewportTranslate"
-    )
-    val firstRowKey = cwBlock?.key
-        ?: catalogue.firstOrNull { it.third.isNotEmpty() }?.first
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(L.rowBlock)
-            .clip(RoundedCornerShape(0.dp))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer { translationY = translatePx }
-        ) {
-            // The all-sources-down banner (1.2.0, R4 — wording
-            // and Diagnostics door unchanged): when every loaded
-            // source failed its last check, Home says so in plain
-            // words instead of quietly failing one tap at a time.
-            if (allSourcesDown) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = t.side)
-                        .onSizeChanged { bannerH = it.height }
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(SurfaceDark)
-                        .padding(20.dp)
-                ) {
-                    Text(
-                        "Your sources aren't answering right now",
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        "Every installed source failed its last check. You can see what each one said in Diagnostics.",
-                        color = TextSecondary,
-                        fontSize = 15.sp,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                    Button(
-                        onClick = onOpenDiagnostics,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .padding(top = 14.dp)
-                            .height(48.dp)
-                            .focusRequester(bannerRequester)
-                            .then(Modifier.stopHook(FocusedStop.Banner))
-                            .focusLink(upTarget = heroMemRequester, downTarget = bannerDownTarget)
-                            .tvFocus(true, RoundedCornerShape(24.dp))
-                    ) {
-                        Text("See Diagnostics", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            // The new-version notice (1.3.0 — one slim
-            // dismissible line; dismissing silences this
-            // version only).
-            if (updateAvailable != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = t.side, vertical = 6.dp)
-                        .onSizeChanged { noticeH = it.height }
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SurfaceDark)
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Xanyme $updateAvailable is available — you have $updateCurrentLabel",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    androidx.compose.material3.TextButton(
-                        onClick = onDismissUpdate,
-                        modifier = Modifier
-                            .focusRequester(noticeRequester)
-                            .then(Modifier.stopHook(FocusedStop.Notice))
-                            .focusLink(upTarget = noticeUpTarget, downTarget = firstRowEntryRequester)
-                            .tvFocus(true, RoundedCornerShape(20.dp))
-                    ) {
-                        Text("Dismiss", color = MaterialTheme.colorScheme.primary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            // The rows, in the pack's order.
-            if (cwBlock != null) {
-                TvRow(
-                    L = L,
-                    block = cwBlock,
-                    isFirstRow = firstRowKey == "cw",
-                    firstRowUpTarget = firstRowUpTarget,
-                    rowFirst = rowFirst["cw"] ?: 0,
-                    onRowFirstChange = { rowFirst = rowFirst + ("cw" to it) },
-                    onPosterFocused = { media ->
-                        focusedRowKey = "cw"
-                        onPosterFocused(media)
-                    },
-                    onPosterLongClick = { onPosterLongClick(it, true) },
-                    onFirstRowEntry = onFirstRowEntry,
-                    onOpenDetails = onOpenDetails,
-                    stopHook = stopHook
-                )
-            } else if (showCwSkeleton) {
-                TvSkeletonRow(L = L, title = "Continue Watching")
-            }
-            for ((key, title, items) in catalogue) {
-                if (items.isNotEmpty()) {
-                    TvRow(
-                        L = L,
-                        block = TvRowBlock(key = key, title = title, items = items),
-                        isFirstRow = firstRowKey == key,
-                        firstRowUpTarget = firstRowUpTarget,
-                        rowFirst = rowFirst[key] ?: 0,
-                        onRowFirstChange = { rowFirst = rowFirst + (key to it) },
-                        onPosterFocused = { media ->
-                            focusedRowKey = key
-                            onPosterFocused(media)
-                        },
-                        onPosterLongClick = { onPosterLongClick(it, false) },
-                        onFirstRowEntry = onFirstRowEntry,
-                        onOpenDetails = onOpenDetails,
-                        stopHook = stopHook
-                    )
-                } else if (loading) {
-                    TvSkeletonRow(L = L, title = title)
-                }
-            }
-        }
-    }
-}
-
-/**
- * One row in the viewport (1.14.0, spec §4.2–§4.3):
- * the engine-sized heading and a translating rail of
- * TvPosterCards. The rail translates so the focused
- * card is fully visible (the firstFor rule); the row
- * itself never scrolls.
- */
-@Composable
-private fun TvRow(
-    L: HomeLayout,
-    block: TvRowBlock,
+private fun TvPosterRow(
+    title: String,
+    items: List<Media>,
+    posterScale: Float,
     isFirstRow: Boolean,
     firstRowUpTarget: FocusRequester,
-    rowFirst: Int,
-    onRowFirstChange: (Int) -> Unit,
-    onPosterFocused: (Media) -> Unit,
-    onPosterLongClick: (Media) -> Unit,
     onFirstRowEntry: (FocusRequester) -> Unit,
+    onFocusGain: () -> Unit,
     onOpenDetails: (Int) -> Unit,
-    stopHook: Modifier.(FocusedStop) -> Modifier
+    onPosterLongClick: (Media) -> Unit
 ) {
-    val t = L.t
-    val density = LocalDensity.current
-    val posterW = L.posterW
-    val posterH = L.posterH
-    val gap = t.gap
-    val visible = maxOf(1, L.visibleFull)
-    val railShiftPx = with(density) {
-        (-((posterW + gap) * rowFirst.toFloat())).roundToPx()
-    }
-    val railShift by animateFloatAsState(
-        targetValue = railShiftPx.toFloat(),
-        animationSpec = tween(
-            durationMillis = 260,
-            easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
-        ),
-        label = "railTranslate"
-    )
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(L.rowBlock)
-            .padding(top = t.rowPadTop)
-    ) {
-        Text(
-            text = block.title,
-            color = Color.White,
-            fontSize = t.rowTitleF.value.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = t.side, bottom = t.rowTitleGap)
-        )
-        Box(
+    val rowState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var viewportW by remember { mutableStateOf(0) }
+    val cardW = TvHomeSpec.POSTER_W * posterScale
+    Column(modifier = Modifier.padding(top = du(TvHomeSpec.ROW_TOP_PAD))) {
+        TvSectionTitle(title)
+        Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
+        LazyRow(
+            state = rowState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(posterH + L.capH)
-                .clip(RoundedCornerShape(0.dp))
+                .onSizeChanged { viewportW = it.width },
+            contentPadding = PaddingValues(
+                start = du(TvHomeSpec.SECTION_TITLE_PAD_L),
+                end = du(24f)
+            ),
+            horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
-            Row(
-                modifier = Modifier
-                    .graphicsLayer { translationX = railShift }
-                    .padding(start = t.side),
-                horizontalArrangement = Arrangement.spacedBy(gap)
-            ) {
-                for ((index, media) in block.items.withIndex()) {
-                    val cardRequester = remember(media.id) { FocusRequester() }
-                    // The first row's entry memory (1.13.0,
-                    // kept): the first card reports at
-                    // composition; every card re-reports on
-                    // focus gain, so Down re-enters the row
-                    // where the viewer left it.
-                    if (isFirstRow && index == 0) {
-                        LaunchedEffect(Unit) { onFirstRowEntry(cardRequester) }
-                    }
-                    val progress = block.progressById?.get(media.id)
-                    TvPosterCard(
-                        media = media,
-                        L = L,
-                        progress = progress?.let {
-                            if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else null
-                        },
-                        subtitle = if (progress != null) {
-                            buildString {
-                                append("E${progress.episode}")
-                                timeLeftText(progress.positionMs, progress.durationMs)
-                                    ?.let { append(" · $it") }
-                            }
-                        } else {
-                            media.seasonYear?.toString()
-                        },
-                        focusRequester = cardRequester,
-                        upTarget = if (isFirstRow) firstRowUpTarget else null,
-                        stopHook = stopHook,
-                        onFocused = {
-                            if (isFirstRow) onFirstRowEntry(cardRequester)
-                            // The rail's first-visible index
-                            // (the firstFor rule, spec §4.3):
-                            // the focused card is fully visible,
-                            // and the rail never scrolls back
-                            // past what the viewer has seen.
-                            val first = when {
-                                index < rowFirst -> index
-                                index > rowFirst + visible - 1 -> index - visible + 1
-                                else -> rowFirst
-                            }
-                            if (first != rowFirst) onRowFirstChange(first)
-                            onPosterFocused(media)
-                        },
-                        onClick = { onOpenDetails(media.id) },
-                        onLongClick = { onPosterLongClick(media) }
-                    )
+            items(items, key = { it.id }) { media ->
+                val index = items.indexOf(media)
+                val cardRequester = remember(media.id) { FocusRequester() }
+                if (isFirstRow && index == 0) {
+                    LaunchedEffect(Unit) { onFirstRowEntry(cardRequester) }
                 }
+                TvPosterCard(
+                    media = media,
+                    posterScale = posterScale,
+                    focusRequester = cardRequester,
+                    upTarget = if (isFirstRow) firstRowUpTarget else null,
+                    onFocused = {
+                        onFocusGain()
+                        if (isFirstRow) onFirstRowEntry(cardRequester)
+                        // Centre the focused poster (0.5):
+                        // animateScrollToItem's offset is
+                        // measured from the viewport start, so
+                        // centring is a negative offset of
+                        // half the slack; the list clamps at
+                        // its ends by itself.
+                        if (viewportW > 0) {
+                            val cardPx = with(density) { du(cardW).roundToPx() }
+                            scope.launch {
+                                rowState.animateScrollToItem(
+                                    index,
+                                    scrollOffset = -((viewportW - cardPx) / 2)
+                                )
+                            }
+                        }
+                    },
+                    onClick = { onOpenDetails(media.id) },
+                    onLongClick = { onPosterLongClick(media) }
+                )
             }
         }
     }
 }
 
 /**
- * One TV poster card (1.14.0, spec §4.1): the pack's
- * card — engine poster, 1px white 10% inner border,
- * caption line 1 (title, 1 line, white, bolds on
- * focus) + caption line 2 (subtitle, 1 line, 72%
- * white), a 3px white 35% progress bar under the art
- * for Continue Watching. Focus: the whole card scales
- * 1.06 (140 ms), the art takes the pack ring + a soft
- * shadow; the card never leaves the rail (the ring and
- * the scale are drawn, not laid out — the gap check in
- * the spec's §4.1 holds).
- *
- * Long-press / Menu-key opens the poster actions
- * (the same dialog as the phone rows).
+ * One TV poster card (§3.3): the art at 150x225u x the
+ * Poster size scale, radius 12u, with the score badge
+ * (black-60% pill, radius 4u, gold star 10u, text 9u w700)
+ * and the title below (gap 10u, 14u w600 Secondary, 1
+ * line). Focus is the foundation's float treatment at
+ * 1.06. Long-press opens the poster actions, as shipped.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun TvPosterCard(
     media: Media,
-    L: HomeLayout,
-    progress: Float?,
-    subtitle: String?,
+    posterScale: Float,
     focusRequester: FocusRequester,
     upTarget: FocusRequester?,
-    stopHook: Modifier.(FocusedStop) -> Modifier,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val t = L.t
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(durationMillis = 140),
-        label = "posterScale"
-    )
-    val artShape = RoundedCornerShape(t.radius)
-    Column(
-        modifier = Modifier
-            .width(L.posterW)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .focusRequester(focusRequester)
-            .then(Modifier.stopHook(FocusedStop.Poster))
-            .focusLink(upTarget = upTarget)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .onFocusChanged { state ->
-                val nowFocused = state.isFocused
-                if (nowFocused && !focused) onFocused()
-                focused = nowFocused
-            }
-            .then(
-                // The D-pad restore (1.13.0, kept): a
-                // Details return reclaims this card when
-                // it is the show the viewer came from.
-                Modifier.tvRestoreFocus(media.id)
-            )
-    ) {
+    val w = TvHomeSpec.POSTER_W * posterScale
+    val h = TvHomeSpec.POSTER_H * posterScale
+    val artShape = RoundedCornerShape(du(TvHomeSpec.POSTER_RADIUS))
+    Column(modifier = Modifier.width(du(w))) {
         Box(
             modifier = Modifier
-                .size(L.posterW, L.posterH)
+                .size(du(w), du(h))
                 .clip(artShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF2A2A33), Color(0xFF17171C))
-                    )
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.10f), artShape)
-                .tvPackFocusRing(focused = focused, ring = t.ring, ringOffset = t.ringOffset, shape = artShape, focusedScale = 1f)
-                .then(
-                    if (focused) {
-                        Modifier.graphicsLayer {
-                            shadowElevation = 32.dp.toPx()
-                            shape = artShape
-                            ambientShadowColor = Color.Black.copy(alpha = 0.6f)
-                            spotShadowColor = Color.Black.copy(alpha = 0.6f)
-                        }
-                    } else {
-                        Modifier
-                    }
-                )
+                .background(TvColors.Surface2)
+                .focusRequester(focusRequester)
+                .tvFloatFocus(1.06f)
+                .focusLink(upTarget = upTarget)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .onFocusChanged { state -> if (state.isFocused) onFocused() }
+                .then(Modifier.tvRestoreFocus(media.id))
         ) {
             val artUrl = media.coverUrl()
             if (artUrl != null) {
@@ -1978,231 +1723,399 @@ private fun TvPosterCard(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            // The Continue Watching progress bar (the
-            // pack's 3px white 35% bar, under the art):
-            // shown only while there is progress to show.
-            if (progress != null) {
+            val score = media.scoreText()
+            if (score != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(du(6f))
+                        .clip(RoundedCornerShape(du(4f)))
+                        .background(Color.Black.copy(alpha = 0.60f))
+                        .padding(horizontal = du(6f), vertical = du(3f)),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(du(3f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = null,
+                        tint = TvColors.Gold,
+                        modifier = Modifier.size(du(TvHomeSpec.BADGE_STAR))
+                    )
+                    Text(
+                        text = score,
+                        color = Color.White,
+                        fontSize = su(TvHomeSpec.BADGE_TEXT),
+                        fontWeight = FontWeight.W700,
+                        maxLines = 1
+                    )
+                }
+            }
+            val format = media.format
+            if (!format.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color.White.copy(alpha = 0.35f))
+                        .align(Alignment.TopEnd)
+                        .padding(du(6f))
+                        .clip(RoundedCornerShape(du(4f)))
+                        .background(Color.Black.copy(alpha = 0.60f))
+                        .padding(horizontal = du(6f), vertical = du(3f))
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(progress.coerceIn(0f, 1f))
-                            .background(Color.White)
+                    Text(
+                        text = format,
+                        color = Color.White,
+                        fontSize = su(TvHomeSpec.BADGE_TEXT),
+                        fontWeight = FontWeight.W700,
+                        maxLines = 1
                     )
                 }
             }
         }
-        Spacer(modifier = Modifier.height(t.capGap))
+        Spacer(modifier = Modifier.height(du(TvHomeSpec.POSTER_TITLE_GAP)))
         Text(
             text = media.titleText(),
-            color = Color.White,
-            fontSize = t.capTitleF.value.sp,
-            fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
+            color = TvColors.Secondary,
+            fontSize = su(TvHomeSpec.POSTER_TITLE),
+            fontWeight = FontWeight.W600,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth()
         )
-        if (subtitle != null) {
-            Text(
-                text = subtitle,
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = t.capSubF.value.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
     }
 }
 
 /**
- * A skeleton row (1.14.0, spec §5.2, case A): the
- * heading + engine-sized poster skeletons at the
- * row's geometry, shimmering, while the list is in
- * flight. Never focusable — the row simply doesn't
- * hold focus until its list lands.
+ * The Continue Watching row (§3.3, decision 8): landscape
+ * cards 300x176u, radius 10u, focus 1.05, the 5u progress
+ * bar pinned to the card's base (track black 55%, fill =
+ * the accent — white by default). Title (15u w700) and the
+ * "E n · time left" sub (13u Secondary) sit BELOW the
+ * card (C-B2), never on the art. Resume behaviour is the
+ * shipped one: a tap opens Details.
  */
 @Composable
-private fun TvSkeletonRow(L: HomeLayout, title: String) {
-    val t = L.t
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(L.rowBlock)
-            .padding(top = t.rowPadTop)
-    ) {
-        Text(
-            text = title,
-            color = Color.White,
-            fontSize = t.rowTitleF.value.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = t.side, bottom = t.rowTitleGap)
-        )
-        Row(
-            modifier = Modifier.padding(start = t.side),
-            horizontalArrangement = Arrangement.spacedBy(t.gap)
+private fun TvContinueWatchingRow(
+    items: List<Pair<Media, WatchProgress>>,
+    isFirstRow: Boolean,
+    firstRowUpTarget: FocusRequester,
+    onFirstRowEntry: (FocusRequester) -> Unit,
+    onFocusGain: () -> Unit,
+    onOpenDetails: (Int) -> Unit,
+    onPosterLongClick: (Media) -> Unit
+) {
+    val rowState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var viewportW by remember { mutableStateOf(0) }
+    Column(modifier = Modifier.padding(top = du(TvHomeSpec.ROW_TOP_PAD))) {
+        TvSectionTitle("Continue Watching")
+        Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
+        LazyRow(
+            state = rowState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { viewportW = it.width },
+            contentPadding = PaddingValues(
+                start = du(TvHomeSpec.SECTION_TITLE_PAD_L),
+                end = du(24f)
+            ),
+            horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
-            repeat(L.visibleFull + 1) { index ->
-                Box(
-                    modifier = Modifier
-                        .size(L.posterW, L.posterH)
-                        .clip(RoundedCornerShape(t.radius))
-                        .background(Color.White.copy(alpha = 0.07f))
-                        .tvShimmer(delayMillis = index * 90)
+            items(items, key = { it.first.id }) { (media, progress) ->
+                val index = items.indexOfFirst { it.first.id == media.id }
+                val cardRequester = remember(media.id) { FocusRequester() }
+                if (isFirstRow && index == 0) {
+                    LaunchedEffect(Unit) { onFirstRowEntry(cardRequester) }
+                }
+                TvContinueWatchingCard(
+                    media = media,
+                    progress = progress,
+                    focusRequester = cardRequester,
+                    upTarget = if (isFirstRow) firstRowUpTarget else null,
+                    onFocused = {
+                        onFocusGain()
+                        if (isFirstRow) onFirstRowEntry(cardRequester)
+                        if (viewportW > 0) {
+                            val cardPx = with(density) { du(TvHomeSpec.CW_W).roundToPx() }
+                            scope.launch {
+                                rowState.animateScrollToItem(
+                                    index,
+                                    scrollOffset = -((viewportW - cardPx) / 2)
+                                )
+                            }
+                        }
+                    },
+                    onClick = { onOpenDetails(media.id) },
+                    onLongClick = { onPosterLongClick(media) }
                 )
             }
         }
     }
 }
 
-/**
- * The loading face (1.14.0, spec §5.1): case B only —
- * a fresh install with no local content. The skeleton
- * nav + the lockup in the hero zone + the skeleton
- * first row, over the page background. The lockup
- * pulses (1.8 s, 1.00→1.06, 0.92→1.00, ease-in-out)
- * above a 0.38-wide loading bar that sweeps
- * -110%→290% in 1.3 s (cubic-bezier(0.5,0,0.3,1));
- * the skeleton posters shimmer with a 90 ms stagger.
- * The face lifts by crossfade (450 ms) once the first
- * list has landed AND 2 s have passed since it first
- * painted (see TvHomeScreen).
- */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TvHomeLoading(L: HomeLayout, modifier: Modifier = Modifier) {
-    val t = L.t
-    Column(modifier = modifier.background(BackgroundDark)) {
-        // The skeleton nav: the wordmark slot + the tab
-        // pills, at the nav's engine geometry.
-        Row(
+private fun TvContinueWatchingCard(
+    media: Media,
+    progress: WatchProgress,
+    focusRequester: FocusRequester,
+    upTarget: FocusRequester?,
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val artShape = RoundedCornerShape(du(TvHomeSpec.CW_RADIUS))
+    val fraction = if (progress.durationMs > 0) {
+        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    Column(modifier = Modifier.width(du(TvHomeSpec.CW_W))) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(L.navH)
-                .padding(horizontal = t.side),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(t.navTabGap)
+                .size(du(TvHomeSpec.CW_W), du(TvHomeSpec.CW_H))
+                .clip(artShape)
+                .background(TvColors.Surface2)
+                .focusRequester(focusRequester)
+                .tvFloatFocus(1.05f)
+                .focusLink(upTarget = upTarget)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .onFocusChanged { state -> if (state.isFocused) onFocused() }
+                .then(Modifier.tvRestoreFocus(media.id))
         ) {
+            val artUrl = media.bannerImage ?: media.coverUrl()
+            if (artUrl != null) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(artUrl)
+                        .crossfade(false)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            // The progress bar (§3.3): 5u high, pinned to
+            // the card's base; track black 55%, fill the
+            // accent.
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.07f))
-                    .tvShimmer()
-            )
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(du(TvHomeSpec.CW_PROGRESS_H))
+                    .background(Color.Black.copy(alpha = 0.55f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(fraction)
+                        .background(AccentStore.current.color)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(du(TvHomeSpec.CW_TITLE_GAP)))
+        Text(
+            text = media.titleText(),
+            color = Color.White,
+            fontSize = su(TvHomeSpec.CW_TITLE),
+            fontWeight = FontWeight.W700,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            text = buildString {
+                append("E${progress.episode}")
+                timeLeftText(progress.positionMs, progress.durationMs)
+                    ?.let { append(" · $it") }
+            },
+            color = TvColors.Secondary,
+            fontSize = su(TvHomeSpec.CW_SUB),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/**
+ * A skeleton row at the new frame's geometry, while its
+ * list is in flight: the real section title + shimmering
+ * card skeletons. Never focusable.
+ */
+@Composable
+private fun TvSkeletonRow(title: String, posterScale: Float, landscape: Boolean) {
+    val cardW = if (landscape) TvHomeSpec.CW_W else TvHomeSpec.POSTER_W * posterScale
+    val cardH = if (landscape) TvHomeSpec.CW_H else TvHomeSpec.POSTER_H * posterScale
+    val radius = if (landscape) TvHomeSpec.CW_RADIUS else TvHomeSpec.POSTER_RADIUS
+    Column(modifier = Modifier.padding(top = du(TvHomeSpec.ROW_TOP_PAD))) {
+        TvSectionTitle(title)
+        Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
+        Row(
+            modifier = Modifier.padding(start = du(TvHomeSpec.SECTION_TITLE_PAD_L)),
+            horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
+        ) {
             repeat(6) { index ->
                 Box(
                     modifier = Modifier
-                        .width(72.dp)
-                        .height(32.dp)
-                        .clip(CircleShape)
+                        .size(du(cardW), du(cardH))
+                        .clip(RoundedCornerShape(du(radius)))
                         .background(Color.White.copy(alpha = 0.07f))
-                        .tvShimmer(delayMillis = index * 90)
+                        .tvHomeShimmer(delayMillis = index * 90)
                 )
             }
         }
-        // The lockup, centred in the hero zone: the
-        // pulsing mark above the sweeping bar.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(L.heroH),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val pulse = rememberInfiniteTransition(label = "lockupPulse")
-                val pulseScale by pulse.animateFloat(
-                    initialValue = 1f,
-                    targetValue = 1.06f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "pulseScale"
-                )
-                val pulseAlpha by pulse.animateFloat(
-                    initialValue = 0.92f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "pulseAlpha"
-                )
-                Image(
-                    painter = androidx.compose.ui.res.painterResource(com.xanyme.app.R.drawable.splash_mark),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(72.dp)
-                        .graphicsLayer {
-                            scaleX = pulseScale
-                            scaleY = pulseScale
-                            alpha = pulseAlpha
-                        }
-                )
-                Spacer(modifier = Modifier.height(24.dp))
-                val trackW = 240.dp
-                var trackPx by remember { mutableStateOf(0) }
-                Box(
-                    modifier = Modifier
-                        .width(trackW)
-                        .height(4.dp)
-                        .onSizeChanged { trackPx = it.width }
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.07f))
-                ) {
-                    val bar = rememberInfiniteTransition(label = "lockupBar")
-                    val barT by bar.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1300, easing = CubicBezierEasing(0.5f, 0f, 0.3f, 1f))
-                        ),
-                        label = "barT"
-                    )
-                    val segmentPx = trackPx * 0.38f
-                    Box(
-                        modifier = Modifier
-                            .width(trackW * 0.38f)
-                            .fillMaxHeight()
-                            .offset {
-                                IntOffset(
-                                    (segmentPx * (-1.10f + 4.00f * barT)).roundToInt(),
-                                    0
-                                )
-                            }
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.35f))
-                    )
-                }
-            }
-        }
-        // The skeleton first row.
-        TvSkeletonRow(L = L, title = "Trending")
     }
 }
 
 /**
- * The pack shimmer (1.14.0, spec §5.1): a 220%-wide
- * white gradient (7% → 16% → 7%) sliding from +120%
- * to -120% of the element's width in 1.4 s, linear,
- * with an optional per-item stagger [delayMillis].
+ * The loading face (kept, adapted to the new geometry):
+ * the header skeleton, the branded lockup centred in the
+ * hero box's place, and the first row's skeleton, on the
+ * flat background. The lockup pulses (1.8 s) above a
+ * sweeping bar; the face lifts by crossfade (see
+ * TvHomeScreen for the timing rule).
  */
 @Composable
-private fun Modifier.tvShimmer(delayMillis: Int = 0): Modifier {
-    val transition = rememberInfiniteTransition(label = "tvShimmer")
+fun TvHomeLoading(modifier: Modifier = Modifier) {
+    BoxWithConstraints(modifier = modifier.background(TvColors.Bg)) {
+        val heroH = maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION
+        Column(modifier = Modifier.fillMaxSize()) {
+            // The header skeleton: the logo slot + two pills.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(du(TvHomeSpec.HEADER_H)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(du(TvHomeSpec.LOGO_SIZE))
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.07f))
+                        .tvHomeShimmer()
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(du(12f))) {
+                        repeat(2) { index ->
+                            Box(
+                                modifier = Modifier
+                                    .width(du(110f))
+                                    .height(du(37f))
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.07f))
+                                    .tvHomeShimmer(delayMillis = index * 90)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(du(TvHomeSpec.LOGO_SIZE)))
+            }
+            // The hero-box skeleton with the lockup centred.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = du(TvHomeSpec.HERO_PAD_L),
+                        top = du(TvHomeSpec.HERO_PAD_T),
+                        end = du(TvHomeSpec.HERO_PAD_R),
+                        bottom = du(TvHomeSpec.HERO_PAD_B)
+                    )
+                    .height(heroH)
+                    .clip(RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS)))
+                    .background(TvColors.Surface2),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val pulse = rememberInfiniteTransition(label = "lockupPulse")
+                    val pulseScale by pulse.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 1.06f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "pulseScale"
+                    )
+                    val pulseAlpha by pulse.animateFloat(
+                        initialValue = 0.92f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "pulseAlpha"
+                    )
+                    Image(
+                        painter = painterResource(R.drawable.splash_mark),
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(du(72f))
+                            .graphicsLayer {
+                                scaleX = pulseScale
+                                scaleY = pulseScale
+                                alpha = pulseAlpha
+                            }
+                    )
+                    Spacer(modifier = Modifier.height(du(24f)))
+                    val trackW = du(240f)
+                    var trackPx by remember { mutableStateOf(0) }
+                    Box(
+                        modifier = Modifier
+                            .width(trackW)
+                            .height(du(4f))
+                            .onSizeChanged { trackPx = it.width }
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.07f))
+                    ) {
+                        val bar = rememberInfiniteTransition(label = "lockupBar")
+                        val barT by bar.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(1300, easing = CubicBezierEasing(0.5f, 0f, 0.3f, 1f))
+                            ),
+                            label = "barT"
+                        )
+                        val segmentPx = trackPx * 0.38f
+                        Box(
+                            modifier = Modifier
+                                .width(trackW * 0.38f)
+                                .fillMaxHeight()
+                                .offset {
+                                    IntOffset(
+                                        (segmentPx * (-1.10f + 4.00f * barT)).roundToInt(),
+                                        0
+                                    )
+                                }
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.35f))
+                        )
+                    }
+                }
+            }
+            TvSkeletonRow(title = "Top Airing", posterScale = 1f, landscape = false)
+        }
+    }
+}
+
+/**
+ * The shimmer (kept): a 220%-wide white gradient
+ * (7% → 16% → 7%) sliding across the element in 1.4 s,
+ * linear, with an optional per-item stagger.
+ */
+@Composable
+private fun Modifier.tvHomeShimmer(delayMillis: Int = 0): Modifier {
+    val transition = rememberInfiniteTransition(label = "tvHomeShimmer")
     val progress by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(1400, delayMillis = delayMillis, easing = LinearEasing)
         ),
-        label = "tvShimmerT"
+        label = "tvHomeShimmerT"
     )
     return this.drawWithCache {
         val w = size.width

@@ -12,8 +12,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
@@ -99,6 +103,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -111,6 +116,8 @@ import com.xanyme.app.data.HistoryEntry
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.PlaybackCache
+import com.xanyme.app.data.PlaybackSettings
 import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.VideoLink
 import com.xanyme.app.data.WatchProgress
@@ -118,6 +125,10 @@ import com.xanyme.app.data.fullReason
 import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.isTv
+import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -363,6 +374,15 @@ internal object PlayerPrefs {
     const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
     const val KEY_SPEED = "player_speed" // float
     const val KEY_AUTOPLAY_NEXT = "player_autoplay_next" // Boolean; absent = true (autoplay on)
+    // MegaSkip (1.15.0, spec §3.7): the big forward jump the TV
+    // skip pill offers, in seconds — default +85, setting 5–180.
+    // (The spec calls this "existing"; the tree carried no
+    // MegaSkip before this build, so the pill + this key land
+    // together here.)
+    const val KEY_MEGASKIP_SEC = "player_megaskip_sec"
+    const val MEGASKIP_DEFAULT_SEC = 85
+    fun megaSkipSec(prefs: android.content.SharedPreferences): Int =
+        prefs.getInt(KEY_MEGASKIP_SEC, MEGASKIP_DEFAULT_SEC).coerceIn(5, 180)
     const val KEY_SUB_PREF = "player_sub_pref" // "auto" | "off" | "track:<key>"
     // Preferred track languages (1.3.0, C5): the canonical
     // language NAME ("Hindi"), or "" for no preference. Applied
@@ -443,6 +463,63 @@ internal val M3EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
  */
 internal fun hasNextEpisode(episode: Int, totalEpisodes: Int?): Boolean =
     episode < (totalEpisodes ?: Int.MAX_VALUE)
+
+/**
+ * True when a playback error is one the tree's ladder attributes
+ * to DECODING (1.15.0, spec C-B7): the decoder-init / decoder-query
+ * / decoding-failed error codes, or a cause chain that names a
+ * decoder failure. Container, network and DRM failures are NOT
+ * decoder failures — they keep their existing ladder rungs.
+ */
+internal fun isDecoderPlaybackError(error: PlaybackException): Boolean =
+    error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+        error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+        error.errorCodeName.contains("DECODER") ||
+        error.errorCodeName.contains("DECODING")
+
+/**
+ * Next-episode link prefetch holder (1.15.0, spec C-B8): ONE entry,
+ * in memory only. The playing episode's core resolves the NEXT
+ * episode's links on the playback scope and parks them here; the
+ * next episode's core checks the holder (by its key) BEFORE it
+ * calls its loader, so the next-episode control and autoplay start
+ * from the prefetched links when they exist. Keys are
+ * route-shaped: (source id, next-episode url) on the extension
+ * route, (source id, episode number) on the AniList route — a
+ * different anime or source produces a different key, so a stale
+ * entry can never be consumed by the wrong episode; it is simply
+ * overwritten by the next prefetch or dropped by [clear].
+ */
+internal object NextLinkHolder {
+    private var key: String? = null
+    private var videos: List<VideoLink> = emptyList()
+
+    @Synchronized
+    fun put(k: String, v: List<VideoLink>) {
+        key = k
+        videos = v
+    }
+
+    @Synchronized
+    fun peek(k: String): List<VideoLink>? =
+        if (key == k && videos.isNotEmpty()) videos else null
+
+    @Synchronized
+    fun take(k: String): List<VideoLink>? {
+        if (key != k || videos.isEmpty()) return null
+        val v = videos
+        key = null
+        videos = emptyList()
+        return v
+    }
+
+    @Synchronized
+    fun clear() {
+        key = null
+        videos = emptyList()
+    }
+}
 
 /**
  * Next-episode derivation, source road (pure, contract-tested
@@ -717,7 +794,28 @@ fun PlayerScreen(
         } else {
             null
         },
-        onOpenSources = onOpenSources
+        onOpenSources = onOpenSources,
+        // Prefetch (1.15.0, C-B8): the next episode resolves
+        // through the same AniList resolver, parameterised by
+        // EPISODE NUMBER, honouring the same preferred source as
+        // this episode's loader (the per-anime picked source).
+        nextLoader = if (hasNextEpisode(episode, totalEpisodes)) {
+            {
+                val preferred = sourceId
+                    ?: runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
+                        ?.takeUnless { it == "auto" }
+                when (val out = VideoResolver.resolveDetailed(mediaId, episode + 1, preferred, db)) {
+                    is ResolveOutcome.Success -> out.videos
+                    is ResolveOutcome.Failure -> emptyList()
+                }
+            }
+        } else {
+            null
+        },
+        currentPrefetchKey = "anilist:$mediaId:$episode",
+        nextPrefetchKey = "anilist:$mediaId:${episode + 1}",
+        episodeNumbers = totalEpisodes?.let { (1..it).toList() } ?: emptyList(),
+        onSelectEpisode = { onPlayEpisode(it) }
     )
 }
 
@@ -758,7 +856,8 @@ fun SessionPlayerScreen(
         return
     }
     val ep = req.episodes[epIndex]
-    val nextEp = nextEpisodeInList(req.episodes, episodeNumber)?.episode_number?.toInt()
+    val nextEpObj = nextEpisodeInList(req.episodes, episodeNumber)
+    val nextEp = nextEpObj?.episode_number?.toInt()
     val prevEp = req.episodes.getOrNull(epIndex - 1)?.episode_number?.toInt()
     // AniSkip identity (1.5.0): the request's own mediaId wins;
     // when it carries none (a direct Play from SourceBrowse), the
@@ -803,7 +902,28 @@ fun SessionPlayerScreen(
         onNext = nextEp?.let { n -> { onPlayEpisode(token, n) } },
         onPrev = prevEp?.let { p -> { onPlayEpisode(token, p) } },
         onOpenSources = onOpenSources,
-        onOpenDiagnostics = onOpenDiagnostics
+        onOpenDiagnostics = onOpenDiagnostics,
+        // Prefetch (1.15.0, C-B8): the next episode resolves
+        // through the extension bridge, parameterised by the
+        // EPISODE OBJECT, on this session's picked source only.
+        nextLoader = nextEpObj?.let { nObj ->
+            {
+                try {
+                    val videos = ExtensionBridge.videos(req.source, nObj)
+                    videos.toLinks(
+                        (req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    emptyList()
+                }
+            }
+        },
+        currentPrefetchKey = "ext:${req.source.id}:${ep.url}",
+        nextPrefetchKey = nextEpObj?.let { "ext:${req.source.id}:${it.url}" },
+        episodeNumbers = req.episodes.map { it.episode_number.toInt() },
+        onSelectEpisode = { onPlayEpisode(token, it) }
     )
 }
 
@@ -952,7 +1072,19 @@ private fun PlayerCore(
     // switch — a manual pick never switches silently.
     nextSourceLoader: (suspend () -> Pair<List<VideoLink>, String>?)? = null,
     autoFailover: Boolean = false,
-    onOpenDiagnostics: () -> Unit = {}
+    onOpenDiagnostics: () -> Unit = {},
+    // Next-episode prefetch (1.15.0, C-B8): [nextLoader] resolves
+    // the NEXT episode's links (parameterised by episode at the
+    // call sites); the result is held in NextLinkHolder under
+    // [nextPrefetchKey]. This episode first checks the holder
+    // under [currentPrefetchKey] before calling [loader].
+    nextLoader: (suspend () -> List<VideoLink>)? = null,
+    currentPrefetchKey: String? = null,
+    nextPrefetchKey: String? = null,
+    // Episodes panel (spec §3.7): the episode numbers this show
+    // offers here, and the door to an arbitrary one.
+    episodeNumbers: List<Int> = emptyList(),
+    onSelectEpisode: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1067,6 +1199,39 @@ private fun PlayerCore(
     var pendingSeekMs by remember { mutableLongStateOf(0L) }
     var historyLogged by remember { mutableStateOf(false) }
     var watchedMarked by remember { mutableStateOf(false) }
+    // Buffered-ahead position for the seek bar's middle segment
+    // (1.15.0, C-B8): the ticker keeps it beside positionMs.
+    var bufferedMs by remember { mutableLongStateOf(0L) }
+    // Self-healing decoder retry (1.15.0, C-B7): one software-
+    // preferring retry per link set; reset whenever the link set
+    // changes (Stage 2 / cross-source failover).
+    var softwareRetryUsed by remember { mutableStateOf(false) }
+    // Prefetch runs once per episode open (1.15.0, C-B8).
+    var prefetchLaunched by remember { mutableStateOf(false) }
+    // TV episodes panel + volume + MegaSkip (spec §3.7).
+    var episodesOpen by remember { mutableStateOf(false) }
+    var episodeRange by remember { mutableStateOf(0) }
+    var volumeLevel by remember { mutableStateOf(1f) }
+    var megaSkipSec by remember {
+        mutableStateOf(PlayerPrefs.megaSkipSec(prefs))
+    }
+    // FILLER badge for the TV top scrim (spec §3.7): the verified
+    // FillerGuide set for this show, when AniList identity exists.
+    var isFillerEpisode by remember { mutableStateOf(false) }
+    LaunchedEffect(mediaId, episodeNumber) {
+        isFillerEpisode = false
+        val mid = mediaId ?: return@LaunchedEffect
+        if (mid <= 0) return@LaunchedEffect
+        val media = try {
+            AniListApi.mediaById(mid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            null
+        } ?: return@LaunchedEffect
+        val fillers = com.xanyme.app.data.FillerGuide.load(context, media)
+        isFillerEpisode = episodeNumber in fillers
+    }
     // Resume choice (1.1.1): when this episode has a real saved
     // position, playback waits behind two big choices — Resume from
     // mm:ss / Start over — instead of silently seeking. [startAtMs]
@@ -1185,6 +1350,12 @@ private fun PlayerCore(
     // modelled outcome — panel → close, card → dismiss, nothing
     // open → exit — is the only outcome a press can produce.
     BackHandler {
+        if (episodesOpen) {
+            // The episodes panel is the topmost overlay on TV
+            // (spec §5: Back closes panels first).
+            episodesOpen = false
+            return@BackHandler
+        }
         when (PlayerBackDiscipline.onBack(settingsOpen, nextCardVisible)) {
             PlayerBackAction.CLOSE_PANEL -> settingsOpen = false
             PlayerBackAction.DISMISS_NEXT_CARD -> nextCardVisible = false
@@ -1213,22 +1384,36 @@ private fun PlayerCore(
     // and the player must not inherit a stale level. The audio
     // attributes give playback proper media focus (pre-1.1.6 there
     // was no focus handling at all).
-    val exoPlayer = remember {
+    // Player factory (1.15.0): first attempts always build with
+    // the existing hardware factory above; the C-B7 self-healing
+    // retry builds a SECOND instance through the same factory
+    // shape plus a software-preferring codec selector (a built
+    // ExoPlayer cannot swap codec selectors at runtime — spec
+    // C-B8's builder note). The LoadControl comes from the
+    // viewer's buffer preset (PlaybackSettings, C-B8).
+    fun buildPlayer(softwareDecoders: Boolean): ExoPlayer {
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
-        ExoPlayer.Builder(context, renderersFactory).build().apply {
-            volume = 1f
-            setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .build(),
-                /* handleAudioFocus = */ true
-            )
-            setHandleAudioBecomingNoisy(true)
+        if (softwareDecoders) {
+            renderersFactory.setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
         }
+        return ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(PlaybackSettings.loadControl(context))
+            .build().apply {
+                volume = 1f
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
+                    /* handleAudioFocus = */ true
+                )
+                setHandleAudioBecomingNoisy(true)
+            }
     }
+
+    var exoPlayer by remember { mutableStateOf(buildPlayer(softwareDecoders = false)) }
 
     fun prepare(
         link: VideoLink,
@@ -1247,8 +1432,15 @@ private fun PlayerCore(
         val httpFactory = OkHttpDataSource.Factory(
             eu.kanade.tachiyomi.network.NetworkHelper.get().client
         ).setDefaultRequestProperties(link.headers)
+        // Playback cache (1.15.0, C-B8): the factory above is
+        // wrapped at the DataSource.Factory level in a
+        // CacheDataSource over the shared SimpleCache, so the
+        // link's per-source headers/cookies ride the upstream
+        // factory untouched and only the bytes are cached.
         val sourceFactory = DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(DefaultDataSource.Factory(context, httpFactory))
+            .setDataSourceFactory(
+                PlaybackCache.factory(context, DefaultDataSource.Factory(context, httpFactory))
+            )
         // The item is built by buildVideoMediaItem: explicit MIME
         // typing from the URL (1.1.9) + the subtitle configurations
         // (only the FIRST soft sub flagged default — flagging them
@@ -1310,6 +1502,7 @@ private fun PlayerCore(
                 }
                 videos = next.first
                 currentIndex = 0
+                softwareRetryUsed = false
                 hlsRetriedIndex = -1
                 untypedRetriedIndex = -1
                 mergeFallbackUsed = false
@@ -1453,7 +1646,7 @@ private fun PlayerCore(
                 )
             }
         }
-        if (dur > 0 && pos.toDouble() / dur.toDouble() >= 0.9) markWatched()
+        if (dur > 0 && pos.toDouble() / dur.toDouble() >= 0.92) markWatched()
     }
 
     // The caller's source name arrives asynchronously (the AniList
@@ -1563,7 +1756,7 @@ private fun PlayerCore(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(Unit) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -1810,6 +2003,31 @@ private fun PlayerCore(
                             com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
                         )
                     }
+                    // Self-healing decoder retry (1.15.0, C-B7):
+                    // a DECODING failure gets ONE retry of the
+                    // SAME link on a second player instance whose
+                    // codec selector prefers software decoders,
+                    // carrying media item + position + play state
+                    // across (prepare() rebuilds the item on the
+                    // new instance) and releasing the first
+                    // instance. This is the ladder's rung BEFORE
+                    // link failover: if the software retry errors
+                    // too, softwareRetryUsed stays set and the
+                    // chain below continues untouched (next link
+                    // → next source, Diagnostics save).
+                    isDecoderPlaybackError(error) && !softwareRetryUsed && failedLink != null -> {
+                        softwareRetryUsed = true
+                        playerNote = "Playback hit a decoder problem — retrying with the software decoder."
+                        val oldPlayer = exoPlayer
+                        val resumePos = oldPlayer.currentPosition.coerceAtLeast(0L)
+                        val resumePlay = oldPlayer.playWhenReady
+                        val newPlayer = buildPlayer(softwareDecoders = true)
+                        oldPlayer.removeListener(this)
+                        newPlayer.addListener(this)
+                        exoPlayer = newPlayer
+                        prepare(failedLink, resumePos, resumePlay)
+                        oldPlayer.release()
+                    }
                     // This link is dead; the source returned more —
                     // walk to the next one before giving up.
                     currentIndex < videos.lastIndex -> {
@@ -1892,7 +2110,13 @@ private fun PlayerCore(
         streamError = null
         try {
             pendingSeekMs = start
-            val vids = loader()
+            softwareRetryUsed = false
+            // Prefetch holder first (1.15.0, C-B8): if the
+            // previous episode prefetched THIS episode's links,
+            // they play without re-resolving.
+            val vids = currentPrefetchKey?.let { NextLinkHolder.take(it) }
+                ?.takeIf { it.isNotEmpty() }
+                ?: loader()
             if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
             videos = vids
             currentIndex = 0
@@ -1927,6 +2151,41 @@ private fun PlayerCore(
         loading = false
     }
 
+    // Menus hide at 15 s (spec §3.7): an open panel left alone
+    // closes itself; the episodes panel rides the same rule.
+    LaunchedEffect(settingsOpen, episodesOpen) {
+        if (settingsOpen || episodesOpen) {
+            delay(15_000)
+            settingsOpen = false
+            episodesOpen = false
+        }
+    }
+
+    // Next-episode prefetch (1.15.0, C-B8): once THIS episode is
+    // playing, resolve the next episode's links on the playback
+    // scope and park them in the one-entry holder. One episode
+    // ahead max; failures are silent (Diagnostics only).
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying || prefetchLaunched) return@LaunchedEffect
+        val nl = nextLoader ?: return@LaunchedEffect
+        val nk = nextPrefetchKey ?: return@LaunchedEffect
+        prefetchLaunched = true
+        scope.launch {
+            try {
+                val vids = nl()
+                if (vids.isNotEmpty()) NextLinkHolder.put(nk, vids)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, activeSourceName ?: "Unknown source", "", "Prefetching the next episode",
+                    "Next-episode prefetch didn't finish; the next episode will load when it's opened.",
+                    t.fullReason()
+                )
+            }
+        }
+    }
+
     // Controls auto-hide while playing (DESIGN-V1 Player: 5s);
     // they stay while paused, buffering or choosing in a menu.
     LaunchedEffect(controlsVisible, isPlaying, settingsOpen) {
@@ -1950,6 +2209,7 @@ private fun PlayerCore(
         while (true) {
             delay(500)
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
             ticks++
             if (ticks % 10 == 0 && exoPlayer.isPlaying) {
@@ -2244,14 +2504,27 @@ private fun PlayerCore(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                Text("Loading…", color = Color.White, modifier = Modifier.padding(top = 16.dp))
-                Text(
-                    if (title.isNotBlank()) "$title — $episodeLabel" else episodeLabel,
-                    color = Color(0xFFCCCCCC),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                if (isTv) {
+                    CircularProgressIndicator(
+                        color = AccentStore.current.color,
+                        modifier = Modifier.size(du(52f))
+                    )
+                    Text(
+                        if (title.isNotBlank()) title else episodeLabel,
+                        color = Color.White,
+                        fontSize = su(18f),
+                        modifier = Modifier.padding(top = du(14f))
+                    )
+                } else {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Text("Loading…", color = Color.White, modifier = Modifier.padding(top = 16.dp))
+                    Text(
+                        if (title.isNotBlank()) "$title — $episodeLabel" else episodeLabel,
+                        color = Color(0xFFCCCCCC),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
             }
         } else if (streamError != null) {
             // Plain words inside TV safe margins (1.1.9): the
@@ -2354,6 +2627,10 @@ private fun PlayerCore(
                     }
                 },
                 update = { view ->
+                    // The C-B7 decoder retry swaps the player
+                    // instance; the view must follow the swap or it
+                    // keeps showing the released first instance.
+                    if (view.player !== exoPlayer) view.player = exoPlayer
                     // The viewer's resize + caption choices apply
                     // live. The caption position/size are the fix
                     // for the half-buried subtitles: SubtitleView's
@@ -2370,10 +2647,18 @@ private fun PlayerCore(
                 modifier = Modifier.fillMaxSize()
             )
             if (buffering) {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                if (isTv) {
+                    CircularProgressIndicator(
+                        color = AccentStore.current.color,
+                        strokeWidth = du(3f),
+                        modifier = Modifier.align(Alignment.Center).size(du(48f))
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
             }
         }
 
@@ -2440,6 +2725,114 @@ private fun PlayerCore(
         // centerControls / bottomControls slots on scrim-role
         // gradients, riding the chrome motion above.
         if (chromeMounted) {
+            if (isTv) {
+                TvPlayerChrome(
+                    title = title,
+                    episodeLabel = episodeLabel,
+                    isFillerEpisode = isFillerEpisode,
+                    isPlaying = isPlaying,
+                    buffering = buffering,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    bufferedMs = bufferedMs,
+                    seekFocusRequester = seekFocusRequester,
+                    onSeekBy = { delta ->
+                        val target = (positionMs + delta)
+                            .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                        exoPlayer.seekTo(target)
+                        positionMs = target
+                    },
+                    onEpisodes = { episodesOpen = true },
+                    onAudioSubs = { settingsSection = "audio"; settingsOpen = true },
+                    onNextEpisode = onNext,
+                    chromeProgress = chromeProgress
+                )
+                if (episodesOpen) {
+                    TvEpisodesPanel(
+                        episodeNumbers = episodeNumbers,
+                        currentEpisode = episodeNumber,
+                        rangeIndex = episodeRange,
+                        onRange = { episodeRange = it },
+                        onSelect = { n ->
+                            episodesOpen = false
+                            onSelectEpisode?.invoke(n)
+                        }
+                    )
+                }
+                if (panelMounted) {
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            alpha = panelProgress
+                            translationX = 24.dp.toPx() * (1f - panelProgress)
+                        }
+                    ) {
+                        PlayerSettingsPanel(
+                            initialExpanded = settingsSection,
+                            isTv = isTv,
+                            currentAudioLabel = currentAudioLabel,
+                            currentSubLabel = currentSubLabel,
+                            hasPrev = onPrev != null,
+                            hasNext = onNext != null,
+                            onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
+                            onNextEpisode = { settingsOpen = false; onNext?.invoke() },
+                            qualities = videos.map { it.quality },
+                            currentQuality = currentIndex,
+                            onQuality = { idx ->
+                                if (idx != currentIndex) {
+                                    val link = videos[idx]
+                                    currentIndex = idx
+                                    if (link.audioUrls.isEmpty()) {
+                                        audioPick = -1
+                                    } else if (audioPick >= link.audioUrls.size) {
+                                        audioPick = -1
+                                    }
+                                    prepare(link, positionMs, isPlaying)
+                                }
+                            },
+                            audioOptions = audioOptions,
+                            onAudio = { selectAudio(it) },
+                            subtitleOptions = subtitleOptions,
+                            subtitleMode = subPref,
+                            onSubtitleMode = { selectSubtitleMode(it) },
+                            onSubtitle = { selectSubtitle(it) },
+                            subSize = subSize,
+                            onSubSize = {
+                                subSize = it
+                                prefs.edit().putInt(PlayerPrefs.KEY_SUB_SIZE, it).apply()
+                            },
+                            subPos = subPos,
+                            onSubPos = {
+                                subPos = it
+                                prefs.edit().putInt(PlayerPrefs.KEY_SUB_POSITION, it).apply()
+                            },
+                            speed = speed,
+                            onSpeed = { s2 ->
+                                speed = s2
+                                exoPlayer.setPlaybackSpeed(s2)
+                                prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, s2).apply()
+                            },
+                            resizePref = resizePref,
+                            onResize = {
+                                resizePref = it
+                                prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
+                            },
+                            onDismiss = { settingsOpen = false },
+                            sourceName = activeSourceName,
+                            onOpenSources = onOpenSources,
+                            volumeLevel = volumeLevel,
+                            onVolume = {
+                                volumeLevel = it
+                                exoPlayer.volume = it
+                            },
+                            megaSkipSec = megaSkipSec,
+                            onMegaSkip = {
+                                megaSkipSec = it
+                                prefs.edit().putInt(PlayerPrefs.KEY_MEGASKIP_SEC, it).apply()
+                            }
+                        )
+                    }
+                }
+            } else {
             // Top bar — on a top gradient scrim.
             Row(
                 modifier = Modifier
@@ -2821,10 +3214,23 @@ private fun PlayerCore(
                         resizePref = it
                         prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
                     },
-                    onDismiss = { settingsOpen = false }
+                    onDismiss = { settingsOpen = false },
+                    sourceName = activeSourceName,
+                    onOpenSources = onOpenSources,
+                    volumeLevel = volumeLevel,
+                    onVolume = {
+                        volumeLevel = it
+                        exoPlayer.volume = it
+                    },
+                    megaSkipSec = megaSkipSec,
+                    onMegaSkip = {
+                        megaSkipSec = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_MEGASKIP_SEC, it).apply()
+                    }
                 )
                 }
             }
+        }
         }
         // Skip pill (1.3.0, Part B; OWN LAYER since 1.5.0):
         // while the play head is inside a length-matched skip
@@ -2843,7 +3249,7 @@ private fun PlayerCore(
         // the seek bar, and the anchor parks it when the chrome
         // is hidden, so focus never dies with the pill.
         AnimatedVisibility(
-            visible = activeSkip != null && !nextCardVisible && !settingsOpen &&
+            visible = (activeSkip != null || isTv) && !nextCardVisible && !settingsOpen &&
                 !loading && streamError == null && resumePrompt == null,
             enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
                 slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
@@ -2851,10 +3257,43 @@ private fun PlayerCore(
                 slideOutVertically(tween(200, easing = M3EmphasizedAccelerate)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = sidePad, bottom = 96.dp)
+                .then(
+                    if (isTv) Modifier.padding(end = du(40f), bottom = du(120f))
+                    else Modifier.padding(end = sidePad, bottom = 96.dp)
+                )
         ) {
             val iv = activeSkip ?: lastSkip
-            if (iv != null) {
+            if (isTv) {
+                // TV skip pills (spec §3.7): AniSkip's pill and the
+                // MegaSkip pill share the right-40 / bottom-120
+                // anchor — black 70% fill, 2u border (white 38% at
+                // rest, accent focused), H18/V10 padding, radius
+                // 24u, label 15u.
+                androidx.compose.foundation.layout.Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(du(10f))
+                ) {
+                    if (iv != null) {
+                        TvSkipPill(
+                            label = iv.label,
+                            claimFocus = true,
+                            onFocusChange = { skipPillFocused = it },
+                            onClick = { exoPlayer.seekTo((iv.endSec * 1000).toLong()) }
+                        )
+                    }
+                    TvSkipPill(
+                        label = "+${megaSkipSec}s",
+                        claimFocus = iv == null,
+                        onFocusChange = { },
+                        onClick = {
+                            val target = (positionMs + megaSkipSec * 1000L)
+                                .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                            exoPlayer.seekTo(target)
+                            positionMs = target
+                        }
+                    )
+                }
+            } else if (iv != null) {
                 Button(
                     onClick = { exoPlayer.seekTo((iv.endSec * 1000).toLong()) },
                     colors = ButtonDefaults.buttonColors(
@@ -2898,25 +3337,37 @@ private fun PlayerCore(
                 slideOutVertically(tween(200, easing = M3EmphasizedAccelerate)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = sidePad, bottom = 96.dp)
+                .then(
+                    if (isTv) Modifier.padding(end = du(40f), bottom = du(160f))
+                    else Modifier.padding(end = sidePad, bottom = 96.dp)
+                )
         ) {
             Column(
-                modifier = Modifier
-                    .width(if (isTv) 420.dp else 320.dp)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(20.dp)
+                modifier = if (isTv) {
+                    Modifier
+                        .width(du(420f))
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))
+                        .background(Color.Black.copy(alpha = 0.85f))
+                        .border(du(2f), AccentStore.current.color, androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))
+                        .padding(du(20f))
+                } else {
+                    Modifier
+                        .width(320.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(20.dp)
+                }
             ) {
                 Text(
                     "Up next",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
+                    color = if (isTv) TvColors.Text else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = if (isTv) su(16f) else 14.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                 )
                 Text(
                     "Episode ${episodeNumber + 1}",
                     color = Color.White,
-                    fontSize = 20.sp,
+                    fontSize = if (isTv) su(16f) else 20.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     modifier = Modifier.padding(top = 4.dp)
                 )
@@ -2926,8 +3377,8 @@ private fun PlayerCore(
                     } else {
                         "Playing in $nextCountdown s — any key stops the countdown."
                     },
-                    color = Color(0xFFCCCCCC),
-                    fontSize = 14.sp,
+                    color = if (isTv) Color.White.copy(alpha = 0.7f) else Color(0xFFCCCCCC),
+                    fontSize = if (isTv) su(13f) else 14.sp,
                     modifier = Modifier.padding(top = 6.dp)
                 )
                 Row(modifier = Modifier.padding(top = 16.dp)) {
@@ -3023,7 +3474,16 @@ private fun PlayerSettingsPanel(
     // The expanded section's summary row takes the focus claim
     // instead — the door you came through is where you land.
     initialExpanded: String? = null,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    // TV menu pages (1.15.0, spec §3.7 + C-N8): Provider names the
+    // playing source; Sources is a door to the Sources screen;
+    // Volume and MegaSkip are content settings. Phone ignores them.
+    sourceName: String? = null,
+    onOpenSources: () -> Unit = {},
+    volumeLevel: Float = 1f,
+    onVolume: (Float) -> Unit = {},
+    megaSkipSec: Int = PlayerPrefs.MEGASKIP_DEFAULT_SEC,
+    onMegaSkip: (Int) -> Unit = {}
 ) {
     // Focus restoration (1.2.0, hygiene item 1): every row click
     // records its key in [focusRestore] BEFORE the selection
@@ -3060,8 +3520,8 @@ private fun PlayerSettingsPanel(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .width(if (isTv) 500.dp else 340.dp)
-                .background(com.xanyme.app.ui.theme.SurfaceDark)
+                .width(if (isTv) du(380f) else 340.dp)
+                .background(if (isTv) Color.Black.copy(alpha = 0.92f) else com.xanyme.app.ui.theme.SurfaceDark)
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null
@@ -3071,7 +3531,7 @@ private fun PlayerSettingsPanel(
             Text(
                 "Playback settings",
                 color = Color.White,
-                fontSize = 22.sp,
+                fontSize = if (isTv) su(22f) else 22.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
             // Which of the two lead choices is open (A12): the
@@ -3081,6 +3541,41 @@ private fun PlayerSettingsPanel(
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier.padding(top = 8.dp)
             ) {
+                if (isTv) {
+                    // Menu pages (C-N8): Provider · Servers ·
+                    // Quality · Audio · Subtitles/CC · Captions
+                    // Styling · Volume · Speed · Sources · Fit —
+                    // pages of THIS menu, not a second overlay.
+                    // The qualities list below is the Servers ·
+                    // Quality page (the links the source returned,
+                    // best-first, are its servers).
+                    item { PlayerSettingsHeader("Provider", isTv = true) }
+                    item {
+                        Text(
+                            sourceName ?: "Auto",
+                            color = TvColors.Secondary,
+                            fontSize = su(15f),
+                            modifier = Modifier.padding(horizontal = du(14f), vertical = du(6f))
+                        )
+                    }
+                    item { PlayerSettingsHeader("Sources", isTv = true) }
+                    item {
+                        PlayerSettingsRow(
+                            label = "Open Sources",
+                            selected = false,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("src:open")
+                                onDismiss()
+                                onOpenSources()
+                            },
+                            focusKey = "src:open",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("src:open")
+                        )
+                    }
+                }
                 // Audio — the first row, naming its current value.
                 item {
                     PlayerSettingsSummaryRow(
@@ -3207,7 +3702,7 @@ private fun PlayerSettingsPanel(
                             focusRequester = requesterFor("sub:$i")
                         )
                     }
-                    item { PlayerSettingsHeader("Subtitle size") }
+                    item { PlayerSettingsHeader(if (isTv) "Captions Styling — size" else "Subtitle size", isTv = isTv) }
                     items(3) { i ->
                         PlayerSettingsRow(
                             label = listOf("Small", "Medium", "Large")[i],
@@ -3223,7 +3718,7 @@ private fun PlayerSettingsPanel(
                             focusRequester = requesterFor("size:$i")
                         )
                     }
-                    item { PlayerSettingsHeader("Subtitle position") }
+                    item { PlayerSettingsHeader(if (isTv) "Captions Styling — position" else "Subtitle position", isTv = isTv) }
                     items(3) { i ->
                         PlayerSettingsRow(
                             label = listOf("Low", "Raised", "High")[i],
@@ -3241,7 +3736,7 @@ private fun PlayerSettingsPanel(
                     }
                 }
                 if (qualities.isNotEmpty()) {
-                    item { PlayerSettingsHeader("Quality") }
+                    item { PlayerSettingsHeader(if (isTv) "Servers · Quality" else "Quality", isTv = isTv) }
                     items(qualities.size) { idx ->
                         PlayerSettingsRow(
                             label = qualities[idx],
@@ -3258,7 +3753,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                item { PlayerSettingsHeader("Speed") }
+                item { PlayerSettingsHeader("Speed", isTv = isTv) }
                 items(5) { i ->
                     val s = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)[i]
                     PlayerSettingsRow(
@@ -3275,7 +3770,7 @@ private fun PlayerSettingsPanel(
                         focusRequester = requesterFor("speed:$i")
                     )
                 }
-                item { PlayerSettingsHeader("Screen") }
+                item { PlayerSettingsHeader(if (isTv) "Fit" else "Screen", isTv = isTv) }
                 items(3) { i ->
                     PlayerSettingsRow(
                         label = listOf("Fit", "Zoom — fill the screen", "Stretch")[i],
@@ -3291,8 +3786,44 @@ private fun PlayerSettingsPanel(
                         focusRequester = requesterFor("resize:$i")
                     )
                 }
+                if (isTv) {
+                    item { PlayerSettingsHeader("Volume", isTv = true) }
+                    items(3) { i ->
+                        val v = listOf(1f, 0.75f, 0.5f)[i]
+                        PlayerSettingsRow(
+                            label = listOf("100%", "75%", "50%")[i],
+                            selected = volumeLevel == v,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("vol:$i")
+                                onVolume(v)
+                            },
+                            focusKey = "vol:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("vol:$i")
+                        )
+                    }
+                    item { PlayerSettingsHeader("MegaSkip", isTv = true) }
+                    items(5) { i ->
+                        val sec = listOf(30, 60, 85, 120, 180)[i]
+                        PlayerSettingsRow(
+                            label = "+${sec}s",
+                            selected = megaSkipSec == sec,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("mega:$i")
+                                onMegaSkip(sec)
+                            },
+                            focusKey = "mega:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("mega:$i")
+                        )
+                    }
+                }
                 if (hasPrev || hasNext) {
-                    item { PlayerSettingsHeader("Episodes") }
+                    item { PlayerSettingsHeader("Episodes", isTv = isTv) }
                     if (hasPrev) {
                         item {
                             PlayerSettingsRow(
@@ -3399,7 +3930,20 @@ private fun PlayerSettingsSummaryRow(
 }
 
 @Composable
-private fun PlayerSettingsHeader(text: String) {
+private fun PlayerSettingsHeader(text: String, isTv: Boolean = false) {
+    if (isTv) {
+        // TV menu section header (spec §3.7): 13u/600, white 54%,
+        // letter-spacing 1.1u, uppercase.
+        Text(
+            text.uppercase(),
+            color = Color.White.copy(alpha = 0.54f),
+            fontSize = su(13f),
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            letterSpacing = su(1.1f),
+            modifier = Modifier.padding(top = du(18f), bottom = du(6f))
+        )
+        return
+    }
     // White, not violet (accent discipline, 1.1.9): a section
     // header is not one of the accent's four jobs.
     Text(
@@ -3433,6 +3977,45 @@ private fun PlayerSettingsRow(
             }
         }
     }
+    if (isTv) {
+        var tvFocused by remember { mutableStateOf(false) }
+        val tvShape = androidx.compose.foundation.shape.RoundedCornerShape(du(4f))
+        val accent = AccentStore.current.color
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .onFocusChanged { state ->
+                    tvFocused = state.isFocused
+                    if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
+                }
+                .clip(tvShape)
+                .background(if (tvFocused) accent else Color.Transparent)
+                .clickable { onClick() }
+                .padding(horizontal = du(14f), vertical = du(14f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                color = if (tvFocused) Color(0xFF0B0B10) else Color.White,
+                fontSize = su(16f),
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "Selected",
+                    tint = if (tvFocused) Color(0xFF0B0B10) else accent,
+                    modifier = Modifier.size(du(18f))
+                )
+            }
+        }
+        return
+    }
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
@@ -3461,6 +4044,474 @@ private fun PlayerSettingsRow(
         if (selected) {
             Icon(Icons.Filled.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
         }
+    }
+}
+
+
+/**
+ * The TV player's ONE chrome (1.15.0, spec §3.7 as corrected by
+ * C-N8): top scrim (title / episode / FILLER badge), bottom scrim
+ * (seek row + the centred Episodes · Audio & subs · Next episode
+ * pill row), and the paused centre mark. Speed, Quality, Sources
+ * and Fit are NOT a second overlay — they are pages of the
+ * track/settings menu this chrome opens. No play/pause button:
+ * OK toggles (the root anchor's click). All metrics are design
+ * units via the TV foundation (du/su); the player is fullscreen,
+ * so paddings measure from the screen edge.
+ */
+@Composable
+private fun TvPlayerChrome(
+    title: String,
+    episodeLabel: String,
+    isFillerEpisode: Boolean,
+    isPlaying: Boolean,
+    buffering: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    bufferedMs: Long,
+    seekFocusRequester: androidx.compose.ui.focus.FocusRequester,
+    onSeekBy: (Long) -> Unit,
+    onEpisodes: () -> Unit,
+    onAudioSubs: () -> Unit,
+    onNextEpisode: (() -> Unit)?,
+    chromeProgress: Float
+) {
+    val accent = AccentStore.current.color
+    fun fmt(ms: Long): String {
+        if (ms <= 0) return "0:00"
+        val sec = (ms / 1000).toInt()
+        return "%d:%02d".format(sec / 60, sec % 60)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = chromeProgress }
+    ) {
+        // Top scrim: black 87% → 0, padding L48/T36/R48/B56u.
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Black.copy(alpha = 0.87f), Color.Transparent)
+                    )
+                )
+                .padding(start = du(48f), top = du(36f), end = du(48f), bottom = du(56f)),
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title.ifBlank { episodeLabel },
+                    color = TvColors.Text,
+                    fontSize = su(26f),
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(du(4f)))
+                Text(
+                    episodeLabel,
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = su(16f)
+                )
+            }
+            if (isFillerEpisode) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = du(12f), top = du(4f))
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(6f)))
+                        .background(accent.copy(alpha = 0.22f))
+                        .padding(horizontal = du(8f), vertical = du(3f))
+                ) {
+                    Text(
+                        "FILLER",
+                        color = accent,
+                        fontSize = su(12f),
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                }
+            }
+        }
+        // Centre: paused = 86×86u black-55% circle + glyph 48u.
+        if (!isPlaying && !buffering) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(du(86f))
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = "Paused",
+                    tint = Color.White,
+                    modifier = Modifier.size(du(48f))
+                )
+            }
+        }
+        // Bottom scrim: black 0 → 87%, padding L48/T44/R48/B34u;
+        // seek row, gap 18u, centred control row.
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.87f))
+                    )
+                )
+                .padding(start = du(48f), top = du(44f), end = du(48f), bottom = du(34f))
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    fmt(positionMs),
+                    color = Color.White,
+                    fontSize = su(14f),
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.width(du(8f)))
+                TvSeekBar(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    bufferedMs = bufferedMs,
+                    accent = accent,
+                    focusRequester = seekFocusRequester,
+                    onSeekBy = onSeekBy,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(du(8f)))
+                Text(
+                    fmt(durationMs),
+                    color = Color.White,
+                    fontSize = su(14f),
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                )
+            }
+            Spacer(modifier = Modifier.height(du(18f)))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes)
+                TvControlPill(label = "Audio & subs", icon = Icons.Filled.Audiotrack, onClick = onAudioSubs)
+                if (onNextEpisode != null) {
+                    TvControlPill(label = "Next episode", icon = Icons.Filled.SkipNext, onClick = onNextEpisode)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The TV seek bar (spec §3.7 + C-B8): track 6u, thumb r8u, focus
+ * overlay r14u, and THREE segments — played = accent;
+ * buffered-ahead = white 45% from the playhead to
+ * bufferedPosition; remainder = white 24%. D-pad Left/Right seek
+ * ±10 s while it holds focus; it is the controls' focus home
+ * (the shared seekFocusRequester, so the skip pill's focus
+ * hand-off lands here exactly as on the phone slider).
+ */
+@Composable
+private fun TvSeekBar(
+    positionMs: Long,
+    durationMs: Long,
+    bufferedMs: Long,
+    accent: Color,
+    focusRequester: androidx.compose.ui.focus.FocusRequester,
+    onSeekBy: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var focused by remember { mutableStateOf(false) }
+    val trackH = du(6f)
+    val thumbR = du(8f)
+    val overlayR = du(14f)
+    val ringW = du(2f)
+    Box(
+        modifier = modifier
+            .height(du(28f))
+            .focusRequester(focusRequester)
+            .tvInitialFocusIf(true)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    when (event.key) {
+                        Key.DirectionLeft -> {
+                            onSeekBy(-10_000L)
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            onSeekBy(10_000L)
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
+            .focusable()
+            .clickable { }
+    ) {
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val cy = size.height / 2f
+            val trackPx = trackH.toPx()
+            val playedFrac = if (durationMs > 0) {
+                (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val bufferedFrac = if (durationMs > 0) {
+                (bufferedMs.toFloat() / durationMs).coerceIn(playedFrac, 1f)
+            } else {
+                playedFrac
+            }
+            val corner = androidx.compose.ui.geometry.CornerRadius(trackPx / 2f, trackPx / 2f)
+            // Remainder (white 24%).
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.24f),
+                topLeft = androidx.compose.ui.geometry.Offset(0f, cy - trackPx / 2f),
+                size = androidx.compose.ui.geometry.Size(w, trackPx),
+                cornerRadius = corner
+            )
+            // Buffered-ahead (white 45%), playhead → bufferedPosition.
+            if (bufferedFrac > playedFrac) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.45f),
+                    topLeft = androidx.compose.ui.geometry.Offset(playedFrac * w, cy - trackPx / 2f),
+                    size = androidx.compose.ui.geometry.Size((bufferedFrac - playedFrac) * w, trackPx),
+                    cornerRadius = corner
+                )
+            }
+            // Played (accent).
+            if (playedFrac > 0f) {
+                drawRoundRect(
+                    color = accent,
+                    topLeft = androidx.compose.ui.geometry.Offset(0f, cy - trackPx / 2f),
+                    size = androidx.compose.ui.geometry.Size(playedFrac * w, trackPx),
+                    cornerRadius = corner
+                )
+            }
+            // Focus overlay ring (r14u) then the thumb (r8u).
+            val thumbX = playedFrac * w
+            if (focused) {
+                drawCircle(
+                    color = accent,
+                    radius = overlayR.toPx(),
+                    center = androidx.compose.ui.geometry.Offset(thumbX, cy),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = ringW.toPx())
+                )
+            }
+            drawCircle(
+                color = accent,
+                radius = thumbR.toPx(),
+                center = androidx.compose.ui.geometry.Offset(thumbX, cy)
+            )
+        }
+    }
+}
+
+/**
+ * One TV control-row pill (spec §3.7): padding H18/V11u, margin
+ * H6u, radius 24u, icon 20u, label 15u/600; focused = solid accent
+ * fill with near-black content, rest = white 14%; no scale,
+ * 120 ms colour change.
+ */
+@Composable
+private fun TvControlPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val accent = AccentStore.current.color
+    val content = if (focused) Color(0xFF0B0B10) else Color.White
+    Row(
+        modifier = Modifier
+            .padding(horizontal = du(6f))
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(24f)))
+            .background(if (focused) accent else Color.White.copy(alpha = 0.14f))
+            .onFocusChanged { focused = it.isFocused }
+            .clickable { onClick() }
+            .padding(horizontal = du(18f), vertical = du(11f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(du(20f)))
+        Spacer(modifier = Modifier.width(du(8f)))
+        Text(
+            label,
+            color = content,
+            fontSize = su(15f),
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+        )
+    }
+}
+
+/**
+ * The TV episodes panel (spec §3.7): right-docked, width 520u,
+ * black 66%, padding 30/34u; header 24u/700; range chips in
+ * blocks of 50; rows padding H20/V14u, radius 10u, margin-b 8u;
+ * the current episode = accent 22% fill + accent 1.5u border +
+ * glyph 20u; text 16u (700 current / 500 else).
+ */
+@Composable
+private fun TvEpisodesPanel(
+    episodeNumbers: List<Int>,
+    currentEpisode: Int,
+    rangeIndex: Int,
+    onRange: (Int) -> Unit,
+    onSelect: (Int) -> Unit
+) {
+    val accent = AccentStore.current.color
+    val ranges = remember(episodeNumbers) { episodeNumbers.chunked(50) }
+    val safeRange = rangeIndex.coerceIn(0, (ranges.size - 1).coerceAtLeast(0))
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(du(520f))
+                .background(Color.Black.copy(alpha = 0.66f))
+                .padding(horizontal = du(30f), vertical = du(34f))
+        ) {
+            Text(
+                "Episodes",
+                color = TvColors.Text,
+                fontSize = su(24f),
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+            if (ranges.size > 1) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    modifier = Modifier.padding(top = du(16f)),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(du(8f))
+                ) {
+                    items(ranges.size) { i ->
+                        val chunk = ranges[i]
+                        var chipFocused by remember { mutableStateOf(false) }
+                        val selected = i == safeRange
+                        Box(
+                            modifier = Modifier
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(24f)))
+                                .background(
+                                    when {
+                                        chipFocused -> accent
+                                        selected -> accent.copy(alpha = 0.22f)
+                                        else -> Color.White.copy(alpha = 0.14f)
+                                    }
+                                )
+                                .onFocusChanged { chipFocused = it.isFocused }
+                                .clickable { onRange(i) }
+                                .padding(horizontal = du(14f), vertical = du(7f))
+                        ) {
+                            Text(
+                                "${chunk.first()}–${chunk.last()}",
+                                color = if (chipFocused) Color(0xFF0B0B10) else Color.White,
+                                fontSize = su(14f),
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+            val chunk = ranges.getOrNull(safeRange) ?: emptyList()
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.padding(top = du(18f))
+            ) {
+                items(chunk.size) { i ->
+                    val n = chunk[i]
+                    val current = n == currentEpisode
+                    var rowFocused by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = du(8f))
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(10f)))
+                            .background(
+                                when {
+                                    current -> accent.copy(alpha = 0.22f)
+                                    rowFocused -> Color.White.copy(alpha = 0.14f)
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .then(
+                                if (current) {
+                                    Modifier.border(
+                                        du(1.5f), accent,
+                                        androidx.compose.foundation.shape.RoundedCornerShape(du(10f))
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .onFocusChanged { rowFocused = it.isFocused }
+                            .then(if (current) Modifier.tvInitialFocusIf(true) else Modifier)
+                            .clickable { onSelect(n) }
+                            .padding(horizontal = du(20f), vertical = du(14f)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (current) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = "Playing",
+                                tint = accent,
+                                modifier = Modifier.size(du(20f))
+                            )
+                            Spacer(modifier = Modifier.width(du(10f)))
+                        }
+                        Text(
+                            "Episode $n",
+                            color = Color.White,
+                            fontSize = su(16f),
+                            fontWeight = if (current) {
+                                androidx.compose.ui.text.font.FontWeight.Bold
+                            } else {
+                                androidx.compose.ui.text.font.FontWeight.Medium
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One TV skip pill (spec §3.7): padding H18/V10u, radius 24u,
+ * black 70% fill, border 2u — white 38% at rest, accent focused;
+ * label 15u. Shared by the AniSkip pill and the MegaSkip pill.
+ */
+@Composable
+private fun TvSkipPill(
+    label: String,
+    claimFocus: Boolean,
+    onFocusChange: (Boolean) -> Unit,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val accent = AccentStore.current.color
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(du(24f))
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(Color.Black.copy(alpha = 0.70f))
+            .border(du(2f), if (focused) accent else Color.White.copy(alpha = 0.38f), shape)
+            .onFocusChanged {
+                focused = it.isFocused
+                onFocusChange(it.isFocused || it.hasFocus)
+            }
+            .then(if (claimFocus) Modifier.tvInitialFocusIf(true) else Modifier)
+            .clickable { onClick() }
+            .padding(horizontal = du(18f), vertical = du(10f))
+    ) {
+        Text(
+            label,
+            color = Color.White,
+            fontSize = su(15f),
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+        )
     }
 }
 

@@ -52,7 +52,10 @@ object RepoIndex {
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            // Read timeout 30 s (1.15.0, C-B8 slow-source grace):
+            // aligned with NetworkHelper's shared client — a slow
+            // source gets the same patience here as everywhere else.
+            .readTimeout(30, TimeUnit.SECONDS)
             .apply {
                 runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().dns }
                     .getOrNull()?.let { dns(it) }

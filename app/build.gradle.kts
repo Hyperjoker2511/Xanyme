@@ -24,8 +24,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "1.14.0"
+        versionCode = 33
+        versionName = "1.15.0"
         // Universal APK for the owner's two devices: the Jio box runs the
         // 32-bit (armeabi-v7a) code; the phone runs arm64-v8a. A 32-bit-only
         // APK is refused by 64-bit-only Android 16 ROMs. x86/x86_64 stay
@@ -208,18 +208,13 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
-    // Haze true blur — NAV BAR ONLY (1.14.0, spec §2.2): the TV
-    // Home nav pane samples the root backdrop through this
-    // library's HazeState. 1.5.1 is Xreader's proven pin. On the
-    // owner's API-30 box Haze draws its fallback scrim, not a
-    // blur (blur needs API 32+; no RenderScript path in 1.5.1) —
-    // the scrim finish IS the shipped finish there, now driven
-    // by Haze's fallbackTint so the identical code blurs on
-    // API 32+. Do not extend Haze to any other surface without
-    // the owner's word. Compose drift (spec N10): Haze 1.5.1's
-    // POM wants UI/foundation 1.7.8 vs the pinned BOM 2024.12.01
-    // (1.7.6); Gradle resolves to 1.7.8 — expected, no action.
-    implementation("dev.chrisbanes.haze:haze:1.5.1")
+    // Haze REMOVED (1.15.0, spec §2 decision 5 + correction
+    // C-B14): the Zangetsu frame carries no glass on the TV face
+    // — the root HazeState / FullBleedBackdrop wiring and the
+    // 1.14.0 pack nav (its only hazeEffect) are gone, and a grep
+    // of the whole main tree shows no other Haze usage on either
+    // face (the phone face never used it). The dependency leaves
+    // the build with the wiring.
 
     // Hero rendering proof (1.1.4): Robolectric + Compose ui-test
     // render the TV Home composition off-device and sample real

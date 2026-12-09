@@ -24,9 +24,7 @@ import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.WatchProgress
-import com.xanyme.app.ui.components.HomeBackdropState
 import com.xanyme.app.ui.components.TvFocusMemory
-import com.xanyme.app.ui.screens.FullBleedBackdrop
 import com.xanyme.app.ui.screens.HomeScreen
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
@@ -55,34 +53,29 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * GATE for the removal of the some-sources-down line from Home
  * (owner ruling, 2026-12-02: "We don't need sources check out
- * in home"). This REPLACES SomeDownLinePositionTest: the
- * property that gate pinned — the line's position below
- * Continue Watching (the 1.4.0 relocation) — no longer exists,
- * because the line itself no longer exists on Home. The health
- * data behind it is NOT removed: SourceTestStore / SourceHealth
- * and their surfaces in Sources and Diagnostics are untouched;
- * only Home stops composing the line, and only Home's
- * partial-failure state (testResults / someSourcesDown) goes
- * with it. The all-sources-down BANNER (a different state —
- * every source down) stays on Home and is asserted present in
- * the source below.
+ * in home"). The health data behind it is NOT removed:
+ * SourceTestStore / SourceHealth and their surfaces in
+ * Sources and Diagnostics are untouched; only Home stops
+ * composing the line. The all-sources-down BANNER (a
+ * different state — every source down) stays on Home.
  *
- * Two pins:
- *  - SOURCE: the production HomeScreen.kt contains no call to
- *    the line's composable, no someSourcesDown state, and none
- *    of the line's wording — while the all-down banner's
- *    wording is still there. (Source-scan precedent:
- *    AccentSettingsContractTest.)
- *  - COMPOSED (1.14.0): the production HomeScreen (TV, fixture
- *    loads) with one loaded source marked failed — every loaded
- *    source down — contains neither the line's count text nor
- *    its Diagnostics link text, DOES show the all-sources-down
- *    banner, and the banner's "See Diagnostics" door fires the
- *    onOpenDiagnostics callback.
+ * 1.15.0 re-point: the composed half now runs against the
+ * Zangetsu frame — the banner stands in the free-scroll
+ * list below the hero box on the solid background (no root
+ * backdrop, no HomeBackdropState channel; the wait is on
+ * the hero's Play + the banner text themselves). The pins
+ * are unchanged in strength:
+ *  - SOURCE: HomeScreen.kt contains no call to the line's
+ *    composable, no someSourcesDown state, and none of the
+ *    line's wording — while the banner's wording stays.
+ *  - COMPOSED: the production HomeScreen (TV, fixture
+ *    loads) with every loaded source marked failed contains
+ *    neither the line's count text nor its Diagnostics link
+ *    text, DOES show the all-sources-down banner, and the
+ *    banner's "See Diagnostics" door fires onOpenDiagnostics.
  *
  * CI WIRING: hero-proof.yml enumerates its test classes
- * explicitly — this class must REPLACE SomeDownLinePositionTest
- * on its --tests line or it never runs (the 1.2.1 lesson).
+ * explicitly — this class is on its --tests line.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -104,12 +97,8 @@ class HomeNoSourceLineContractTest {
         }
     }
 
-    // A loaded source that answers nothing: the test registers
-    // it and marks it failed, so Home's all-sources-down state
-    // (every loaded source failed) holds and the banner renders.
-    // Its catalogue methods are never called — Home's fixture
-    // loads feed the rows; the source exists only to be loaded
-    // and down.
+    // A loaded source that answers nothing: registered and
+    // marked failed, so Home's all-sources-down state holds.
     private class FakeCatalogueSource : AnimeCatalogueSource {
         override val id: Long = 9001L
         override val name: String = "FakeSource"
@@ -138,16 +127,6 @@ class HomeNoSourceLineContractTest {
                 .build()
         )
         TvFocusMemory.lastDetailsId = null
-        HomeBackdropState.media = null
-        HomeBackdropState.veilTarget = 0f
-        // The in-memory Room database (the standard Robolectric
-        // construction). Two progress rows make Continue
-        // Watching the first row, media 2 its first card — and
-        // the LIBRARY entries make it a returning user (case A):
-        // the 1.14.0 first frame paints from the Room join, so
-        // without them the loading face would cover the frame
-        // until the lists land + 2 s. (Same seeds as the stage
-        // gate.)
         db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -173,8 +152,6 @@ class HomeNoSourceLineContractTest {
         LoadedExtensions.clear()
         SourceHealth.remove(fakeSource.id)
         TvFocusMemory.lastDetailsId = null
-        HomeBackdropState.media = null
-        HomeBackdropState.veilTarget = 0f
         if (::db.isInitialized) db.close()
     }
 
@@ -237,35 +214,20 @@ class HomeNoSourceLineContractTest {
         }
     }
 
-    /** Wait until the seam loads have landed, the hero is on the
-     *  expected show, and Play is composed. */
-    private fun awaitLoaded(expectedHeroId: Int) {
-        composeRule.waitUntil(15_000) {
-            composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty() &&
-                HomeBackdropState.media?.id == expectedHeroId
-        }
-        settle()
-    }
-
     @Test
-    fun homeColumn_composesNoSourceLine() {
-        val hero = media(1, "The Laid-Off Cheat-Granting Mage Enjoys a Relaxed Second Life")
-        val rowItems = listOf(media(2, "Second Show"), media(3, "Third Show"), media(4, "Fourth Show"))
+    fun homeColumn_composesNoSourceLine_bannerStandsAndItsDoorFires() {
+        val hero = media(7, "Airing Alpha Show")
+        val rowItems = listOf(
+            media(2, "Reincarnated as a Sword Another Wish to Live a Carefree Life"),
+            media(3, "The Strongest Sage With the Weakest Crest Seeks a New Journey"),
+            media(8, "Airing Bravo Show")
+        )
         val diagnosticsOpened = AtomicBoolean(false)
-        // Every loaded source down: the one registered source,
-        // marked failed before composition, so the first frame
-        // already carries the all-sources-down state.
         LoadedExtensions.register(listOf(fakeSource), "com.test.fakesource")
         SourceHealth.set(fakeSource.id, SourceStatus.Failed("connection refused (test)"))
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
-                // The 1.14.0 production composition (MainActivity's
-                // TV Home nesting): root backdrop + the real
-                // HomeScreen with fixture loads — no per-source
-                // line anywhere in the flow, the all-down banner
-                // standing above the rows when every source is down.
                 Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
-                    FullBleedBackdrop(media = HomeBackdropState.media)
                     HomeScreen(
                         isTv = true,
                         db = db,
@@ -273,15 +235,21 @@ class HomeNoSourceLineContractTest {
                         onPlay = { _, _ -> },
                         onBrowseGenre = {},
                         onOpenDiagnostics = { diagnosticsOpened.set(true) },
-                        loadTrending = { listOf(hero) + rowItems },
-                        loadTopAiring = { rowItems },
+                        loadTrending = { rowItems },
+                        loadTopAiring = { listOf(hero) + rowItems },
                         loadPopularSeason = { rowItems },
                         loadMediaById = { id -> (listOf(hero) + rowItems).firstOrNull { it.id == id } }
                     )
                 }
             }
         }
-        awaitLoaded(hero.id)
+        // Wait until the hero is up and the banner is composed.
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Your sources aren't answering right now")
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        settle()
         // The removed line: neither its count text nor its
         // Diagnostics link text exists anywhere on Home.
         composeRule.onNodeWithText("2 sources couldn't check").assertDoesNotExist()

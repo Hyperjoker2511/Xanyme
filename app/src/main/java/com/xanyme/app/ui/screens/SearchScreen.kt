@@ -15,8 +15,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
@@ -79,11 +83,18 @@ import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
+import com.xanyme.app.ui.components.TvKeyboard
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.components.tvRestoreFocusKey
+import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.tv.LocalTvScale
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.tv.tvFloatFocus
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.delay
@@ -302,6 +313,51 @@ fun SearchScreen(
     val searchFocus = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (isTv) {
+            // TV Search in the Zangetsu frame (spec §3.6 as
+            // corrected by C-B11): keyboard zone + results zone.
+            // The data path above (AniList + sources, debounced)
+            // is unchanged — presentation only. The phone layout
+            // below is untouched.
+            TvSearchContent(
+                query = query,
+                onQueryChange = { query = it },
+                searching = searching,
+                error = error,
+                kind = kind,
+                onKindChange = { kind = it },
+                results = results,
+                sourceResults = sourceResults,
+                sourceErrors = sourceErrors,
+                recent = recent,
+                popular = popular,
+                onClearRecents = { clearRecents() },
+                onOpenDetails = { m ->
+                    recordSearch(query)
+                    onOpenDetails(m.id)
+                },
+                onOpenSourceHit = { (source, anime) ->
+                    recordSearch(query)
+                    TvFocusMemory.lastFocusKey = "searchsrc:${anime.url}"
+                    onOpenSourceShow(SourceShowStore.put(source, anime))
+                },
+                onLongClickMedia = { actionMedia = it },
+                onLongClickSourceHit = { actionSourceHit = it },
+                actionMedia = actionMedia,
+                actionSourceHit = actionSourceHit,
+                onDismissActions = { actionMedia = null; actionSourceHit = null },
+                onActionOpenMedia = {
+                    actionMedia?.let { m -> onOpenDetails(m.id) }
+                },
+                onActionOpenSource = {
+                    actionSourceHit?.let { (source, anime) ->
+                        recordSearch(query)
+                        onOpenSourceShow(SourceShowStore.put(source, anime))
+                    }
+                }
+            )
+            return@Column
+        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -659,6 +715,436 @@ fun SearchScreen(
                     recordSearch(query)
                     onOpenSourceShow(SourceShowStore.put(src, anime))
                 },
+                detailsLabel = "Open"
+            )
+        }
+    }
+}
+
+// ---- TV Search (1.15.0, spec §3.6 + C-B11) ----
+
+/** One small filter chip under the keyboard: height 24u, radius 8u, 12u text. */
+@Composable
+private fun TvSearchChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val accent = AccentStore.current.color
+    val chipShape = RoundedCornerShape(du(8f))
+    Box(
+        modifier = Modifier
+            .height(du(24f))
+            .clip(chipShape)
+            .background(if (selected) accent else TvColors.Surface2)
+            .tvFloatFocus(1.0f)
+            .clickable { onClick() }
+            .padding(horizontal = du(10f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (selected) androidx.compose.ui.graphics.Color.Black else TvColors.Text,
+            fontSize = su(12f),
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+/**
+ * TV Search layout (C-B11): two zones in a row inside the shell
+ * inset — keyboard zone 300u + gap 24u + results zone (the
+ * rest). The results grid follows the ONE column rule inside
+ * its own zone (4 columns at 960 with the keyboard open); Done
+ * or Back dismisses the keyboard zone and the results take the
+ * full width (6 columns at 960). Focus order is the layout
+ * order — query field → keyboard → chips → results — and Left
+ * from the results' first column returns to the keyboard zone
+ * by ordinary D-pad travel; the keyboard never traps focus.
+ * The query field is a real text field, so the system-keyboard
+ * path (hardware keyboard / IME on the field) stays available;
+ * the compact keyboard is the default entry.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TvSearchContent(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    searching: Boolean,
+    error: Boolean,
+    kind: Int,
+    onKindChange: (Int) -> Unit,
+    results: List<Media>,
+    sourceResults: List<Pair<AnimeCatalogueSource, List<SAnime>>>,
+    sourceErrors: List<Pair<String, String>>,
+    recent: List<String>,
+    popular: List<String>,
+    onClearRecents: () -> Unit,
+    onOpenDetails: (Media) -> Unit,
+    onOpenSourceHit: (Pair<AnimeCatalogueSource, SAnime>) -> Unit,
+    onLongClickMedia: (Media) -> Unit,
+    onLongClickSourceHit: (Pair<AnimeCatalogueSource, SAnime>) -> Unit,
+    actionMedia: Media?,
+    actionSourceHit: Pair<AnimeCatalogueSource, SAnime>?,
+    onDismissActions: () -> Unit,
+    onActionOpenMedia: () -> Unit,
+    onActionOpenSource: () -> Unit
+) {
+    val context = LocalContext.current
+    val accent = AccentStore.current.color
+    var keyboardVisible by remember { mutableStateOf(true) }
+    var fieldFocused by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { event ->
+                    // Back dismisses the keyboard zone (C-B11);
+                    // with the zone already gone, Back is the
+                    // shell's again and is not consumed here.
+                    if (keyboardVisible && event.key == Key.Back &&
+                        event.type == KeyEventType.KeyDown
+                    ) {
+                        keyboardVisible = false
+                        true
+                    } else {
+                        false
+                    }
+                }
+        ) {
+            if (keyboardVisible) {
+                Column(modifier = Modifier.width(du(300f))) {
+                    // Query readout: 22u above the keyboard.
+                    Text(
+                        text = query.ifBlank { "Search anime…" },
+                        color = if (query.isBlank()) TvColors.Tertiary else TvColors.Text,
+                        fontSize = su(22f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = du(10f))
+                    )
+                    // Query field: pill radius 999, 16u text,
+                    // accent 2-wide border while active.
+                    val fieldShape = RoundedCornerShape(du(999f))
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            color = TvColors.Text,
+                            fontSize = su(16f)
+                        ),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(fieldShape)
+                            .background(TvColors.Surface)
+                            .border(
+                                if (fieldFocused) du(2f) else du(1f),
+                                if (fieldFocused) accent else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f),
+                                fieldShape
+                            )
+                            .onFocusChanged { state ->
+                                fieldFocused = state.isFocused
+                                // Steering back to the field reopens
+                                // the keyboard zone.
+                                if (state.isFocused) keyboardVisible = true
+                            }
+                            .padding(horizontal = du(18f), vertical = du(12f)),
+                        decorationBox = { inner ->
+                            Box {
+                                if (query.isEmpty()) {
+                                    Text("Search anime…", color = TvColors.Tertiary, fontSize = su(16f))
+                                }
+                                inner()
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(du(16f)))
+                    TvKeyboard(
+                        onChar = { ch -> onQueryChange(query + ch) },
+                        onDelete = { onQueryChange(query.dropLast(1)) },
+                        onDone = { keyboardVisible = false }
+                    )
+                    Spacer(modifier = Modifier.height(du(16f)))
+                    // Filter chips under the keyboard (height
+                    // 24u, radius 8u, 12u): the tree's existing
+                    // search filters, re-homed — kind, genres,
+                    // popular, recents.
+                    Column(verticalArrangement = Arrangement.spacedBy(du(6f))) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(du(6f)),
+                            verticalArrangement = Arrangement.spacedBy(du(6f))
+                        ) {
+                            TvSearchChip("Series", kind == 0) { onKindChange(0) }
+                            TvSearchChip("Episodes", kind == 1) { onKindChange(1) }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(du(6f)),
+                            verticalArrangement = Arrangement.spacedBy(du(6f))
+                        ) {
+                            for (g in GENRE_LINKS) {
+                                TvSearchChip(g, query == g) { onQueryChange(g) }
+                            }
+                        }
+                        if (popular.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(du(6f)),
+                                verticalArrangement = Arrangement.spacedBy(du(6f))
+                            ) {
+                                for (p in popular.take(4)) {
+                                    TvSearchChip(p, query == p) { onQueryChange(p) }
+                                }
+                            }
+                        }
+                        if (recent.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(du(6f)),
+                                verticalArrangement = Arrangement.spacedBy(du(6f))
+                            ) {
+                                for (r in recent.take(4)) {
+                                    TvSearchChip(r, query == r) { onQueryChange(r) }
+                                }
+                                TvSearchChip("Clear", false) { onClearRecents() }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(du(24f)))
+            }
+
+            // Results zone: the My List poster grid under the
+            // one column rule, computed from the zone's own width.
+            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxSize()) {
+                val scale = LocalTvScale.current
+                val zoneWidthU = maxWidth.value / scale
+                val columns = tvGridColumns(posterSizeSettingCount(context), zoneWidthU)
+                val cellWidthU = (zoneWidthU - (columns - 1) * 18f) / columns
+                when {
+                    searching -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = accent)
+                        }
+                    }
+
+                    error -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(du(32f)),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text("No results for '$query'", color = TvColors.Text, fontSize = su(18f))
+                            Text(
+                                "Check the spelling or try a different title",
+                                color = TvColors.Secondary,
+                                fontSize = su(15f),
+                                modifier = Modifier.padding(top = du(8f))
+                            )
+                            if (sourceErrors.isNotEmpty()) {
+                                Text(
+                                    "Some sources couldn't be searched: " +
+                                        sourceErrors.joinToString("; ") { (name, reason) -> "$name: $reason" },
+                                    color = TvColors.Secondary,
+                                    fontSize = su(15f),
+                                    modifier = Modifier.padding(top = du(8f))
+                                )
+                            }
+                        }
+                    }
+
+                    query.isBlank() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "Type to search AniList and your sources",
+                                color = TvColors.Secondary,
+                                fontSize = su(16f)
+                            )
+                        }
+                    }
+
+                    kind == 1 -> {
+                        // Episode results: the same AniList
+                        // episode-title matching the phone page
+                        // runs, in frame metrics.
+                        val needle = query.trim().lowercase()
+                        val episodeHits = remember(results, needle) {
+                            val out = mutableListOf<Triple<Media, Int, com.xanyme.app.data.StreamingEpisode>>()
+                            if (needle.isNotBlank()) {
+                                for (m in results) {
+                                    val eps = m.streamingEpisodes ?: continue
+                                    eps.forEachIndexed { idx, ep ->
+                                        val title = ep.title ?: return@forEachIndexed
+                                        if (title.lowercase().contains(needle)) {
+                                            val num = Regex("(?i)episode\\s+(\\d+)").find(title)
+                                                ?.groupValues?.get(1)?.toIntOrNull() ?: (idx + 1)
+                                            out += Triple(m, num, ep)
+                                        }
+                                    }
+                                }
+                            }
+                            out.take(12)
+                        }
+                        if (episodeHits.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "No episode titles match '$query'",
+                                    color = TvColors.Text,
+                                    fontSize = su(18f)
+                                )
+                            }
+                        } else {
+                            androidx.compose.foundation.lazy.LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(vertical = du(12f)),
+                                verticalArrangement = Arrangement.spacedBy(du(10f))
+                            ) {
+                                items(episodeHits, key = { "${it.first.id}-${it.second}" }) { (m, num, ep) ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .tvRowFocus(true, RoundedCornerShape(du(12f)))
+                                            .clip(RoundedCornerShape(du(12f)))
+                                            .background(TvColors.Surface)
+                                            .clickable { onOpenDetails(m) }
+                                            .padding(du(12f)),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(du(168f))
+                                                .height(du(94f))
+                                                .clip(RoundedCornerShape(du(8f)))
+                                                .background(TvColors.Surface2),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            val thumb = ep.thumbnail ?: m.bannerImage ?: m.coverImage?.extraLarge
+                                            if (thumb != null) {
+                                                AsyncImage(
+                                                    model = thumb,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Text("EP $num", color = TvColors.Text, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(du(16f)))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "S1 E$num",
+                                                color = TvColors.Text,
+                                                fontSize = su(14f),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                ep.title ?: "Episode $num",
+                                                color = TvColors.Text,
+                                                fontSize = su(16f),
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(top = du(2f))
+                                            )
+                                            Text(
+                                                m.titleText(),
+                                                color = TvColors.Secondary,
+                                                fontSize = su(14f),
+                                                modifier = Modifier.padding(top = du(2f))
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(columns),
+                            contentPadding = PaddingValues(vertical = du(12f)),
+                            horizontalArrangement = Arrangement.spacedBy(du(18f)),
+                            verticalArrangement = Arrangement.spacedBy(du(22f)),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            gridItems(results, key = { it.id }) { m ->
+                                TvMediaPosterCell(
+                                    media = m,
+                                    cellWidthU = cellWidthU,
+                                    onClick = { onOpenDetails(m) },
+                                    onLongClick = { onLongClickMedia(m) }
+                                )
+                            }
+                            if (sourceResults.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    SectionTitle(
+                                        "From your sources",
+                                        true,
+                                        modifier = Modifier.padding(top = du(16f), bottom = du(4f))
+                                    )
+                                }
+                                for ((source, shows) in sourceResults) {
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "src-header-${source.id}") {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Text(
+                                                "From ${source.name}",
+                                                color = TvColors.Text,
+                                                fontSize = su(17f),
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(top = du(12f), bottom = du(8f))
+                                            )
+                                            LazyRow(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(du(18f))
+                                            ) {
+                                                items(shows) { anime ->
+                                                    SourceHitCard(
+                                                        anime = anime,
+                                                        width = du(cellWidthU),
+                                                        height = du(cellWidthU * 1.5f),
+                                                        isTv = true,
+                                                        onClick = { onOpenSourceHit(source to anime) },
+                                                        onLongClick = { onLongClickSourceHit(source to anime) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (sourceErrors.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        "Some sources couldn't be searched: " +
+                                            sourceErrors.joinToString("; ") { (name, reason) -> "$name: $reason" },
+                                        color = TvColors.Secondary,
+                                        fontSize = su(15f),
+                                        modifier = Modifier.padding(top = du(16f))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Long-press poster actions (same dialogs as phone).
+        actionMedia?.let { am ->
+            PosterActionsDialog(
+                title = am.titleText(),
+                isTv = true,
+                onDismiss = onDismissActions,
+                onDetails = onActionOpenMedia
+            )
+        }
+        actionSourceHit?.let { (_, anime) ->
+            PosterActionsDialog(
+                title = anime.title,
+                isTv = true,
+                onDismiss = onDismissActions,
+                onDetails = onActionOpenSource,
                 detailsLabel = "Open"
             )
         }

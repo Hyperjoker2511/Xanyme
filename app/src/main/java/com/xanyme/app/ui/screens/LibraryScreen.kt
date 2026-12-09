@@ -1,16 +1,26 @@
 package com.xanyme.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -29,11 +39,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
@@ -48,6 +65,12 @@ import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.tv.LocalTvScale
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.tv.tvFloatFocus
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.launch
 
@@ -144,9 +167,28 @@ fun LibraryScreen(
     //    key claims, and the effect fires only when that key's
     //    card is actually composed (its requester is an effect
     //    key, so registration re-runs the effect).
+    // TV My List (1.15.0, spec §3.6): the five status families
+    // become filter chips over ONE poster grid, and the screen
+    // opens on Watching. The selection lives in the body so the
+    // latched focus claim below keys on the visible grid's cards.
+    // Phone ignores it — its rows are unchanged.
+    var selectedStatus by remember { mutableStateOf("WATCHING") }
+    val statusGroups = listOf(
+        Triple("WATCHING", "Watching", watching),
+        Triple("PLANNING", "Watchlist", watchlist),
+        Triple("COMPLETED", "Completed", completed),
+        Triple("ON_HOLD", "On hold", onHold),
+        Triple("DROPPED", "Dropped", dropped)
+    )
+    val selectedEntries = statusGroups.firstOrNull { it.first == selectedStatus }?.third ?: watching
+
     val rememberedFocusKey = remember { TvFocusMemory.lastDetailsId }
-    val cardKeysInOrder = (continueWatching + watchlist + watching + completed + onHold + dropped)
-        .map { it.mediaId }
+    val cardKeysInOrder = if (isTv) {
+        selectedEntries.map { it.mediaId }
+    } else {
+        (continueWatching + watchlist + watching + completed + onHold + dropped)
+            .map { it.mediaId }
+    }
     var focusClaimed by remember { mutableStateOf(false) }
     val cardFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
     val claimKey = libraryFocusClaimKey(rememberedFocusKey, cardKeysInOrder, focusClaimed)
@@ -206,6 +248,36 @@ fun LibraryScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onBackground),
                 modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
             ) { Text("Airing this week") }
+        }
+        return
+    }
+
+    if (isTv) {
+        // TV My List in the Zangetsu frame (spec §3.6): chips +
+        // one grid inside the shell's content inset (the rail and
+        // the inset are the shell's; no left inset is added here).
+        // The phone rows below are untouched.
+        TvLibraryContent(
+            statusGroups = statusGroups,
+            selectedStatus = selectedStatus,
+            onSelectStatus = { selectedStatus = it },
+            entries = selectedEntries,
+            cardFocusRequesters = cardFocusRequesters,
+            onClick = { e -> openEntry(e) },
+            onLongClick = { e -> actionEntry = e }
+        )
+        actionEntry?.let { ae ->
+            PosterActionsDialog(
+                title = ae.title,
+                isTv = isTv,
+                onDismiss = { actionEntry = null },
+                libraryLabel = "Remove from Library",
+                onToggleLibrary = {
+                    scope.launch { LibraryStore(db).delete(ae.mediaId) }
+                },
+                onDetails = { openEntry(ae) },
+                detailsLabel = "Open"
+            )
         }
         return
     }
@@ -427,5 +499,230 @@ internal fun libraryFocusClaimKey(
         rememberedKey
     } else {
         cardKeys.first()
+    }
+}
+
+// ---- TV My List (1.15.0, spec §3.6 + C-N5) ----
+
+/**
+ * The ONE column rule (spec C-N5, as corrected): the poster-size
+ * setting's count is a CAP, the frame's min-cell rule is a FLOOR
+ * on cell size — actual columns = min(setting count, the count
+ * that fits at min cell 100u in the available width). Pure, so
+ * the rule is shared exactly by the Library grid and the Search
+ * results grid.
+ */
+internal fun tvGridColumns(
+    settingCount: Int,
+    availableWidthU: Float,
+    spacingU: Float = 18f,
+    minCellU: Float = 100f
+): Int {
+    if (availableWidthU <= 0f) return 1
+    val fits = ((availableWidthU + spacingU) / (minCellU + spacingU)).toInt()
+    return minOf(settingCount, fits).coerceAtLeast(1)
+}
+
+/**
+ * The poster-size setting's Library column count (C-N5):
+ * Small 7 / Standard 6 / Large 5. Read through the Settings
+ * build's [PosterSizeSetting] (the Settings → Interface picker
+ * is its writer; default prefs, key "poster_size", values
+ * SMALL / STANDARD / LARGE, default STANDARD).
+ */
+internal fun posterSizeSettingCount(context: android.content.Context): Int =
+    when (PosterSizeSetting.current(context)) {
+        PosterSizeSetting.SMALL -> 7
+        PosterSizeSetting.LARGE -> 5
+        else -> 6
+    }
+
+@Composable
+private fun TvLibraryContent(
+    statusGroups: List<Triple<String, String, List<LibraryEntry>>>,
+    selectedStatus: String,
+    onSelectStatus: (String) -> Unit,
+    entries: List<LibraryEntry>,
+    cardFocusRequesters: MutableMap<Int, FocusRequester>,
+    onClick: (LibraryEntry) -> Unit,
+    onLongClick: (LibraryEntry) -> Unit
+) {
+    val context = LocalContext.current
+    val accent = AccentStore.current.color
+    Column(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
+        // Header: status filter chips, spec §3.6 metrics —
+        // padding L48 T24 R48 B16 (inside the shell inset).
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = du(48f), top = du(24f), end = du(48f), bottom = du(16f)),
+            horizontalArrangement = Arrangement.spacedBy(du(12f))
+        ) {
+            itemsIndexed(statusGroups, key = { _, g -> g.first }) { _, (status, label, group) ->
+                val selected = status == selectedStatus
+                val chipShape = RoundedCornerShape(du(20f))
+                Box(
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(if (selected) accent else TvColors.Surface2)
+                        .tvFloatFocus(1.0f)
+                        .clickable { onSelectStatus(status) }
+                        .padding(horizontal = du(20f), vertical = du(10f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "$label (${group.size})",
+                        color = if (selected) androidx.compose.ui.graphics.Color.Black else TvColors.Text,
+                        fontSize = su(15f),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+        if (entries.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Nothing here yet",
+                    color = TvColors.Secondary,
+                    fontSize = su(16f)
+                )
+            }
+            return@Column
+        }
+        // Grid: padding L40 T12 R40 B40, cross spacing 18u, main
+        // spacing 22u; columns by the one column rule.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val scale = LocalTvScale.current
+            val gridWidthU = maxWidth.value / scale - 80f
+            val columns = tvGridColumns(posterSizeSettingCount(context), gridWidthU)
+            val cellWidthU = (gridWidthU - (columns - 1) * 18f) / columns
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                contentPadding = PaddingValues(
+                    start = du(40f), top = du(12f), end = du(40f), bottom = du(40f)
+                ),
+                horizontalArrangement = Arrangement.spacedBy(du(18f)),
+                verticalArrangement = Arrangement.spacedBy(du(22f)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                gridItems(entries, key = { e -> e.mediaId }) { e ->
+                    // Cells only REGISTER their requester in the
+                    // screen body's map (the LibraryRow discipline):
+                    // the latched claim in the body decides focus.
+                    val cellRequester = remember(e.mediaId) { FocusRequester() }
+                    DisposableEffect(cellRequester) {
+                        if (cardFocusRequesters[e.mediaId] == null) {
+                            cardFocusRequesters[e.mediaId] = cellRequester
+                        }
+                        onDispose {
+                            if (cardFocusRequesters[e.mediaId] == cellRequester) {
+                                cardFocusRequesters.remove(e.mediaId)
+                            }
+                        }
+                    }
+                    val unwatched = (e.totalEpisodes ?: 0) - e.watchedEpisode
+                    TvMediaPosterCell(
+                        media = Media(
+                            id = e.mediaId,
+                            title = MediaTitle(english = e.title),
+                            coverImage = CoverImage(large = e.coverUrl),
+                            episodes = e.totalEpisodes
+                        ),
+                        cellWidthU = cellWidthU,
+                        chipText = if (unwatched > 0) "$unwatched new" else null,
+                        onClick = { onClick(e) },
+                        onLongClick = { onLongClick(e) },
+                        modifier = Modifier.focusRequester(cellRequester)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One portrait grid cell in the TV frame: poster art over a
+ * one-line title strip, the whole cell at aspect ≈ 0.56
+ * (width / height, title strip included). Shared by the Library
+ * grid and the Search results grid — the My List poster grid the
+ * spec's Search paragraph points at. [chipText], when present,
+ * rides the poster's top-left as a small dark pill (Library's
+ * unwatched-count chip).
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun TvMediaPosterCell(
+    media: Media,
+    cellWidthU: Float,
+    chipText: String? = null,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val posterShape = RoundedCornerShape(du(12f))
+    Column(
+        modifier = Modifier
+            .width(du(cellWidthU))
+            .aspectRatio(0.56f)
+    ) {
+        // The poster Box carries focus + click (the PosterCard
+        // chain shape): tvFloatFocus's focus listener must sit
+        // on or above the focusable node, so the caller's
+        // modifier (the Library claim's requester) lands here,
+        // ahead of the clickable, not on the outer Column.
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .tvFloatFocus(1.06f)
+                .clip(posterShape)
+                .background(TvColors.Surface2)
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                    } else {
+                        Modifier.clickable { onClick() }
+                    }
+                )
+        ) {
+            val density = LocalDensity.current
+            val posterW = du(cellWidthU)
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(media.coverUrl().orEmpty())
+                    .size(with(density) { posterW.roundToPx() }, with(density) { (posterW * 1.5f).roundToPx() })
+                    .crossfade(false)
+                    .build(),
+                contentDescription = media.titleText(),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (chipText != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(du(6f))
+                        .clip(RoundedCornerShape(du(4f)))
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.60f))
+                        .padding(horizontal = du(7f), vertical = du(3f))
+                ) {
+                    Text(
+                        chipText,
+                        color = TvColors.Text,
+                        fontSize = su(9f),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(du(10f)))
+        Text(
+            text = media.titleText(),
+            color = TvColors.Secondary,
+            fontSize = su(14f),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

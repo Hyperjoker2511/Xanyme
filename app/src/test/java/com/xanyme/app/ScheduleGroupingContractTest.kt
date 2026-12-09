@@ -3,6 +3,7 @@ package com.xanyme.app
 import com.xanyme.app.data.AiringScheduleEntry
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.ui.screens.airPillLabel
 import com.xanyme.app.ui.screens.airingTimeText
 import com.xanyme.app.ui.screens.airingWindow
 import com.xanyme.app.ui.screens.buildScheduleSections
@@ -66,6 +67,22 @@ class ScheduleGroupingContractTest {
         assertEquals("12:05 AM", airingTimeText(at(today, 0, 5), zone))
         // The same instant in UTC reads five and a half hours earlier.
         assertEquals("11:00 AM", airingTimeText(at(today, 16, 30), ZoneId.of("UTC")))
+    }
+
+    @Test
+    fun airPillIsTemporalOnlyWithTheSpecThresholds() {
+        // C-B13: the pill is temporal only — passed → "Aired",
+        // <60 min → "Soon", <24 h → "in {h}h", ≥24 h → "in {d}d".
+        // No LIVE / airing-now label exists at any offset.
+        val now = at(today, 12, 0)
+        assertEquals("Aired", airPillLabel(now - 1, now))
+        assertEquals("Aired", airPillLabel(now - 3600, now))
+        assertEquals("Soon", airPillLabel(now, now))
+        assertEquals("Soon", airPillLabel(now + 59 * 60, now))
+        assertEquals("in 1h", airPillLabel(now + 3600, now))
+        assertEquals("in 23h", airPillLabel(now + 23 * 3600, now))
+        assertEquals("in 1d", airPillLabel(now + 24 * 3600, now))
+        assertEquals("in 6d", airPillLabel(now + 6 * 24 * 3600, now))
     }
 
     @Test

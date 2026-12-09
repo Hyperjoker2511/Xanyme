@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
@@ -12,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,12 +22,34 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,16 +75,30 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.PlaybackCache
+import com.xanyme.app.data.PlaybackSettings
+import com.xanyme.app.data.SourceHealth
+import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SyncUiState
+import com.xanyme.app.data.UpdateNotice
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.tv.tvRowFocus as tvFrameRowFocus
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -179,6 +217,99 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // SettingSwitch below); group headings and values follow the
     // accent discipline — violet only for its four jobs.
     Box(modifier = Modifier.fillMaxSize()) {
+    if (isTv) {
+        // The TV face (1.15.0, Zangetsu frame §3.8 as corrected by
+        // C-B14): the single-column hub in TvSettingsHub below. It
+        // reads and writes the SAME stores as the phone list beside
+        // it — same prefs keys, same AccentStore, same NetworkHelper
+        // DNS mode, same BackupStore — only the presentation is the
+        // frame's. The phone list below is behaviour-identical to
+        // before this build (PhoneSettingsDoorContractTest guards
+        // its entries).
+        TvSettingsHub(
+            dnsMode = dnsMode,
+            autoplay = autoplay,
+            subtitlesOn = subtitlesOn,
+            audioLang = audioLang,
+            subLang = subLang,
+            languageOptions = languageOptions,
+            backupStatus = backupStatus,
+            aniListAuthTick = aniListAuthTick,
+            onOpenDiagnostics = onOpenDiagnostics,
+            onDnsModeChange = { mode ->
+                dnsMode = mode
+                runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(mode) }
+            },
+            onAutoplayChange = {
+                autoplay = it
+                playerPrefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
+            },
+            onSubtitlesChange = {
+                subtitlesOn = it
+                storedSubPref = if (it) "auto" else "off"
+                playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, storedSubPref).apply()
+            },
+            onAudioLangChange = {
+                audioLang = it
+                playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, it).apply()
+            },
+            onSubLangChange = {
+                subLang = it
+                playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, it).apply()
+            },
+            onOpenEdges = {
+                edgesCandidate = SafeMargins.storedDp(context)
+                edgesOpen = true
+            },
+            onOpenAccent = { accentOpen = true },
+            onOpenAniListPanel = { aniListPanelOpen = true },
+            onAniListAuthChanged = { aniListAuthTick++ },
+            onBackup = {
+                settingsScope.launch {
+                    backupStatus = try {
+                        withContext(Dispatchers.IO) {
+                            com.xanyme.app.data.BackupStore.export(
+                                context,
+                                com.xanyme.app.data.AppDatabase.get(context)
+                            )
+                        }
+                        "Backed up — the file is at ${com.xanyme.app.data.BackupStore.displayPath(context)}"
+                    } catch (e: Exception) {
+                        "The backup couldn't be written — nothing was changed"
+                    }
+                }
+            },
+            onRestore = {
+                settingsScope.launch {
+                    backupStatus = try {
+                        when (
+                            val result = withContext(Dispatchers.IO) {
+                                com.xanyme.app.data.BackupStore.import(
+                                    context,
+                                    com.xanyme.app.data.AppDatabase.get(context)
+                                )
+                            }
+                        ) {
+                            is com.xanyme.app.data.BackupStore.ImportResult.Done -> {
+                                val base = "Restored ${result.libraryCount} library shows and ${result.progressCount} saved positions"
+                                if (result.reinstallNames.isEmpty()) {
+                                    base
+                                } else {
+                                    "$base. These sources were in the backup but aren't installed — reinstall them: ${result.reinstallNames.joinToString(", ")}"
+                                }
+                            }
+                            com.xanyme.app.data.BackupStore.ImportResult.NoFile ->
+                                "No backup file found at ${com.xanyme.app.data.BackupStore.displayPath(context)} — back up first, or put the file there"
+                            com.xanyme.app.data.BackupStore.ImportResult.Corrupt ->
+                                "That file isn't a Xanyme backup, or it's damaged — nothing was changed"
+                        }
+                    } catch (e: Exception) {
+                        "The restore couldn't finish — your data here is unchanged"
+                    }
+                }
+            }
+        )
+    } else {
     LazyColumn(
         modifier = Modifier
             .fillMaxHeight()
@@ -394,16 +525,33 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             )
         }
     }
+    }
     if (accentOpen) {
-        AccentPickerDialog(
-            isTv = isTv,
-            current = AccentStore.current,
-            onPick = { preset ->
-                AccentStore.select(context, preset)
-                accentOpen = false
-            },
-            onDismiss = { accentOpen = false }
-        )
+        if (isTv) {
+            // The frame's option picker (§3.8) carries the accent
+            // choice on TV; the phone keeps the swatch dialog below.
+            TvOptionPicker(
+                title = "Accent colour",
+                options = AccentStore.presets.map { preset -> preset.name to preset.name },
+                current = AccentStore.current.name,
+                onPick = { name ->
+                    AccentStore.presets.firstOrNull { preset -> preset.name == name }
+                        ?.let { preset -> AccentStore.select(context, preset) }
+                    accentOpen = false
+                },
+                onDismiss = { accentOpen = false }
+            )
+        } else {
+            AccentPickerDialog(
+                isTv = isTv,
+                current = AccentStore.current,
+                onPick = { preset ->
+                    AccentStore.select(context, preset)
+                    accentOpen = false
+                },
+                onDismiss = { accentOpen = false }
+            )
+        }
     }
     AnimatedVisibility(
         visible = edgesOpen,
@@ -985,5 +1133,1284 @@ internal fun SettingSwitch(
                 )
             )
         }
+    }
+}
+
+// ============================================================================
+// The TV Settings hub (1.15.0, Zangetsu frame §3.8 as corrected by
+// C-B14). Single column: wordmark header, the AniList account card,
+// then ONE card with one row per section; a section tap pushes a
+// full page (toolbar 72u, title 18u/700, hairline). The section set
+// is Xanyme's real one only — Account & sync · Sources · Playback ·
+// Interface · Advanced · About — and every live row from the old
+// list is homed in one of them (the mapping is in the build log).
+// All values are design units through the foundation's du/su; the
+// rows' focus is the frame's tvRowFocus accent halo, scale 1.0.
+// ============================================================================
+
+/**
+ * The one poster-size setting (spec C-N5): "Poster size" —
+ * Small / Standard / Large — driving Home rows and the Library
+ * grid alike. It lives in the default SharedPreferences under
+ * [KEY] (the store BackupStore round-trips wholesale), as the
+ * raw value strings [SMALL] / [STANDARD] / [LARGE]; [STANDARD]
+ * is the default when unset or unknown. Workers B (Home) and D
+ * (Library) read this same key.
+ */
+object PosterSizeSetting {
+    const val KEY = "poster_size"
+    const val SMALL = "SMALL"
+    const val STANDARD = "STANDARD"
+    const val LARGE = "LARGE"
+    val values: List<String> = listOf(SMALL, STANDARD, LARGE)
+
+    fun current(context: Context): String {
+        @Suppress("DEPRECATION")
+        val stored = android.preference.PreferenceManager
+            .getDefaultSharedPreferences(context).getString(KEY, null)
+        return stored?.takeIf { it in values } ?: STANDARD
+    }
+
+    fun select(context: Context, value: String) {
+        @Suppress("DEPRECATION")
+        android.preference.PreferenceManager.getDefaultSharedPreferences(context)
+            .edit().putString(KEY, value).apply()
+    }
+
+    fun label(value: String): String = when (value) {
+        SMALL -> "Small"
+        LARGE -> "Large"
+        else -> "Standard"
+    }
+
+    /** The Home-row card scale for the value (C-B1/C-N5). */
+    fun scaleFactor(value: String): Float = when (value) {
+        SMALL -> 0.85f
+        LARGE -> 1.15f
+        else -> 1.0f
+    }
+}
+
+private enum class TvSettingsPage(val title: String) {
+    ACCOUNT("Account & sync"),
+    SOURCES("Sources"),
+    PLAYBACK("Playback"),
+    INTERFACE("Interface"),
+    ADVANCED("Advanced"),
+    ABOUT("About")
+}
+
+/** One pending frame option-picker request (title, value→label
+ *  options, the current value, and where the pick goes). */
+private class TvPickerRequest(
+    val title: String,
+    val options: List<Pair<String, String>>,
+    val current: String,
+    val onPick: (String) -> Unit
+)
+
+@Composable
+private fun TvSettingsHub(
+    dnsMode: Int,
+    autoplay: Boolean,
+    subtitlesOn: Boolean,
+    audioLang: String,
+    subLang: String,
+    languageOptions: List<String>,
+    backupStatus: String?,
+    aniListAuthTick: Int,
+    onOpenDiagnostics: () -> Unit,
+    onDnsModeChange: (Int) -> Unit,
+    onAutoplayChange: (Boolean) -> Unit,
+    onSubtitlesChange: (Boolean) -> Unit,
+    onAudioLangChange: (String) -> Unit,
+    onSubLangChange: (String) -> Unit,
+    onOpenEdges: () -> Unit,
+    onOpenAccent: () -> Unit,
+    onOpenAniListPanel: () -> Unit,
+    onAniListAuthChanged: () -> Unit,
+    onBackup: () -> Unit,
+    onRestore: () -> Unit
+) {
+    val context = LocalContext.current
+    val hubScope = rememberCoroutineScope()
+    var page by remember { mutableStateOf<TvSettingsPage?>(null) }
+    var picker by remember { mutableStateOf<TvPickerRequest?>(null) }
+    BackHandler(enabled = page != null) { page = null }
+
+    // Playback additions (C-B8): the buffer preset and the cache
+    // size are read from Worker E's PlaybackSettings / PlaybackCache
+    // (data package). Their member names as built are preset() /
+    // setPreset() and sizeBytes() / clear() — the task brief's
+    // guessed names (bufferPreset getter) differ; these call sites
+    // are the adapter, reconciled to E's shipped API.
+    var bufferPresetName by remember {
+        mutableStateOf(PlaybackSettings.preset(context).name)
+    }
+    var cacheBytes by remember { mutableStateOf(PlaybackCache.sizeBytes(context)) }
+    var posterSizeValue by remember {
+        mutableStateOf(PosterSizeSetting.current(context))
+    }
+    var selfTestStatus by remember { mutableStateOf<String?>(null) }
+    var updateAvailable by remember { mutableStateOf<String?>(null) }
+    var updateChecked by remember { mutableStateOf(false) }
+    val health by SourceHealth.statuses.collectAsState()
+
+    val hubFocusRequester = remember { FocusRequester() }
+    val pageFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { hubFocusRequester.requestFocus() }
+    }
+    LaunchedEffect(page) {
+        if (page != null) {
+            runCatching { pageFocusRequester.requestFocus() }
+        }
+        if (page == TvSettingsPage.ABOUT && !updateChecked) {
+            updateChecked = true
+            updateAvailable = withContext(Dispatchers.IO) {
+                runCatching { UpdateNotice.check(context) }.getOrNull()
+            }
+        }
+    }
+
+    fun openPicker(request: TvPickerRequest) {
+        picker = request
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvColors.Bg)
+    ) {
+        val currentPage = page
+        if (currentPage == null) {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                item {
+                    // Wordmark header (§3.8): the trailing "." is
+                    // plain punctuation in the text colour — the
+                    // Corrections block rules it is not an accent job.
+                    Text(
+                        "Xanyme.",
+                        color = TvColors.Text,
+                        fontSize = su(34f),
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = su(-0.5f),
+                        modifier = Modifier.padding(
+                            start = du(56f), top = du(24f),
+                            end = du(48f), bottom = du(16f)
+                        )
+                    )
+                }
+                item {
+                    TvAccountCard(
+                        authTick = aniListAuthTick,
+                        onClick = { page = TvSettingsPage.ACCOUNT }
+                    )
+                }
+                item { TvGroupLabel("Settings") }
+                item {
+                    TvSettingsCard {
+                        TvSettingRow(
+                            icon = Icons.Filled.Sync,
+                            title = "Account & sync",
+                            subtitle = "AniList sign-in, sync and your backup",
+                            modifier = Modifier.focusRequester(hubFocusRequester)
+                        ) { page = TvSettingsPage.ACCOUNT }
+                        TvSettingDivider()
+                        TvSettingRow(
+                            icon = Icons.Filled.Extension,
+                            title = "Sources",
+                            subtitle = "Installed sources and how each one is doing"
+                        ) { page = TvSettingsPage.SOURCES }
+                        TvSettingDivider()
+                        TvSettingRow(
+                            icon = Icons.Filled.PlayArrow,
+                            title = "Playback",
+                            subtitle = "Autoplay, track languages, buffer and cache"
+                        ) { page = TvSettingsPage.PLAYBACK }
+                        TvSettingDivider()
+                        TvSettingRow(
+                            icon = Icons.Filled.Palette,
+                            title = "Interface",
+                            subtitle = "Accent colour, screen edges and poster size"
+                        ) { page = TvSettingsPage.INTERFACE }
+                        TvSettingDivider()
+                        TvSettingRow(
+                            icon = Icons.Filled.Tune,
+                            title = "Advanced",
+                            subtitle = "DNS-over-HTTPS, diagnostics and the install self-test"
+                        ) { page = TvSettingsPage.ADVANCED }
+                        TvSettingDivider()
+                        TvSettingRow(
+                            icon = Icons.Filled.Info,
+                            title = "About",
+                            subtitle = "Version and update news"
+                        ) { page = TvSettingsPage.ABOUT }
+                    }
+                }
+                item {
+                    Box(modifier = Modifier.height(du(48f)))
+                }
+            }
+        } else {
+            TvSettingsPageScaffold(
+                title = currentPage.title,
+                onBack = { page = null }
+            ) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    when (currentPage) {
+                        TvSettingsPage.ACCOUNT -> {
+                            item { TvGroupLabel("AniList") }
+                            item {
+                                TvSettingsCard {
+                                    TvAniListRows(
+                                        authTick = aniListAuthTick,
+                                        firstRowModifier = Modifier.focusRequester(pageFocusRequester),
+                                        onOpenSignIn = onOpenAniListPanel,
+                                        onAuthChanged = onAniListAuthChanged
+                                    )
+                                }
+                            }
+                            item { TvGroupLabel("Backup & restore") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.CloudUpload,
+                                        title = "Back up my data",
+                                        subtitle = "Library, progress, source picks and settings in one file, at ${com.xanyme.app.data.BackupStore.displayPath(context)}",
+                                        value = "Back up",
+                                        showChevron = false
+                                    ) { onBackup() }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.CloudDownload,
+                                        title = "Restore from backup",
+                                        subtitle = "Restoring adds what's in the backup and overwrites the same shows here — it never deletes anything",
+                                        value = "Restore",
+                                        showChevron = false
+                                    ) { onRestore() }
+                                }
+                            }
+                            if (backupStatus != null) {
+                                item {
+                                    Text(
+                                        backupStatus,
+                                        color = TvColors.Secondary,
+                                        fontSize = su(12.8f),
+                                        modifier = Modifier.padding(
+                                            start = du(28f), end = du(20f), top = du(10f)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        TvSettingsPage.SOURCES -> {
+                            item { TvGroupLabel("Installed sources") }
+                            item {
+                                TvSettingsCard {
+                                    val loaded = LoadedExtensions.all()
+                                    if (loaded.isEmpty()) {
+                                        TvInfoRow(
+                                            icon = Icons.Filled.Extension,
+                                            title = "No sources installed yet",
+                                            subtitle = "Add one from the Sources tab — installed sources and their health will be listed here"
+                                        )
+                                    } else {
+                                        loaded.forEachIndexed { index, source ->
+                                            if (index > 0) TvSettingDivider()
+                                            val status = health[source.id]
+                                                ?: SourceStatus.Unknown
+                                            val words = tvHealthWords(status)
+                                            TvSettingRow(
+                                                icon = Icons.Filled.Extension,
+                                                title = source.name,
+                                                subtitle = words.second,
+                                                value = words.first,
+                                                showChevron = false,
+                                                modifier = if (index == 0) {
+                                                    Modifier.focusRequester(pageFocusRequester)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            ) {
+                                                // A source row's action is
+                                                // its own re-check: the
+                                                // four-leg self-test for
+                                                // that source alone.
+                                                hubScope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            SourceHealth.selfTest(source, null)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Text(
+                                    "Select a source to run its check again.",
+                                    color = TvColors.Tertiary,
+                                    fontSize = su(12.8f),
+                                    modifier = Modifier.padding(
+                                        start = du(28f), end = du(20f), top = du(10f)
+                                    )
+                                )
+                            }
+                        }
+                        TvSettingsPage.PLAYBACK -> {
+                            item { TvGroupLabel("Playback") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.PlayArrow,
+                                        title = "Autoplay next episode",
+                                        subtitle = "Start the next episode automatically",
+                                        checked = autoplay,
+                                        modifier = Modifier.focusRequester(pageFocusRequester)
+                                    ) { onAutoplayChange(it) }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Speed,
+                                        title = "Buffer",
+                                        subtitle = "How much video is kept ready ahead of the picture",
+                                        value = tvBufferLabel(bufferPresetName)
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Buffer",
+                                                options = listOf(
+                                                    PlaybackSettings.BufferPreset.LIGHT.name to "Light",
+                                                    PlaybackSettings.BufferPreset.STANDARD.name to "Standard",
+                                                    PlaybackSettings.BufferPreset.GENEROUS.name to "Generous"
+                                                ),
+                                                current = bufferPresetName,
+                                                onPick = { name ->
+                                                    bufferPresetName = name
+                                                    PlaybackSettings.setPreset(
+                                                        context,
+                                                        PlaybackSettings.BufferPreset.valueOf(name)
+                                                    )
+                                                }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Storage,
+                                        title = "Playback cache",
+                                        subtitle = "Video kept on this device for smoother replay — select to clear it",
+                                        value = tvFormatBytes(cacheBytes),
+                                        showChevron = false
+                                    ) {
+                                        hubScope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                PlaybackCache.clear(context)
+                                            }
+                                            cacheBytes = PlaybackCache.sizeBytes(context)
+                                        }
+                                    }
+                                }
+                            }
+                            item { TvGroupLabel("Tracks") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Subtitles,
+                                        title = "Subtitles by default",
+                                        subtitle = "Show subtitles when the source offers them",
+                                        checked = subtitlesOn
+                                    ) { onSubtitlesChange(it) }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.VolumeUp,
+                                        title = "Audio language",
+                                        subtitle = "The dub language new episodes try first, when the source offers it",
+                                        value = audioLang.ifBlank { "Any" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Audio language",
+                                                options = languageOptions.map { lang ->
+                                                    lang to lang.ifBlank { "Any" }
+                                                },
+                                                current = audioLang,
+                                                onPick = { onAudioLangChange(it) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Subtitles,
+                                        title = "Subtitle language",
+                                        subtitle = "The subtitle language new episodes try first, when the source offers it",
+                                        value = subLang.ifBlank { "Any" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Subtitle language",
+                                                options = languageOptions.map { lang ->
+                                                    lang to lang.ifBlank { "Any" }
+                                                },
+                                                current = subLang,
+                                                onPick = { onSubLangChange(it) }
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        TvSettingsPage.INTERFACE -> {
+                            item { TvGroupLabel("Appearance") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Palette,
+                                        title = "Accent colour",
+                                        subtitle = "The colour used for buttons, focus and progress",
+                                        value = AccentStore.current.name,
+                                        modifier = Modifier.focusRequester(pageFocusRequester)
+                                    ) { onOpenAccent() }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Poster size",
+                                        subtitle = "How big posters are on Home and in your library",
+                                        value = PosterSizeSetting.label(posterSizeValue)
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Poster size",
+                                                options = PosterSizeSetting.values.map { value ->
+                                                    value to PosterSizeSetting.label(value)
+                                                },
+                                                current = posterSizeValue,
+                                                onPick = { value ->
+                                                    posterSizeValue = value
+                                                    PosterSizeSetting.select(context, value)
+                                                }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Settings,
+                                        title = "Screen edges",
+                                        subtitle = "Show a test frame and set the margin your TV actually displays — it applies across the app",
+                                        value = "${SafeMargins.storedDp(context)}dp"
+                                    ) { onOpenEdges() }
+                                }
+                            }
+                        }
+                        TvSettingsPage.ADVANCED -> {
+                            item { TvGroupLabel("Network") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Dns,
+                                        title = "DNS-over-HTTPS",
+                                        subtitle = "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites",
+                                        value = tvDnsLabel(dnsMode),
+                                        modifier = Modifier.focusRequester(pageFocusRequester)
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "DNS-over-HTTPS",
+                                                options = listOf(
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE.toString() to "Cloudflare",
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE.toString() to "Google",
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_OFF.toString() to "Off"
+                                                ),
+                                                current = dnsMode.toString(),
+                                                onPick = { value ->
+                                                    value.toIntOrNull()?.let { mode ->
+                                                        onDnsModeChange(mode)
+                                                    }
+                                                }
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            item { TvGroupLabel("Help") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.BugReport,
+                                        title = "Diagnostics",
+                                        subtitle = "Saved details of source and playback problems — the app keeps the evidence itself",
+                                        value = "View",
+                                        showChevron = false
+                                    ) { onOpenDiagnostics() }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.FactCheck,
+                                        title = "Install self-test",
+                                        subtitle = "Runs the four-leg check — search, episodes, video links, play link — on every installed source",
+                                        value = selfTestStatus ?: "Run",
+                                        showChevron = false
+                                    ) {
+                                        if (selfTestStatus != "Checking…") {
+                                            selfTestStatus = "Checking…"
+                                            hubScope.launch {
+                                                val sources = LoadedExtensions.all()
+                                                for (source in sources) {
+                                                    withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            SourceHealth.selfTest(source, null)
+                                                        }
+                                                    }
+                                                }
+                                                val working = sources.count { source ->
+                                                    SourceHealth.statusOf(source.id) is SourceStatus.Working
+                                                }
+                                                selfTestStatus = if (sources.isEmpty()) {
+                                                    "No sources installed"
+                                                } else {
+                                                    "Done — $working of ${sources.size} working"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        TvSettingsPage.ABOUT -> {
+                            item { TvGroupLabel("About") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.SystemUpdate,
+                                        title = "Update",
+                                        subtitle = "Xanyme checks GitHub for a newer version, at most once a day",
+                                        value = updateAvailable?.let { version -> "$version available" }
+                                            ?: "Up to date",
+                                        showChevron = false,
+                                        modifier = Modifier.focusRequester(pageFocusRequester)
+                                    ) {
+                                        updateChecked = false
+                                        hubScope.launch {
+                                            updateAvailable = withContext(Dispatchers.IO) {
+                                                runCatching { UpdateNotice.check(context) }.getOrNull()
+                                            }
+                                            updateChecked = true
+                                        }
+                                    }
+                                    TvSettingDivider()
+                                    TvInfoRow(
+                                        icon = Icons.Filled.Info,
+                                        title = "Version",
+                                        subtitle = "Xanyme for Android + Android TV",
+                                        value = UpdateNotice.currentVersion(context).ifEmpty { "1.3.0" }
+                                    )
+                                }
+                            }
+                            item {
+                                Text(
+                                    "Data from AniList",
+                                    color = TvColors.Tertiary,
+                                    fontSize = su(12.8f),
+                                    modifier = Modifier.padding(
+                                        start = du(28f), end = du(20f), top = du(10f)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Box(modifier = Modifier.height(du(48f)))
+                    }
+                }
+            }
+        }
+    }
+    picker?.let { request ->
+        TvOptionPicker(
+            title = request.title,
+            options = request.options,
+            current = request.current,
+            onPick = { value ->
+                picker = null
+                request.onPick(value)
+            },
+            onDismiss = { picker = null }
+        )
+    }
+}
+
+/** The DNS mode's plain label (the phone list's wording). */
+private fun tvDnsLabel(dnsMode: Int): String = when (dnsMode) {
+    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE -> "Google"
+    eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Off"
+    else -> "Cloudflare"
+}
+
+/** The buffer preset's plain label. */
+private fun tvBufferLabel(presetName: String): String = when (presetName) {
+    PlaybackSettings.BufferPreset.LIGHT.name -> "Light"
+    PlaybackSettings.BufferPreset.GENEROUS.name -> "Generous"
+    else -> "Standard"
+}
+
+/** Health words for one source: (short value, plain subtitle). */
+private fun tvHealthWords(status: SourceStatus): Pair<String, String> = when (status) {
+    is SourceStatus.Working -> "Working" to status.proof
+    is SourceStatus.Failed -> "Down" to status.reason
+    SourceStatus.Testing -> "Checking" to "Its check is running"
+    SourceStatus.Unknown -> "Not checked" to "No check has run yet — select to run one"
+}
+
+/** A byte count in plain units for the cache row. */
+private fun tvFormatBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+    else -> {
+        val tenths = bytes * 10L / (1024L * 1024L)
+        "${tenths / 10}.${tenths % 10} MB"
+    }
+}
+
+/**
+ * The hub's account card (§3.8): the AniList identity — avatar
+ * initial in a circle when signed in (the person glyph when
+ * signed out), the account name, and the sync state in plain
+ * words. Selecting it opens the Account & sync page.
+ */
+@Composable
+private fun TvAccountCard(authTick: Int, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val accent = AccentStore.current.color
+    // authTick is read so a sign-in / sign-out re-reads the store.
+    val signedIn = authTick.let { AniListAuth.isSignedIn(context) }
+    val expired = signedIn && AniListAuth.isExpired(context)
+    val username = AniListAuth.username(context).orEmpty()
+    Row(
+        modifier = Modifier
+            .padding(start = du(28f), end = du(20f))
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(du(16f)))
+            .background(TvColors.Card)
+            .tvFrameRowFocus(accent)
+            .clickable { onClick() }
+            .padding(horizontal = du(15f), vertical = du(12f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(du(42f))
+                .clip(CircleShape)
+                .background(TvColors.Surface2),
+            contentAlignment = Alignment.Center
+        ) {
+            if (signedIn && username.isNotBlank()) {
+                Text(
+                    username.take(1).uppercase(),
+                    color = TvColors.Text,
+                    fontSize = su(17f),
+                    fontWeight = FontWeight.Bold
+                )
+            } else {
+                Icon(
+                    Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = TvColors.Secondary,
+                    modifier = Modifier.size(du(22f))
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .padding(start = du(14f))
+                .weight(1f)
+        ) {
+            Text(
+                if (signedIn) username.ifBlank { "AniList" } else "AniList",
+                color = TvColors.Text,
+                fontSize = su(15.5f),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                when {
+                    !signedIn -> "Sign in to sync your library with your AniList list"
+                    expired -> "Sign-in expired — sign in again to keep syncing"
+                    else -> AniListAuth.lastSyncSummary(context) ?: "Signed in — not synced yet"
+                },
+                color = TvColors.Secondary,
+                fontSize = su(12.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = TvColors.Tertiary,
+            modifier = Modifier
+                .padding(start = du(12f))
+                .size(du(20f))
+        )
+    }
+}
+
+/** The §3.8 group label: uppercase, accent, at the card's edge. */
+@Composable
+private fun TvGroupLabel(text: String) {
+    Text(
+        text.uppercase(),
+        color = AccentStore.current.color,
+        fontSize = su(12f),
+        fontWeight = FontWeight.Bold,
+        letterSpacing = su(0.6f),
+        modifier = Modifier.padding(
+            start = du(28f), top = du(20f), bottom = du(8f)
+        )
+    )
+}
+
+/** The §3.8 card: L28/R20 margins, radius 16, the frame's card
+ *  fill, 4u of vertical padding for the rows inside. */
+@Composable
+private fun TvSettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier
+            .padding(start = du(28f), end = du(20f))
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(du(16f)))
+            .background(TvColors.Card)
+            .padding(vertical = du(4f)),
+        content = content
+    )
+}
+
+/** The hairline between card rows, inset to the text edge (63u =
+ *  15 row padding + 34 icon tile + 14 gap). */
+@Composable
+private fun TvSettingDivider() {
+    Box(
+        modifier = Modifier
+            .padding(start = du(63f))
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(TvColors.Text.copy(alpha = 0.08f))
+    )
+}
+
+/**
+ * One §3.8 settings row: H15/V12 padding, the 34×34 icon tile
+ * (radius 10, icon 19), title 15.5/600, value/subtitle 12.8 in
+ * the secondary colour on one line, chevron 20 tertiary. Focus
+ * is the frame's tvRowFocus accent halo at scale 1.0.
+ */
+@Composable
+private fun TvSettingRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    value: String? = null,
+    showChevron: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val accent = AccentStore.current.color
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .tvFrameRowFocus(accent)
+            .clickable { onClick() }
+            .padding(horizontal = du(15f), vertical = du(12f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(du(34f))
+                .clip(RoundedCornerShape(du(10f)))
+                .background(TvColors.Surface2),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = TvColors.Text,
+                modifier = Modifier.size(du(19f))
+            )
+        }
+        Column(
+            modifier = Modifier
+                .padding(start = du(14f))
+                .weight(1f)
+        ) {
+            Text(
+                title,
+                color = TvColors.Text,
+                fontSize = su(15.5f),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    color = TvColors.Secondary,
+                    fontSize = su(12.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (value != null) {
+            Text(
+                value,
+                color = TvColors.Secondary,
+                fontSize = su(12.8f),
+                maxLines = 1,
+                modifier = Modifier.padding(start = du(12f))
+            )
+        }
+        if (showChevron) {
+            Icon(
+                Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = TvColors.Tertiary,
+                modifier = Modifier
+                    .padding(start = du(12f))
+                    .size(du(20f))
+            )
+        }
+    }
+}
+
+/** Display-only sibling of [TvSettingRow]: same geometry, no
+ *  click target and no focus stop — for values that are
+ *  information, not actions (the version row). */
+@Composable
+private fun TvInfoRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    value: String? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = du(15f), vertical = du(12f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(du(34f))
+                .clip(RoundedCornerShape(du(10f)))
+                .background(TvColors.Surface2),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = TvColors.Text,
+                modifier = Modifier.size(du(19f))
+            )
+        }
+        Column(
+            modifier = Modifier
+                .padding(start = du(14f))
+                .weight(1f)
+        ) {
+            Text(
+                title,
+                color = TvColors.Text,
+                fontSize = su(15.5f),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    color = TvColors.Secondary,
+                    fontSize = su(12.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (value != null) {
+            Text(
+                value,
+                color = TvColors.Secondary,
+                fontSize = su(12.8f),
+                maxLines = 1,
+                modifier = Modifier.padding(start = du(12f))
+            )
+        }
+    }
+}
+
+/**
+ * A §3.8 switch row: same geometry as [TvSettingRow]; the whole
+ * row is the one focus stop and toggles on select, and the
+ * platform Switch (accent thumb when on) is display-only inside
+ * it — the phone list's one-focus-stop discipline, restated for
+ * the frame (no focusable child inside a focused row).
+ */
+@Composable
+private fun TvSettingSwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    onChange: (Boolean) -> Unit
+) {
+    val accent = AccentStore.current.color
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .tvFrameRowFocus(accent)
+            .clickable { onChange(!checked) }
+            .padding(horizontal = du(15f), vertical = du(12f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(du(34f))
+                .clip(RoundedCornerShape(du(10f)))
+                .background(TvColors.Surface2),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = TvColors.Text,
+                modifier = Modifier.size(du(19f))
+            )
+        }
+        Column(
+            modifier = Modifier
+                .padding(start = du(14f))
+                .weight(1f)
+        ) {
+            Text(
+                title,
+                color = TvColors.Text,
+                fontSize = su(15.5f),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    color = TvColors.Secondary,
+                    fontSize = su(12.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = accent,
+                checkedTrackColor = accent.copy(alpha = 0.35f),
+                checkedBorderColor = accent.copy(alpha = 0.55f),
+                uncheckedThumbColor = TvColors.Tertiary,
+                uncheckedTrackColor = TvColors.Surface2,
+                uncheckedBorderColor = TvColors.Tertiary
+            ),
+            modifier = Modifier.padding(start = du(12f))
+        )
+    }
+}
+
+/**
+ * A pushed section page (§3.8): toolbar 72u with a Back stop and
+ * the section title at 18u/700, a hairline under it, then the
+ * page body. Back itself is the hub's BackHandler.
+ */
+@Composable
+private fun TvSettingsPageScaffold(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val accent = AccentStore.current.color
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvColors.Bg)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(du(72f))
+                .padding(start = du(28f), end = du(20f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(du(40f))
+                    .clip(CircleShape)
+                    .tvFrameRowFocus(accent)
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = TvColors.Text,
+                    modifier = Modifier.size(du(20f))
+                )
+            }
+            Text(
+                title,
+                color = TvColors.Text,
+                fontSize = su(18f),
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = du(12f))
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(TvColors.Text.copy(alpha = 0.08f))
+        )
+        content()
+    }
+}
+
+/**
+ * The frame's option picker (§3.8): a 400u-wide dialog on the
+ * raised surface, radius 16, title 22u; rows at H24/V14 with the
+ * label at 17u/600 and the current choice carrying a 20u accent
+ * check — and initial focus, so D-pad travel starts on the
+ * current value.
+ */
+@Composable
+private fun TvOptionPicker(
+    title: String,
+    options: List<Pair<String, String>>,
+    current: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = AccentStore.current.color
+    val currentRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { currentRequester.requestFocus() }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .width(du(400f))
+                .clip(RoundedCornerShape(du(16f)))
+                .background(TvColors.Surface)
+                .padding(vertical = du(12f))
+        ) {
+            Text(
+                title,
+                color = TvColors.Text,
+                fontSize = su(22f),
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(
+                    horizontal = du(24f), vertical = du(8f)
+                )
+            )
+            options.forEach { option ->
+                val value = option.first
+                val label = option.second
+                val selected = value == current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFrameRowFocus(accent)
+                        .then(
+                            if (selected) Modifier.focusRequester(currentRequester)
+                            else Modifier
+                        )
+                        .clickable { onPick(value) }
+                        .padding(horizontal = du(24f), vertical = du(14f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        label,
+                        color = TvColors.Text,
+                        fontSize = su(17f),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (selected) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = "Current",
+                            tint = accent,
+                            modifier = Modifier.size(du(20f))
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The AniList rows of the TV Account & sync page: the same three
+ * states and the same words as the phone list's AniListDoor
+ * (signed out / signed in / expired, Sync now guarded against a
+ * second run, Sign out behind its confirm), drawn as §3.8 rows.
+ * [authTick] is the caller's re-read counter, exactly as in
+ * AniListDoor.
+ */
+@Composable
+private fun TvAniListRows(
+    authTick: Int = 0,
+    firstRowModifier: Modifier = Modifier,
+    onOpenSignIn: () -> Unit,
+    onAuthChanged: () -> Unit
+) {
+    val context = LocalContext.current
+    val doorScope = rememberCoroutineScope()
+    val syncUiState by AniListSync.uiState.collectAsState()
+    var signOutConfirmOpen by remember { mutableStateOf(false) }
+    var localTick by remember { mutableStateOf(0) }
+    // Read on every recomposition; authTick / localTick /
+    // syncUiState changing is what re-reads them.
+    val stateTick = authTick + localTick
+    val signedIn = stateTick.let { AniListAuth.isSignedIn(context) }
+    val expired = signedIn && AniListAuth.isExpired(context)
+    val username = AniListAuth.username(context).orEmpty()
+    Column {
+        when {
+            !signedIn -> {
+                TvSettingRow(
+                    icon = Icons.Filled.Person,
+                    title = "AniList",
+                    subtitle = "Sync your library with your AniList list",
+                    value = "Sign in",
+                    showChevron = false,
+                    modifier = firstRowModifier
+                ) { onOpenSignIn() }
+            }
+            expired -> {
+                TvInfoRow(
+                    icon = Icons.Filled.Person,
+                    title = "AniList account",
+                    subtitle = "Signed in to AniList",
+                    value = "Sign-in expired"
+                )
+                TvSettingDivider()
+                TvSettingRow(
+                    icon = Icons.Filled.Sync,
+                    title = "Sign in again",
+                    subtitle = "Your AniList sign-in has expired",
+                    value = "Sign in",
+                    showChevron = false,
+                    modifier = firstRowModifier
+                ) { onOpenSignIn() }
+                TvSettingDivider()
+                TvSettingRow(
+                    icon = Icons.Filled.Person,
+                    title = "Sign out",
+                    subtitle = "Stop syncing with AniList — your library stays on this TV",
+                    value = "Sign out",
+                    showChevron = false
+                ) { signOutConfirmOpen = true }
+            }
+            else -> {
+                TvInfoRow(
+                    icon = Icons.Filled.Person,
+                    title = "AniList account",
+                    subtitle = "Signed in to AniList",
+                    value = username
+                )
+                TvSettingDivider()
+                val running = syncUiState as? SyncUiState.Running
+                TvSettingRow(
+                    icon = Icons.Filled.Sync,
+                    title = "Sync now",
+                    subtitle = running?.text
+                        ?: AniListAuth.lastSyncSummary(context)
+                        ?: "Not synced yet",
+                    value = "Sync",
+                    showChevron = false,
+                    modifier = firstRowModifier
+                ) {
+                    // A run already in flight is not re-entered:
+                    // the facade's uiState is the guard.
+                    if (syncUiState !is SyncUiState.Running) {
+                        doorScope.launch {
+                            AniListSync.syncNow(context, full = true)
+                            localTick++
+                        }
+                    }
+                }
+                TvSettingDivider()
+                TvSettingRow(
+                    icon = Icons.Filled.Person,
+                    title = "Sign out",
+                    subtitle = "Stop syncing with AniList — your library stays on this TV",
+                    value = "Sign out",
+                    showChevron = false
+                ) { signOutConfirmOpen = true }
+            }
+        }
+    }
+    if (signOutConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { signOutConfirmOpen = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "Sign out of AniList",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 24.sp
+                    )
+                )
+            },
+            text = {
+                Text(
+                    "Your library stays on this TV. Xanyme will stop reading and updating your AniList list.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        signOutConfirmOpen = false
+                        doorScope.launch {
+                            AniListAuth.signOut(context)
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    AppDatabase.get(context).anilistSync().clear()
+                                }
+                            }
+                            localTick++
+                            onAuthChanged()
+                        }
+                    }
+                ) {
+                    Text(
+                        "Sign out",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { signOutConfirmOpen = false }) {
+                    Text(
+                        "Cancel",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        )
     }
 }

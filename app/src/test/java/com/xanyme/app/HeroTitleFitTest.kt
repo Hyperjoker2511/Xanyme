@@ -2,16 +2,20 @@ package com.xanyme.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xanyme.app.ui.screens.HomeLayout
-import com.xanyme.app.ui.screens.fitHeroTitleSize
+import com.xanyme.app.data.CoverImage
+import com.xanyme.app.data.Media
+import com.xanyme.app.data.MediaTitle
+import com.xanyme.app.ui.screens.TvHero
+import com.xanyme.app.ui.screens.TvHomeSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -22,18 +26,26 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 1.14.0 — Title fit (§3.4) with the REAL font metrics: the 3
- * worst-case titles (spec §3.4 — the longest real titles in the
- * pack catalogue + the pack's synthetic worst case) fit in ≤ 2
- * lines at all 6 canvases, never below 0.7 × the floor; a short
- * title stays at start size on 1 line. The pack's Spec §08
- * states the longest real title fits on 2 lines at all six
- * canvases above the comfortable floor — this test re-proves
- * it with the live font metrics instead of trusting it.
+ * 1.15.0 — the hero title's NEW fit contract (C-B4): the
+ * title is TEXT ONLY at a FIXED 52u w800, line height 1.0,
+ * max 2 lines, ELLIPSIS. The 1.14.0 step-down measurement
+ * (fitHeroTitleSize) is deleted with the pack — nothing
+ * shrinks the title any more; a title that cannot fit two
+ * lines at 52 truncates, and this gate proves both halves
+ * with the real font metrics:
  *
- * The longest title in the actually-loaded live lists is a
- * BOX-proof item (§12 checklist), not a JVM item — the live
- * lists are not available here.
+ *  - composed: the worst-case titles render in a node whose
+ *    height is exactly two lines at 52 (never more, never
+ *    stepped down — a short title is exactly one line), and
+ *    the semantics text is the FULL title (ellipsis is a
+ *    paint truncation, not a data truncation);
+ *  - measured: at 52 w800 in the hero copy width the worst
+ *    case genuinely overflows 2 lines (the ellipsis has
+ *    work to do — the contract is exercised, not vacuous),
+ *    while a short title fits on one line.
+ *
+ * The hero carries NO synopsis (decision 3): a description
+ * on the fixture never appears in the hero.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -43,138 +55,109 @@ class HeroTitleFitTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    private val worstCaseTitles = listOf(
-        // The longest real title in the pack catalogue (88 chars).
-        "I Was Reincarnated as the 7th Prince so I Can Take My Time Perfecting My Magical Ability",
-        // The second-longest real title (81 chars).
-        "Banished from the Hero's Party, I Decided to Live a Quiet Life in the Countryside",
-        // The pack's synthetic worst case (129 chars).
+    private val worstCaseTitle =
         "The Extremely Long Adventures of a Reincarnated Salaryman Who Was Banished from the Hero's Party and Became a Slime Lord Overseas"
+    private val longRealTitle =
+        "I Was Reincarnated as the 7th Prince so I Can Take My Time Perfecting My Magical Ability"
+
+    private fun media(title: String) = Media(
+        id = 1,
+        title = MediaTitle(english = title),
+        description = "A synopsis that must never appear in the hero.",
+        coverImage = CoverImage(large = "fake://cover", extraLarge = "fake://cover"),
+        bannerImage = "fake://banner",
+        genres = listOf("Action", "Adventure", "Fantasy"),
+        episodes = 24,
+        seasonYear = 2026
     )
 
-    private val canvases = listOf(
-        "480p" to (853.dp to 480.dp),
-        "540p" to (960.dp to 540.dp),
-        "720p" to (1280.dp to 720.dp),
-        "1080p" to (1920.dp to 1080.dp),
-        "1440p" to (2560.dp to 1440.dp),
-        "4K" to (3840.dp to 2160.dp)
-    )
-
-    @Test fun `worst-case titles fit in two lines at every canvas, never below the floor`() {
-        val results = mutableListOf<Triple<String, String, Float>>()
+    private fun composeHero(title: String) {
         composeRule.setContent {
-            val measurer = rememberTextMeasurer()
-            val density = LocalDensity.current
-            for ((canvasName, wh) in canvases) {
-                val l = HomeLayout.compute(wh.first, wh.second)
-                val heroColPx = with(density) { l.heroCol.roundToPx() }
-                for (title in worstCaseTitles) {
-                    val fitted = fitHeroTitleSize(
-                        text = title,
-                        heroColPx = heroColPx,
-                        startSize = l.t.heroTitleMax.value.sp,
-                        floorSize = l.t.heroTitleMin.value.sp,
-                        measurer = measurer
-                    )
-                    results += Triple(canvasName, title, fitted.value)
-                }
-            }
-        }
-        composeRule.waitForIdle()
-        assertEquals(
-            "one result per canvas per title",
-            canvases.size * worstCaseTitles.size, results.size
-        )
-        for ((canvasName, wh) in canvases) {
-            val l = HomeLayout.compute(wh.first, wh.second)
-            val floor = l.t.heroTitleMin.value * 0.7f
-            val start = l.t.heroTitleMax.value
-            for (title in worstCaseTitles) {
-                val fitted = results.first { it.first == canvasName && it.second == title }.third
-                assertTrue(
-                    "$canvasName: '${title.take(30)}…' fitted $fitted never below 0.7×floor $floor",
-                    fitted >= floor - 0.01f
-                )
-                assertTrue(
-                    "$canvasName: '${title.take(30)}…' fitted $fitted never above start $start",
-                    fitted <= start + 0.01f
-                )
-            }
-        }
-        // The fitted size really fits: re-measure each result at
-        // its fitted size and demand ≤ 2 lines.
-        composeRule.setContent {
-            val measurer = rememberTextMeasurer()
-            val density = LocalDensity.current
-            for ((canvasName, wh) in canvases) {
-                val l = HomeLayout.compute(wh.first, wh.second)
-                val heroColPx = with(density) { l.heroCol.roundToPx() }
-                val usable = (heroColPx * 0.97f).toInt().coerceAtLeast(1)
-                for (title in worstCaseTitles) {
-                    val fitted = results.first { it.first == canvasName && it.second == title }.third
-                    val measured = measurer.measure(
-                        text = title,
-                        style = TextStyle(
-                            fontSize = fitted.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = (fitted * 1.1f).sp
-                        ),
-                        constraints = Constraints(maxWidth = usable),
-                        maxLines = 2
-                    )
-                    assertTrue(
-                        "$canvasName: '${title.take(30)}…' at ${fitted}sp exceeds 2 lines",
-                        measured.lineCount <= 2 && !measured.hasVisualOverflow
-                    )
-                }
-            }
+            TvHero(
+                media = media(title),
+                heroHeight = 313.2.dp,
+                inList = false,
+                index = 0,
+                count = 1,
+                onPlay = {},
+                onMoreInfo = {},
+                onToggleList = {}
+            )
         }
         composeRule.waitForIdle()
     }
 
-    @Test fun `short title stays at start size on one line`() {
-        val shortTitle = "One Piece"
-        val fittedSizes = mutableListOf<Float>()
+    /** The title node's height in dp (xhdpi: 2 px per dp). */
+    private fun titleHeightDp(title: String): Float {
+        val nodes = composeRule.onAllNodesWithText(title).fetchSemanticsNodes()
+        assertEquals("exactly one title node for '$title'", 1, nodes.size)
+        return nodes.single().size.height / 2f
+    }
+
+    @Test fun `worst-case title occupies exactly two lines at the fixed 52`() {
+        composeHero(worstCaseTitle)
+        val h = titleHeightDp(worstCaseTitle)
+        // Two lines at 52u, line height 1.0: 104u, with the
+        // font's line box tolerance — and crucially NOT the
+        // ~52 a stepped-down fit would have produced at a
+        // smaller size wrapping differently, nor 3+ lines.
+        assertTrue("two-line height expected (~104dp), was $h", h in 96f..114f)
+    }
+
+    @Test fun `long real title occupies two lines, full text in semantics`() {
+        composeHero(longRealTitle)
+        val h = titleHeightDp(longRealTitle)
+        assertTrue("two-line height expected (~104dp), was $h", h in 96f..114f)
+        // Semantics carries the whole title: the ellipsis is
+        // paint-only.
+        composeRule.onNodeWithText(longRealTitle).assertExists()
+    }
+
+    @Test fun `short title is exactly one line at 52`() {
+        composeHero("One Piece")
+        val h = titleHeightDp("One Piece")
+        assertTrue("one-line height expected (~52dp), was $h", h in 46f..60f)
+    }
+
+    @Test fun `the ellipsis genuinely engages at 52 - measured`() {
+        var worstOverflows = false
+        var shortFitsOneLine = false
         composeRule.setContent {
             val measurer = rememberTextMeasurer()
             val density = LocalDensity.current
-            for ((_, wh) in canvases) {
-                val l = HomeLayout.compute(wh.first, wh.second)
-                val heroColPx = with(density) { l.heroCol.roundToPx() }
-                fittedSizes += fitHeroTitleSize(
-                    text = shortTitle,
-                    heroColPx = heroColPx,
-                    startSize = l.t.heroTitleMax.value.sp,
-                    floorSize = l.t.heroTitleMin.value.sp,
-                    measurer = measurer
-                ).value
-            }
-            // And it really is one line at start size.
-            for ((_, wh) in canvases) {
-                val l = HomeLayout.compute(wh.first, wh.second)
-                val heroColPx = with(density) { l.heroCol.roundToPx() }
-                val measured = measurer.measure(
-                    text = shortTitle,
-                    style = TextStyle(
-                        fontSize = l.t.heroTitleMax.value.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = (l.t.heroTitleMax.value * 1.1f).sp
-                    ),
-                    constraints = Constraints(maxWidth = (heroColPx * 0.97f).toInt()),
-                    maxLines = 1
-                )
-                assertTrue("short title exceeds 1 line at ${wh.first}x${wh.second}", measured.lineCount <= 1 && !measured.hasVisualOverflow)
-            }
+            // The hero copy width at 960: window 960 - hero
+            // pads (4 + 28) - copy side (24 + 24) = 880u.
+            val copyWidthPx = with(density) { 880.dp.roundToPx() }
+            val style = TextStyle(
+                fontSize = TvHomeSpec.HERO_TITLE.sp,
+                fontWeight = FontWeight.W800,
+                lineHeight = TvHomeSpec.HERO_TITLE.sp
+            )
+            val worst = measurer.measure(
+                text = worstCaseTitle,
+                style = style,
+                constraints = Constraints(maxWidth = copyWidthPx),
+                maxLines = 2
+            )
+            worstOverflows = worst.hasVisualOverflow
+            val short = measurer.measure(
+                text = "One Piece",
+                style = style,
+                constraints = Constraints(maxWidth = copyWidthPx),
+                maxLines = 1
+            )
+            shortFitsOneLine = short.lineCount <= 1 && !short.hasVisualOverflow
         }
         composeRule.waitForIdle()
-        assertEquals("one fitted size per canvas", canvases.size, fittedSizes.size)
-        for ((index, wh) in canvases.withIndex()) {
-            val l = HomeLayout.compute(wh.second.first, wh.second.second)
-            assertEquals(
-                "short title steps down at ${wh.first}",
-                l.t.heroTitleMax.value, fittedSizes[index], 0.01f
-            )
-        }
+        assertTrue("the worst case must overflow 2 lines at the fixed 52 (ellipsis contract)", worstOverflows)
+        assertTrue("a short title must fit one line at 52", shortFitsOneLine)
+    }
+
+    @Test fun `no synopsis in the hero, meta line present and uppercase`() {
+        composeHero(longRealTitle)
+        composeRule.onNodeWithText("A synopsis that must never appear in the hero.")
+            .assertDoesNotExist()
+        composeRule.onNodeWithText("ACTION · ADVENTURE · FANTASY · 24 EPISODES")
+            .assertExists()
     }
 }

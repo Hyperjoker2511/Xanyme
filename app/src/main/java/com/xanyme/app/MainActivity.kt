@@ -8,9 +8,7 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,12 +33,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,7 +50,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.xanyme.app.data.AppDatabase
-import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.firstOrNull
 import com.xanyme.app.ui.screens.BrowseScreen
 import com.xanyme.app.ui.screens.DetailsScreen
@@ -68,7 +60,6 @@ import com.xanyme.app.ui.screens.ScheduleScreen
 import com.xanyme.app.ui.screens.SearchScreen
 import com.xanyme.app.ui.screens.SettingsScreen
 import com.xanyme.app.ui.screens.SourcesScreen
-import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.theme.XanymeTheme
 
 fun Context.isTv(): Boolean {
@@ -241,75 +232,27 @@ fun XanymeApp(db: AppDatabase) {
         }
     }
 
-    // Full Bleed at the ROOT (1.2.0, hygiene item 9): on TV Home,
-    // the hero backdrop is composed HERE — a sibling beneath the
-    // whole Scaffold, sized by the screen itself — so the art
-    // fills the entire screen: behind the top nav and behind the
-    // content rows. Pre-1.2.0 the backdrop lived inside
-    // HomeScreen's content box, bounded by the Scaffold's content
-    // padding (the art stopped at the content area; the nav band
-    // stayed black) — the parent-bounded shape behind the owner's
-    // repeated "No bleed full". The pixel gate in
-    // HeroBackdropProofTest now samples this exact root structure.
-    //
-    // Haze (1.14.0, spec §2.2): ONE shared HazeState, remembered
-    // here at the Activity root. The FullBleedBackdrop root Box
-    // below is marked as the haze source (source marking only,
-    // no glass); TvNavBar is the only file that applies
-    // hazeEffect. The state is provided to the tree through
-    // LocalHazeState (Xreader's shape); a composition without a
-    // provider (the gates' direct compositions) gets null and
-    // the nav renders its plain translucent pane.
-    val hazeState = remember { dev.chrisbanes.haze.HazeState() }
-    val onHomeTv = isTv && currentRouteBase == "home"
-    androidx.compose.runtime.CompositionLocalProvider(
-        com.xanyme.app.ui.components.LocalHazeState provides hazeState
-    ) {
+    // The TV shell (1.15.0, Zangetsu frame — spec §3.1 +
+    // corrections C-B10/C-B14): on TV there is NO Scaffold
+    // topBar on ANY route. The 1.14.0 root layers are gone from
+    // the TV face — the root HazeState, the LocalHazeState
+    // provision and the FullBleedBackdrop root layer existed
+    // only for the old Home (C-B14) — and the TV content below
+    // sits inside TvShell (ui/tv), which paints the flat
+    // TvColors.Bg background, provides LocalTvScale, applies
+    // the tab-route content inset and overlays the left rail.
+    // With no topBar and no bottomBar on TV, the Scaffold's
+    // content padding is zero on every TV route, so the shell
+    // measures the full window. The phone shell below is
+    // behaviour-identical to 1.14.0: same Scaffold, same bottom
+    // NavigationBar, same PhoneTopBar overlay, same insets.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(com.xanyme.app.ui.theme.BackgroundDark)
     ) {
-        if (onHomeTv) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .hazeSource(hazeState)
-            ) {
-                com.xanyme.app.ui.screens.FullBleedBackdrop(
-                    media = com.xanyme.app.ui.components.HomeBackdropState.media
-                )
-            }
-        }
         Scaffold(
             containerColor = androidx.compose.ui.graphics.Color.Transparent,
-            topBar = {
-            // 1.14.0 (spec §2.4): on the TV Home route the Scaffold
-            // renders NO topBar — the pack nav composed inside
-            // Home itself (band 1) IS the nav, and the Home column
-            // owns the full W x H canvas from y=0. Every other TV
-            // route keeps the shipped 72dp TopBar exactly.
-            if (isTv && !isPlayer && !onHomeTv) {
-                TopBar(
-                    currentRoute = currentRouteBase,
-                    onNavigate = { route ->
-                        navController.navigate(route) {
-                            popUpTo("home") { inclusive = false }
-                            launchSingleTop = true
-                        }
-                    },
-                    // The bright-art veil signal (post-1.3.0):
-                    // only while the Home backdrop is on screen —
-                    // every other screen keeps the shipped 0.35
-                    // peak exactly.
-                    veilTarget = if (onHomeTv) {
-                        com.xanyme.app.ui.components.HomeBackdropState.veilTarget
-                    } else {
-                        0f
-                    }
-                )
-            }
-        },
         bottomBar = {
             if (!isTv && !isPlayer && !isDetails) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
@@ -334,28 +277,22 @@ fun XanymeApp(db: AppDatabase) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // On TV Home the content paints NO background
-                    // of its own — the root backdrop layer shows
-                    // through (1.2.0, item 9). Everywhere else the
-                    // theme background stands as before.
-                    .then(
-                        if (onHomeTv) {
-                            Modifier
+                    // TV: the flat frame background (TvShell
+                    // paints the same colour at its own root, so
+                    // the face is #0B0B0F from edge to edge).
+                    // Phone: the theme background, as shipped.
+                    .background(
+                        if (isTv) {
+                            com.xanyme.app.ui.tv.TvColors.Bg
                         } else {
-                            Modifier.background(MaterialTheme.colorScheme.background)
+                            MaterialTheme.colorScheme.background
                         }
                     )
-                    // 1.14.0 (spec §2.4): on the TV Home route the
-                    // content takes NO top padding — the pack nav
-                    // is band 1 of Home's own column, and the
-                    // separation ruling is satisfied by
-                    // construction (the hero is band 2 and can
-                    // never enter band 1). Every other route keeps
-                    // the shipped reservation (1.13.3's separation:
-                    // the bar's reservation is exactly its own
-                    // measured height). The root backdrop still
-                    // fills the whole screen behind the band
-                    // (1.2.0 stands).
+                    // The Scaffold's own reservations: on TV both
+                    // bars are absent, so this is zero on every
+                    // edge and TvShell owns the geometry; on the
+                    // phone it is exactly the shipped reservation
+                    // (the bottom NavigationBar's height).
                     .padding(
                         start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
                             padding.calculateRightPadding(LocalLayoutDirection.current)
@@ -367,7 +304,7 @@ fun XanymeApp(db: AppDatabase) {
                         } else {
                             padding.calculateRightPadding(LocalLayoutDirection.current)
                         },
-                        top = if (onHomeTv) 0.dp else padding.calculateTopPadding(),
+                        top = padding.calculateTopPadding(),
                         bottom = padding.calculateBottomPadding()
                     )
                     // The phone top bar's content inset (1.11.0):
@@ -388,6 +325,16 @@ fun XanymeApp(db: AppDatabase) {
                         }
                     )
             ) {
+            TvShellOrPlain(
+                isTv = isTv,
+                currentRoute = currentRouteBase,
+                onNavigate = { route ->
+                    navController.navigate(route) {
+                        popUpTo("home") { inclusive = false }
+                        launchSingleTop = true
+                    }
+                }
+            ) {
             NavHost(navController = navController, startDestination = "home") {
                 composable("home") {
                     HomeScreen(
@@ -399,9 +346,11 @@ fun XanymeApp(db: AppDatabase) {
                         },
                         onPlay = { id, ep -> guardedPlay("player/$id/$ep") },
                         onOpenDiagnostics = { navController.navigate("diagnostics") },
-                        // 1.14.0 (spec §2.1): the pack nav's route
-                        // identity + its navigate lambda (the same
-                        // shape as the TopBar's, above).
+                        // The current route's identity + the
+                        // navigate lambda (kept for the Home
+                        // screen's own chrome during the 1.15.0
+                        // transition; the shell's rail carries
+                        // TV navigation now).
                         selectedRoute = currentRouteBase,
                         onNavigate = { route ->
                             navController.navigate(route) {
@@ -483,6 +432,12 @@ fun XanymeApp(db: AppDatabase) {
                             navController.navigate("details/${media.id}")
                         }
                     )
+                }
+                composable("downloads") {
+                    // 1.15.0 (spec correction C-B6): the rail's
+                    // Downloads door — one composed placeholder
+                    // page; the feature is the next update.
+                    com.xanyme.app.ui.tv.DownloadsPlaceholderScreen()
                 }
                 composable("installed") {
                     com.xanyme.app.ui.screens.InstalledSourcesScreen(
@@ -628,6 +583,7 @@ fun XanymeApp(db: AppDatabase) {
                 }
             }
             }
+            }
         }
         // The phone top bar (1.11.0): an overlay INSIDE the root
         // Box, composed AFTER the Scaffold so it draws above the
@@ -642,7 +598,6 @@ fun XanymeApp(db: AppDatabase) {
                 }
             )
         }
-    }
     }
 }
 
@@ -693,159 +648,30 @@ private fun PhoneTopBar(onOpenSettings: () -> Unit) {
     }
 }
 
+
 /**
- * One TV top-nav entry: a pill that fills with the accent colour and
- * grows when the D-pad focus lands on it, so the viewer can always
- * see where they are. The current screen's label stays accent-tinted.
+ * The TV shell gate (1.15.0): on TV the whole NavHost sits
+ * inside [com.xanyme.app.ui.tv.TvShell] (left rail overlay,
+ * content inset, LocalTvScale, shell Back rules); on the phone
+ * the content composes directly, exactly as shipped. The old
+ * TV TopBar and its TopNavItem pills are deleted with the
+ * 1.14.0 frame — no TV route carries a top bar in 1.15.0
+ * (spec correction C-B14).
  */
 @Composable
-private fun TopNavItem(label: String, selected: Boolean, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Box(
-        modifier = Modifier
-            .padding(horizontal = 6.dp)
-            .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
-            .graphicsLayer {
-                if (focused) {
-                    scaleX = 1.08f
-                    scaleY = 1.08f
-                }
-            }
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-            .background(if (focused) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = when {
-                focused -> MaterialTheme.colorScheme.onPrimary
-                selected -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium
+private fun TvShellOrPlain(
+    isTv: Boolean,
+    currentRoute: String,
+    onNavigate: (String) -> Unit,
+    content: @Composable () -> Unit
+) {
+    if (isTv) {
+        com.xanyme.app.ui.tv.TvShell(
+            currentRoute = currentRoute,
+            onNavigate = onNavigate,
+            content = content
         )
-    }
-}
-
-@Composable
-fun TopBar(currentRoute: String, onNavigate: (String) -> Unit, veilTarget: Float = 0f) {
-    // The gradient's peak follows the hero's bright-art veil
-    // (post-1.3.0): 0.35 at veil 0 — the value the 1.2.1 survival
-    // gate proved — rising to 0.65 at full veil so the nav band
-    // keeps its near-black read when the backdrop art is bright.
-    // Animated on the backdrop's own 400 ms tween so the bar and
-    // the veil strengthen in step. Off Home (or on dark art) the
-    // peak is the shipped 0.35, unchanged.
-    val veil by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = veilTarget,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 400),
-        label = "topBarVeil"
-    )
-    val peak = com.xanyme.app.ui.components.BackdropVeil.topBarPeakFor(veil)
-    // THE LIQUID-GLASS FINISH (1.13.3 — the owner's word:
-    // "Just use nav bar liquid glass", with his nuance that
-    // the bar's elements stand on the glass as SEPARATE
-    // components). The bar stays in its own separated 72dp
-    // band (1.13.3's separation — the glass is the band's
-    // finish, never a merge with the hero below), and its
-    // composition is unchanged: the wordmark, each TopNavItem
-    // pill (the selected tab its own accent piece) and the
-    // two icon buttons stand on the pane as distinct pieces.
-    // Only the pane's finish changes:
-    //  - the veil-following black ramp stays as the TOP of
-    //    the pane — it is the bar's legibility logic (the
-    //    near-black read over bright art the gates prove),
-    //    at the labels' height it is exactly the shipped
-    //    gradient's strength;
-    //  - low in the pane, where no label sits, a soft white
-    //    sheen (0.10, rising with the veil to 0.16) gives
-    //    the pane its frosted, light-catching body, and a
-    //    1dp lit edge closes the pane's bottom — the line
-    //    that separates the glass from the hero below.
-    // What the finish is NOT: a sampled backdrop blur.
-    // This stack (foundation 1.7.6) has no composable
-    // backdrop-blur surface — Modifier.blur acts on a
-    // composable's own content, never the scene behind it —
-    // and the owner's box runs Android 11 (API 30), below
-    // the API 31 render-effect era; the tree carries no
-    // blur library and its only blur idioms are
-    // bitmap-level (the portrait backdrop). So on every
-    // platform this build runs on, the glass is the honest
-    // translucent finish above: the backdrop shows THROUGH
-    // the pane's tint rather than through a blur. A true
-    // sampled blur is a future library decision, not
-    // something to fake here.
-    val sheen = 0.10f + 0.06f *
-        (veil / com.xanyme.app.ui.components.BackdropVeil.VEIL_CAP)
-            .coerceIn(0f, 1f)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(72.dp)
-            .background(
-                androidx.compose.ui.graphics.Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0f to androidx.compose.ui.graphics.Color.Black
-                            .copy(alpha = peak),
-                        0.55f to androidx.compose.ui.graphics.Color.Black
-                            .copy(alpha = peak * 0.45f),
-                        0.78f to androidx.compose.ui.graphics.Color.White
-                            .copy(alpha = sheen * 0.55f),
-                        0.92f to androidx.compose.ui.graphics.Color.White
-                            .copy(alpha = sheen),
-                        1f to androidx.compose.ui.graphics.Color.White
-                            .copy(alpha = sheen * 0.6f)
-                    )
-                )
-            )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 24.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Xanyme",
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(end = 48.dp)
-            )
-            for (item in TOP_NAV) {
-                TopNavItem(
-                    label = item.label,
-                    selected = currentRoute == item.route,
-                    onClick = { onNavigate(item.route) }
-                )
-            }
-            Box(modifier = Modifier.weight(1f))
-            IconButton(
-                onClick = { onNavigate("search") },
-                modifier = Modifier.tvFocus(isTv = true, shape = androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-            ) {
-                Icon(Icons.Filled.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.onBackground)
-            }
-            IconButton(
-                onClick = { onNavigate("settings") },
-                modifier = Modifier.tvFocus(isTv = true, shape = androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-            ) {
-                Icon(Icons.Filled.AccountCircle, contentDescription = "Account", tint = MaterialTheme.colorScheme.onBackground)
-            }
-        }
-        // The pane's lit bottom edge (1.13.3): a 1dp hairline
-        // of light where the glass ends and the hero begins.
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(
-                    androidx.compose.ui.graphics.Color.White.copy(alpha = 0.20f)
-                )
-        )
+    } else {
+        content()
     }
 }

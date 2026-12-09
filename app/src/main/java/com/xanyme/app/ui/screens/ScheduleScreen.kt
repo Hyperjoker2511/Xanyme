@@ -1,10 +1,12 @@
 package com.xanyme.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -50,8 +54,13 @@ import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.SurfaceFill
 import com.xanyme.app.ui.theme.SurfaceVariantDark
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.tv.tvFloatFocus
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -108,6 +117,22 @@ fun ScheduleScreen(
         } else {
             entries = result
         }
+    }
+
+    if (isTv) {
+        // TV Schedule in the Zangetsu frame (spec §3.6 as
+        // corrected by C-B12/C-B13): Anime / My List chips, the
+        // "From your list" rail, a 7-day strip and per-day rails.
+        // The phone page below is untouched.
+        TvScheduleContent(
+            entries = entries,
+            failed = failed,
+            watchingIds = watchingIds,
+            zone = zone,
+            onRetry = { reloadKey++ },
+            onOpenDetails = onOpenDetails
+        )
+        return
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -374,6 +399,317 @@ private fun ScheduleRow(
                 }
             }
         }
+    }
+}
+
+// ---- TV Schedule (1.15.0, spec §3.6 + C-B12/C-B13) ----
+
+/**
+ * The air pill's label, TEMPORAL ONLY (C-B13): no LIVE /
+ * airing-now treatment exists in the frame. Pure so the
+ * thresholds are pinned off-device: passed → "Aired";
+ * under 60 min → "Soon"; under 24 h → "in {h}h"; beyond →
+ * "in {d}d".
+ */
+internal fun airPillLabel(airingAtSec: Long, nowSec: Long): String {
+    val diff = airingAtSec - nowSec
+    return when {
+        diff < 0 -> "Aired"
+        diff < 3600 -> "Soon"
+        diff < 86400 -> "in ${diff / 3600}h"
+        else -> "in ${diff / 86400}d"
+    }
+}
+
+@Composable
+private fun TvScheduleContent(
+    entries: List<AiringScheduleEntry>?,
+    failed: Boolean,
+    watchingIds: Set<Int>,
+    zone: ZoneId,
+    onRetry: () -> Unit,
+    onOpenDetails: (Media) -> Unit
+) {
+    val accent = AccentStore.current.color
+    val today = remember { LocalDate.now(zone) }
+    var myListTab by remember { mutableStateOf(false) }
+    var selectedDate by remember { mutableStateOf(today) }
+    val nowSec = remember { Instant.now().epochSecond }
+
+    Column(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
+        // Title: 22u/600 in an H48u row, top gap 16u.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = du(48f), top = du(16f), end = du(48f))
+                .height(du(48f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Airing this week",
+                color = TvColors.Text,
+                fontSize = su(22f),
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        // Tab chips: Anime / My List only (Movies & TV is CUT,
+        // C-B12). H20/V10 padding, radius 20u, border 2u;
+        // selected = accent 18% fill + accent border + accent
+        // text; rest Surface2 + Secondary; label 15u.
+        Row(
+            modifier = Modifier.padding(start = du(48f), top = du(4f)),
+            horizontalArrangement = Arrangement.spacedBy(du(12f))
+        ) {
+            for ((label, mine) in listOf("Anime" to false, "My List" to true)) {
+                val selected = myListTab == mine
+                val chipShape = RoundedCornerShape(du(20f))
+                Box(
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(if (selected) accent.copy(alpha = 0.18f) else TvColors.Surface2)
+                        .border(du(2f), if (selected) accent else TvColors.Surface2, chipShape)
+                        .tvFloatFocus(1.0f)
+                        .clickable { myListTab = mine }
+                        .padding(horizontal = du(20f), vertical = du(10f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        label,
+                        color = if (selected) accent else TvColors.Secondary,
+                        fontSize = su(15f),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        when {
+            failed -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        "We couldn't load the airing schedule.",
+                        color = TvColors.Text,
+                        fontSize = su(20f),
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "Check your connection and try again.",
+                        color = TvColors.Secondary,
+                        fontSize = su(15f),
+                        modifier = Modifier.padding(top = du(8f))
+                    )
+                    Spacer(modifier = Modifier.height(du(16f)))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(du(20f)))
+                            .background(accent)
+                            .tvFloatFocus(1.0f)
+                            .clickable { onRetry() }
+                            .padding(horizontal = du(20f), vertical = du(10f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Try again", color = Color.Black, fontSize = su(15f), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            entries == null -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(color = accent)
+                    Text(
+                        "Loading this week's schedule…",
+                        color = TvColors.Secondary,
+                        fontSize = su(15f),
+                        modifier = Modifier.padding(top = du(16f))
+                    )
+                }
+            }
+
+            entries.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Nothing airing this week for the shows we found.",
+                        color = TvColors.Text,
+                        fontSize = su(20f),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            else -> {
+                val sections = remember(entries, watchingIds) {
+                    buildScheduleSections(entries, watchingIds, today, zone)
+                }
+                fun isWatching(e: AiringScheduleEntry) =
+                    e.media?.id?.let { it in watchingIds } == true
+                // My List = the same day schedule filtered to
+                // Watching library entries (C-B12).
+                val days = sections.days.map { day ->
+                    if (myListTab) day.copy(entries = day.entries.filter { isWatching(it) }) else day
+                }
+                // "From your list" rail (C-B13): today's Watching
+                // entries — the live pinnedToday — as a rail ABOVE
+                // the day strip, in frame metrics.
+                if (sections.pinnedToday.isNotEmpty()) {
+                    Text(
+                        "From your list",
+                        color = TvColors.Text,
+                        fontSize = su(20f),
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = du(48f), top = du(20f), bottom = du(10f))
+                    )
+                    LazyRow(
+                        modifier = Modifier.height(du(264f)),
+                        contentPadding = PaddingValues(start = du(48f), end = du(24f)),
+                        horizontalArrangement = Arrangement.spacedBy(du(16f))
+                    ) {
+                        items(
+                            sections.pinnedToday,
+                            key = { e -> "pinned-${e.media?.id}-${e.episode}-${e.airingAt}" }
+                        ) { entry ->
+                            TvScheduleCard(entry, nowSec, zone) { entry.media?.let { onOpenDetails(it) } }
+                        }
+                    }
+                }
+                // Day strip: height 64u, H40u padding, item gap
+                // 12u, 7 days from today.
+                val week = remember(today) { (0..6).map { today.plusDays(it.toLong()) } }
+                LazyRow(
+                    modifier = Modifier.height(du(64f)),
+                    contentPadding = PaddingValues(horizontal = du(40f)),
+                    horizontalArrangement = Arrangement.spacedBy(du(12f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(week, key = { d -> d.toString() }) { date ->
+                        val selected = date == selectedDate
+                        val chipShape = RoundedCornerShape(du(20f))
+                        Box(
+                            modifier = Modifier
+                                .clip(chipShape)
+                                .background(if (selected) accent else TvColors.Surface2)
+                                .tvFloatFocus(1.0f)
+                                .clickable { selectedDate = date }
+                                .padding(horizontal = du(20f), vertical = du(10f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "${scheduleDayLabel(date, today)} ${date.dayOfMonth}",
+                                color = if (selected) Color.Black else TvColors.Secondary,
+                                fontSize = su(15f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+                // The selected day's rail: height 264u (poster
+                // 190 + gap 6 + line ≈15 + focus/shadow ≈34 +
+                // slack ≈19, C-B2).
+                val dayEntries = days.firstOrNull { it.date == selectedDate }?.entries ?: emptyList()
+                if (dayEntries.isEmpty()) {
+                    Text(
+                        if (myListTab) "None of your shows air this day."
+                        else "Nothing airing this day.",
+                        color = TvColors.Secondary,
+                        fontSize = su(15f),
+                        modifier = Modifier.padding(start = du(48f), top = du(16f))
+                    )
+                } else {
+                    LazyRow(
+                        modifier = Modifier.height(du(264f)),
+                        contentPadding = PaddingValues(start = du(40f), end = du(24f)),
+                        horizontalArrangement = Arrangement.spacedBy(du(16f))
+                    ) {
+                        items(
+                            dayEntries,
+                            key = { e -> "${selectedDate}-${e.media?.id}-${e.episode}-${e.airingAt}" }
+                        ) { entry ->
+                            TvScheduleCard(entry, nowSec, zone) { entry.media?.let { onOpenDetails(it) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One Schedule rail card (spec §3.6): 134u wide, poster
+ * 134×190u radius 10u, tvFloatFocus 1.06, the temporal air pill
+ * at the poster's top-left (6/6u), and ONE 11u line under the
+ * poster (gap 6u) — "Ep {n} · {time}". No title under the card;
+ * the title is the card's content description (focus label).
+ */
+@Composable
+private fun TvScheduleCard(
+    entry: AiringScheduleEntry,
+    nowSec: Long,
+    zone: ZoneId,
+    onClick: () -> Unit
+) {
+    val media = entry.media ?: return
+    val accent = AccentStore.current.color
+    val pillLabel = airPillLabel(entry.airingAt ?: 0L, nowSec)
+    Column(modifier = Modifier.width(du(134f))) {
+        Box(
+            modifier = Modifier
+                .size(du(134f), du(190f))
+                .tvFloatFocus(1.06f)
+                .clip(RoundedCornerShape(du(10f)))
+                .background(TvColors.Surface2)
+                .clickable { onClick() }
+        ) {
+            val density = LocalDensity.current
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(media.coverUrl().orEmpty())
+                    .size(with(density) { du(134f).roundToPx() }, with(density) { du(190f).roundToPx() })
+                    .crossfade(false)
+                    .build(),
+                contentDescription = media.titleText(),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Air pill: poster top-left 6/6u, padding H7/V3u,
+            // radius 999, 10.5u/800 — temporal only (C-B13).
+            val pillBg: Color
+            val pillFg: Color
+            when (pillLabel) {
+                "Aired" -> { pillBg = Color.Black.copy(alpha = 0.54f); pillFg = TvColors.Tertiary }
+                "Soon" -> { pillBg = accent; pillFg = Color.White }
+                else -> { pillBg = Color.Black.copy(alpha = 0.54f); pillFg = Color.White }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = du(6f), top = du(6f))
+                    .clip(RoundedCornerShape(du(999f)))
+                    .background(pillBg)
+                    .padding(horizontal = du(7f), vertical = du(3f))
+            ) {
+                Text(
+                    pillLabel,
+                    color = pillFg,
+                    fontSize = su(10.5f),
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(du(6f)))
+        Text(
+            "Ep ${entry.episode ?: "?"} · ${airingTimeText(entry.airingAt ?: 0L, zone)}",
+            color = TvColors.Secondary,
+            fontSize = su(11f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

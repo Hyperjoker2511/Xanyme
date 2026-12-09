@@ -14,7 +14,42 @@ import java.util.concurrent.TimeUnit
 // (score sync is out of scope for v1, §5.2).
 
 data class ViewerWrapper(val Viewer: ViewerDto? = null)
-data class ViewerDto(val id: Int? = null, val name: String? = null)
+data class ViewerDto(
+    val id: Int? = null,
+    val name: String? = null,
+    // 1.15.0 (spec correction C-B10): the rail's avatar block
+    // reads the AniList avatar through the Viewer query's
+    // `avatar { large }` extension.
+    val avatar: ViewerAvatarDto? = null
+)
+data class ViewerAvatarDto(val large: String? = null)
+
+/**
+ * The signed-in viewer's display identity (name + avatar URL),
+ * held IN MEMORY ONLY (1.15.0, C-B10): [AniListAuthClient.viewer]
+ * publishes every successful Viewer result here, and the TV
+ * shell's avatar block reads it. Nothing is persisted — the
+ * auth store's non-secret compartment deliberately holds only
+ * userId / username / expiry / last-sync (see AniListAuth), so
+ * the avatar is re-fetched by the shell's Viewer call instead
+ * of stored. Compose snapshot state, like HomeBackdropState.
+ */
+object AniListViewerState {
+    var viewerName: String? by androidx.compose.runtime.mutableStateOf(null)
+        private set
+    var avatarUrl: String? by androidx.compose.runtime.mutableStateOf(null)
+        private set
+
+    fun update(viewer: ViewerDto) {
+        viewer.name?.let { viewerName = it }
+        avatarUrl = viewer.avatar?.large
+    }
+
+    fun clear() {
+        viewerName = null
+        avatarUrl = null
+    }
+}
 
 data class CollectionWrapper(val MediaListCollection: CollectionDto? = null)
 data class CollectionDto(
@@ -170,8 +205,16 @@ class AniListAuthClient internal constructor(
         }
     }
 
-    suspend fun viewer(): AuthCallResult<ViewerWrapper> = call {
-        service.viewer(GraphQlRequest("query { Viewer { id name } }"))
+    suspend fun viewer(): AuthCallResult<ViewerWrapper> {
+        val result = call {
+            service.viewer(GraphQlRequest(VIEWER_QUERY))
+        }
+        // Publish the display identity for the TV shell's
+        // avatar block (1.15.0, C-B10) — in-memory only.
+        if (result.isSuccess) {
+            result.body?.data?.Viewer?.let { AniListViewerState.update(it) }
+        }
+        return result
     }
 
     suspend fun collection(userId: Int, chunk: Int): AuthCallResult<CollectionWrapper> = call {
@@ -215,6 +258,11 @@ class AniListAuthClient internal constructor(
     }
 
     companion object {
+        /** The Viewer query (1.15.0): extended with
+         *  `avatar { large }` for the rail's avatar block
+         *  (spec correction C-B10). */
+        const val VIEWER_QUERY = "query { Viewer { id name avatar { large } } }"
+
         const val COLLECTION_QUERY = """
 query (${'$'}userId: Int, ${'$'}type: MediaType, ${'$'}chunk: Int) {
   MediaListCollection(userId: ${'$'}userId, type: ${'$'}type, chunk: ${'$'}chunk) {

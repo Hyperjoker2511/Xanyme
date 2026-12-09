@@ -7,6 +7,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +25,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.xanyme.app.data.AniListApi
+import com.xanyme.app.data.AniListAuth
+import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionBridge
@@ -75,6 +85,7 @@ import com.xanyme.app.data.PlaybackRequest
 import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceStatus
+import com.xanyme.app.data.SyncUiState
 import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.ErrorView
@@ -83,10 +94,18 @@ import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import com.xanyme.app.ui.theme.TextSecondary
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.tv.tvBoxFocus
+import com.xanyme.app.ui.tv.tvFloatFocus
+import com.xanyme.app.ui.tv.tvPillFocus
+import com.xanyme.app.ui.tv.tvRowFocus as tvFrameRowFocus
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
@@ -151,6 +170,17 @@ fun DetailsScreen(
     var error by remember { mutableStateOf(false) }
     var retryTick by remember { mutableStateOf(0) }
     var inLibrary by remember { mutableStateOf(false) }
+    // The library entry's status + score, mirrored beside
+    // [inLibrary] (1.15.0, TV Details): the TV left pane's
+    // "My List / current status" action and its status sheet
+    // read these; every write site in this screen that flips
+    // [inLibrary] keeps them in step.
+    var libraryStatus by remember { mutableStateOf<String?>(null) }
+    var libraryScore by remember { mutableStateOf<Int?>(null) }
+    // TV Details sheets (1.15.0): the My List status sheet and
+    // the Tracking (AniList) sheet, opened from the left pane.
+    var statusSheetOpen by remember { mutableStateOf(false) }
+    var trackingSheetOpen by remember { mutableStateOf(false) }
     var watchedEp by remember { mutableStateOf(0) }
     var expanded by remember { mutableStateOf(false) }
     // Saved per-episode positions, for the "Left at mm:ss" rows.
@@ -222,6 +252,9 @@ fun DetailsScreen(
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val autoRowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val healthStatuses by SourceHealth.statuses.collectAsState()
+    // AniList sync state for the TV Tracking sheet (1.15.0) —
+    // the same flow Settings' Account section renders.
+    val syncUiState by AniListSync.uiState.collectAsState()
     val scope = rememberCoroutineScope()
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, isTv
@@ -272,6 +305,8 @@ fun DetailsScreen(
         if (m == null) return@LaunchedEffect
         val entry = db.library().get(mediaId)
         inLibrary = entry != null
+        libraryStatus = entry?.status
+        libraryScore = entry?.score
         watchedEp = entry?.watchedEpisode ?: 0
         epProgress = try {
             db.progress().forMedia(mediaId).associateBy { it.episode }
@@ -422,7 +457,10 @@ fun DetailsScreen(
     val watchFromItemIndex = 3
 
     LaunchedEffect(focusPickerTick) {
-        if (focusPickerTick > 0) {
+        // Phone only: the TV pane runs its own picker-focus
+        // effect against its own list + requester (1.15.0) —
+        // this list and requester are not composed on TV.
+        if (focusPickerTick > 0 && !isTv) {
             listState.animateScrollToItem(watchFromItemIndex)
             autoRowFocus.requestFocus()
         }
@@ -452,6 +490,9 @@ fun DetailsScreen(
     var pendingJumpEp by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(pendingJumpEp, activeChunkIdx) {
         val n = pendingJumpEp ?: return@LaunchedEffect
+        // TV runs the twin of this effect against its own list
+        // state inside the TV pane (1.15.0).
+        if (isTv) return@LaunchedEffect
         val pos = activeChunk.indexOfFirst { it.number == n }
         if (pos >= 0) {
             val firstRowIndex = 3 +
@@ -532,7 +573,14 @@ fun DetailsScreen(
                         lastWatched = System.currentTimeMillis()
                     )
                 )
-                if (entry == null) inLibrary = true
+                if (entry == null) {
+                    inLibrary = true
+                    libraryStatus = if (total != null && total > 0 && newWatched >= total) {
+                        "COMPLETED"
+                    } else {
+                        "WATCHING"
+                    }
+                }
                 watchedEp = newWatched
             } else {
                 if (n <= watchedEp) {
@@ -545,6 +593,7 @@ fun DetailsScreen(
                                 lastWatched = System.currentTimeMillis()
                             )
                         )
+                        if (entry.status == "COMPLETED") libraryStatus = "WATCHING"
                     }
                     watchedEp = newWatched
                 }
@@ -554,6 +603,961 @@ fun DetailsScreen(
         }
     }
 
+    // Set (or clear, with null) this title's library status —
+    // the write behind the TV My List sheet (1.15.0). Goes
+    // through LibraryStore like every library write on this
+    // screen; an existing entry keeps its watched count and
+    // score, a new entry starts from the current progress.
+    fun setLibraryStatus(newStatus: String?) {
+        scope.launch {
+            if (newStatus == null) {
+                LibraryStore(db).delete(mediaId)
+                inLibrary = false
+                libraryStatus = null
+                libraryScore = null
+            } else {
+                val entry = db.library().get(mediaId)
+                val base = entry ?: LibraryEntry(
+                    mediaId = mediaId,
+                    title = m.titleText(),
+                    coverUrl = m.coverUrl(),
+                    status = newStatus,
+                    watchedEpisode = watchedEp,
+                    totalEpisodes = m.episodes,
+                    lastWatched = System.currentTimeMillis()
+                )
+                LibraryStore(db).upsert(
+                    base.copy(status = newStatus, lastWatched = System.currentTimeMillis())
+                )
+                inLibrary = true
+                libraryStatus = newStatus
+                if (entry == null) libraryScore = null
+            }
+        }
+    }
+
+    // ---- TV Details (1.15.0, Zangetsu frame §3.5 as corrected
+    // by C-B5 / C-B14): two panes on flat TvColors.Bg, measured
+    // from the screen edge — no rail, no shell inset, no
+    // backdrop band anywhere. Every action and data path is the
+    // screen's existing engine (playEpisode, markEpisode, the
+    // source picks, pairing, AniList sync), shared with the
+    // phone face; only the presentation is new. The frame's
+    // Download button is OMITTED (coordination decision in
+    // BUILD-1.15.0: no episode-download engine exists until the
+    // next weekly update, and a dead button is forbidden).
+    val tvDetailsPane: @Composable () -> Unit = {
+        val accent = AccentStore.current.color
+        val tvContext = androidx.compose.ui.platform.LocalContext.current
+        val trackerConnected = remember { AniListAuth.isSignedIn(tvContext) }
+        val tvListState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val tvPlayFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        val tvPickerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        var tvFocusClaimed by remember { mutableStateOf(false) }
+        // Play autofocus, latched once per screen entry (the
+        // same discipline as the phone face's claim below).
+        LaunchedEffect(Unit) {
+            if (!tvFocusClaimed) {
+                tvFocusClaimed = true
+                runCatching { tvPlayFocus.requestFocus() }
+            }
+        }
+        // Play with no pick: the Sources tab opens and focus
+        // lands on its Auto row — the TV twin of the phone
+        // picker-focus effect above.
+        LaunchedEffect(focusPickerTick) {
+            if (focusPickerTick > 0) {
+                tab = 2
+                runCatching { tvPickerFocus.requestFocus() }
+            }
+        }
+        // Jump-to-episode scroll against the TV list: header
+        // item, then (multi-range shows only) the jump/search
+        // item and the range rail precede the first row.
+        LaunchedEffect(pendingJumpEp, activeChunkIdx) {
+            val n = pendingJumpEp ?: return@LaunchedEffect
+            val pos = activeChunk.indexOfFirst { it.number == n }
+            if (pos >= 0) {
+                val firstRow = 1 + (if (epChunks.size > 1) 2 else 0)
+                runCatching { tvListState.animateScrollToItem(firstRow + pos) }
+            }
+        }
+        val nextEp = (watchedEp + 1).coerceAtLeast(1)
+        val tvPlayLabel = if (watchedEp > 0 || (epProgress[nextEp]?.positionMs ?: 0L) > 0L) {
+            "Continue E$nextEp"
+        } else {
+            "Play"
+        }
+        val cleanSynopsis = remember(m.description) {
+            m.description
+                ?.replace(Regex("<[^>]*>"), "")
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }
+        Row(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
+            // ---- Left pane: fixed 300u, the focus column ----
+            Column(modifier = Modifier.width(du(300f)).fillMaxHeight()) {
+                // Back (padding L8 / T4).
+                Row(modifier = Modifier.padding(start = du(8f), top = du(4f))) {
+                    var backFocused by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(du(24f)))
+                            .background(if (backFocused) Color.White else Color.Transparent)
+                            .tvPillFocus()
+                            .onFocusChanged { backFocused = it.isFocused }
+                            .clickable { onBack() }
+                            .padding(horizontal = du(14f), vertical = du(8f)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = if (backFocused) Color.Black else TvColors.Text,
+                            modifier = Modifier.size(du(20f))
+                        )
+                        Spacer(modifier = Modifier.width(du(6f)))
+                        Text(
+                            "Back",
+                            color = if (backFocused) Color.Black else TvColors.Text,
+                            fontSize = su(15f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                // Poster — flex-5 zone, cover-fit (the crop is
+                // the frame's own behaviour, C-N1). Long-press /
+                // focused actions button opens the same poster
+                // actions dialog as the phone face.
+                Box(
+                    modifier = Modifier
+                        .weight(5f)
+                        .fillMaxWidth()
+                        .padding(start = du(20f), top = du(8f), end = du(12f))
+                ) {
+                    var posterFocused by remember { mutableStateOf(false) }
+                    AsyncImage(
+                        model = coil.request.ImageRequest.Builder(tvContext)
+                            .data(m.coverUrl()).size(320, 480).crossfade(false).build(),
+                        contentDescription = m.titleText(),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(du(12f)))
+                            .background(TvColors.Surface2)
+                            .tvFloatFocus()
+                            .onFocusChanged { posterFocused = it.isFocused || it.hasFocus }
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = { posterActionsOpen = true }
+                            )
+                    )
+                    if (posterFocused) {
+                        com.xanyme.app.ui.components.PosterActionsButton(
+                            onClick = { posterActionsOpen = true },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                        )
+                    }
+                }
+                // Title / meta / buttons — flex-4 scroll zone.
+                Column(
+                    modifier = Modifier
+                        .weight(4f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = du(20f), top = du(14f), end = du(12f), bottom = du(16f))
+                ) {
+                    Text(
+                        m.titleText(),
+                        color = TvColors.Text,
+                        fontSize = su(18f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val metaParts = mutableListOf<String>()
+                    m.seasonYear?.let { metaParts += it.toString() }
+                    metaParts += if (m.episodes != null) {
+                        "${m.episodes} episodes"
+                    } else {
+                        episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
+                    }
+                    metaParts += prettyStatus(m.status)
+                    Text(
+                        metaParts.joinToString(" · "),
+                        color = TvColors.Secondary,
+                        fontSize = su(13f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = du(6f))
+                    )
+                    // "Your progress" — the pre-frame header
+                    // element, homed under the meta line.
+                    val totalEps = m.episodes ?: 0
+                    if (watchedEp > 0 && totalEps > 0) {
+                        Text(
+                            "Your progress — $watchedEp of $totalEps",
+                            color = TvColors.Secondary,
+                            fontSize = su(13f),
+                            modifier = Modifier.padding(top = du(10f))
+                        )
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { watchedEp.toFloat() / totalEps },
+                            color = accent,
+                            trackColor = TvColors.Surface2,
+                            modifier = Modifier
+                                .padding(top = du(6f))
+                                .fillMaxWidth()
+                                .height(du(4f))
+                                .clip(RoundedCornerShape(du(2f)))
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(du(22f)))
+                    Column(verticalArrangement = Arrangement.spacedBy(du(10f))) {
+                        // Play — white fill, black icon, autofocused.
+                        TvDetailsActionButton(
+                            label = tvPlayLabel,
+                            icon = Icons.Filled.PlayArrow,
+                            fill = Color.White,
+                            contentColor = Color.Black,
+                            iconSize = 26f,
+                            modifier = Modifier.focusRequester(tvPlayFocus),
+                            onClick = { playEpisode(nextEp) }
+                        )
+                        // Matched-source line + "Wrong title?"
+                        // (Q10 / C-B5): a summary of the pick
+                        // state — Auto-first, naming its pick —
+                        // and the door into the Sources tab,
+                        // where the full picker and the pairing
+                        // correction live.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(du(52f))
+                                .clip(RoundedCornerShape(du(8f)))
+                                .background(TvColors.Surface2)
+                                .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                .clickable { tab = 2 }
+                                .padding(horizontal = du(16f)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    when {
+                                        LoadedExtensions.all().isEmpty() -> "No sources installed"
+                                        pickChoice == null -> "No source picked yet"
+                                        pickChoice == "auto" ->
+                                            autoResolvedMatch?.let { "Auto · ${it.source.name}" }
+                                                ?: "Auto · no match yet"
+                                        selected != null -> selected.source.name
+                                        else -> "Your pick isn't available"
+                                    },
+                                    color = TvColors.Text,
+                                    fontSize = su(14f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    if (pickChoice != null && selected != null) {
+                                        "${com.xanyme.app.data.coverageText(matchedCount, m.episodes)} · Wrong title?"
+                                    } else {
+                                        "Wrong title?"
+                                    },
+                                    color = TvColors.Secondary,
+                                    fontSize = su(12f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = du(2f))
+                                )
+                            }
+                        }
+                        TvDetailsActionButton(
+                            label = "Search episodes",
+                            icon = Icons.Filled.Search,
+                            fill = TvColors.Surface2,
+                            contentColor = TvColors.Text,
+                            onClick = { tab = 1 }
+                        )
+                        // My List / current status — the sheet
+                        // (body level) sets the status. Active
+                        // (in the list) = accent icon + label.
+                        TvDetailsActionButton(
+                            label = if (inLibrary) prettyLibraryStatus(libraryStatus) else "My List",
+                            icon = if (inLibrary) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            fill = TvColors.Surface2,
+                            contentColor = if (inLibrary) accent else TvColors.Text,
+                            onClick = { statusSheetOpen = true }
+                        )
+                        // Tracking — only when a tracker is
+                        // connected (AniList signed in).
+                        if (trackerConnected) {
+                            TvDetailsActionButton(
+                                label = "Tracking",
+                                icon = Icons.Filled.Sync,
+                                fill = TvColors.Surface2,
+                                contentColor = TvColors.Text,
+                                onClick = { trackingSheetOpen = true }
+                            )
+                        }
+                    }
+                }
+            }
+            // 1px hairline divider between the panes.
+            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(TvColors.Surface2))
+            // ---- Right pane: tab bar + tab body ----
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                // Tab bar, 56u — the tree's LIVE tab set in
+                // frame metrics (C-B5): Overview / Episodes /
+                // Sources / Related (Related only when
+                // relations exist, as today).
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(du(56f))
+                        .padding(horizontal = du(12f)),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(du(6f))
+                ) {
+                    TvDetailsTab("Overview", tab == 0) { tab = 0 }
+                    TvDetailsTab("Episodes", tab == 1) { tab = 1 }
+                    TvDetailsTab("Sources", tab == 2) { tab = 2 }
+                    if (hasRelated) {
+                        TvDetailsTab("Related", tab == 3) { tab = 3 }
+                    }
+                }
+                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(TvColors.Surface2))
+                when {
+                    tab == 0 -> {
+                        // Overview — ONLY fetched data (C-B5):
+                        // synopsis, year, format, score, episode
+                        // count, status, genres, and the "18+"
+                        // chip when isAdult. No studios (cut,
+                        // R2-B1), no cast/director/version rows.
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                start = du(28f), end = du(28f), top = du(20f), bottom = du(24f)
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(du(16f))
+                        ) {
+                            if (m.isAdult) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(du(6f)))
+                                            .background(TvColors.Surface2)
+                                            .padding(horizontal = du(10f), vertical = du(4f))
+                                    ) {
+                                        Text(
+                                            "18+",
+                                            color = TvColors.Text,
+                                            fontSize = su(12f),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            if (cleanSynopsis != null) {
+                                item {
+                                    Column {
+                                        Text(
+                                            cleanSynopsis,
+                                            color = TvColors.Text,
+                                            fontSize = su(18f),
+                                            lineHeight = su(26.1f),
+                                            maxLines = if (expanded) Int.MAX_VALUE else 4,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (cleanSynopsis.length > 300) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = du(12f))
+                                                    .clip(RoundedCornerShape(du(8f)))
+                                                    .background(TvColors.Surface2)
+                                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                                    .clickable { expanded = !expanded }
+                                                    .padding(horizontal = du(14f), vertical = du(8f))
+                                            ) {
+                                                Text(
+                                                    if (expanded) "Show less" else "Read more",
+                                                    color = TvColors.Text,
+                                                    fontSize = su(14f),
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(du(10f))) {
+                                    TvFactRow(
+                                        "Year",
+                                        when {
+                                            m.seasonYear != null && !m.season.isNullOrBlank() ->
+                                                "${m.season.lowercase().replaceFirstChar { it.uppercase() }} ${m.seasonYear}"
+                                            m.seasonYear != null -> m.seasonYear.toString()
+                                            else -> "—"
+                                        }
+                                    )
+                                    TvFactRow("Format", prettyFormat(m.format))
+                                    m.scoreText()?.let { TvFactRow("Score", "★ $it", TvColors.Gold) }
+                                    TvFactRow(
+                                        "Episodes",
+                                        episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
+                                    )
+                                    TvFactRow("Status", prettyStatus(m.status))
+                                    m.duration?.let { TvFactRow("Duration", "$it min") }
+                                }
+                            }
+                            item { CountdownLine(m, nowSec) }
+                            if (!m.genres.isNullOrEmpty()) {
+                                item {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(du(8f))) {
+                                        items(m.genres) { g ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(du(24f)))
+                                                    .background(TvColors.Surface2)
+                                                    .padding(horizontal = du(14f), vertical = du(7f))
+                                            ) {
+                                                Text(
+                                                    g,
+                                                    color = TvColors.Text,
+                                                    fontSize = su(14f),
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tab == 2 -> {
+                        // Sources — the full picker, surviving
+                        // IN FULL (C-B5): Auto first naming its
+                        // pick, per-source coverage, pairing
+                        // correction. Restyled to frame metrics
+                        // only; the writes are the picker's own.
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                start = du(28f), end = du(28f), top = du(20f), bottom = du(24f)
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(du(8f))
+                        ) {
+                            item {
+                                Text(
+                                    "Watch from",
+                                    color = TvColors.Text,
+                                    fontSize = su(20f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(bottom = du(4f))
+                                )
+                            }
+                            if (LoadedExtensions.all().isEmpty()) {
+                                item {
+                                    Column {
+                                        Text(
+                                            "No sources are installed yet. Install a source from the Sources screen to play this anime.",
+                                            color = TvColors.Secondary,
+                                            fontSize = su(15f)
+                                        )
+                                        Spacer(modifier = Modifier.height(du(12f)))
+                                        TvSmallButton("Go to Sources", onClick = onOpenSources)
+                                    }
+                                }
+                            } else {
+                                item {
+                                    val autoSelected = pickChoice == "auto"
+                                    val autoResolved = autoResolvedMatch
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(du(12f)))
+                                            .background(TvColors.Surface)
+                                            .then(
+                                                if (autoSelected) {
+                                                    Modifier.border(2.dp, accent, RoundedCornerShape(du(12f)))
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .focusRequester(tvPickerFocus)
+                                            .tvFrameRowFocus(accent)
+                                            .clickable {
+                                                pickChoice = "auto"
+                                                scope.launch {
+                                                    db.source().setPick(AnimeSourcePick(mediaId, "auto"))
+                                                }
+                                            }
+                                            .padding(du(16f)),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "Auto",
+                                                color = TvColors.Text,
+                                                fontSize = su(16f),
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                if (autoResolved != null) {
+                                                    "Plays from ${autoResolved.source.name} — the first source that has this anime"
+                                                } else {
+                                                    "No match found yet"
+                                                },
+                                                color = TvColors.Secondary,
+                                                fontSize = su(14f),
+                                                modifier = Modifier.padding(top = du(2f))
+                                            )
+                                        }
+                                        if (autoSelected) {
+                                            DetailsTag("Selected")
+                                        }
+                                    }
+                                }
+                                items(displayMatches, key = { it.source.id }) { match ->
+                                    val isSelected = pickChoice == match.source.id.toString()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(du(12f)))
+                                            .background(TvColors.Surface)
+                                            .then(
+                                                if (isSelected) {
+                                                    Modifier.border(2.dp, accent, RoundedCornerShape(du(12f)))
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .tvFrameRowFocus(accent)
+                                                .then(
+                                                    if (match is SourceMatch.Has) {
+                                                        Modifier.clickable {
+                                                            pickChoice = match.source.id.toString()
+                                                            scope.launch {
+                                                                db.source().setPick(
+                                                                    AnimeSourcePick(
+                                                                        mediaId,
+                                                                        match.source.id.toString()
+                                                                    )
+                                                                )
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                                .padding(du(16f)),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    match.source.name,
+                                                    color = TvColors.Text,
+                                                    fontSize = su(16f),
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val stateText: String
+                                                val stateColor: Color
+                                                when (match) {
+                                                    is SourceMatch.Has -> {
+                                                        if (match.checkFailed) {
+                                                            stateText = "Didn't pass its check — you can still try it"
+                                                            stateColor = MaterialTheme.colorScheme.error
+                                                        } else {
+                                                            stateText = com.xanyme.app.data.coverageText(
+                                                                match.episodes.count { ep ->
+                                                                    ep.episode_number % 1f == 0f &&
+                                                                        (m.episodes == null ||
+                                                                            ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
+                                                                },
+                                                                m.episodes
+                                                            )
+                                                            stateColor = TvColors.Secondary
+                                                        }
+                                                    }
+                                                    is SourceMatch.NoMatch -> {
+                                                        stateText = "Couldn't find it on ${match.source.name}"
+                                                        stateColor = TvColors.Secondary
+                                                    }
+                                                    is SourceMatch.Errored -> {
+                                                        stateText = "Couldn't check"
+                                                        stateColor = TvColors.Secondary
+                                                    }
+                                                    is SourceMatch.HealthFailed -> {
+                                                        val r = showableReason(match.reason)
+                                                        stateText = if (r != null) {
+                                                            "Didn't pass its check: $r"
+                                                        } else {
+                                                            "Didn't pass its check"
+                                                        }
+                                                        stateColor = MaterialTheme.colorScheme.error
+                                                    }
+                                                    is SourceMatch.Checking -> {
+                                                        stateText = "Checking…"
+                                                        stateColor = TvColors.Secondary
+                                                    }
+                                                }
+                                                Text(
+                                                    stateText,
+                                                    color = stateColor,
+                                                    fontSize = su(14f),
+                                                    modifier = Modifier.padding(top = du(2f))
+                                                )
+                                                if (match is SourceMatch.Has && match.anime.title.isNotBlank() &&
+                                                    !match.anime.title.equals(m.titleText(), ignoreCase = true)
+                                                ) {
+                                                    Text(
+                                                        "Listed as “${match.anime.title}”",
+                                                        color = TvColors.Secondary,
+                                                        fontSize = su(13f),
+                                                        modifier = Modifier.padding(top = du(2f))
+                                                    )
+                                                }
+                                                if (match is SourceMatch.Has && match.paired) {
+                                                    Text(
+                                                        "Paired by you",
+                                                        color = TvColors.Secondary,
+                                                        fontSize = su(13f),
+                                                        modifier = Modifier.padding(top = du(2f))
+                                                    )
+                                                }
+                                            }
+                                            if (isSelected) {
+                                                DetailsTag("Selected")
+                                            }
+                                            if (pickChoice == "auto" && selected?.source?.id == match.source.id) {
+                                                DetailsTag("Auto's pick")
+                                            }
+                                        }
+                                        // Pairing controls — siblings
+                                        // below the pick row, as on
+                                        // the phone face (never
+                                        // nested inside the clickable).
+                                        if (match is SourceMatch.Has && match.paired) {
+                                            Row(
+                                                modifier = Modifier.padding(
+                                                    start = du(16f), end = du(16f), bottom = du(14f)
+                                                ),
+                                                horizontalArrangement = Arrangement.spacedBy(du(8f))
+                                            ) {
+                                                TvSmallButton(
+                                                    "Change pairing",
+                                                    onClick = { pairingSource = match.source }
+                                                )
+                                                TvSmallButton(
+                                                    "Remove pairing",
+                                                    onClick = {
+                                                        scope.launch {
+                                                            db.sourceShow().deletePair(mediaId, match.source.id)
+                                                            pairTick++
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        if (match is SourceMatch.NoMatch || match is SourceMatch.Errored) {
+                                            Box(modifier = Modifier.padding(start = du(16f), bottom = du(14f))) {
+                                                TvSmallButton(
+                                                    "Find it on ${match.source.name}",
+                                                    onClick = { pairingSource = match.source }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tab == 3 && hasRelated -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = du(28f), end = du(28f), top = du(20f))
+                        ) {
+                            Text(
+                                "Related",
+                                color = TvColors.Text,
+                                fontSize = su(20f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            LazyRow(
+                                modifier = Modifier.padding(top = du(16f)),
+                                horizontalArrangement = Arrangement.spacedBy(du(14f))
+                            ) {
+                                items(related, key = { it.second.id }) { (edge, node) ->
+                                    Column {
+                                        com.xanyme.app.ui.components.PosterCard(
+                                            media = node,
+                                            width = 150.dp,
+                                            height = 225.dp,
+                                            isTv = true,
+                                            onClick = { onOpenDetails(node.id) }
+                                        )
+                                        Text(
+                                            edge.relationType?.replace("_", " ")?.lowercase()
+                                                ?.replaceFirstChar { it.uppercase() } ?: "",
+                                            color = TvColors.Secondary,
+                                            fontSize = su(13f),
+                                            modifier = Modifier.padding(top = du(6f))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        // Episodes (the default tab) — the
+                        // AniList-anchored list on the existing
+                        // anchor/range machinery, rows as today
+                        // (the shared DetailsEpisodeRow), range
+                        // chips in blocks of 50 above the list
+                        // and mirrored below it.
+                        if (selected == null) {
+                            Box(modifier = Modifier.fillMaxSize().padding(du(28f))) {
+                                Text(
+                                    "Episodes appear here once a source is picked for this anime — use the source line on the left, or open the Sources tab.",
+                                    color = TvColors.Secondary,
+                                    fontSize = su(15f)
+                                )
+                            }
+                        } else {
+                            // Non-null alias for the nested lazy
+                            // items below (smart casts do not
+                            // propagate into every nested lambda).
+                            val sel = selected
+                            LazyColumn(state = tvListState, modifier = Modifier.fillMaxSize()) {
+                                item {
+                                    Text(
+                                        if (pickChoice == "auto") {
+                                            "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  via Auto (${sel.source.name})"
+                                        } else {
+                                            "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  ${sel.source.name}"
+                                        },
+                                        color = TvColors.Secondary,
+                                        fontSize = su(15f),
+                                        modifier = Modifier.padding(
+                                            start = du(28f), end = du(28f), top = du(20f), bottom = du(8f)
+                                        )
+                                    )
+                                }
+                                if (epChunks.size > 1) {
+                                    item {
+                                        Column(
+                                            modifier = Modifier.padding(
+                                                start = du(28f), end = du(28f), top = du(4f)
+                                            )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = jumpText,
+                                                    onValueChange = { jumpText = it.filter { c -> c.isDigit() }.take(5) },
+                                                    label = { Text("Go to episode") },
+                                                    singleLine = true,
+                                                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                                        focusedContainerColor = TvColors.Surface,
+                                                        unfocusedContainerColor = TvColors.Surface,
+                                                        focusedBorderColor = accent,
+                                                        unfocusedBorderColor = TvColors.Surface2,
+                                                        focusedTextColor = TvColors.Text,
+                                                        unfocusedTextColor = TvColors.Text,
+                                                        focusedLabelColor = accent,
+                                                        unfocusedLabelColor = TvColors.Secondary,
+                                                        cursorColor = accent
+                                                    ),
+                                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                                                    ),
+                                                    modifier = Modifier.width(du(200f))
+                                                )
+                                                Spacer(modifier = Modifier.width(du(12f)))
+                                                TvSmallButton(
+                                                    "Go",
+                                                    onClick = {
+                                                        val n = jumpText.toIntOrNull()
+                                                        if (n != null) {
+                                                            val ci = epChunks.indexOfFirst { ch ->
+                                                                ch.any { it.number == n }
+                                                            }
+                                                            if (ci >= 0) {
+                                                                epRangeIdx = ci
+                                                                pendingJumpEp = n
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(top = du(12f)),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = epSearchText,
+                                                    onValueChange = { epSearchText = it.take(60) },
+                                                    label = { Text("Search episodes") },
+                                                    singleLine = true,
+                                                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                                        focusedContainerColor = TvColors.Surface,
+                                                        unfocusedContainerColor = TvColors.Surface,
+                                                        focusedBorderColor = accent,
+                                                        unfocusedBorderColor = TvColors.Surface2,
+                                                        focusedTextColor = TvColors.Text,
+                                                        unfocusedTextColor = TvColors.Text,
+                                                        focusedLabelColor = accent,
+                                                        unfocusedLabelColor = TvColors.Secondary,
+                                                        cursorColor = accent
+                                                    ),
+                                                    modifier = Modifier.width(du(320f))
+                                                )
+                                                Spacer(modifier = Modifier.width(du(12f)))
+                                                TvSmallButton(
+                                                    "Search",
+                                                    onClick = {
+                                                        val q = epSearchText.trim()
+                                                        if (q.isEmpty()) {
+                                                            epSearchNote = null
+                                                        } else {
+                                                            val found =
+                                                                com.xanyme.app.data.episodeSearchMatches(q, anchoredEps)
+                                                            val first = found.firstOrNull()
+                                                            if (first == null) {
+                                                                epSearchNote = "No episode matches \"$q\""
+                                                            } else {
+                                                                val ci = epChunks.indexOfFirst { ch ->
+                                                                    ch.any { it.number == first.number }
+                                                                }
+                                                                if (ci >= 0) {
+                                                                    epRangeIdx = ci
+                                                                    pendingJumpEp = first.number
+                                                                }
+                                                                epSearchNote = when {
+                                                                    found.size == 1 ->
+                                                                        "Episode ${first.number} — tap it to watch"
+                                                                    else ->
+                                                                        "${found.size} episodes match \"$q\" — showing the first, Episode ${first.number}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                                if (epSearchText.isNotEmpty() || epSearchNote != null) {
+                                                    Spacer(modifier = Modifier.width(du(12f)))
+                                                    TvSmallButton(
+                                                        "Clear",
+                                                        onClick = {
+                                                            epSearchText = ""
+                                                            epSearchNote = null
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            if (epSearchNote != null) {
+                                                Text(
+                                                    epSearchNote!!,
+                                                    color = TvColors.Secondary,
+                                                    fontSize = su(14f),
+                                                    modifier = Modifier.padding(top = du(8f))
+                                                )
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        TvEpisodeRangeRail(
+                                            ranges = epRanges,
+                                            activeIndex = activeChunkIdx,
+                                            onSelect = { epRangeIdx = it },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = du(28f), end = du(28f), top = du(8f))
+                                        )
+                                    }
+                                }
+                                itemsIndexed(
+                                    activeChunk,
+                                    key = { _, aep ->
+                                        "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                                    }
+                                ) { rowIdx, aep ->
+                                    Column(
+                                        modifier = Modifier.padding(start = du(28f), end = du(28f))
+                                    ) {
+                                        DetailsEpisodeRow(
+                                            aep = aep,
+                                            isTv = true,
+                                            coverUrl = m.coverUrl(),
+                                            watchedEp = watchedEp,
+                                            prog = epProgress[aep.number],
+                                            showDurationMins = m.duration,
+                                            sourceName = sel.source.name,
+                                            isFiller = aep.number in fillerEpisodes,
+                                            isJumpTarget = pendingJumpEp == aep.number,
+                                            onJumpTargetReady = { pendingJumpEp = null },
+                                            onPlay = { playEpisode(it) },
+                                            onActions = { epActionFor = it },
+                                            onToggleWatched = { n ->
+                                                markEpisode(n, watched = !(n <= watchedEp))
+                                            }
+                                        )
+                                        if (rowIdx < activeChunk.lastIndex) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(1.dp)
+                                                    .background(TvColors.Surface2)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (epChunks.size > 1) {
+                                    item {
+                                        TvEpisodeRangeRail(
+                                            ranges = epRanges,
+                                            activeIndex = activeChunkIdx,
+                                            onSelect = { ci ->
+                                                epRangeIdx = ci
+                                                scope.launch {
+                                                    // Land on the new
+                                                    // range's first rows,
+                                                    // like a top-rail
+                                                    // selection: the top
+                                                    // rail is item 2 of
+                                                    // this list.
+                                                    runCatching { tvListState.animateScrollToItem(2) }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = du(28f), end = du(28f), top = du(8f))
+                                        )
+                                    }
+                                }
+                                item { Spacer(modifier = Modifier.height(du(32f))) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (isTv) {
+        tvDetailsPane()
+    } else {
     Box(modifier = Modifier.fillMaxSize().graphicsLayer().background(BackgroundDark)) {
         // Full Bleed backdrop (DESIGN-V1 Details): the show's art as a
         // blurred, faded wash behind the HEADER — the cover requested
@@ -842,6 +1846,8 @@ fun DetailsScreen(
                             if (inLibrary) {
                                 LibraryStore(db).delete(mediaId)
                                 inLibrary = false
+                                libraryStatus = null
+                                libraryScore = null
                             } else {
                                 LibraryStore(db).upsert(
                                     LibraryEntry(
@@ -855,6 +1861,7 @@ fun DetailsScreen(
                                     )
                                 )
                                 inLibrary = true
+                                libraryStatus = "PLANNING"
                                 // The Watch-from pick is NOT written
                                 // here: it is stored at the moment he
                                 // taps a picker row, and adding to the
@@ -1754,6 +2761,7 @@ fun DetailsScreen(
         }
         item { Spacer(modifier = Modifier.fillMaxWidth().detailsSheet().height(48.dp)) }
     }
+    }
     // Long-press poster actions: Play / library toggle (Details is
     // where the viewer already is, so no Details action here).
     if (posterActionsOpen) {
@@ -1769,6 +2777,8 @@ fun DetailsScreen(
                     if (inLibrary) {
                         LibraryStore(db).delete(mediaId)
                         inLibrary = false
+                        libraryStatus = null
+                        libraryScore = null
                     } else {
                         LibraryStore(db).upsert(
                             LibraryEntry(
@@ -1782,6 +2792,7 @@ fun DetailsScreen(
                             )
                         )
                         inLibrary = true
+                        libraryStatus = "PLANNING"
                     }
                 }
             }
@@ -1848,6 +2859,164 @@ fun DetailsScreen(
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
                         Text("Cancel", color = Color.White, fontSize = 16.sp)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
+    }
+    // TV My List status sheet (1.15.0): the left pane's My List
+    // action opens this; status is set here — the five library
+    // statuses Xanyme carries, plus removal. Every write goes
+    // through setLibraryStatus → LibraryStore, and the AniList
+    // sync engine picks the change up on its own schedule.
+    if (isTv && statusSheetOpen) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { statusSheetOpen = false },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "My List",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val options = listOf(
+                        "WATCHING" to "Watching",
+                        "PLANNING" to "Plan to Watch",
+                        "COMPLETED" to "Completed",
+                        "ON_HOLD" to "On Hold",
+                        "DROPPED" to "Dropped"
+                    )
+                    for ((value, label) in options) {
+                        val isCurrent = inLibrary && libraryStatus == value
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isCurrent) SurfaceVariantDark else Color.Transparent)
+                                .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    statusSheetOpen = false
+                                    setLibraryStatus(value)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                label,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isCurrent) {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = AccentStore.current.color,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (inLibrary) {
+                        TextButton(
+                            onClick = {
+                                statusSheetOpen = false
+                                setLibraryStatus(null)
+                            },
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
+                        ) {
+                            Text(
+                                "Remove from My List",
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 16.sp
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = { statusSheetOpen = false },
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
+                    ) {
+                        Text("Cancel", color = Color.White, fontSize = 16.sp)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
+    }
+    // TV Tracking sheet (1.15.0): this title's AniList state —
+    // status + progress as the sync engine carries them — and
+    // the Sync now door into the existing engine (the same
+    // AniListSync.syncNow Settings' Account section runs).
+    // Score is shown only when one is stored locally: the
+    // engine deliberately carries no score field
+    // (AniListAuthApi: score sync is out of scope), so nothing
+    // here pretends otherwise.
+    if (isTv && trackingSheetOpen) {
+        val syncContext = androidx.compose.ui.platform.LocalContext.current
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { trackingSheetOpen = false },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "AniList tracking",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Status: ${if (inLibrary) prettyLibraryStatus(libraryStatus) else "Not in your list"}",
+                        color = Color.White,
+                        fontSize = 16.sp
+                    )
+                    Text(
+                        "Progress: Episode $watchedEp${m.episodes?.let { " of $it" } ?: ""}",
+                        color = Color.White,
+                        fontSize = 16.sp
+                    )
+                    libraryScore?.let { sc ->
+                        Text(
+                            "Your score: $sc (kept on this TV — AniList score sync isn't part of the sync engine yet)",
+                            color = TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                    when (val s = syncUiState) {
+                        is SyncUiState.Running -> Text(s.text, color = TextSecondary, fontSize = 14.sp)
+                        is SyncUiState.Done -> Text(s.summary, color = TextSecondary, fontSize = 14.sp)
+                        SyncUiState.Idle -> {}
+                    }
+                    Button(
+                        onClick = {
+                            scope.launch { AniListSync.syncNow(syncContext, full = true) }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SurfaceVariantDark,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Sync now", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(
+                        onClick = { trackingSheetOpen = false },
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Close", color = Color.White, fontSize = 16.sp)
                     }
                 }
             },
@@ -2951,5 +4120,203 @@ private fun SourceStripCard(
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
+    }
+}
+
+// ---- TV Details frame components (1.15.0, §3.5) ----
+// These belong to the TV two-pane presentation only; the phone
+// face keeps its own components above, untouched. All metrics
+// are design units via the foundation's du/su, all colours from
+// TvColors, focus from the foundation's white focus kit (§3.4).
+
+/** A library status, in plain words for the TV pane + sheets. */
+private fun prettyLibraryStatus(status: String?): String = when (status?.uppercase()) {
+    "WATCHING" -> "Watching"
+    "PLANNING" -> "Plan to Watch"
+    "COMPLETED" -> "Completed"
+    "ON_HOLD" -> "On Hold"
+    "DROPPED" -> "Dropped"
+    else -> "My List"
+}
+
+/**
+ * One full-width left-pane action (1.15.0, §3.5): height 52u,
+ * radius 8u, box focus. The leading icon is 24u (Play passes
+ * 26u); the label is 16u/600. An "active" action (My List while
+ * the title is in the list) passes the accent as its content
+ * colour — accent icon + label, per the frame's icon-action
+ * rule.
+ */
+@Composable
+private fun TvDetailsActionButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    fill: Color,
+    contentColor: Color,
+    iconSize: Float = 24f,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(du(52f))
+            .clip(RoundedCornerShape(du(8f)))
+            .background(fill)
+            .tvBoxFocus(RoundedCornerShape(du(8f)))
+            .clickable { onClick() }
+            .padding(horizontal = du(16f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(du(iconSize))
+            )
+            Spacer(modifier = Modifier.width(du(12f)))
+        }
+        Text(
+            label,
+            color = contentColor,
+            fontSize = su(16f),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** A compact frame-metrics button for the TV pane's tab bodies
+ *  and sheets' inner actions (Go / Search / pairing doors). */
+@Composable
+private fun TvSmallButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(du(44f))
+            .clip(RoundedCornerShape(du(8f)))
+            .background(TvColors.Surface2)
+            .tvBoxFocus(RoundedCornerShape(du(8f)))
+            .clickable { onClick() }
+            .padding(horizontal = du(16f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = TvColors.Text,
+            fontSize = su(14f),
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * One segment of the TV tab bar (1.15.0, §3.5): padding H14/V8,
+ * 15u; the active tab is white 700, and focus draws the white
+ * pill with black text (§3.4 pill focus). Like the phone face's
+ * DetailsTabButton, landing focus on a segment selects it —
+ * the TV convention this app navigates by.
+ */
+@Composable
+private fun TvDetailsTab(
+    label: String,
+    selected: Boolean,
+    onSelect: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(du(24f)))
+            .background(if (focused) Color.White else Color.Transparent)
+            .tvPillFocus()
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused) onSelect()
+            }
+            .clickable { onSelect() }
+            .padding(horizontal = du(14f), vertical = du(8f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (focused) {
+                Color.Black
+            } else if (selected) {
+                TvColors.Text
+            } else {
+                TvColors.Secondary
+            },
+            fontSize = su(15f),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+/**
+ * The TV Episodes range rail (1.15.0): the blocks of 50 as a
+ * horizontal focus row of chips above (and below) the episode
+ * list — the frame-metrics twin of [EpisodeRangeRail], which
+ * the phone face keeps. The active range is a white chip with
+ * black text; focus draws the same white pill (§3.4).
+ */
+@Composable
+private fun TvEpisodeRangeRail(
+    ranges: List<Pair<Int, Int>>,
+    activeIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(du(8f))
+    ) {
+        items(ranges.size) { ci ->
+            val (first, last) = ranges[ci]
+            val isActive = ci == activeIndex
+            var focused by remember { mutableStateOf(false) }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(du(12f)))
+                    .background(if (isActive || focused) Color.White else TvColors.Surface2)
+                    .tvPillFocus()
+                    .onFocusChanged { focused = it.isFocused }
+                    .clickable { onSelect(ci) }
+                    .padding(horizontal = du(14f), vertical = du(10f))
+            ) {
+                Text(
+                    "$first – $last",
+                    color = if (isActive || focused) Color.Black else TvColors.Secondary,
+                    fontSize = su(15f),
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+/** One label/value fact row of the TV Overview tab (C-B5:
+ *  only fetched data ever reaches one of these). */
+@Composable
+private fun TvFactRow(label: String, value: String, valueColor: Color = TvColors.Text) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label.uppercase(),
+            color = TvColors.Tertiary,
+            fontSize = su(12f),
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(du(110f))
+        )
+        Text(
+            value,
+            color = valueColor,
+            fontSize = su(15f),
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

@@ -60,6 +60,26 @@ object SourceTestStore {
  */
 object SourceSelfTest {
 
+    /**
+     * Consecutive-failure counters for the health write-off rule
+     * (1.15.0, C-B8 slow-source grace): a source is marked down
+     * (SourceStatus.Failed) only after [DOWN_AFTER_FAILURES]
+     * CONSECUTIVE failed self-test outcomes; any passed outcome
+     * resets its counter to zero. One slow or unlucky run must not
+     * write a working source off. The counter lives here, beside
+     * the single SourceHealth.set(..., Failed(...)) choke point
+     * below, so no other caller can bypass the rule. In-memory
+     * only: a cold start re-earns the grace, which is the patient
+     * direction to err in.
+     */
+    private const val DOWN_AFTER_FAILURES = 2
+    private val consecutiveFailures =
+        java.util.concurrent.ConcurrentHashMap<Long, Int>()
+
+    /** Test-visible read of one source's current failure streak. */
+    internal fun consecutiveFailureCount(sourceId: Long): Int =
+        consecutiveFailures[sourceId] ?: 0
+
     private const val PROBE_QUERY = "Naruto"
     private const val DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
@@ -293,14 +313,33 @@ object SourceSelfTest {
                 }
             }
         }
-        SourceHealth.set(
-            source.id,
-            if (result.allOk) {
+        // The health write-off (1.15.0, C-B8): this is the tree's
+        // single SourceHealth.set(..., Failed(...)) choke point,
+        // and the 2-consecutive-failures rule is applied HERE. A
+        // passed outcome resets the streak and earns Working at
+        // once. A failed outcome only increments the streak: the
+        // Failed status is written when the streak reaches
+        // DOWN_AFTER_FAILURES; before that the source keeps
+        // whatever status it already held (a proven Working source
+        // stays Working, an unproven one stays unproven) — the
+        // per-leg verdicts above are still stored and still land
+        // in Diagnostics, only the write-off waits for the second
+        // consecutive failure.
+        if (result.allOk) {
+            consecutiveFailures.remove(source.id)
+            SourceHealth.set(
+                source.id,
                 SourceStatus.Working("Passed its check — search, episodes, videos and the play link all answered")
-            } else {
-                SourceStatus.Failed(result.summaryLine())
+            )
+        } else {
+            val streak = consecutiveFailures.merge(source.id, 1, Int::plus) ?: 1
+            if (streak >= DOWN_AFTER_FAILURES) {
+                SourceHealth.set(
+                    source.id,
+                    SourceStatus.Failed(result.summaryLine())
+                )
             }
-        )
+        }
         return result
     }
 
