@@ -51,8 +51,13 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.xanyme.app.data.AppDatabase
 import kotlinx.coroutines.flow.firstOrNull
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.navigation.NavBackStackEntry
 import com.xanyme.app.ui.screens.BrowseScreen
 import com.xanyme.app.ui.screens.DetailsScreen
+import com.xanyme.app.ui.screens.DownloadsScreen
 import com.xanyme.app.ui.screens.HomeScreen
 import com.xanyme.app.ui.screens.LibraryScreen
 import com.xanyme.app.ui.screens.PlayerScreen
@@ -142,6 +147,13 @@ class MainActivity : ComponentActivity() {
         // real work, so it must be populated before any source runs.
         com.xanyme.app.di.initInjekt(application)
         val db = AppDatabase.get(this)
+        // Downloads (1.16.0): load the manifest, revert any
+        // transfer the last process died inside back to QUEUED,
+        // and resume the queue. There is no Application subclass
+        // in this tree (the manifest names none), so onCreate is
+        // the app-start site — the same place Injekt and the
+        // extension load are wired above and below.
+        com.xanyme.app.data.DownloadEngine.init(this)
         // Load any extension APKs already in private storage, so they are
         // usable right after the app starts (no reinstall needed), then
         // prove each one with the Step 1b self-test (a real catalogue
@@ -216,6 +228,29 @@ fun XanymeApp(db: AppDatabase) {
     val currentRouteBase = currentRoute.substringBefore('?')
     val isPlayer = currentRoute.startsWith("player")
     val isDetails = currentRoute.startsWith("details") || currentRoute.startsWith("sdetails")
+
+    // Part B nav transitions (1.16.0), TV ONLY: tab routes move
+    // on TvMotion's fade-through tab specs, drill routes
+    // (details, the source-details page, the players) on its
+    // drill specs, and pops take the mirrors. The phone keeps
+    // the NavHost defaults untouched — off TV every spec is
+    // null, and a null transition parameter IS the default.
+    val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
+        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { tabEnter() } }) else null
+    val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
+        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { tabExit() } }) else null
+    val tabPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
+        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { tabPopEnter() } }) else null
+    val tabPopExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
+        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { tabPopExit() } }) else null
+    val drillEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
+        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { drillEnter() } }) else null
+    val drillExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
+        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { drillExit() } }) else null
+    val drillPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
+        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { drillPopEnter() } }) else null
+    val drillPopExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
+        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { drillPopExit() } }) else null
 
     // No-source routing (1.1.1): any play attempt with no WORKING
     // source lands on Sources with its start-here guidance visible,
@@ -336,7 +371,11 @@ fun XanymeApp(db: AppDatabase) {
                 }
             ) {
             NavHost(navController = navController, startDestination = "home") {
-                composable("home") {
+                composable(
+                    "home",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
                     HomeScreen(
                         isTv = isTv,
                         db = db,
@@ -381,7 +420,9 @@ fun XanymeApp(db: AppDatabase) {
                         type = NavType.StringType
                         nullable = true
                         defaultValue = null
-                    })
+                    }),
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
                     BrowseScreen(
                         isTv = isTv,
@@ -392,7 +433,11 @@ fun XanymeApp(db: AppDatabase) {
                         }
                     )
                 }
-                composable("search") {
+                composable(
+                    "search",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
                     SearchScreen(
                         isTv = isTv,
                         db = db,
@@ -403,7 +448,11 @@ fun XanymeApp(db: AppDatabase) {
                         onOpenSourceShow = { token -> navController.navigate("sdetails/$token") }
                     )
                 }
-                composable("library") {
+                composable(
+                    "library",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
                     LibraryScreen(
                         isTv = isTv,
                         db = db,
@@ -422,7 +471,11 @@ fun XanymeApp(db: AppDatabase) {
                         onOpenSchedule = { navController.navigate("schedule") }
                     )
                 }
-                composable("schedule") {
+                composable(
+                    "schedule",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
                     ScheduleScreen(
                         isTv = isTv,
                         db = db,
@@ -433,13 +486,29 @@ fun XanymeApp(db: AppDatabase) {
                         }
                     )
                 }
-                composable("downloads") {
-                    // 1.15.0 (spec correction C-B6): the rail's
-                    // Downloads door — one composed placeholder
-                    // page; the feature is the next update.
-                    com.xanyme.app.ui.tv.DownloadsPlaceholderScreen()
+                composable(
+                    "downloads",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
+                    // 1.16.0: the rail's Downloads door is the
+                    // real screen now — the queue, the storage
+                    // line, and offline Play through the local
+                    // route below. (1.15.0's placeholder page is
+                    // deleted with this build.)
+                    DownloadsScreen(
+                        isTv = isTv,
+                        db = db,
+                        onPlayLocal = { token ->
+                            navController.navigate("playerlocal/$token")
+                        }
+                    )
                 }
-                composable("installed") {
+                composable(
+                    "installed",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
                     com.xanyme.app.ui.screens.InstalledSourcesScreen(
                         isTv = isTv,
                         db = db,
@@ -452,7 +521,9 @@ fun XanymeApp(db: AppDatabase) {
                     arguments = listOf(navArgument("highlight") {
                         type = NavType.BoolType
                         defaultValue = false
-                    })
+                    }),
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
                     SourcesScreen(
                         isTv = isTv,
@@ -461,13 +532,21 @@ fun XanymeApp(db: AppDatabase) {
                         highlightGuidance = entry.arguments?.getBoolean("highlight") ?: false
                     )
                 }
-                composable("settings") {
+                composable(
+                    "settings",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
                     SettingsScreen(
                         isTv = isTv,
                         onOpenDiagnostics = { navController.navigate("diagnostics") }
                     )
                 }
-                composable("diagnostics") {
+                composable(
+                    "diagnostics",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
                     com.xanyme.app.ui.screens.DiagnosticsScreen(
                         isTv = isTv,
                         db = db,
@@ -476,7 +555,9 @@ fun XanymeApp(db: AppDatabase) {
                 }
                 composable(
                     "source/{sourceId}",
-                    arguments = listOf(navArgument("sourceId") { type = NavType.LongType })
+                    arguments = listOf(navArgument("sourceId") { type = NavType.LongType }),
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
                     val sourceId = entry.arguments?.getLong("sourceId") ?: 0L
                     com.xanyme.app.ui.screens.SourceBrowseScreen(
@@ -491,7 +572,9 @@ fun XanymeApp(db: AppDatabase) {
                 }
                 composable(
                     "sdetails/{token}",
-                    arguments = listOf(navArgument("token") { type = NavType.StringType })
+                    arguments = listOf(navArgument("token") { type = NavType.StringType }),
+                    enterTransition = drillEnterSpec, exitTransition = drillExitSpec,
+                    popEnterTransition = drillPopEnterSpec, popExitTransition = drillPopExitSpec
                 ) { entry ->
                     val token = entry.arguments?.getString("token") ?: ""
                     com.xanyme.app.ui.screens.SourceDetailsScreen(
@@ -509,7 +592,9 @@ fun XanymeApp(db: AppDatabase) {
                 }
                 composable(
                     "details/{id}",
-                    arguments = listOf(navArgument("id") { type = NavType.IntType })
+                    arguments = listOf(navArgument("id") { type = NavType.IntType }),
+                    enterTransition = drillEnterSpec, exitTransition = drillExitSpec,
+                    popEnterTransition = drillPopEnterSpec, popExitTransition = drillPopExitSpec
                 ) { entry ->
                     val id = entry.arguments?.getInt("id") ?: 0
                     DetailsScreen(
@@ -533,7 +618,9 @@ fun XanymeApp(db: AppDatabase) {
                             nullable = true
                             defaultValue = null
                         }
-                    )
+                    ),
+                    enterTransition = drillEnterSpec, exitTransition = drillExitSpec,
+                    popEnterTransition = drillPopEnterSpec, popExitTransition = drillPopExitSpec
                 ) { entry ->
                     val id = entry.arguments?.getInt("id") ?: 0
                     val ep = entry.arguments?.getInt("episode") ?: 1
@@ -563,7 +650,9 @@ fun XanymeApp(db: AppDatabase) {
                     arguments = listOf(
                         navArgument("token") { type = NavType.StringType },
                         navArgument("episode") { type = NavType.IntType }
-                    )
+                    ),
+                    enterTransition = drillEnterSpec, exitTransition = drillExitSpec,
+                    popEnterTransition = drillPopEnterSpec, popExitTransition = drillPopExitSpec
                 ) { entry ->
                     val token = entry.arguments?.getString("token") ?: ""
                     val ep = entry.arguments?.getInt("episode") ?: 1
@@ -577,6 +666,35 @@ fun XanymeApp(db: AppDatabase) {
                         onPlayEpisode = { t, nextEp ->
                             navController.navigate("playerx/$t/$nextEp") {
                                 popUpTo("playerx/$token/$ep") { inclusive = true }
+                            }
+                        }
+                    )
+                }
+                composable(
+                    "playerlocal/{token}",
+                    arguments = listOf(
+                        navArgument("token") { type = NavType.StringType }
+                    ),
+                    enterTransition = drillEnterSpec, exitTransition = drillExitSpec,
+                    popEnterTransition = drillPopEnterSpec, popExitTransition = drillPopExitSpec
+                ) { entry ->
+                    val token = entry.arguments?.getString("token") ?: ""
+                    // Local playback (1.16.0, Downloads): the
+                    // Downloads screen's Play hands the player a
+                    // LocalPlaybackRequest by token; this route
+                    // carries the same callback wiring as the
+                    // session player above (playerx), with the
+                    // token as the only argument — the screen
+                    // switches episodes inside the one request.
+                    com.xanyme.app.ui.screens.LocalPlayerScreen(
+                        token = token,
+                        db = db,
+                        onBack = { navController.popBackStack() },
+                        onOpenSources = { openSourcesGuided() },
+                        onOpenDiagnostics = { navController.navigate("diagnostics") },
+                        onPlayEpisode = { t, nextEp ->
+                            navController.navigate("playerlocal/$t") {
+                                popUpTo("playerlocal/$token") { inclusive = true }
                             }
                         }
                     )

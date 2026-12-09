@@ -1,7 +1,5 @@
 package com.xanyme.app.ui.tv
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -76,10 +74,15 @@ val TV_TAB_ROUTES: Set<String> = TV_RAIL_ITEMS.map { it.route }.toSet()
 /**
  * The left rail (spec §3.1 + correction C-B10, 1.15.0): an
  * OVERLAY panel on a solid [TvColors.Bg] background — collapsed
- * 74 design units, expanded 224, expand/collapse on a 360 ms
- * easeOutCubic. It never changes the content's geometry; the
- * shell draws the 72% black tint over the page behind the
- * panel while expanded.
+ * 74 design units, expanded 224. Since 1.16.0 the expansion
+ * rides the motion system: [animateRailProgress] drives the
+ * panel's width in the layout phase ([Modifier.tvRailWidth],
+ * on [TvMotion]'s critically-damped Settle spring — no wobble,
+ * and a focus flick across the rail edge reverses it from its
+ * current position) and the labels fade/drift in over the last
+ * stretch of the glide ([Modifier.tvRailLabel]). It never
+ * changes the content's geometry; the shell draws the 72%
+ * black tint over the page behind the panel while expanded.
  *
  * Contents, top to bottom: the AniList avatar block, then the
  * six [TV_RAIL_ITEMS]. Focus totality (C-B10) is wired with
@@ -91,9 +94,12 @@ val TV_TAB_ROUTES: Set<String> = TV_RAIL_ITEMS.map { it.route }.toSet()
  * any rail stop gaining focus expands the rail
  * ([onFocusEntered]).
  *
- * @param labelsVisible true once the panel is wide enough for
- *   labels (the shell's animated width past the midpoint), so a
- *   collapsing panel sheds its labels before they can clip.
+ * @param labelsVisible kept from the shell's call: the shell
+ *   passes its expanded flag. Label visibility itself now
+ *   rides the expansion progress (see [Modifier.tvRailLabel]),
+ *   so labels are always composed and simply fade — a
+ *   collapsing panel's words dissolve in its first stretch
+ *   instead of vanishing at a threshold.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -111,14 +117,14 @@ fun TvRail(
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val panelWidth by animateDpAsState(
-        targetValue = if (expanded) du(224f) else du(74f),
-        animationSpec = tween(durationMillis = 360, easing = TvEaseOutCubic),
-        label = "tvRailWidth"
-    )
+    val progress = animateRailProgress(expanded)
     Column(
         modifier = modifier
-            .width(panelWidth)
+            .tvRailWidth(
+                progress = { progress.value },
+                collapsed = du(74f),
+                expanded = du(224f)
+            )
             .fillMaxHeight()
             .clip(RectangleShape)
             .background(TvColors.Bg)
@@ -128,7 +134,7 @@ fun TvRail(
             signedIn = signedIn,
             viewerName = viewerName,
             avatarUrl = avatarUrl,
-            labelsVisible = labelsVisible,
+            progress = { progress.value },
             requester = avatarRequester,
             downRequester = itemRequesters.first(),
             onFocusEntered = onFocusEntered,
@@ -140,7 +146,7 @@ fun TvRail(
             RailItem(
                 item = item,
                 selected = currentRoute == item.route,
-                labelsVisible = labelsVisible,
+                progress = { progress.value },
                 requester = itemRequesters[index],
                 upRequester = if (index == 0) avatarRequester else itemRequesters[index - 1],
                 downRequester = if (index == TV_RAIL_ITEMS.lastIndex) {
@@ -183,7 +189,7 @@ private fun RailAvatarBlock(
     signedIn: Boolean,
     viewerName: String?,
     avatarUrl: String?,
-    labelsVisible: Boolean,
+    progress: () -> Float,
     requester: FocusRequester,
     downRequester: FocusRequester,
     onFocusEntered: () -> Unit,
@@ -245,17 +251,17 @@ private fun RailAvatarBlock(
                 )
             }
         }
-        if (labelsVisible) {
-            Text(
-                text = if (signedIn) viewerName ?: "AniList" else "Sign in",
-                color = TvColors.Text,
-                fontSize = su(14f),
-                fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = du(12f), end = du(12f))
-            )
-        }
+        Text(
+            text = if (signedIn) viewerName ?: "AniList" else "Sign in",
+            color = TvColors.Text,
+            fontSize = su(14f),
+            fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .padding(start = du(12f), end = du(12f))
+                .tvRailLabel(progress)
+        )
     }
 }
 
@@ -270,7 +276,7 @@ private fun RailAvatarBlock(
 private fun RailItem(
     item: TvRailItem,
     selected: Boolean,
-    labelsVisible: Boolean,
+    progress: () -> Float,
     requester: FocusRequester,
     upRequester: FocusRequester,
     downRequester: FocusRequester,
@@ -335,20 +341,20 @@ private fun RailItem(
                     modifier = Modifier.size(du(21f))
                 )
             }
-            if (labelsVisible) {
-                Text(
-                    text = item.label,
-                    color = when {
-                        focused || selected -> Color.White
-                        else -> Color.White.copy(alpha = 0.70f)
-                    },
-                    fontSize = su(16f),
-                    fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = du(8f), end = du(12f))
-                )
-            }
+            Text(
+                text = item.label,
+                color = when {
+                    focused || selected -> Color.White
+                    else -> Color.White.copy(alpha = 0.70f)
+                },
+                fontSize = su(16f),
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(start = du(8f), end = du(12f))
+                    .tvRailLabel(progress)
+            )
         }
     }
 }

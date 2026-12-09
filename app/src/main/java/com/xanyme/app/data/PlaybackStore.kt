@@ -39,6 +39,50 @@ object PlaybackStore {
     fun get(token: String): PlaybackRequest? = map[token]
 }
 
+/**
+ * One downloaded episode on this device (1.16.0, Downloads): the
+ * local file to play and any subtitle files saved beside it.
+ */
+data class LocalEpisode(
+    val number: Int,
+    val title: String,
+    val path: String,
+    val subtitlePaths: List<String> = emptyList()
+)
+
+/**
+ * A fully-local playback request (1.16.0, Downloads): play these
+ * downloaded episodes from disk — no source, no resolution. The
+ * AniList [mediaId] is always present (downloads only exist for
+ * AniList-keyed shows), so progress / watched marking in the
+ * player works exactly as it does for a streamed episode.
+ */
+data class LocalPlaybackRequest(
+    val mediaId: Int,
+    val title: String,
+    val coverUrl: String?,
+    val episodes: List<LocalEpisode>,
+    val startIndex: Int
+)
+
+/** Token-keyed in-memory hand-off for [LocalPlaybackRequest]s,
+ *  same shape as [PlaybackStore]: the Downloads screen puts a
+ *  request, the player route ("playerlocal/{token}") takes it. */
+object LocalPlaybackStore {
+    private val map = LinkedHashMap<String, LocalPlaybackRequest>()
+
+    @Synchronized
+    fun put(req: LocalPlaybackRequest): String {
+        val token = UUID.randomUUID().toString()
+        map[token] = req
+        while (map.size > 8) map.remove(map.keys.first())
+        return token
+    }
+
+    @Synchronized
+    fun get(token: String): LocalPlaybackRequest? = map[token]
+}
+
 /** A show opened on the source road (plan Step 1c): the source plus
  *  its own SAnime, handed to the source-details screen by token. */
 data class SourceShowEntry(

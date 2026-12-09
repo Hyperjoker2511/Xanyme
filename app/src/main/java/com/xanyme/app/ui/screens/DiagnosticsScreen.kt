@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.tv.TvWindowInfo
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceFill
@@ -93,6 +94,23 @@ fun DiagnosticsScreen(
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 4.dp)
                     )
+                    // The measured window (1.16.0): the same facts
+                    // the TV shell writes as its cold-start Window
+                    // entry, shown here so a size problem can be
+                    // read off this screen directly. TvWindowInfo
+                    // is published by the TV shell, so on the phone
+                    // (no TV shell) it is null and this line simply
+                    // does not appear.
+                    TvWindowInfo.current?.let { window ->
+                        Text(
+                            "Window: ${window.widthPx}×${window.heightPx} px · " +
+                                "${windowDpText(window.widthDp)}×${windowDpText(window.heightDp)} dp · " +
+                                "density ${window.density}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                 }
                 if (entries.isNotEmpty()) {
                     OutlinedButton(
@@ -189,3 +207,7 @@ fun DiagnosticsScreen(
         item { Spacer(modifier = Modifier.height(48.dp)) }
     }
 }
+
+/** Whole dp values without a trailing ".0" (see TvShell's copy). */
+private fun windowDpText(v: Float): String =
+    if (v % 1f == 0f) v.toInt().toString() else v.toString()

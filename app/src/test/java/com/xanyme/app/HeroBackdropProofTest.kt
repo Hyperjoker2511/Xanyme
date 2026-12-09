@@ -226,7 +226,8 @@ class HeroBackdropProofTest {
         )
         val bmp = drawFrame()
         // xhdpi: 1dp = 2px. Hero box: x 4..932dp, y 64..377dp
-        // (header 56 + top pad 8 + height 313.2).
+        // (header 56 + top pad 8 + height 313.2 — the D2
+        // window basis at the reference window: 0.58 x 540).
         // (1) INSIDE the box, right of the scrim's end
         // (x = 900dp is at 0.94 of the box width): the box's
         // own content — never the page Bg leaking in.
@@ -250,9 +251,12 @@ class HeroBackdropProofTest {
             isBg(leftPx)
         )
         // (4) The gap between the hero box's bottom edge
-        // (393dp incl. its bottom pad) and the first row's
-        // title: (480dp, 400dp) is Bg — the old Full Bleed
-        // proof demanded art here; the frame forbids it.
+        // (389dp incl. its 1.16.0 bottom pad of 12) and the
+        // first row's title (at 411dp, after the first row's
+        // 22 top pad): (480dp, 400dp) is Bg — the old Full
+        // Bleed proof demanded art here; the frame forbids
+        // it. The new bottom-up scrim lives INSIDE the hero
+        // box (above 377dp), so this premise is unchanged.
         val gapPx = bmp.getPixel(960, 800)
         assertTrue(
             "below the hero box must be solid Bg, not art (got ${Integer.toHexString(gapPx)})",
@@ -299,8 +303,18 @@ class HeroBackdropProofTest {
         val clipAt = heroRegion.indexOf("RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS))")
         val artAt = heroRegion.indexOf("AsyncImage(")
         assertTrue("hero clip present before the art", clipAt >= 0 && artAt > clipAt)
-        // The one scrim: Bg 90% -> 30% -> 0% at 0 / 0.44 / 0.72.
-        assertTrue(heroRegion.contains("0.44f to TvColors.Bg.copy(alpha = 0.30f)"))
-        assertTrue(heroRegion.contains("0.72f to Color.Transparent"))
+        // The scrims (1.16.0, Part A3): the left gradient
+        // strengthened to Bg 95% -> 55% -> 0% at 0 / 0.5 /
+        // 0.8, PLUS the bottom-up gradient confined to the
+        // hero box (transparent at 45% of the hero height
+        // -> 70% black at the bottom).
+        assertTrue(heroRegion.contains("0f to TvColors.Bg.copy(alpha = 0.95f)"))
+        assertTrue(heroRegion.contains("0.5f to TvColors.Bg.copy(alpha = 0.55f)"))
+        assertTrue(heroRegion.contains("0.8f to TvColors.Bg.copy(alpha = 0f)"))
+        assertTrue(heroRegion.contains("0.45f to Color.Transparent"))
+        assertTrue(heroRegion.contains("1f to Color.Black.copy(alpha = 0.70f)"))
+        // The 1.15.0 single wash is gone.
+        assertFalse(heroRegion.contains("alpha = 0.30f"))
+        assertFalse(heroRegion.contains("0.72f to Color.Transparent"))
     }
 }

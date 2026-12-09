@@ -74,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -116,6 +117,7 @@ import com.xanyme.app.data.HistoryEntry
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.LocalPlaybackStore
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.PlaybackSettings
 import com.xanyme.app.data.PlaybackStore
@@ -127,6 +129,8 @@ import com.xanyme.app.data.userReason
 import com.xanyme.app.isTv
 import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.TvPlayerChrome
+import com.xanyme.app.ui.tv.TvSwap
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.components.tvFocus
@@ -927,6 +931,127 @@ fun SessionPlayerScreen(
     )
 }
 
+/**
+ * Local road (1.16.0, Downloads): play episodes already on this
+ * device. The route ("playerlocal/{token}") carries no episode
+ * argument — the request's startIndex says where playback opens —
+ * so episode switching is INTERNAL: [currentIdx] moves and the
+ * core is re-keyed onto the new episode, the same fresh-core
+ * shape the other roads get from navigation. [onPlayEpisode] is
+ * accepted for signature parity with the session road's wiring
+ * and is deliberately NOT what drives switching (a navigation
+ * round-trip to this same route could not name the episode).
+ *
+ * The loader never resolves anything: it hands the core one
+ * [VideoLink] whose URL is the downloaded file itself (a saved
+ * playlist.m3u8 keeps its .m3u8 name, so the core's Stage-2
+ * typing routes it through the same HLS machinery a streamed
+ * playlist uses) with the episode's subtitle files attached as
+ * subtitle configurations by buildVideoMediaItem. No prefetch
+ * keys, no next loader, no failover loader — PlayerCore's local
+ * mode (see its localMode parameter) does the rest.
+ */
+@Composable
+fun LocalPlayerScreen(
+    token: String,
+    episodeNumber: Int = -1,
+    db: AppDatabase,
+    onBack: () -> Unit,
+    onPlayEpisode: (String, Int) -> Unit = { _, _ -> },
+    onOpenSources: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {}
+) {
+    val req = remember(token) { LocalPlaybackStore.get(token) }
+    if (req == null) {
+        PlayerErrorView(
+            stage = "Opening the player",
+            reason = "This download session expired. Go back and pick the episode again.",
+            onRetry = null,
+            onBack = onBack,
+            onOpenSources = onOpenSources,
+            onOpenDiagnostics = onOpenDiagnostics
+        )
+        return
+    }
+    if (req.episodes.isEmpty()) {
+        PlayerErrorView(
+            stage = "Loading episodes",
+            reason = "There are no downloaded episodes for this show on this device.",
+            onRetry = null,
+            onBack = onBack,
+            onOpenSources = onOpenSources,
+            onOpenDiagnostics = onOpenDiagnostics
+        )
+        return
+    }
+    // Where playback opens: an explicit episode number when a
+    // caller named one and the downloads carry it, else the
+    // request's own start index.
+    var currentIdx by remember(token) {
+        mutableStateOf(
+            if (episodeNumber >= 0) {
+                req.episodes.indexOfFirst { it.number == episodeNumber }
+                    .takeIf { it >= 0 } ?: req.startIndex
+            } else {
+                req.startIndex
+            }.coerceIn(0, req.episodes.lastIndex)
+        )
+    }
+    val ep = req.episodes[currentIdx]
+    val nextEp = req.episodes.getOrNull(currentIdx + 1)
+    val prevEp = req.episodes.getOrNull(currentIdx - 1)
+    key(currentIdx) {
+        PlayerCore(
+            episodeLabel = "Episode ${ep.number}",
+            title = req.title,
+            sourceName = "Downloads",
+            loader = {
+                // The file itself is the link: a file:// URI the
+                // core's local data source reads from disk. The
+                // subtitle files ride as subtitle configurations
+                // (buildVideoMediaItem), keyed by each file's own
+                // name — the name the download saved it under is
+                // the label the track list shows.
+                val subs = LinkedHashMap<String, String>()
+                ep.subtitlePaths.forEachIndexed { i, p ->
+                    val file = java.io.File(p)
+                    val stem = file.nameWithoutExtension.ifBlank { "Subtitle ${i + 1}" }
+                    val label = if (subs.containsKey(stem)) "$stem ${i + 1}" else stem
+                    subs[label] = Uri.fromFile(file).toString()
+                }
+                listOf(
+                    VideoLink(
+                        url = Uri.fromFile(java.io.File(ep.path)).toString(),
+                        quality = "Downloaded",
+                        headers = emptyMap(),
+                        subtitleUrls = subs
+                    )
+                )
+            },
+            mediaId = req.mediaId,
+            episodeNumber = ep.number,
+            coverUrl = req.coverUrl,
+            totalEpisodes = req.episodes.maxOfOrNull { it.number },
+            db = db,
+            onBack = onBack,
+            onNext = nextEp?.let {
+                { currentIdx += 1 }
+            },
+            onPrev = prevEp?.let {
+                { currentIdx -= 1 }
+            },
+            onOpenSources = onOpenSources,
+            onOpenDiagnostics = onOpenDiagnostics,
+            episodeNumbers = req.episodes.map { it.number },
+            onSelectEpisode = { n ->
+                val idx = req.episodes.indexOfFirst { it.number == n }
+                if (idx >= 0) currentIdx = idx
+            },
+            localMode = true
+        )
+    }
+}
+
 @Composable
 private fun PlayerErrorView(
     stage: String,
@@ -1084,7 +1209,17 @@ private fun PlayerCore(
     // Episodes panel (spec §3.7): the episode numbers this show
     // offers here, and the door to an arbitrary one.
     episodeNumbers: List<Int> = emptyList(),
-    onSelectEpisode: ((Int) -> Unit)? = null
+    onSelectEpisode: ((Int) -> Unit)? = null,
+    // Local mode (1.16.0, Downloads): the loader hands over a file
+    // on this device instead of resolved links. Stage 2 reads it
+    // through a plain local data source (no OkHttp, no playback
+    // cache), the prefetch holder is never consulted, and a
+    // playback failure goes straight to the plain error view —
+    // no HLS/untyped retries, no decoder retry, no link walk, no
+    // source failover: there is nothing to fail over TO. Resume,
+    // progress and watched marking are untouched: they key off
+    // mediaId + episodeNumber exactly as on the streamed roads.
+    localMode: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1208,6 +1343,16 @@ private fun PlayerCore(
     var softwareRetryUsed by remember { mutableStateOf(false) }
     // Prefetch runs once per episode open (1.15.0, C-B8).
     var prefetchLaunched by remember { mutableStateOf(false) }
+    // Sleep timer (1.16.0): a duration pick stores an ABSOLUTE
+    // end time; the remaining whole minutes ride along for the
+    // TV chrome's "Sleep in N min" line. "End of episode" is a
+    // flag the STATE_ENDED choke point reads instead of the
+    // clock. All three die with the player screen — nothing is
+    // persisted, by design.
+    var sleepEndAtMs by remember { mutableStateOf<Long?>(null) }
+    var sleepMinutes by remember { mutableStateOf(0) }
+    var sleepRemainingMin by remember { mutableStateOf<Int?>(null) }
+    var sleepAtEpisodeEnd by remember { mutableStateOf(false) }
     // TV episodes panel + volume + MegaSkip (spec §3.7).
     var episodesOpen by remember { mutableStateOf(false) }
     var episodeRange by remember { mutableStateOf(0) }
@@ -1415,6 +1560,30 @@ private fun PlayerCore(
 
     var exoPlayer by remember { mutableStateOf(buildPlayer(softwareDecoders = false)) }
 
+    // Sleep timer expiry (1.16.0): while an end time is set, a
+    // once-a-second loop keeps the chrome's remaining-minutes
+    // line fresh; at zero it pauses playback, raises the plain
+    // note and brings the controls up so the paused state is
+    // never a silent black screen. Re-picking a duration restarts
+    // this effect on the new end time; Off nulls it and the loop
+    // simply never runs.
+    LaunchedEffect(sleepEndAtMs) {
+        val end = sleepEndAtMs ?: return@LaunchedEffect
+        while (true) {
+            val remaining = end - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                exoPlayer.pause()
+                playerNote = "Sleep timer — playback paused"
+                controlsVisible = true
+                sleepEndAtMs = null
+                sleepRemainingMin = null
+                break
+            }
+            sleepRemainingMin = ((remaining + 59_999L) / 60_000L).toInt()
+            delay(1000L)
+        }
+    }
+
     fun prepare(
         link: VideoLink,
         startAtMs: Long,
@@ -1429,18 +1598,29 @@ private fun PlayerCore(
         // sinkholes source domains on the owner's network. The
         // link's own headers (UA included) ride as default request
         // properties; OkHttp follows redirects itself.
-        val httpFactory = OkHttpDataSource.Factory(
-            eu.kanade.tachiyomi.network.NetworkHelper.get().client
-        ).setDefaultRequestProperties(link.headers)
-        // Playback cache (1.15.0, C-B8): the factory above is
-        // wrapped at the DataSource.Factory level in a
-        // CacheDataSource over the shared SimpleCache, so the
-        // link's per-source headers/cookies ride the upstream
-        // factory untouched and only the bytes are cached.
-        val sourceFactory = DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(
-                PlaybackCache.factory(context, DefaultDataSource.Factory(context, httpFactory))
-            )
+        // Local mode (1.16.0): the file is already on this device,
+        // so it reads through the plain local data source — no
+        // HTTP stack, no playback cache — while the MediaSource
+        // built below is the very same one a streamed link gets,
+        // so a downloaded playlist.m3u8 plays through the HLS
+        // machinery exactly like a streamed one.
+        val sourceFactory = if (localMode) {
+            DefaultMediaSourceFactory(context)
+                .setDataSourceFactory(DefaultDataSource.Factory(context))
+        } else {
+            val httpFactory = OkHttpDataSource.Factory(
+                eu.kanade.tachiyomi.network.NetworkHelper.get().client
+            ).setDefaultRequestProperties(link.headers)
+            // Playback cache (1.15.0, C-B8): the factory above is
+            // wrapped at the DataSource.Factory level in a
+            // CacheDataSource over the shared SimpleCache, so the
+            // link's per-source headers/cookies ride the upstream
+            // factory untouched and only the bytes are cached.
+            DefaultMediaSourceFactory(context)
+                .setDataSourceFactory(
+                    PlaybackCache.factory(context, DefaultDataSource.Factory(context, httpFactory))
+                )
+        }
         // The item is built by buildVideoMediaItem: explicit MIME
         // typing from the URL (1.1.9) + the subtitle configurations
         // (only the FIRST soft sub flagged default — flagging them
@@ -1919,10 +2099,20 @@ private fun PlayerCore(
                         persist(pos, dur)
                         markWatched()
                     }
-                    // Next-episode card (1.2.0, R1): offer the
-                    // next episode with its countdown — unless the
-                    // settings panel is open over the ending.
-                    if (onNext != null && !settingsOpen) {
+                    // Sleep timer (1.16.0): "End of episode" is
+                    // honoured at this same choke point — pause
+                    // here instead of offering or auto-playing
+                    // the next episode, say so in the plain note,
+                    // and clear the flag.
+                    if (sleepAtEpisodeEnd) {
+                        sleepAtEpisodeEnd = false
+                        exoPlayer.pause()
+                        playerNote = "Sleep timer — playback paused"
+                        controlsVisible = true
+                    } else if (onNext != null && !settingsOpen) {
+                        // Next-episode card (1.2.0, R1): offer the
+                        // next episode with its countdown — unless
+                        // the settings panel is open over the ending.
                         // Autoplay off (prefAutoplayNext): the
                         // card arrives with its countdown already
                         // stopped — the LaunchedEffect countdown
@@ -1949,6 +2139,23 @@ private fun PlayerCore(
                     error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                         chain.contains("UnrecognizedInputFormat")
                 when {
+                    // Local mode (1.16.0): a downloaded file that
+                    // fails has no ladder to climb — no other
+                    // link, no other source, nothing a retry
+                    // chain could change. The failure is saved to
+                    // Diagnostics and the plain error view shows,
+                    // with its own Retry re-preparing the file.
+                    localMode -> {
+                        scope.launch {
+                            com.xanyme.app.data.Diagnostics.record(
+                                db, activeSourceName ?: "Downloads", "",
+                                "Playing the downloaded file",
+                                com.xanyme.app.data.plainStreamHeadline(chain), chain
+                            )
+                        }
+                        streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                        showSourceOffer = false
+                    }
                     // A merged separate-audio item that dies retries
                     // ONCE as the plain video — a bad dub file (dead
                     // host, unusable URL) must never kill the whole
@@ -2113,10 +2320,15 @@ private fun PlayerCore(
             softwareRetryUsed = false
             // Prefetch holder first (1.15.0, C-B8): if the
             // previous episode prefetched THIS episode's links,
-            // they play without re-resolving.
-            val vids = currentPrefetchKey?.let { NextLinkHolder.take(it) }
-                ?.takeIf { it.isNotEmpty() }
-                ?: loader()
+            // they play without re-resolving. Local mode never
+            // consults it (1.16.0): the loader IS the file.
+            val vids = if (localMode) {
+                loader()
+            } else {
+                currentPrefetchKey?.let { NextLinkHolder.take(it) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: loader()
+            }
             if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
             videos = vids
             currentIndex = 0
@@ -2224,6 +2436,42 @@ private fun PlayerCore(
         val m = s / 60
         val sec = s % 60
         return "%d:%02d".format(m, sec)
+    }
+
+    // Sleep timer (1.16.0): the settings panel speaks in
+    // selections — 0 = Off, >0 = minutes, -1 = end of episode —
+    // and the chrome speaks in one line of text. A duration pick
+    // sets a fresh absolute end time (re-picking resets the
+    // clock); Off clears both shapes in one press.
+    val sleepSelection = when {
+        sleepAtEpisodeEnd -> -1
+        sleepEndAtMs != null -> sleepMinutes
+        else -> 0
+    }
+    fun applySleep(sel: Int) {
+        when {
+            sel < 0 -> {
+                sleepAtEpisodeEnd = true
+                sleepEndAtMs = null
+                sleepRemainingMin = null
+            }
+            sel == 0 -> {
+                sleepAtEpisodeEnd = false
+                sleepEndAtMs = null
+                sleepRemainingMin = null
+            }
+            else -> {
+                sleepAtEpisodeEnd = false
+                sleepMinutes = sel
+                sleepRemainingMin = sel
+                sleepEndAtMs = System.currentTimeMillis() + sel * 60_000L
+            }
+        }
+    }
+    val sleepLabel = when {
+        sleepAtEpisodeEnd -> "Sleep at end of episode"
+        sleepEndAtMs != null -> sleepRemainingMin?.let { "Sleep in $it min" } ?: "Sleep timer on"
+        else -> null
     }
 
     // Track sheet data (1.1.6) — derived from the stream's REAL
@@ -2394,7 +2642,7 @@ private fun PlayerCore(
     // Material 3 chrome motion (1.5.0): the controls used to
     // SNAP — composed and disposed by a bare `if`, no
     // transition at all (the owner's "no smoothness, no
-    // animations"). The chrome now rides one animated progress
+    // animations"). The PHONE chrome rides one animated progress
     // on the M3 tokens (300 ms Emphasized Decelerate in,
     // 200 ms Emphasized Accelerate out): the top bar fades and
     // settles down 16dp, the bottom bar fades and rises 16dp,
@@ -2403,7 +2651,10 @@ private fun PlayerCore(
     // same linger the lights-down layer uses — and the focus
     // machinery is untouched: the anchor parks the moment
     // controlsVisible flips, exactly as before; a fading bar
-    // never holds focus hostage.
+    // never holds focus hostage. The TV chrome's visibility
+    // rides the transitions pack's TvPlayerChrome instead
+    // (1.16.0, at the chrome's call site below); [chromeWanted]
+    // is the one visibility truth both motions read.
     val chromeWanted = controlsVisible && !loading && streamError == null && resumePrompt == null
     var chromeMounted by remember { mutableStateOf(false) }
     LaunchedEffect(chromeWanted) {
@@ -2723,30 +2974,89 @@ private fun PlayerCore(
         // Controls overlay — gradient scrims only, never solid
         // bars. Material 3 frame (1.5.0): topControls /
         // centerControls / bottomControls slots on scrim-role
-        // gradients, riding the chrome motion above.
-        if (chromeMounted) {
-            if (isTv) {
-                TvPlayerChrome(
-                    title = title,
-                    episodeLabel = episodeLabel,
-                    isFillerEpisode = isFillerEpisode,
-                    isPlaying = isPlaying,
-                    buffering = buffering,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    bufferedMs = bufferedMs,
-                    seekFocusRequester = seekFocusRequester,
-                    onSeekBy = { delta ->
-                        val target = (positionMs + delta)
-                            .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
-                        exoPlayer.seekTo(target)
-                        positionMs = target
-                    },
-                    onEpisodes = { episodesOpen = true },
-                    onAudioSubs = { settingsSection = "audio"; settingsOpen = true },
-                    onNextEpisode = onNext,
-                    chromeProgress = chromeProgress
-                )
+        // gradients, riding the chrome motion above. On TV the
+        // show/hide itself rides the transitions pack's
+        // TvPlayerChrome (1.16.0): the scrim fades, the top bar
+        // drops, the bottom bar rises, and a key press
+        // mid-animation reverses from the current values. The
+        // chrome's contents, auto-hide timers, focus behaviour
+        // and Back chain are unchanged — only the visibility
+        // animation moved; the phone keeps its 1.5.0 motion.
+        if (isTv) {
+            TvPlayerChrome(
+                visible = chromeWanted,
+                scrim = {
+                    // The paused centre mark rides the scrim
+                    // slot: it is the TV chrome's play glyph, and
+                    // its swap as play state flips goes through
+                    // TvSwap (scale-and-fade) instead of snapping.
+                    TvSwap(state = !isPlaying && !buffering) { paused ->
+                        if (paused) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(du(86f))
+                                        .clip(androidx.compose.foundation.shape.CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.55f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Filled.PlayArrow,
+                                        contentDescription = "Paused",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(du(48f))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                top = {
+                    TvChromeTopBar(
+                        title = title,
+                        episodeLabel = episodeLabel,
+                        isFillerEpisode = isFillerEpisode,
+                        sleepLabel = sleepLabel
+                    )
+                },
+                bottom = {
+                    TvChromeBottomBar(
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        bufferedMs = bufferedMs,
+                        seekFocusRequester = seekFocusRequester,
+                        onSeekBy = { delta ->
+                            val target = (positionMs + delta)
+                                .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                            exoPlayer.seekTo(target)
+                            positionMs = target
+                        },
+                        onEpisodes = { episodesOpen = true },
+                        onAudioSubs = { settingsSection = "audio"; settingsOpen = true },
+                        onNextEpisode = onNext
+                    )
+                }
+            )
+            // The plain note on TV (1.16.0): playerNote's pill
+            // composed only inside the phone chrome before, so a
+            // TV recovery — and the sleep timer's pause — happened
+            // with nothing on screen. Same pill as the phone's,
+            // parked above where the bottom chrome sits.
+            playerNote?.let { note ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = du(120f))
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(20f)))
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = du(20f), vertical = du(10f))
+                ) {
+                    Text(note, color = Color.White, fontSize = su(15f))
+                }
+            }
                 if (episodesOpen) {
                     TvEpisodesPanel(
                         episodeNumbers = episodeNumbers,
@@ -2828,11 +3138,13 @@ private fun PlayerCore(
                             onMegaSkip = {
                                 megaSkipSec = it
                                 prefs.edit().putInt(PlayerPrefs.KEY_MEGASKIP_SEC, it).apply()
-                            }
+                            },
+                            sleepSelection = sleepSelection,
+                            onSleep = { applySleep(it) }
                         )
                     }
                 }
-            } else {
+        } else if (chromeMounted) {
             // Top bar — on a top gradient scrim.
             Row(
                 modifier = Modifier
@@ -3226,11 +3538,12 @@ private fun PlayerCore(
                     onMegaSkip = {
                         megaSkipSec = it
                         prefs.edit().putInt(PlayerPrefs.KEY_MEGASKIP_SEC, it).apply()
-                    }
+                    },
+                    sleepSelection = sleepSelection,
+                    onSleep = { applySleep(it) }
                 )
                 }
             }
-        }
         }
         // Skip pill (1.3.0, Part B; OWN LAYER since 1.5.0):
         // while the play head is inside a length-matched skip
@@ -3483,7 +3796,14 @@ private fun PlayerSettingsPanel(
     volumeLevel: Float = 1f,
     onVolume: (Float) -> Unit = {},
     megaSkipSec: Int = PlayerPrefs.MEGASKIP_DEFAULT_SEC,
-    onMegaSkip: (Int) -> Unit = {}
+    onMegaSkip: (Int) -> Unit = {},
+    // Sleep timer (1.16.0): a page of the TV menu beside Speed /
+    // MegaSkip / Fit. [sleepSelection] is 0 = Off, >0 = minutes,
+    // -1 = end of episode; the panel is shared with the phone by
+    // construction, but the page itself is TV-only like Volume
+    // and MegaSkip above.
+    sleepSelection: Int = 0,
+    onSleep: (Int) -> Unit = {}
 ) {
     // Focus restoration (1.2.0, hygiene item 1): every row click
     // records its key in [focusRestore] BEFORE the selection
@@ -3821,6 +4141,25 @@ private fun PlayerSettingsPanel(
                             focusRequester = requesterFor("mega:$i")
                         )
                     }
+                    item { PlayerSettingsHeader("Sleep", isTv = true) }
+                    items(6) { i ->
+                        val sel = listOf(0, 15, 30, 45, 60, -1)[i]
+                        PlayerSettingsRow(
+                            label = listOf(
+                                "Off", "15 min", "30 min", "45 min", "60 min", "End of episode"
+                            )[i],
+                            selected = sleepSelection == sel,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sleep:$i")
+                                onSleep(sel)
+                            },
+                            focusKey = "sleep:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("sleep:$i")
+                        )
+                    }
                 }
                 if (hasPrev || hasNext) {
                     item { PlayerSettingsHeader("Episodes", isTv = isTv) }
@@ -4050,47 +4389,31 @@ private fun PlayerSettingsRow(
 
 /**
  * The TV player's ONE chrome (1.15.0, spec §3.7 as corrected by
- * C-N8): top scrim (title / episode / FILLER badge), bottom scrim
- * (seek row + the centred Episodes · Audio & subs · Next episode
- * pill row), and the paused centre mark. Speed, Quality, Sources
- * and Fit are NOT a second overlay — they are pages of the
+ * C-N8), split for the transitions pack (1.16.0): the top scrim
+ * (title / episode / FILLER badge / the sleep timer's line) is
+ * [TvChromeTopBar], the bottom scrim (seek row + the centred
+ * Episodes · Audio & subs · Next episode pill row) is
+ * [TvChromeBottomBar], and the paused centre mark rides the
+ * pack TvPlayerChrome's scrim slot at the call site. The pack
+ * wrapper owns the show/hide animation; these two are the
+ * chrome's contents, unchanged. Speed, Quality, Sources and
+ * Fit are NOT a second overlay — they are pages of the
  * track/settings menu this chrome opens. No play/pause button:
  * OK toggles (the root anchor's click). All metrics are design
  * units via the TV foundation (du/su); the player is fullscreen,
  * so paddings measure from the screen edge.
  */
 @Composable
-private fun TvPlayerChrome(
+private fun TvChromeTopBar(
     title: String,
     episodeLabel: String,
     isFillerEpisode: Boolean,
-    isPlaying: Boolean,
-    buffering: Boolean,
-    positionMs: Long,
-    durationMs: Long,
-    bufferedMs: Long,
-    seekFocusRequester: androidx.compose.ui.focus.FocusRequester,
-    onSeekBy: (Long) -> Unit,
-    onEpisodes: () -> Unit,
-    onAudioSubs: () -> Unit,
-    onNextEpisode: (() -> Unit)?,
-    chromeProgress: Float
+    sleepLabel: String?
 ) {
     val accent = AccentStore.current.color
-    fun fmt(ms: Long): String {
-        if (ms <= 0) return "0:00"
-        val sec = (ms / 1000).toInt()
-        return "%d:%02d".format(sec / 60, sec % 60)
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = chromeProgress }
-    ) {
         // Top scrim: black 87% → 0, padding L48/T36/R48/B56u.
         Row(
             modifier = Modifier
-                .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
@@ -4115,6 +4438,18 @@ private fun TvPlayerChrome(
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = su(16f)
                 )
+                // Sleep timer (1.16.0): the remaining time sits
+                // under the episode label, in the title column —
+                // it never shares a line with the title or the
+                // episode name, so nothing can collide with it.
+                if (sleepLabel != null) {
+                    Spacer(modifier = Modifier.height(du(4f)))
+                    Text(
+                        sleepLabel,
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = su(13f)
+                    )
+                }
             }
             if (isFillerEpisode) {
                 Box(
@@ -4133,29 +4468,36 @@ private fun TvPlayerChrome(
                 }
             }
         }
-        // Centre: paused = 86×86u black-55% circle + glyph 48u.
-        if (!isPlaying && !buffering) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(du(86f))
-                    .clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.PlayArrow,
-                    contentDescription = "Paused",
-                    tint = Color.White,
-                    modifier = Modifier.size(du(48f))
-                )
-            }
-        }
+}
+
+/**
+ * The TV chrome's bottom scrim (spec §3.7): seek row + the
+ * centred Episodes · Audio & subs · Next episode pill row. The
+ * seek bar's played / buffered segments mirror real positions
+ * and are NOT animated (the pack is explicit) — this slot only
+ * rides the wrapper's rise/fade.
+ */
+@Composable
+private fun TvChromeBottomBar(
+    positionMs: Long,
+    durationMs: Long,
+    bufferedMs: Long,
+    seekFocusRequester: androidx.compose.ui.focus.FocusRequester,
+    onSeekBy: (Long) -> Unit,
+    onEpisodes: () -> Unit,
+    onAudioSubs: () -> Unit,
+    onNextEpisode: (() -> Unit)?
+) {
+    val accent = AccentStore.current.color
+    fun fmt(ms: Long): String {
+        if (ms <= 0) return "0:00"
+        val sec = (ms / 1000).toInt()
+        return "%d:%02d".format(sec / 60, sec % 60)
+    }
         // Bottom scrim: black 0 → 87%, padding L48/T44/R48/B34u;
         // seek row, gap 18u, centred control row.
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
@@ -4202,7 +4544,6 @@ private fun TvPlayerChrome(
                 }
             }
         }
-    }
 }
 
 /**

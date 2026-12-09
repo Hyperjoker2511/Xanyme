@@ -17,7 +17,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -107,9 +106,14 @@ import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.TextSecondary
+import com.xanyme.app.ui.tv.LocalTvWindow
 import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.TvHeroStage
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.tv.tvEnterStagger
+import com.xanyme.app.ui.tv.tvHeroDot
+import com.xanyme.app.ui.tv.tvImageReveal
 import com.xanyme.app.ui.tv.tvBoxFocus
 import com.xanyme.app.ui.tv.tvFloatFocus
 import com.xanyme.app.ui.tv.tvPillFocus
@@ -536,11 +540,32 @@ internal object TvHomeSpec {
 
     /** Hero height as a fraction of the WINDOW height (§3.2). */
     const val HERO_HEIGHT_FRACTION = 0.58f
+
+    /**
+     * The hero's height in dp for a window [windowHeightDp]
+     * tall (1.16.0, brief D2): the basis is the REAL window
+     * (LocalTvWindow), never a content box — 1.15.0 read the
+     * fraction off Home's own inset BoxWithConstraints, so
+     * the hero came out short with black bands on the box.
+     */
+    fun heroHeightDp(windowHeightDp: Float): Float =
+        windowHeightDp * HERO_HEIGHT_FRACTION
+
     const val HERO_RADIUS = 28f
     const val HERO_PAD_L = 4f
     const val HERO_PAD_T = 8f
     const val HERO_PAD_R = 28f
-    const val HERO_PAD_B = 16f
+
+    /**
+     * 1.16.0, brief B item 2 (header/hero flow): the gap
+     * from the hero box's bottom edge to the FIRST row's
+     * title must total ≤ 34u. The split chosen here:
+     * HERO_PAD_B 12u (below the hero box) + the first row's
+     * FIRST_ROW_TOP_PAD 22u = 34u exactly. Inter-row spacing
+     * is untouched — every later row keeps ROW_TOP_PAD 26u.
+     */
+    const val HERO_PAD_B = 12f
+    const val FIRST_ROW_TOP_PAD = 22f
     const val HERO_COPY_SIDE = 24f
     const val HERO_COPY_BOTTOM = 32f
     const val HERO_TITLE = 52f
@@ -642,6 +667,30 @@ internal object TvHomeSpec {
  */
 internal fun heroListFor(topAiring: List<Media>, trending: List<Media>): List<Media> =
     (topAiring.ifEmpty { trending }).take(TvHomeSpec.HERO_COUNT)
+
+/**
+ * The focus-centring scroll offset for a TV row (1.16.0,
+ * Part A2 — the first-poster hardening): middle items
+ * centre exactly as 1.15.0 did — a negative offset of half
+ * the slack between viewport and card. The END items are
+ * clamped to 0: item 0's requested offset must never pull
+ * it left of the row's start content padding, and the last
+ * item's never past the row's end — at offset 0 the list's
+ * own scroll clamp rests an end item against its content
+ * padding, which is where the designed peek geometry
+ * (D1/D2) puts it.
+ */
+internal fun rowFocusScrollOffset(
+    index: Int,
+    itemCount: Int,
+    viewportPx: Int,
+    cardPx: Int
+): Int =
+    if (index <= 0 || index >= itemCount - 1) {
+        0
+    } else {
+        -((viewportPx - cardPx) / 2)
+    }
 
 /**
  * The hero meta line (§3.2 as corrected by C-B4): up to 3
@@ -918,12 +967,19 @@ private fun TvHomeScreen(
     )
 
     val listState = rememberLazyListState()
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(TvColors.Bg)
     ) {
-        val heroH = maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION
+        // D2 (1.16.0): the hero's height is 0.58 × the REAL
+        // window height from LocalTvWindow — the 1.15.0
+        // content-box fraction (maxHeight inside this screen's
+        // own BoxWithConstraints, already shrunk by the shell
+        // insets) is deleted; no BoxWithConstraints remains
+        // here. The 960×540 default keeps direct test
+        // compositions on the reference frame.
+        val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
         Column(modifier = Modifier.fillMaxSize()) {
             TvHomeHeader(
                 selected = tab,
@@ -1189,7 +1245,12 @@ private fun TvHomeScreen(
                             }
                         } else if (!cwLoaded || !localLoaded) {
                             item(key = "row-cw-skeleton") {
-                                TvSkeletonRow(title = "Continue Watching", posterScale = posterScale, landscape = true)
+                                TvSkeletonRow(
+                                    title = "Continue Watching",
+                                    posterScale = posterScale,
+                                    landscape = true,
+                                    firstRow = true
+                                )
                             }
                         }
                         val catalogue = listOf(
@@ -1355,11 +1416,21 @@ private fun TvHeaderTab(
  * The hero (§3.2 as corrected by C-B4/C-B9): a box 58% of
  * the window height, radius 28u, art confined inside it
  * (banner else cover, Crop, top-centre; flat Surface2 when
- * a show has no art). The ONLY darkening is the left→right
- * scrim (#0B0B0F 90% → 30% → 0% at 0 / 0.44 / 0.72). The
- * copy block is TEXT ONLY — the 52u w800 title (max 2
- * lines, ellipsis), the uppercase meta line, and the five
- * buttons at 50u. Rotation dots sit bottom-centre.
+ * a show has no art). The copy block is TEXT ONLY — the
+ * 52u w800 title (max 2 lines, ellipsis) and the uppercase
+ * meta line — and the five buttons at 50u.
+ *
+ * 1.16.0: the backdrop and the copy swap through
+ * TvHeroStage on rotation (Part B); the buttons and the
+ * rotation dots stay OUTSIDE the stage as siblings in this
+ * box — anything focusable inside an AnimatedContent loses
+ * focus when the hero rotates. The scrims (Part A3) ride
+ * with the backdrop: a strengthened left→right gradient
+ * (#0B0B0F 95% → 55% → 0% at 0 / 0.5 / 0.8) PLUS a
+ * bottom-up gradient confined to this box (transparent at
+ * 45% of the hero height → 70% black at the bottom), so
+ * the title/meta stay legible on a near-white backdrop
+ * while the art's right side stays clear.
  *
  * [claimInitialFocus] is the gates' direct-composition
  * seam (the FullBleedHero seam, kept): production claims
@@ -1406,88 +1477,150 @@ fun TvHero(
             .background(TvColors.Surface2)
             .onFocusChanged { state -> onFocusChanged(state.hasFocus) }
     ) {
-        val artUrl = media.bannerImage ?: media.coverUrl()
-        if (artUrl != null) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(artUrl)
-                    .size(1280, 720)
-                    .crossfade(false)
-                    .build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        // The one scrim (§3.2): left → right, Bg at
-        // 90% → 30% → 0%, stops 0 / 0.44 / 0.72.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.90f),
-                            0.44f to TvColors.Bg.copy(alpha = 0.30f),
-                            0.72f to Color.Transparent
+        // The stage (1.16.0, Part B): backdrop + copy swap
+        // on rotation through TvHeroStage. The scrims ride
+        // in the backdrop so they cross-fade with the art
+        // they belong to; the buttons and dots are siblings
+        // AFTER the stage (see this function's KDoc).
+        TvHeroStage(
+            item = media,
+            modifier = Modifier.fillMaxSize(),
+            backdrop = { stageMedia ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    val artUrl = stageMedia.bannerImage ?: stageMedia.coverUrl()
+                    if (artUrl != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(artUrl)
+                                .size(1280, 720)
+                                .crossfade(false)
+                                .build(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
+                            modifier = Modifier.fillMaxSize()
                         )
+                    }
+                    // The scrims (1.16.0, Part A3 — replaces
+                    // §3.2's single 90% → 30% → 0% wash, too
+                    // weak on bright art in the 1.15.0 box
+                    // proof): the left → right gradient,
+                    // #0B0B0F at 95% → 55% → 0%, stops
+                    // 0 / 0.5 / 0.8 — the art's right side
+                    // stays clear past 0.8.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        0f to TvColors.Bg.copy(alpha = 0.95f),
+                                        0.5f to TvColors.Bg.copy(alpha = 0.55f),
+                                        0.8f to TvColors.Bg.copy(alpha = 0f)
+                                    )
+                                )
+                            )
                     )
-                )
+                    // PLUS the bottom-up gradient, confined
+                    // to this hero box: transparent down to
+                    // 45% of the hero height, then to 70%
+                    // black at the bottom — the copy block
+                    // sits in its dark zone.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.45f to Color.Transparent,
+                                        1f to Color.Black.copy(alpha = 0.70f)
+                                    )
+                                )
+                            )
+                    )
+                }
+            },
+            content = { stageMedia ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // The copy block: left/right 24u; its
+                    // bottom edge rests HERO_BTN_H +
+                    // HERO_META_TO_BUTTONS_GAP above the
+                    // buttons row's own bottom line (32u), so
+                    // title/meta/buttons keep the 1.15.0
+                    // stack's exact spacing with the buttons
+                    // outside the stage.
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(
+                                start = du(TvHomeSpec.HERO_COPY_SIDE),
+                                end = du(TvHomeSpec.HERO_COPY_SIDE),
+                                bottom = du(
+                                    TvHomeSpec.HERO_COPY_BOTTOM +
+                                        TvHomeSpec.HERO_BTN_H +
+                                        TvHomeSpec.HERO_META_TO_BUTTONS_GAP
+                                )
+                            )
+                    ) {
+                        Text(
+                            text = stageMedia.titleText(),
+                            color = Color.White,
+                            fontSize = su(TvHomeSpec.HERO_TITLE),
+                            lineHeight = su(TvHomeSpec.HERO_TITLE),
+                            fontWeight = FontWeight.W800,
+                            letterSpacing = su(-0.8f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            // C-B4's "line height 1.0": the style below
+                            // centres the glyphs in the set 52u line box
+                            // (no font padding, trimmed line edges). The
+                            // node's LAYOUT height in the app's themed
+                            // composition still follows the theme font's
+                            // natural line box (~121px at xhdpi, measured
+                            // across two CI rounds and pinned as such in
+                            // HeroProductionProbeTest); the exact 52u
+                            // line contract is measured unthemed by
+                            // HeroTitleFitTest, whose windows this style
+                            // keeps passing.
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                lineHeightStyle = LineHeightStyle(
+                                    alignment = LineHeightStyle.Alignment.Center,
+                                    trim = LineHeightStyle.Trim.Both
+                                )
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(du(TvHomeSpec.HERO_TITLE_TO_META_GAP)))
+                        val meta = heroMetaLine(stageMedia)
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                text = meta,
+                                color = Color.White.copy(alpha = 0.90f),
+                                fontSize = su(TvHomeSpec.HERO_META),
+                                fontWeight = FontWeight.W700,
+                                letterSpacing = su(1.6f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         )
-        // The copy block: left/right 24u, bottom 32u.
-        Column(
+        // The buttons row: a sibling of the stage, at the
+        // copy block's old bottom line (left/right 24u,
+        // bottom 32u) — focusable, so it never enters the
+        // AnimatedContent.
+        Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(
                     start = du(TvHomeSpec.HERO_COPY_SIDE),
                     end = du(TvHomeSpec.HERO_COPY_SIDE),
                     bottom = du(TvHomeSpec.HERO_COPY_BOTTOM)
-                )
+                ),
+            horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.HERO_BTN_GAP))
         ) {
-            Text(
-                text = media.titleText(),
-                color = Color.White,
-                fontSize = su(TvHomeSpec.HERO_TITLE),
-                lineHeight = su(TvHomeSpec.HERO_TITLE),
-                fontWeight = FontWeight.W800,
-                letterSpacing = su(-0.8f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                // C-B4's "line height 1.0": the style below
-                // centres the glyphs in the set 52u line box
-                // (no font padding, trimmed line edges). The
-                // node's LAYOUT height in the app's themed
-                // composition still follows the theme font's
-                // natural line box (~121px at xhdpi, measured
-                // across two CI rounds and pinned as such in
-                // HeroProductionProbeTest); the exact 52u
-                // line contract is measured unthemed by
-                // HeroTitleFitTest, whose windows this style
-                // keeps passing.
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    lineHeightStyle = LineHeightStyle(
-                        alignment = LineHeightStyle.Alignment.Center,
-                        trim = LineHeightStyle.Trim.Both
-                    )
-                )
-            )
-            Spacer(modifier = Modifier.height(du(TvHomeSpec.HERO_TITLE_TO_META_GAP)))
-            val meta = heroMetaLine(media)
-            if (meta.isNotEmpty()) {
-                Text(
-                    text = meta,
-                    color = Color.White.copy(alpha = 0.90f),
-                    fontSize = su(TvHomeSpec.HERO_META),
-                    fontWeight = FontWeight.W700,
-                    letterSpacing = su(1.6f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.height(du(TvHomeSpec.HERO_META_TO_BUTTONS_GAP)))
-            Row(horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.HERO_BTN_GAP))) {
                 TvHeroButton(
                     icon = Icons.Filled.PlayArrow,
                     label = "Play",
@@ -1537,10 +1670,11 @@ fun TvHero(
                         onClick = onNext
                     )
                 }
-            }
         }
         // Rotation dots (C-B9): bottom 14u, centred; 7x7u,
-        // the active one widened to 20u at radius 4u.
+        // the active one widened to 20u at radius 4u. The
+        // active dot's brighten/grow rides tvHeroDot (1.16.0,
+        // Part B) over the existing size/fill styling.
         if (count > 1) {
             Row(
                 modifier = Modifier
@@ -1558,6 +1692,7 @@ fun TvHero(
                             .background(
                                 if (i == index) Color.White else Color.White.copy(alpha = 0.35f)
                             )
+                            .tvHeroDot(active = i == index)
                     )
                 }
             }
@@ -1650,7 +1785,8 @@ private fun TvSectionTitle(text: String) {
  * a horizontal LazyRow (posters 150x225u at the Poster size
  * setting's scale, radius 12u, gap 16u) under its section
  * title. Focus scroll CENTRES the focused poster (alignment
- * 0.5, clamped by the list's own ends — no end padding is
+ * 0.5; the requested offset is clamped at the row's ends by
+ * rowFocusScrollOffset, 1.16.0 Part A2 — no end padding is
  * added, C-N9). The row's height is the derived sum of its
  * parts (C-B2), never a fixed constant.
  */
@@ -1675,7 +1811,11 @@ private fun TvPosterRow(
     // onFocused lambda is not — the px width is computed here, in
     // composition scope, and captured by the callback.
     val cardPx = with(density) { du(cardW).roundToPx() }
-    Column(modifier = Modifier.padding(top = du(TvHomeSpec.ROW_TOP_PAD))) {
+    // The first row rides the brief's gap split (HERO_PAD_B
+    // 12u + FIRST_ROW_TOP_PAD 22u = 34u under the hero box);
+    // every later row keeps ROW_TOP_PAD (see TvHomeSpec).
+    val topPad = if (isFirstRow) TvHomeSpec.FIRST_ROW_TOP_PAD else TvHomeSpec.ROW_TOP_PAD
+    Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle(title)
         Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
         LazyRow(
@@ -1698,6 +1838,8 @@ private fun TvPosterRow(
                 TvPosterCard(
                     media = media,
                     posterScale = posterScale,
+                    index = index,
+                    replayKey = title,
                     focusRequester = cardRequester,
                     upTarget = if (isFirstRow) firstRowUpTarget else null,
                     onFocused = {
@@ -1707,13 +1849,17 @@ private fun TvPosterRow(
                         // animateScrollToItem's offset is
                         // measured from the viewport start, so
                         // centring is a negative offset of
-                        // half the slack; the list clamps at
-                        // its ends by itself.
+                        // half the slack — clamped at the
+                        // row's ends by rowFocusScrollOffset
+                        // (Part A2), so an end poster is never
+                        // pulled past its content padding.
                         if (viewportW > 0) {
                             scope.launch {
                                 rowState.animateScrollToItem(
                                     index,
-                                    scrollOffset = -((viewportW - cardPx) / 2)
+                                    scrollOffset = rowFocusScrollOffset(
+                                        index, items.size, viewportW, cardPx
+                                    )
                                 )
                             }
                         }
@@ -1739,6 +1885,8 @@ private fun TvPosterRow(
 private fun TvPosterCard(
     media: Media,
     posterScale: Float,
+    index: Int,
+    replayKey: Any?,
     focusRequester: FocusRequester,
     upTarget: FocusRequester?,
     onFocused: () -> Unit,
@@ -1748,7 +1896,14 @@ private fun TvPosterCard(
     val w = TvHomeSpec.POSTER_W * posterScale
     val h = TvHomeSpec.POSTER_H * posterScale
     val artShape = RoundedCornerShape(du(TvHomeSpec.POSTER_RADIUS))
-    Column(modifier = Modifier.width(du(w))) {
+    // Row entrance (1.16.0, Part B): the pack's stagger —
+    // first 6 items, 40 ms steps, keyed on the row's title
+    // so a re-entered Home replays it.
+    Column(
+        modifier = Modifier
+            .width(du(w))
+            .tvEnterStagger(index, replayKey)
+    ) {
         Box(
             modifier = Modifier
                 .size(du(w), du(h))
@@ -1763,6 +1918,12 @@ private fun TvPosterCard(
         ) {
             val artUrl = media.coverUrl()
             if (artUrl != null) {
+                // Image arrival (1.16.0, Part B): the pack's
+                // reveal drives the fade/settle; Coil's own
+                // crossfade stays OFF and `loaded` comes from
+                // onSuccess, so a memory-cached image starts
+                // at the target and skips the animation.
+                var artLoaded by remember { mutableStateOf(false) }
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(artUrl)
@@ -1770,7 +1931,8 @@ private fun TvPosterCard(
                         .build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    onSuccess = { artLoaded = true },
+                    modifier = Modifier.fillMaxSize().tvImageReveal(artLoaded)
                 )
             }
             val score = media.scoreText()
@@ -1858,7 +2020,11 @@ private fun TvContinueWatchingRow(
     var viewportW by remember { mutableStateOf(0) }
     // Hoisted: du() is @Composable, the onFocused lambda is not.
     val cwCardPx = with(density) { du(TvHomeSpec.CW_W).roundToPx() }
-    Column(modifier = Modifier.padding(top = du(TvHomeSpec.ROW_TOP_PAD))) {
+    // The first-row gap split applies here too (see
+    // TvPosterRow / TvHomeSpec): 12u + 22u = 34u under the
+    // hero box when Continue Watching leads the list.
+    val topPad = if (isFirstRow) TvHomeSpec.FIRST_ROW_TOP_PAD else TvHomeSpec.ROW_TOP_PAD
+    Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle("Continue Watching")
         Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
         LazyRow(
@@ -1881,17 +2047,23 @@ private fun TvContinueWatchingRow(
                 TvContinueWatchingCard(
                     media = media,
                     progress = progress,
+                    index = index,
+                    replayKey = "Continue Watching",
                     focusRequester = cardRequester,
                     upTarget = if (isFirstRow) firstRowUpTarget else null,
                     onFocused = {
                         onFocusGain()
                         if (isFirstRow) onFirstRowEntry(cardRequester)
+                        // Centring with the same end clamp
+                        // as the poster rows (Part A2 — see
+                        // rowFocusScrollOffset).
                         if (viewportW > 0) {
-                            val cardPx = cwCardPx
                             scope.launch {
                                 rowState.animateScrollToItem(
                                     index,
-                                    scrollOffset = -((viewportW - cardPx) / 2)
+                                    scrollOffset = rowFocusScrollOffset(
+                                        index, items.size, viewportW, cwCardPx
+                                    )
                                 )
                             }
                         }
@@ -1909,6 +2081,8 @@ private fun TvContinueWatchingRow(
 private fun TvContinueWatchingCard(
     media: Media,
     progress: WatchProgress,
+    index: Int,
+    replayKey: Any?,
     focusRequester: FocusRequester,
     upTarget: FocusRequester?,
     onFocused: () -> Unit,
@@ -1921,7 +2095,13 @@ private fun TvContinueWatchingCard(
     } else {
         0f
     }
-    Column(modifier = Modifier.width(du(TvHomeSpec.CW_W))) {
+    // Row entrance (1.16.0, Part B): the pack's stagger, as
+    // on the poster cards.
+    Column(
+        modifier = Modifier
+            .width(du(TvHomeSpec.CW_W))
+            .tvEnterStagger(index, replayKey)
+    ) {
         Box(
             modifier = Modifier
                 .size(du(TvHomeSpec.CW_W), du(TvHomeSpec.CW_H))
@@ -1936,6 +2116,10 @@ private fun TvContinueWatchingCard(
         ) {
             val artUrl = media.bannerImage ?: media.coverUrl()
             if (artUrl != null) {
+                // Image arrival (1.16.0, Part B): the pack's
+                // reveal, Coil crossfade OFF, `loaded` from
+                // onSuccess — as on the poster cards.
+                var artLoaded by remember { mutableStateOf(false) }
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(artUrl)
@@ -1943,7 +2127,8 @@ private fun TvContinueWatchingCard(
                         .build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    onSuccess = { artLoaded = true },
+                    modifier = Modifier.fillMaxSize().tvImageReveal(artLoaded)
                 )
             }
             // The progress bar (§3.3): 5u high, pinned to
@@ -1995,11 +2180,20 @@ private fun TvContinueWatchingCard(
  * card skeletons. Never focusable.
  */
 @Composable
-private fun TvSkeletonRow(title: String, posterScale: Float, landscape: Boolean) {
+private fun TvSkeletonRow(
+    title: String,
+    posterScale: Float,
+    landscape: Boolean,
+    firstRow: Boolean = false
+) {
     val cardW = if (landscape) TvHomeSpec.CW_W else TvHomeSpec.POSTER_W * posterScale
     val cardH = if (landscape) TvHomeSpec.CW_H else TvHomeSpec.POSTER_H * posterScale
     val radius = if (landscape) TvHomeSpec.CW_RADIUS else TvHomeSpec.POSTER_RADIUS
-    Column(modifier = Modifier.padding(top = du(TvHomeSpec.ROW_TOP_PAD))) {
+    // A skeleton standing in the first row's place keeps
+    // the first row's top pad, so the frame doesn't jump
+    // when the real row lands (see TvHomeSpec's gap split).
+    val topPad = if (firstRow) TvHomeSpec.FIRST_ROW_TOP_PAD else TvHomeSpec.ROW_TOP_PAD
+    Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle(title)
         Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
         Row(
@@ -2029,8 +2223,11 @@ private fun TvSkeletonRow(title: String, posterScale: Float, landscape: Boolean)
  */
 @Composable
 fun TvHomeLoading(modifier: Modifier = Modifier) {
-    BoxWithConstraints(modifier = modifier.background(TvColors.Bg)) {
-        val heroH = maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION
+    Box(modifier = modifier.background(TvColors.Bg)) {
+        // D2 (1.16.0): the skeleton hero stands at the same
+        // window-based height as the real hero (see
+        // TvHomeScreen) — no content-box fraction here either.
+        val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
         Column(modifier = Modifier.fillMaxSize()) {
             // The header skeleton: the logo slot + two pills.
             Row(

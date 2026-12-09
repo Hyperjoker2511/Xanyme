@@ -73,6 +73,9 @@ import org.robolectric.annotation.GraphicsMode
  *  - SOURCE: the frame's shape in HomeScreen.kt — fixed
  *    header, no pack bands, no engine, no backdrop publish,
  *    no 8 s advance; rows in the §3.3 order.
+ *  - 1.16.0 SOURCE pins: the D2 window basis (no
+ *    content-box hero fraction), the TvHeroStage swap, and
+ *    the Part A2 centring clamp + Part B modifiers present.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -352,6 +355,22 @@ class HeroStageContractTest {
         )
         // The one rotation rule: 9 s through the spec constant.
         assertTrue(home.contains("delay(TvHomeSpec.ROTATE_MS)"))
+        // 1.16.0 (brief D2 + Part B): the hero's height comes
+        // from the WINDOW (LocalTvWindow through the spec's
+        // pure function) — the content-box fraction is gone
+        // from BOTH hero-height sites (screen + loading face).
+        assertTrue(home.contains("TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp)"))
+        assertFalse(
+            "no content-box hero fraction anywhere",
+            home.contains("maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION")
+        )
+        // The hero swaps through TvHeroStage, and the row
+        // centring goes through the Part A2 end clamp.
+        assertTrue(home.contains("TvHeroStage("))
+        assertTrue(home.contains("rowFocusScrollOffset("))
+        assertTrue(home.contains(".tvHeroDot(active = i == index)"))
+        assertTrue(home.contains(".tvImageReveal(artLoaded)"))
+        assertTrue(home.contains(".tvEnterStagger(index, replayKey)"))
         // Rows in the §3.3 order inside TvHomeScreen.
         val tvStart = home.indexOf("private fun TvHomeScreen(")
         val region = home.substring(tvStart)

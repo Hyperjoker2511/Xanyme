@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.size
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
@@ -76,6 +78,9 @@ import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.DownloadEngine
+import com.xanyme.app.data.DownloadItem
+import com.xanyme.app.data.DownloadState
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.FillerGuide
 import com.xanyme.app.data.LibraryEntry
@@ -101,6 +106,7 @@ import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import com.xanyme.app.ui.theme.TextSecondary
 import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.TvMotion
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvBoxFocus
@@ -643,10 +649,12 @@ fun DetailsScreen(
     // backdrop band anywhere. Every action and data path is the
     // screen's existing engine (playEpisode, markEpisode, the
     // source picks, pairing, AniList sync), shared with the
-    // phone face; only the presentation is new. The frame's
-    // Download button is OMITTED (coordination decision in
-    // BUILD-1.15.0: no episode-download engine exists until the
-    // next weekly update, and a dead button is forbidden).
+    // phone face; only the presentation is new. 1.16.0: the
+    // frame's Download button joins the left pane in §3.5's
+    // order now that the Downloads engine exists (it opens the
+    // Episodes tab, where each row carries its own download
+    // action following DownloadEngine.items) — in 1.15.0 it was
+    // omitted on purpose, a dead button being forbidden.
     val tvDetailsPane: @Composable () -> Unit = {
         val accent = AccentStore.current.color
         val tvContext = androidx.compose.ui.platform.LocalContext.current
@@ -654,6 +662,18 @@ fun DetailsScreen(
         val tvListState = androidx.compose.foundation.lazy.rememberLazyListState()
         val tvPlayFocus = remember { androidx.compose.ui.focus.FocusRequester() }
         val tvPickerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        val tvEpisodesTabFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        var tvEpisodesFocusTick by remember { mutableStateOf(0) }
+        // Downloads (1.16.0): the engine's live item list —
+        // each episode row's download action reads its face
+        // from here, keyed by (mediaId, episode number, the
+        // current source pick's id).
+        val downloadItems by DownloadEngine.items.collectAsState()
+        // The pane's plain-words note for a download tap that
+        // can't run (the episode isn't on the picked source);
+        // shown under the Episodes header — the epSearchNote
+        // pattern, homed in the tab the tap happened in.
+        var tvDownloadNote by remember { mutableStateOf<String?>(null) }
         var tvFocusClaimed by remember { mutableStateOf(false) }
         // Play autofocus, latched once per screen entry (the
         // same discipline as the phone face's claim below).
@@ -670,6 +690,17 @@ fun DetailsScreen(
             if (focusPickerTick > 0) {
                 tab = 2
                 runCatching { tvPickerFocus.requestFocus() }
+            }
+        }
+        // Download (left pane): the Episodes tab opens and
+        // focus lands on its tab segment — the same tick +
+        // requester discipline as the picker effect above;
+        // landing focus on the segment also selects it
+        // (the tab bar's switch-on-focus rule).
+        LaunchedEffect(tvEpisodesFocusTick) {
+            if (tvEpisodesFocusTick > 0) {
+                tab = 1
+                runCatching { tvEpisodesTabFocus.requestFocus() }
             }
         }
         // Jump-to-episode scroll against the TV list: header
@@ -826,6 +857,23 @@ fun DetailsScreen(
                             modifier = Modifier.focusRequester(tvPlayFocus),
                             onClick = { playEpisode(nextEp) }
                         )
+                        // Download (1.16.0, §3.5 order) — same
+                        // 52u / r8 / surface2 metrics as its
+                        // siblings. The button is the door, not
+                        // the download: it opens the Episodes
+                        // tab and moves focus to its segment;
+                        // each episode row there carries the
+                        // download action itself.
+                        TvDetailsActionButton(
+                            label = "Download",
+                            icon = Icons.Filled.Download,
+                            fill = TvColors.Surface2,
+                            contentColor = TvColors.Text,
+                            onClick = {
+                                tab = 1
+                                tvEpisodesFocusTick++
+                            }
+                        )
                         // Matched-source line + "Wrong title?"
                         // (Q10 / C-B5): a summary of the pick
                         // state — Auto-first, naming its pick —
@@ -922,15 +970,34 @@ fun DetailsScreen(
                     horizontalArrangement = Arrangement.spacedBy(du(6f))
                 ) {
                     TvDetailsTab("Overview", tab == 0) { tab = 0 }
-                    TvDetailsTab("Episodes", tab == 1) { tab = 1 }
+                    TvDetailsTab(
+                        "Episodes",
+                        tab == 1,
+                        modifier = Modifier.focusRequester(tvEpisodesTabFocus)
+                    ) { tab = 1 }
                     TvDetailsTab("Sources", tab == 2) { tab = 2 }
                     if (hasRelated) {
                         TvDetailsTab("Related", tab == 3) { tab = 3 }
                     }
                 }
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(TvColors.Surface2))
+                // Tab body (1.16.0, Part B): the four bodies
+                // switch through AnimatedContent on TvMotion's
+                // direction-aware tab transform — heading to a
+                // later tab slides the new body in from the
+                // right while the old one drifts left, going
+                // back mirrors it. The tab bar above keeps its
+                // behaviour exactly (switch-on-focus, same
+                // segments); only this switching host is new,
+                // and the bodies themselves are untouched.
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = TvMotion.tab { tabIndexOf(it) },
+                    label = "TvDetailsTabs",
+                    modifier = Modifier.fillMaxSize()
+                ) { activeTab ->
                 when {
-                    tab == 0 -> {
+                    activeTab == 0 -> {
                         // Overview — ONLY fetched data (C-B5):
                         // synopsis, year, format, score, episode
                         // count, status, genres, and the "18+"
@@ -1037,7 +1104,7 @@ fun DetailsScreen(
                             }
                         }
                     }
-                    tab == 2 -> {
+                    activeTab == 2 -> {
                         // Sources — the full picker, surviving
                         // IN FULL (C-B5): Auto first naming its
                         // pick, per-source coverage, pairing
@@ -1282,7 +1349,7 @@ fun DetailsScreen(
                             }
                         }
                     }
-                    tab == 3 && hasRelated -> {
+                    activeTab == 3 && hasRelated -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1341,18 +1408,35 @@ fun DetailsScreen(
                             val sel = selected
                             LazyColumn(state = tvListState, modifier = Modifier.fillMaxSize()) {
                                 item {
-                                    Text(
-                                        if (pickChoice == "auto") {
-                                            "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  via Auto (${sel.source.name})"
-                                        } else {
-                                            "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  ${sel.source.name}"
-                                        },
-                                        color = TvColors.Secondary,
-                                        fontSize = su(15f),
-                                        modifier = Modifier.padding(
-                                            start = du(28f), end = du(28f), top = du(20f), bottom = du(8f)
+                                    Column {
+                                        Text(
+                                            if (pickChoice == "auto") {
+                                                "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  via Auto (${sel.source.name})"
+                                            } else {
+                                                "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  ${sel.source.name}"
+                                            },
+                                            color = TvColors.Secondary,
+                                            fontSize = su(15f),
+                                            modifier = Modifier.padding(
+                                                start = du(28f), end = du(28f), top = du(20f), bottom = du(8f)
+                                            )
                                         )
-                                    )
+                                        // The download note (1.16.0):
+                                        // a row's download tap that
+                                        // can't run says why here, in
+                                        // plain words, instead of
+                                        // doing nothing.
+                                        if (tvDownloadNote != null) {
+                                            Text(
+                                                tvDownloadNote!!,
+                                                color = TvColors.Secondary,
+                                                fontSize = su(14f),
+                                                modifier = Modifier.padding(
+                                                    start = du(28f), end = du(28f), bottom = du(8f)
+                                                )
+                                            )
+                                        }
+                                    }
                                 }
                                 if (epChunks.size > 1) {
                                     item {
@@ -1514,6 +1598,58 @@ fun DetailsScreen(
                                                 markEpisode(n, watched = !(n <= watchedEp))
                                             }
                                         )
+                                        // Download action (1.16.0):
+                                        // homed in this TV wrapper,
+                                        // NOT in the shared row — the
+                                        // phone face composes
+                                        // DetailsEpisodeRow too and
+                                        // gains no download UI. Its
+                                        // face follows the engine's
+                                        // item for this episode on
+                                        // the CURRENT pick (sel — the
+                                        // same pick Play uses: Auto's
+                                        // resolved match or the
+                                        // remembered per-anime pick).
+                                        TvEpisodeDownloadAction(
+                                            item = downloadItems.firstOrNull {
+                                                it.mediaId == mediaId &&
+                                                    it.episodeNumber == aep.number &&
+                                                    it.sourceId == sel.source.id.toString()
+                                            },
+                                            available = aep.sourceEpisode != null,
+                                            onDownload = {
+                                                val sep = aep.sourceEpisode
+                                                if (sep != null) {
+                                                    tvDownloadNote = null
+                                                    DownloadEngine.enqueue(
+                                                        context = tvContext,
+                                                        mediaId = mediaId,
+                                                        title = m.titleText(),
+                                                        coverUrl = m.coverUrl(),
+                                                        episodeNumber = aep.number,
+                                                        episodeTitle = aep.anilistTitle?.trim()
+                                                            ?.takeIf { it.isNotBlank() }
+                                                            ?: sep.name.trim().takeIf {
+                                                                it.isNotBlank() &&
+                                                                    !it.equals(
+                                                                        "Episode ${aep.number}",
+                                                                        ignoreCase = true
+                                                                    )
+                                                            } ?: "Episode ${aep.number}",
+                                                        source = sel.source,
+                                                        anime = sel.anime,
+                                                        episode = sep
+                                                    )
+                                                }
+                                            },
+                                            onUnavailable = {
+                                                tvDownloadNote =
+                                                    "Episode ${aep.number} isn't on ${sel.source.name}, so it can't be downloaded."
+                                            },
+                                            modifier = Modifier
+                                                .align(Alignment.End)
+                                                .padding(top = du(4f), bottom = du(2f))
+                                        )
                                         if (rowIdx < activeChunk.lastIndex) {
                                             Box(
                                                 modifier = Modifier
@@ -1551,6 +1687,7 @@ fun DetailsScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -4189,6 +4326,114 @@ private fun TvDetailsActionButton(
     }
 }
 
+/**
+ * One episode's download action (1.16.0), composed by the TV
+ * Episodes list under the shared DetailsEpisodeRow — the row
+ * itself is shared with the phone face, which gains no
+ * download UI, so the action lives in the TV wrapper. Its face
+ * follows the engine's item for this (mediaId, episode, source
+ * pick), and every face is ONE press with no confirm step:
+ *  - no item yet → "Download"; the tap enqueues through the
+ *    current pick (wired by the caller, which holds the pick's
+ *    live source / anime / episode objects);
+ *  - QUEUED / DOWNLOADING → the state in plain words
+ *    ("Queued" / "Downloading · n%" — the percent only when
+ *    the engine knows the total size); the tap cancels;
+ *  - DONE → "Downloaded"; the tap deletes (files + row, the
+ *    engine's one-press delete);
+ *  - FAILED → "Failed — tap to retry"; the tap retries.
+ * An episode the picked source doesn't carry ([available] =
+ * false) renders the plain unavailable face; its tap raises
+ * the caller's plain-words note — never a silent dead button.
+ * Focus follows the pane's discipline: its own stop under the
+ * row, box focus, the row's own stops untouched.
+ */
+@Composable
+private fun TvEpisodeDownloadAction(
+    item: DownloadItem?,
+    available: Boolean,
+    onDownload: () -> Unit,
+    onUnavailable: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val actionContext = androidx.compose.ui.platform.LocalContext.current
+    val itemId = item?.id
+    val label: String
+    val icon: androidx.compose.ui.graphics.vector.ImageVector?
+    val onClick: () -> Unit
+    when {
+        !available -> {
+            label = "Download unavailable"
+            icon = null
+            onClick = onUnavailable
+        }
+        item == null -> {
+            label = "Download"
+            icon = Icons.Filled.Download
+            onClick = onDownload
+        }
+        item.state == DownloadState.QUEUED -> {
+            label = "Queued — tap to cancel"
+            icon = null
+            onClick = { if (itemId != null) DownloadEngine.cancel(itemId) }
+        }
+        item.state == DownloadState.DOWNLOADING -> {
+            val pct = if (item.totalBytes > 0) {
+                (item.downloadedBytes * 100 / item.totalBytes).toInt()
+            } else {
+                null
+            }
+            label = if (pct != null) {
+                "Downloading · $pct% — tap to cancel"
+            } else {
+                "Downloading — tap to cancel"
+            }
+            icon = null
+            onClick = { if (itemId != null) DownloadEngine.cancel(itemId) }
+        }
+        item.state == DownloadState.DONE -> {
+            label = "Downloaded — tap to delete"
+            icon = Icons.Filled.Check
+            onClick = { if (itemId != null) DownloadEngine.deleteItem(actionContext, itemId) }
+        }
+        else -> {
+            // FAILED — the engine's plain-words reason lives
+            // on the Downloads screen; here the face is the
+            // retry door, one press.
+            label = "Failed — tap to retry"
+            icon = null
+            onClick = { if (itemId != null) DownloadEngine.retry(itemId) }
+        }
+    }
+    Row(
+        modifier = modifier
+            .height(du(40f))
+            .clip(RoundedCornerShape(du(8f)))
+            .background(TvColors.Surface2)
+            .tvBoxFocus(RoundedCornerShape(du(8f)))
+            .clickable { onClick() }
+            .padding(horizontal = du(14f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = TvColors.Text,
+                modifier = Modifier.size(du(18f))
+            )
+            Spacer(modifier = Modifier.width(du(8f)))
+        }
+        Text(
+            label,
+            color = if (available) TvColors.Text else TvColors.Secondary,
+            fontSize = su(13f),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
 /** A compact frame-metrics button for the TV pane's tab bodies
  *  and sheets' inner actions (Go / Search / pairing doors). */
 @Composable
@@ -4218,6 +4463,16 @@ private fun TvSmallButton(
 }
 
 /**
+ * TvMotion.tab's index lookup for the Details tabs (1.16.0):
+ * the tab state IS the tab's index — Overview 0, Episodes 1,
+ * Sources 2, Related 3 (Related simply never becomes the
+ * state when the show has no relations) — so the lookup is
+ * the identity and the transform's direction comes straight
+ * from the tab order.
+ */
+private fun tabIndexOf(tab: Int): Int = tab
+
+/**
  * One segment of the TV tab bar (1.15.0, §3.5): padding H14/V8,
  * 15u; the active tab is white 700, and focus draws the white
  * pill with black text (§3.4 pill focus). Like the phone face's
@@ -4228,11 +4483,12 @@ private fun TvSmallButton(
 private fun TvDetailsTab(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onSelect: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(du(24f)))
             .background(if (focused) Color.White else Color.Transparent)
             .tvPillFocus()

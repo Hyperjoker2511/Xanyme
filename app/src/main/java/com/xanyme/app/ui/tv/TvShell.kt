@@ -1,6 +1,9 @@
 package com.xanyme.app.ui.tv
 
 import android.app.Activity
+import android.os.Build
+import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -12,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,12 +26,13 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.unit.dp
 import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.AniListAuthClient
 import com.xanyme.app.data.AniListViewerState
-import com.xanyme.app.ui.components.SafeMargins
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.Diagnostics
 import kotlinx.coroutines.delay
 
 /**
@@ -46,9 +51,24 @@ import kotlinx.coroutines.delay
  * background — the 1.14.0 root backdrop layer and Haze wiring
  * are gone from the TV face (C-B14).
  *
- * Content inset on tab routes (C-B14): left 78, top 24,
- * right 24, bottom 16 design units, PLUS the user's stored
- * SafeMargins dp added per edge. The inset is a padding on the
+ * 1.16.0: the shell also measures the REAL window (dp from
+ * BoxWithConstraints, physical px from the window metrics,
+ * density from LocalDensity) and provides it as [LocalTvWindow]
+ * beside the scale, publishing the same value to [TvWindowInfo]
+ * for non-composition readers. Screen-spanning geometry (D2:
+ * the hero's height) derives from that window, never from the
+ * already-inset content box — 1.15.0's hero did, and landed
+ * short with black bands around it.
+ *
+ * Content inset on tab routes: left 78, top 24, right 24,
+ * bottom 16 design units — the spec insets ONLY. 1.15.0 also
+ * stacked the user's stored SafeMargins dp on every edge
+ * (D1, 1.16.0: that stacking is the squeezed frame in the
+ * owner's box photos — top 24+48, bottom 16+48 at scale 1 —
+ * and his TV does not crop, so "automatic for all TVs" means
+ * the spec insets stand alone here). Screens that read
+ * SafeMargins for their OWN padding are untouched; only the
+ * shell's stacking goes. The inset is a padding on the
  * content box, measured from the screen edge; the rail overlays
  * the left of it and expanding the rail never moves it.
  *
@@ -140,18 +160,94 @@ fun TvShell(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
         val scale = maxHeight.value / 540f
-        CompositionLocalProvider(LocalTvScale provides scale) {
-            val safeDp = SafeMargins.storedDp(context)
+        // The real window (1.16.0 contract): dp from this box,
+        // density from LocalDensity, physical px from the window
+        // metrics — WindowManager.currentWindowMetrics on
+        // API 30+, the display metrics below that (minSdk is 26,
+        // so the branch is guarded). A metrics read that fails
+        // or reports nothing falls back to dp × density, which
+        // is the same window stated less precisely.
+        val density = LocalDensity.current.density
+        val window = remember(context, maxWidth, maxHeight, density) {
+            val px = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val wm = context.getSystemService(WindowManager::class.java)
+                    val bounds = wm?.currentWindowMetrics?.bounds
+                    if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                        bounds.width() to bounds.height()
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }.getOrNull() ?: run {
+                val dm = context.resources.displayMetrics
+                if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                    dm.widthPixels to dm.heightPixels
+                } else {
+                    (maxWidth.value * density).toInt() to (maxHeight.value * density).toInt()
+                }
+            }
+            TvWindow(
+                widthDp = maxWidth.value,
+                heightDp = maxHeight.value,
+                density = density,
+                widthPx = px.first,
+                heightPx = px.second
+            )
+        }
+        // Publish the window for non-composition readers, and
+        // keep the motion system's reduced flag honest: the
+        // system's animator duration scale is the TV's own
+        // "remove animations" switch, so a scale of 0 collapses
+        // every TvMotion spec (Worker C's object) to snap/short
+        // fades. Both writes are side effects, not composition
+        // state, so they ride SideEffect.
+        SideEffect {
+            TvWindowInfo.current = window
+            val animatorScale = runCatching {
+                Settings.Global.getFloat(
+                    context.contentResolver,
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f
+                )
+            }.getOrDefault(1f)
+            TvMotion.reduced = animatorScale == 0f
+        }
+        // ONE window entry per cold start, beside the install
+        // self-test's results in Diagnostics, so a size report
+        // from the box can be read exactly (the 1.15.0 photos
+        // were diagnosed by eye; this is the measured fact).
+        // TvWindowInfo.claimWindowLog() is the process-level
+        // once-guard — recompositions never repeat the entry.
+        LaunchedEffect(Unit) {
+            if (TvWindowInfo.claimWindowLog()) {
+                val text = windowFactText(window)
+                Diagnostics.record(
+                    AppDatabase.get(context.applicationContext),
+                    "Window", "window", "Window",
+                    text, text
+                )
+            }
+        }
+        CompositionLocalProvider(
+            LocalTvScale provides scale,
+            LocalTvWindow provides window
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
                         if (isTabRoute) {
+                            // D1: the spec insets only — no
+                            // SafeMargins stacked on top (see
+                            // the header note).
                             Modifier.padding(
-                                start = du(78f) + safeDp.dp,
-                                top = du(24f) + safeDp.dp,
-                                end = du(24f) + safeDp.dp,
-                                bottom = du(16f) + safeDp.dp
+                                start = du(78f),
+                                top = du(24f),
+                                end = du(24f),
+                                bottom = du(16f)
                             )
                         } else {
                             Modifier
@@ -203,4 +299,19 @@ fun TvShell(
             }
         }
     }
+}
+
+/**
+ * The window facts in one line — the cold-start Diagnostics
+ * entry's text (1.16.0). Whole dp values print without a
+ * trailing ".0" so the line reads like the fact it is
+ * ("960×540 dp", not "960.0×540.0 dp"); density keeps its raw
+ * value, which is the number a size report is checked against.
+ */
+private fun windowFactText(window: TvWindow): String {
+    fun dpText(v: Float): String =
+        if (v % 1f == 0f) v.toInt().toString() else v.toString()
+    return "Window: ${window.widthPx}×${window.heightPx} px · " +
+        "${dpText(window.widthDp)}×${dpText(window.heightDp)} dp · " +
+        "density ${window.density}"
 }

@@ -2,23 +2,27 @@ package com.xanyme.app.ui.tv
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
-import com.xanyme.app.ui.components.tvPackFocusRing
 
 /**
  * The frame's focus language (spec §3.4, 1.15.0), as modifiers
@@ -38,6 +42,14 @@ import com.xanyme.app.ui.components.tvPackFocusRing
  * Pair with a focusable element — these contribute the look
  * only, never focusability.
  *
+ * Since 1.16.0 every duration and curve here comes from
+ * [TvMotion] — the springs, the ring's fade, the lot — so the
+ * reduced-motion flag stills the whole focus language from
+ * the one place. The animated values are read inside the
+ * graphicsLayer / draw lambdas, so a focus move never
+ * recomposes the card: only the draw phase re-runs, for the
+ * two items involved.
+ *
  * Shadows ride `Modifier.shadow` (ambient + spot black at the
  * spec's alpha): elevation gives the blur, and the shadow's
  * fall below the tile gives the spec's downward offset — this
@@ -55,12 +67,21 @@ private val BoxShape: Shape = RoundedCornerShape(10.dp)
 private val RowShape: Shape = RoundedCornerShape(10.dp)
 
 /**
- * *float* focus (spec §3.4): scale to [targetScale] (1.06
- * default), a 3-wide white outline painted OUTSIDE the tile —
- * drawn by the tree's existing draw-based ring helper
- * ([tvPackFocusRing] in Common.kt, wrapped here, never edited)
- * — plus a black 60% shadow, blur 22, falling 12 below the
- * tile, all on a 180 ms easeOutCubic.
+ * *float* focus (spec §3.4, ring placement revised 1.16.0):
+ * scale to [targetScale] (1.06 default) on [TvMotion.FocusIn]'s
+ * spring, a 3-wide white ring, and a black 60% shadow, blur
+ * 22, falling 12 below the tile.
+ *
+ * The ring is DRAWN inside the tile's own bounds: §3.4
+ * originally painted it outside the art, but the lazy rows
+ * clip at their bounds in this Compose version, so an outside
+ * ring gets shaved at row edges (the 1.15.0 flag). Here the
+ * stroke is inset by half its width, so the full 3-wide stroke
+ * lies inside the tile — unclippable by construction (brief
+ * decision D3). The ring's alpha animates on TvMotion tokens
+ * (160 ms in / 120 ms out), and both animated values are read
+ * inside the draw / graphicsLayer lambdas, so a focus move
+ * never recomposes the card.
  *
  * [shape] is the tile's own shape (the ring and the shadow
  * follow it); it defaults to the poster radius, 12.
@@ -71,10 +92,19 @@ fun Modifier.tvFloatFocus(
     shape: Shape = FloatShape
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = if (focused) targetScale else 1f,
-        animationSpec = tween(durationMillis = 180, easing = TvEaseOutCubic),
+        animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvFloatScale"
+    )
+    val ringAlpha = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "tvFloatRing"
     )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
@@ -85,22 +115,46 @@ fun Modifier.tvFloatFocus(
             ambientColor = Color.Black.copy(alpha = 0.6f),
             spotColor = Color.Black.copy(alpha = 0.6f)
         )
-        .tvPackFocusRing(
-            focused = focused,
-            ring = 3.dp,
-            ringOffset = 3.dp,
-            shape = shape,
-            focusedScale = 1f
-        )
+        .drawWithContent {
+            drawContent()
+            val a = ringAlpha.value
+            if (a > 0.01f) {
+                val stroke = 3.dp.toPx()
+                val inset = stroke / 2f
+                // The outline is built at the size shrunk by the
+                // full stroke and then shifted in by half of it,
+                // so the stroke — centred on the outline by
+                // definition — lands entirely inside the tile.
+                // As in Common.kt's ring, the outline becomes a
+                // Path: this Compose version's DrawScope has no
+                // drawOutline.
+                val outline = shape.createOutline(
+                    Size(size.width - stroke, size.height - stroke),
+                    layoutDirection,
+                    this
+                )
+                val path = Path().apply {
+                    when (outline) {
+                        is Outline.Rectangle -> addRect(outline.rect)
+                        is Outline.Rounded -> addRoundRect(outline.roundRect)
+                        is Outline.Generic -> addPath(outline.path)
+                    }
+                }
+                translate(inset, inset) {
+                    drawPath(path, color = Color.White, alpha = a, style = Stroke(stroke))
+                }
+            }
+        }
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scale.value
+            scaleX = s
+            scaleY = s
         }
 }
 
 /**
  * *pill* focus (spec §3.4): solid white fill + scale 1.04,
- * 140 ms easeOutCubic.
+ * on [TvMotion]'s focus spring in and its quick tween out.
  *
  * CHOICE, recorded honestly: this modifier owns the FILL and
  * the scale only. The spec's other half — the pill's content
@@ -122,9 +176,9 @@ fun Modifier.tvPillFocus(
     shape: Shape = PillShape
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = if (focused) 1.04f else 1f,
-        animationSpec = tween(durationMillis = 140, easing = TvEaseOutCubic),
+        animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvPillScale"
     )
     return this
@@ -133,25 +187,26 @@ fun Modifier.tvPillFocus(
             if (focused) Modifier.background(Color.White, shape) else Modifier
         )
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scale.value
+            scaleX = s
+            scaleY = s
         }
 }
 
 /**
  * *box* focus (spec §3.4): white border 2.5 + white 8% fill +
- * shadow black 50% blur 14 falling 6 below, scale 1.08,
- * 120 ms easeOutCubic. [shape] defaults to the frame's button
- * radius, 10.
+ * shadow black 50% blur 14 falling 6 below, scale 1.08, on
+ * [TvMotion]'s focus spring in and its quick tween out.
+ * [shape] defaults to the frame's button radius, 10.
  */
 @Composable
 fun Modifier.tvBoxFocus(
     shape: Shape = BoxShape
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = if (focused) 1.08f else 1f,
-        animationSpec = tween(durationMillis = 120, easing = TvEaseOutCubic),
+        animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvBoxScale"
     )
     return this
@@ -173,8 +228,9 @@ fun Modifier.tvBoxFocus(
             }
         )
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scale.value
+            scaleX = s
+            scaleY = s
         }
 }
 

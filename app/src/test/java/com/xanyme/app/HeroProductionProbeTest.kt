@@ -1,12 +1,15 @@
 package com.xanyme.app
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -25,6 +28,8 @@ import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.HomeScreen
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
+import com.xanyme.app.ui.tv.LocalTvWindow
+import com.xanyme.app.ui.tv.TvWindow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -60,6 +65,16 @@ import org.robolectric.annotation.GraphicsMode
  *  - a Continue Watching card is exactly 300x176dp with
  *    its title and "E n · time left" sub BELOW the card
  *    (C-B2), never on the art.
+ *
+ * 1.16.0 adds two gates:
+ *  - the D2 window basis, composed: with a 720dp-tall
+ *    LocalTvWindow provided, the first row's title moves
+ *    to the 417.6dp-hero position — the hero follows the
+ *    provided window, not the composition's content box;
+ *  - the Part A2 first-poster gate: item 0's layout
+ *    bounds lie fully inside the row viewport at rest and
+ *    after it gains focus through the production D-pad
+ *    chain (layout coordinates, not pixels).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -130,23 +145,56 @@ class HeroProductionProbeTest {
     }
 
     @androidx.compose.runtime.Composable
-    private fun ProductionHome() {
+    private fun ProductionHome(tvWindow: TvWindow? = null) {
         Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {
-            HomeScreen(
-                isTv = true,
-                db = db,
-                onOpenDetails = {},
-                onPlay = { _, _ -> },
-                onBrowseGenre = {},
-                onOpenDiagnostics = {},
-                loadTrending = { trendingFixture },
-                loadTopAiring = { airingFixture },
-                loadPopularSeason = { emptyList() },
-                loadMediaById = { id ->
-                    (airingFixture + trendingFixture).firstOrNull { it.id == id }
+            if (tvWindow != null) {
+                // A non-reference window, provided exactly as
+                // TvShell provides the measured one (1.16.0,
+                // D2): the hero's height must follow THIS.
+                CompositionLocalProvider(LocalTvWindow provides tvWindow) {
+                    HomeScreen(
+                        isTv = true,
+                        db = db,
+                        onOpenDetails = {},
+                        onPlay = { _, _ -> },
+                        onBrowseGenre = {},
+                        onOpenDiagnostics = {},
+                        loadTrending = { trendingFixture },
+                        loadTopAiring = { airingFixture },
+                        loadPopularSeason = { emptyList() },
+                        loadMediaById = { id ->
+                            (airingFixture + trendingFixture).firstOrNull { it.id == id }
+                        }
+                    )
                 }
-            )
+            } else {
+                HomeScreen(
+                    isTv = true,
+                    db = db,
+                    onOpenDetails = {},
+                    onPlay = { _, _ -> },
+                    onBrowseGenre = {},
+                    onOpenDiagnostics = {},
+                    loadTrending = { trendingFixture },
+                    loadTopAiring = { airingFixture },
+                    loadPopularSeason = { emptyList() },
+                    loadMediaById = { id ->
+                        (airingFixture + trendingFixture).firstOrNull { it.id == id }
+                    }
+                )
+            }
         }
+    }
+
+    /** Waits until the loading face has lifted: while it is
+     *  up, its skeleton carries a second "Top Airing" title;
+     *  once it is gone only the real row's title remains. */
+    private fun awaitFaceGone() {
+        composeRule.waitUntil(20_000) {
+            composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Top Airing").fetchSemanticsNodes().size == 1
+        }
+        settle()
     }
 
     private fun awaitLoaded() {
@@ -309,5 +357,107 @@ class HeroProductionProbeTest {
             subs.first().positionInRoot.y >= cardBottom - 2
         )
         println("PROBE cw cardBottom=$cardBottom titleY=${cwTitle.positionInRoot.y}")
+    }
+
+    @Test
+    fun heroHeightFollowsTheWindow_notTheContentBox() {
+        // 1.16.0, brief D2: with a 720dp-tall window provided
+        // (the composition itself stays 960x540 — only the
+        // LocalTvWindow value changes), the hero must stand
+        // 0.58 x 720 = 417.6dp tall, so the first row's title
+        // lands at header 56 + hero top pad 8 + hero 417.6 +
+        // hero bottom pad 12 + first-row top pad 22 = 515.6dp
+        // = 1031px at xhdpi. On the old content-box basis the
+        // same title sat at 411.2dp (822px) — the pin below
+        // separates the two by ~209px, far outside tolerance.
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                ProductionHome(tvWindow = TvWindow(1280f, 720f, 1f, 1280, 720))
+            }
+        }
+        awaitFaceGone()
+        val title = nodeWithText("Top Airing")
+        val expectedPx = 515.6f * 2
+        assertTrue(
+            "first row title must sit at ~${expectedPx}px under a 720dp window " +
+                "(was ${title.positionInRoot.y}) — the hero must follow the window, D2",
+            kotlin.math.abs(title.positionInRoot.y - expectedPx) <= 10f
+        )
+        println("PROBE windowBasis titleY=${title.positionInRoot.y} expected=$expectedPx")
+    }
+
+    @Test
+    fun firstPosterStaysInsideTheRow_atRestAndAfterItGainsFocus() {
+        // 1.16.0, Part A2 gate: item 0 of the first poster
+        // row lies fully inside the row's viewport (the row
+        // spans the root's full width in this direct
+        // composition, so the viewport is 0..1920px) at rest
+        // AND after it gains focus — a layout-coordinates
+        // assertion, not pixels (the 1.15.0 lesson: pixel
+        // proof of focus scroll is a Robolectric dead end).
+        // The left edge must never cross the row's start
+        // content padding (12dp = 24px): that crossing is
+        // the owner's "first poster half-cut" photo.
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) { ProductionHome() }
+        }
+        awaitFaceGone()
+
+        fun firstPoster(): SemanticsNode =
+            clickNodesOfSize(300, 450).minByOrNull { it.positionInRoot.x }
+                ?: throw AssertionError("no poster card composed")
+
+        fun assertInsideRow(node: SemanticsNode, whenLabel: String) {
+            val b = node.boundsInRoot
+            assertTrue(
+                "$whenLabel: item 0's left (${b.left}) must not cross the start padding (24px)",
+                b.left >= 24f - 2f
+            )
+            assertTrue(
+                "$whenLabel: item 0 must lie fully inside the row viewport " +
+                    "(bounds $b of 0..1920 x 0..1080)",
+                b.left >= 0f && b.right <= 1920f && b.top >= 0f && b.bottom <= 1080f
+            )
+        }
+
+        val atRest = firstPoster()
+        assertInsideRow(atRest, "at rest")
+        println(
+            "PROBE firstPoster atRest bounds=${atRest.boundsInRoot}"
+        )
+
+        // Gain focus through the production chain: Play is
+        // claimed on landing (the claim is a FocusRequester
+        // call, which this harness delivers), then one
+        // D-pad Down through the activity's real dispatch
+        // rides Play's focus link to the first row's entry.
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.activity.dispatchKeyEvent(
+            AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_DOWN)
+        )
+        composeRule.activity.dispatchKeyEvent(
+            AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_DOWN)
+        )
+        val focusLanded = runCatching {
+            composeRule.waitUntil(15_000) {
+                val focused = composeRule.onAllNodes(isFocused()).fetchSemanticsNodes()
+                focused.any {
+                    kotlin.math.abs(it.size.width - 300) <= 3 &&
+                        kotlin.math.abs(it.size.height - 450) <= 3
+                }
+            }
+            true
+        }.getOrDefault(false)
+        println("PROBE firstPoster focusLanded=$focusLanded (harness delivery; box decides)")
+        assertTrue(
+            "D-pad Down from Play must land focus on the first poster",
+            focusLanded
+        )
+        settle()
+        val afterFocus = firstPoster()
+        assertInsideRow(afterFocus, "after focus")
+        println("PROBE firstPoster afterFocus bounds=${afterFocus.boundsInRoot}")
     }
 }
