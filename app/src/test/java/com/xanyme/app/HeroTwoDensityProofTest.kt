@@ -13,7 +13,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.room.Room
 import coil.ImageLoader
 import coil.intercept.Interceptor
-import coil.request.DataSource
+import coil.decode.DataSource
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.Media
@@ -34,7 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.Shadows
+import org.robolectric.Shadows
 
 /**
  * The two-density hero proof (1.17.3). The owner's box
