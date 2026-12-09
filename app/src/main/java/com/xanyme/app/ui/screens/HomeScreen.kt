@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,6 +128,9 @@ import com.xanyme.app.ui.tv.tvImageReveal
 import com.xanyme.app.ui.tv.tvBoxFocus
 import com.xanyme.app.ui.tv.tvFloatFocus
 import com.xanyme.app.ui.tv.tvPillFocus
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -134,6 +138,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
 
@@ -355,7 +361,17 @@ fun HomeScreen(
         val loaded = mutableListOf<Pair<Media, WatchProgress>>()
         for (p in picks) {
             val m = try {
-                loadMediaById(p.mediaId)
+                // 1.17.6 (the cold-open fix): every lookup is
+                // time-boxed. These calls are network-backed
+                // (AniList) and run SEQUENTIALLY — one hung
+                // lookup used to hold cwLoaded hostage for as
+                // long as the network felt like taking, and
+                // everything gated on cwLoaded (the stale
+                // focus-memory sweep, the Home-at-open probe)
+                // stalled with it. Now a slow lookup simply
+                // skips its card and the flag always settles
+                // in bounded time.
+                withTimeoutOrNull(CW_LOOKUP_TIMEOUT_MS) { loadMediaById(p.mediaId) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -821,6 +837,12 @@ internal object TvHomeSpec {
  * injected, so the staging is JVM-testable without the
  * network or the composition.
  */
+/** Per-lookup deadline for the Continue Watching media
+ *  lookups (1.17.6): the CW load runs its lookups one at a
+ *  time, so the deadline is what bounds the whole row's
+ *  settle time — at most ten lookups, each cut at this. */
+private const val CW_LOOKUP_TIMEOUT_MS = 5_000L
+
 internal object HomeLoads {
     const val KEY_UPCOMING = "upcoming"
     const val KEY_RECOMMEND = "recommend"
@@ -1095,7 +1117,30 @@ private fun TvHomeScreen(
     // (the scroll-back after listState keys on it).
     val playAttachGate = remember { FocusAttachGate() }
     var playClaimDelivered by remember { mutableStateOf(false) }
+    // The opening pin (1.17.6, the cold-open fix): from
+    // composition until the opening lands, the column is
+    // held at item 0 (the pin effect sits under listState,
+    // below). The owner's box split the two entries cleanly
+    // — a warm Settings → Home return opens on the full
+    // hero; a cold open arrives scrolled — because on the
+    // cold path the opening state was decided by the ORDER
+    // network loads happened to land in: a late piece could
+    // move the page after the claim machinery had finished,
+    // and nothing restored it. The pin makes the resting
+    // state order-proof: it holds until the opening LANDS —
+    // the Play claim delivers, or any focus gain anywhere on
+    // Home (every gain hook funnels through onAnyFocusGain,
+    // just below: a gain IS a landing, the designed
+    // return-to-poster reclaim included) — or the viewer
+    // presses a key (the root's preview handler), or the
+    // tab switches, or a 10 s watchdog expires so a dead
+    // network can never pin the page forever. After release,
+    // focus and scroll behave exactly as before.
+    var openingPinReleased by remember { mutableStateOf(false) }
     fun onAnyFocusGain() {
+        // A focus gain anywhere on Home is a landing: the
+        // opening is over, the pin releases.
+        openingPinReleased = true
         // 1.17.4: the claim stands down only once focus has
         // genuinely been inside the hero (its own delivery,
         // or the viewer moved it there). Before 1.17.4, ANY
@@ -1156,13 +1201,38 @@ private fun TvHomeScreen(
     // visit. A poster that did reclaim cleared the memory
     // itself at composition, long before this runs, so the
     // designed return-to-poster path is untouched.
-    LaunchedEffect(cwLoaded, loading) {
-        if (cwLoaded && !loading &&
-            TvFocusMemory.lastDetailsId != null && !heroFocusClaimed
-        ) {
+    //
+    // 1.17.6 (the cold-open fix): the sweep no longer waits
+    // for this visit's DATA. It used to key on cwLoaded &&
+    // !loading — cwLoaded being the end of up to ten
+    // sequential network lookups — so on a cold open with a
+    // slow or failing network it could lag past the whole
+    // opening, leaving the claim suppressed while the
+    // framework's default focus decided the landing. The
+    // sweep's question is LOCAL — "did the remembered
+    // poster recompose on this Home?" — so it now runs on
+    // local settle only: a beat after the hero first exists
+    // (the hero itself may be the local one, from Room),
+    // with a flat fallback timer for the no-hero entry
+    // (dead network, no local history). A poster that does
+    // reclaim clears the memory itself at composition,
+    // before either timer fires, so the designed
+    // return-to-poster path is untouched.
+    fun sweepStaleFocusMemory() {
+        if (TvFocusMemory.lastDetailsId != null && !heroFocusClaimed) {
             TvFocusMemory.lastDetailsId = null
             playClaimArmed = true
         }
+    }
+    LaunchedEffect(hero != null) {
+        if (hero != null) {
+            delay(2_500)
+            sweepStaleFocusMemory()
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(6_000)
+        sweepStaleFocusMemory()
     }
 
     // Rotation (C-B9 — the only rule): every 9 s, only while
@@ -1303,16 +1373,53 @@ private fun TvHomeScreen(
             listState.scrollToItem(0)
         }
     }
-    // The probe's settle shot (1.17.4): once the hero exists
-    // and Continue Watching has settled, give the opening
-    // state a beat to finish (the Play claim's retry window
-    // runs 90 frames) and record the resting picture ONCE
-    // per launch. HomeOpenProbe.claim() is the process-level
-    // guard, so tab switches and Details returns within the
-    // launch never overwrite the launch's own numbers.
-    LaunchedEffect(hero != null, cwLoaded) {
-        if (hero != null && cwLoaded && HomeOpenProbe.current == null) {
-            delay(700)
+    // The opening pin's hold (1.17.6): until the pin
+    // releases (the state beside the claim above — delivery,
+    // any focus gain, a key press, the tab switch, or this
+    // watchdog), any scroll of the column that arrives
+    // WITHOUT a landing is undone at once: the column rests
+    // at item 0 no matter what order the loads land in.
+    // Scrolls that arrive WITH a landing never reach this
+    // correction — the gain released the pin first (every
+    // gain hook funnels through onAnyFocusGain). After
+    // release this effect is inert for the rest of the
+    // visit; free scroll is untouched.
+    LaunchedEffect(tab) {
+        if (tab != 0) openingPinReleased = true
+    }
+    LaunchedEffect(Unit) {
+        delay(10_000)
+        openingPinReleased = true
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            if (!openingPinReleased && (index != 0 || offset != 0)) {
+                listState.scrollToItem(0)
+            }
+        }
+    }
+    // The probe's settle shot (1.17.4; trigger reworked
+    // 1.17.6): once the hero exists, wait for the opening
+    // Play claim to deliver — or a bounded beat, on a visit
+    // where no claim runs (a Details return) — then give
+    // the scroll-back a moment and record the resting
+    // picture ONCE per launch. 1.17.4 keyed this on
+    // cwLoaded; on the owner's 1.17.5 cold open the CW
+    // lookups never settled inside the opening, so the
+    // probe never wrote at all (Diagnostics showed only
+    // the Window line). Its inputs are all local now — it
+    // fires on a cold open even while CW is still loading.
+    // HomeOpenProbe.claim() is the process-level guard, so
+    // tab switches and Details returns within the launch
+    // never overwrite the launch's own numbers.
+    LaunchedEffect(hero != null) {
+        if (hero != null && HomeOpenProbe.current == null) {
+            withTimeoutOrNull(2_500) {
+                snapshotFlow { playClaimDelivered }.first { it }
+            }
+            delay(300)
             if (HomeOpenProbe.claim()) {
                 val idx = listState.firstVisibleItemIndex
                 val off = listState.firstVisibleItemScrollOffset
@@ -1326,6 +1433,17 @@ private fun TvHomeScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            // The opening pin's viewer release (1.17.6): any
+            // key press inside Home ends the opening — the
+            // viewer's input always wins over the pin. The
+            // handler never consumes the event; the press
+            // goes on to do exactly what it would have done.
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    openingPinReleased = true
+                }
+                false
+            }
             .background(TvColors.Bg)
     ) {
         // D2 (1.16.0): the hero's height is a fraction of

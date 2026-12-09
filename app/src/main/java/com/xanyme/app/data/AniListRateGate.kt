@@ -67,8 +67,17 @@ class AniListRateGate internal constructor(
         pruneWindow(now)
         val issued = windowStartsMs.size
         if (remaining <= issued + 5) {
-            val resetMs = resetEpochSec * 1000L
-            if (resetMs > notBeforeMs) notBeforeMs = resetMs
+            // 1.17.6 (full-app audit): the reset instant is
+            // server-supplied and was trusted without a
+            // bound — a bogus or far-future value (or a
+            // device clock running behind the server's)
+            // would park EVERY AniList call behind it,
+            // because acquire() waits inside the gate's
+            // mutex: an app-wide AniList hang from one bad
+            // header. The cap below can only shorten a pause
+            // the headers asked for, never lengthen one.
+            val capped = minOf(resetEpochSec * 1000L, now + MAX_PAUSE_MS)
+            if (capped > notBeforeMs) notBeforeMs = capped
         }
     }
 
@@ -82,7 +91,12 @@ class AniListRateGate internal constructor(
             resetEpochSec != null -> resetEpochSec * 1000L
             else -> now + 60_000L
         }
-        if (until > notBeforeMs) notBeforeMs = until
+        // 1.17.6: the same cap as noteResponse — Retry-After
+        // is server-supplied too, and an absurd value must
+        // not park the gate (and with it, every AniList
+        // call in the app) for its full span.
+        val capped = minOf(until, now + MAX_PAUSE_MS)
+        if (capped > notBeforeMs) notBeforeMs = capped
     }
 
     private fun pruneWindow(now: Long) {
@@ -94,6 +108,11 @@ class AniListRateGate internal constructor(
     companion object {
         const val MIN_SPACING_MS = 2_100L
         private const val WINDOW_MS = 60_000L
+
+        /** The longest pause a single server note may impose
+         *  (1.17.6): beyond this, the note is treated as
+         *  bogus and the gate resumes on the cap instead. */
+        private const val MAX_PAUSE_MS = 120_000L
 
         /** The single shared instance both clients use. */
         val shared: AniListRateGate = AniListRateGate()
