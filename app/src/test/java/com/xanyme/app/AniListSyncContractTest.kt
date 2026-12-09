@@ -77,7 +77,7 @@ class AniListSyncContractTest {
     @Test
     fun aniListApi_acquiresTheSharedGateAtEveryServiceCallSite() {
         val text = productionFile("AniListApi.kt").readText()
-        val serviceCalls = Regex("""service\.(query|media|airing)\(""").findAll(text).count()
+        val serviceCalls = Regex("""service\.(query|media|airing|recommendations)\(""").findAll(text).count()
         val acquires = text.split("AniListRateGate.shared.acquire()").size - 1
         assertTrue("expected service call sites, saw $serviceCalls", serviceCalls >= 9)
         assertEquals(

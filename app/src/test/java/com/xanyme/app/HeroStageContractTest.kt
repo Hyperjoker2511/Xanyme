@@ -386,15 +386,22 @@ class HeroStageContractTest {
         assertTrue(home.contains(".tvHeroDot(active = i == index)"))
         assertTrue(home.contains(".tvImageReveal(artLoaded)"))
         assertTrue(home.contains(".tvEnterStagger(index, replayKey)"))
-        // Rows in the 1.17.0 order (Home v2 spec §1) inside
-        // TvHomeScreen's orderedRows construction: Continue
-        // Watching (the row call) → Upcoming → Action →
-        // Popular → Recommend → Top Airing → Trending → the
-        // remaining genre rows (genreRows.drop(1)).
+        // Rows in the 1.17.0 order (Home v2 spec §1): the CW
+        // item is emitted first, then the orderedRows loop
+        // renders its list in definition order — Upcoming →
+        // Action → Popular → Recommend → Top Airing →
+        // Trending → the remaining genre rows
+        // (genreRows.drop(1)). The pin measures the two
+        // constructs separately: CW's item before the loop,
+        // and the key order inside the orderedRows definition
+        // (a single textual sweep across both would compare
+        // the definition against the CW call site, which says
+        // nothing about render order).
         val tvStart = home.indexOf("private fun TvHomeScreen(")
         val region = home.substring(tvStart)
-        val cw = region.indexOf("TvContinueWatchingRow(")
-        val upcoming = region.indexOf("\"Upcoming\"")
+        val cwItem = region.indexOf("item(key = \"row-cw\")")
+        val rowLoop = region.indexOf("for ((key, title, items) in orderedRows)")
+        val upcoming = region.indexOf("\"upcoming\", \"Upcoming\"")
         val action = region.indexOf("\"genre-action\"")
         val popular = region.indexOf("\"Popular\"")
         val recommend = region.indexOf("\"Recommend\"")
@@ -403,12 +410,13 @@ class HeroStageContractTest {
         val restGenres = region.indexOf("genreRows.drop(1)")
         assertTrue(
             "all rows present",
-            cw >= 0 && upcoming >= 0 && action >= 0 && popular >= 0 &&
+            cwItem >= 0 && rowLoop >= 0 && upcoming >= 0 && action >= 0 && popular >= 0 &&
                 recommend >= 0 && airing >= 0 && trending >= 0 && restGenres >= 0
         )
         assertTrue(
             "row order is CW, Upcoming, Action, Popular, Recommend, Top Airing, Trending, rest genres",
-            cw < upcoming && upcoming < action && action < popular &&
+            cwItem < rowLoop &&
+                upcoming < action && action < popular &&
                 popular < recommend && recommend < airing && airing < trending &&
                 trending < restGenres
         )
