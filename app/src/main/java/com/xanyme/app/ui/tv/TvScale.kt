@@ -79,3 +79,48 @@ object TvWindowInfo {
     /** True exactly once per process, for the first caller. */
     fun claimWindowLog(): Boolean = windowLogClaimed.compareAndSet(false, true)
 }
+
+/**
+ * The OVERSCAN-SAFE frame (1.17.1, Defect 1): the part of the
+ * window a cropping TV actually shows. The 1.17.0 Home v2
+ * shell exempted Home from every inset and drew the rail,
+ * the switch pill and the hero's controls at the window's
+ * absolute edges; on the owner's Jio box the TV's overscan
+ * crop sliced the rail's icons at the left edge and jammed
+ * the corner controls into the crop (his photo). Backdrop
+ * ART still bleeds edge-to-edge — it is a picture, cropping
+ * it costs nothing — but every control, the rail and all
+ * row content compose INSIDE this frame.
+ *
+ * The inset is the owner's persisted SafeMargins value
+ * (the same machinery the Details page and the player have
+ * used since 1.1.9; default 48dp, adjustable 24–96dp in
+ * Settings), read by TvShell from the real window and
+ * provided here, so Home, Details and the shell all share
+ * ONE safe frame instead of each inventing its own margin.
+ */
+data class TvSafeFrame(
+    val widthDp: Float,
+    val heightDp: Float,
+    val insetHDp: Float,
+    val insetVDp: Float
+) {
+    companion object {
+        /** The reference frame at the default 48dp margin —
+         *  what harness compositions that never pass through
+         *  TvShell see. */
+        val DEFAULT = TvSafeFrame(864f, 444f, 48f, 48f)
+
+        /** The safe frame inside a [windowW]×[windowH] window
+         *  for a uniform [insetDp] overscan margin. */
+        fun of(windowW: Float, windowH: Float, insetDp: Float): TvSafeFrame =
+            TvSafeFrame(
+                widthDp = (windowW - insetDp * 2f).coerceAtLeast(0f),
+                heightDp = (windowH - insetDp * 2f).coerceAtLeast(0f),
+                insetHDp = insetDp,
+                insetVDp = insetDp
+            )
+    }
+}
+
+val LocalTvSafeFrame = compositionLocalOf { TvSafeFrame.DEFAULT }

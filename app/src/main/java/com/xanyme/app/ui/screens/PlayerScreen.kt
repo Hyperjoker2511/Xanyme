@@ -48,13 +48,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -130,6 +130,7 @@ import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.isTv
 import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.TvPlayerChrome
 import com.xanyme.app.ui.tv.TvSwap
@@ -137,6 +138,7 @@ import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.tvClaimFocusUntilDelivered
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import eu.kanade.tachiyomi.animesource.model.Video
 import kotlinx.coroutines.CancellationException
@@ -403,15 +405,21 @@ internal object PlayerPrefs {
     const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
     const val KEY_SPEED = "player_speed" // float
     const val KEY_AUTOPLAY_NEXT = "player_autoplay_next" // Boolean; absent = true (autoplay on)
-    // MegaSkip (1.15.0, spec §3.7): the big forward jump the TV
-    // skip pill offers, in seconds — default +85, setting 5–180.
-    // (The spec calls this "existing"; the tree carried no
-    // MegaSkip before this build, so the pill + this key land
-    // together here.)
-    const val KEY_MEGASKIP_SEC = "player_megaskip_sec"
-    const val MEGASKIP_DEFAULT_SEC = 85
-    fun megaSkipSec(prefs: android.content.SharedPreferences): Int =
-        prefs.getInt(KEY_MEGASKIP_SEC, MEGASKIP_DEFAULT_SEC).coerceIn(5, 180)
+    // Skip amount (1.17.1, Defect 5 corrected): how far the
+    // player's seek controls jump, chosen by the viewer in
+    // the video settings — 10 s is the default. This
+    // REPLACES the 1.15.0 MegaSkip (a hard-coded "+85s" pill
+    // the owner rejected: the amount was baked in, matched
+    // nothing he chose, and the pill never left the screen).
+    // The seek buttons read this value; no control anywhere
+    // carries a baked-in seconds number of its own.
+    const val KEY_SKIP_AMOUNT_SEC = "player_skip_amount_sec"
+    const val SKIP_AMOUNT_DEFAULT_SEC = 10
+    val SKIP_AMOUNT_CHOICES = listOf(5, 10, 20, 30, 60, 90)
+    fun skipAmountSec(prefs: android.content.SharedPreferences): Int {
+        val stored = prefs.getInt(KEY_SKIP_AMOUNT_SEC, SKIP_AMOUNT_DEFAULT_SEC)
+        return if (stored in SKIP_AMOUNT_CHOICES) stored else SKIP_AMOUNT_DEFAULT_SEC
+    }
     const val KEY_SUB_PREF = "player_sub_pref" // "auto" | "off" | "track:<key>"
     // Preferred track languages (1.3.0, C5): the canonical
     // language NAME ("Hindi"), or "" for no preference. Applied
@@ -1277,7 +1285,11 @@ private fun PlayerErrorView(
                         modifier = Modifier
                             .then(
                                 if (onOpenSources == null || !sourceRelated) {
-                                    Modifier.tvInitialFocusIf(isTvLocal)
+                                    // 1.17.1 (Defect 5): claim
+                                    // until DELIVERED — a single
+                                    // shot left this screen's
+                                    // buttons dead on the box.
+                                    Modifier.tvClaimFocusUntilDelivered(isTvLocal)
                                 } else {
                                     Modifier
                                 }
@@ -1294,7 +1306,7 @@ private fun PlayerErrorView(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
-                            .tvInitialFocusIf(isTvLocal)
+                            .tvClaimFocusUntilDelivered(isTvLocal)
                             .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     ) { Text("Go to Sources", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                 }
@@ -1344,10 +1356,14 @@ private fun PlayerCore(
     // The source currently feeding playback (notes + diagnostics).
     sourceName: String? = null,
     // Cross-source failover (1.1.9): resolves the SAME episode from
-    // the next untried source, or null when none is left. With
-    // [autoFailover] the switch happens on its own with an on-screen
-    // note (the Auto pick); without it, the error view OFFERS the
-    // switch — a manual pick never switches silently.
+    // the next untried source, or null when none is left.
+    // 1.17.1 (Defect 5): the switch is AUTOMATIC whenever a next
+    // source exists — announced by the on-screen note, never
+    // silent — for Auto and picked plays alike; [autoFailover]
+    // is kept for signature compatibility and no longer gates
+    // the switch (the owner's standing rule: Auto fails over on
+    // its own and says so; his source-page play proved the gate
+    // left manual launches dead).
     nextSourceLoader: (suspend () -> Pair<List<VideoLink>, String>?)? = null,
     autoFailover: Boolean = false,
     onOpenDiagnostics: () -> Unit = {},
@@ -1502,6 +1518,10 @@ private fun PlayerCore(
     // preferring retry per link set; reset whenever the link set
     // changes (Stage 2 / cross-source failover).
     var softwareRetryUsed by remember { mutableStateOf(false) }
+    // Resolve-stage failover (1.17.1, Defect 5): one automatic
+    // next-source attempt when the loader itself fails, per
+    // load — Stage 2 resets it beside softwareRetryUsed.
+    var resolveFailoverUsed by remember { mutableStateOf(false) }
     // Prefetch runs once per episode open (1.15.0, C-B8).
     var prefetchLaunched by remember { mutableStateOf(false) }
     // Sleep timer (1.16.0): a duration pick stores an ABSOLUTE
@@ -1521,12 +1541,13 @@ private fun PlayerCore(
     // Success replaces it.
     var sourcesOpen by remember { mutableStateOf(false) }
     var sourceSwitching by remember { mutableStateOf(false) }
-    // TV episodes panel + volume + MegaSkip (spec §3.7).
+    // TV episodes panel + volume + the seek skip amount
+    // (1.17.1: MegaSkip's replacement — see PlayerPrefs).
     var episodesOpen by remember { mutableStateOf(false) }
     var episodeRange by remember { mutableStateOf(0) }
     var volumeLevel by remember { mutableStateOf(1f) }
-    var megaSkipSec by remember {
-        mutableStateOf(PlayerPrefs.megaSkipSec(prefs))
+    var skipAmountSec by remember {
+        mutableStateOf(PlayerPrefs.skipAmountSec(prefs))
     }
     // FILLER badge for the TV top scrim (spec §3.7): the verified
     // FillerGuide set for this show, when AniList identity exists.
@@ -2486,9 +2507,9 @@ private fun PlayerCore(
                     }
                     // Every link from this source is dead. The
                     // failure is saved to Diagnostics with its full
-                    // text; then Auto switches sources on its own,
-                    // and a manual pick gets the switch OFFERED on
-                    // the error view — never taken silently.
+                    // text; then the player switches sources on
+                    // its own (1.17.1: every launch, announced by
+                    // the note — see the branch below).
                     else -> {
                         scope.launch {
                             com.xanyme.app.data.Diagnostics.record(
@@ -2497,11 +2518,29 @@ private fun PlayerCore(
                                 com.xanyme.app.data.plainStreamHeadline(chain), chain
                             )
                         }
-                        if (nextSourceLoader != null && autoFailover) {
+                        if (nextSourceLoader != null) {
+                            // 1.17.1 (Defect 5): failover is
+                            // AUTOMATIC whenever another source
+                            // remains — Auto and picked-source
+                            // plays alike. The 1.17.0 gate
+                            // (autoFailover only) left a play
+                            // launched from a source page dead
+                            // on its first failure with nothing
+                            // but an offer button — the owner's
+                            // "it did not change to the next
+                            // source". tryNextSource announces
+                            // the switch on screen ("X couldn't
+                            // play — trying Y"), so it is never
+                            // silent, and it lands on the error
+                            // view itself when no source is
+                            // left. The saved pick is untouched:
+                            // failover plays THIS episode from
+                            // the other source; it does not
+                            // rewrite the viewer's choice.
                             tryNextSource()
                         } else {
                             streamError = com.xanyme.app.data.plainStreamHeadline(chain)
-                            showSourceOffer = nextSourceLoader != null
+                            showSourceOffer = false
                         }
                     }
                 }
@@ -2552,12 +2591,14 @@ private fun PlayerCore(
     // (Retry bumps retryTick, which re-runs this).
     LaunchedEffect(retryTick, startAtMs) {
         val start = startAtMs ?: return@LaunchedEffect
+        var failoverStarted = false
         loading = true
         loadError = null
         streamError = null
         try {
             pendingSeekMs = start
             softwareRetryUsed = false
+            resolveFailoverUsed = false
             // Prefetch holder first (1.15.0, C-B8): if the
             // previous episode prefetched THIS episode's links,
             // they play without re-resolving. Local mode never
@@ -2587,12 +2628,29 @@ private fun PlayerCore(
             audioPick = -1
             prepare(vids[0], 0L, true)
         } catch (e: StageException) {
-            loadError = e
             // The failure is saved with its full detail (1.1.9) —
             // the view shows the plain reason only.
             com.xanyme.app.data.Diagnostics.record(
                 db, activeSourceName ?: "Unknown source", "", e.stage, e.reason, e.detail
             )
+            // 1.17.1 (Defect 5): a RESOLVE-stage failure fails
+            // over too. 1.17.0's failover lived only in the
+            // stream-error ladder, so when the first source
+            // couldn't even return links the app stopped on
+            // the error view and never tried the next source —
+            // the owner's "it did not change source" report.
+            // tryNextSource runs the next source's resolve and
+            // prepares it (the resume point rides
+            // pendingSeekMs, set above); when no source is
+            // left it lands on the error view itself. Once
+            // per load — Retry re-arms it.
+            if (!localMode && !resolveFailoverUsed && nextSourceLoader != null) {
+                resolveFailoverUsed = true
+                failoverStarted = true
+                tryNextSource()
+            } else {
+                loadError = e
+            }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             loadError = StageException("Loading videos", t.plainUserReason(), t.fullReason())
@@ -2600,7 +2658,7 @@ private fun PlayerCore(
                 db, activeSourceName ?: "Unknown source", "", "Loading videos", t
             )
         }
-        loading = false
+        if (!failoverStarted) loading = false
     }
 
     // Menus hide at 15 s (spec §3.7): an open panel left alone
@@ -2856,7 +2914,14 @@ private fun PlayerCore(
             emptyList()
         }
     }
-    val activeSkip = com.xanyme.app.data.SkipTimes.activeAt(skipMatched, positionMs / 1000.0)
+    // 1.17.1 (Defect 5 corrected): the pill serves the
+    // OPENING and ENDING songs only — recap intervals stay
+    // matched (the seek bar still marks them) but never
+    // raise the pill; the owner's rule is Skip OP / Skip ED.
+    val activeSkip = com.xanyme.app.data.SkipTimes.activeAt(
+        skipMatched.filter { it.type != "recap" },
+        positionMs / 1000.0
+    )
     // When the pill's interval ends while the pill holds focus,
     // focus goes home to the seek bar — it never dies with the
     // pill (see skipPillFocused).
@@ -2952,7 +3017,7 @@ private fun PlayerCore(
         // hold it: the controls are hidden (the 5 s auto-hide has
         // disposed the focused seek bar) and no overlay is up.
         anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !nextCardVisible &&
-            resumePrompt == null && activeSkip == null,
+            resumePrompt == null && activeSkip == null && streamError == null,
         onToggleControls = { controlsVisible = !controlsVisible },
         onAnyKeyDown = {
             // Any keypress stops the next-episode countdown (R1).
@@ -3080,7 +3145,15 @@ private fun PlayerCore(
                         // this view previously composed with NO
                         // initial focus at all).
                         modifier = Modifier
-                            .then(if (!showSourceOffer) Modifier.tvInitialFocusIf(isTv) else Modifier)
+                            .then(
+                                if (!showSourceOffer) {
+                                    // 1.17.1 (Defect 5): claim until
+                                    // delivered, as in PlayerErrorView.
+                                    Modifier.tvClaimFocusUntilDelivered(isTv)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     ) { Text("Retry") }
                     if (showSourceOffer) {
@@ -3092,7 +3165,7 @@ private fun PlayerCore(
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             modifier = Modifier
-                                .tvInitialFocusIf(isTv)
+                                .tvClaimFocusUntilDelivered(isTv)
                                 .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                         ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                     }
@@ -3207,7 +3280,11 @@ private fun PlayerCore(
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
                         modifier = Modifier
                             .height(56.dp)
-                            .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
+                            // 1.17.1 (Item 8): retrying claim —
+                            // this prompt is the first thing the
+                            // player shows; a lost single-shot
+                            // race left the remote nowhere.
+                            .then(if (isTv) Modifier.tvClaimFocusUntilDelivered(true) else Modifier)
                             .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp), focusedScale = 1.05f)
                     ) {
                         Text("Resume from ${fmt(saved.positionMs)}", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
@@ -3418,10 +3495,10 @@ private fun PlayerCore(
                                 volumeLevel = it
                                 exoPlayer.volume = it
                             },
-                            megaSkipSec = megaSkipSec,
-                            onMegaSkip = {
-                                megaSkipSec = it
-                                prefs.edit().putInt(PlayerPrefs.KEY_MEGASKIP_SEC, it).apply()
+                            skipAmountSec = skipAmountSec,
+                            onSkipAmount = {
+                                skipAmountSec = it
+                                prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, it).apply()
                             },
                             sleepSelection = sleepSelection,
                             onSleep = { applySleep(it) }
@@ -3521,7 +3598,7 @@ private fun PlayerCore(
                             // when the chrome appears over a playing
                             // episode, focus lands here.
                             .focusRequester(seekFocusRequester)
-                            .tvInitialFocusIf(isTv)
+                            .tvClaimFocusUntilDelivered(isTv)
                     )
                     // Seek-bar markers (1.3.0, C3): the episode's
                     // length-matched skip intervals drawn as thin
@@ -3615,13 +3692,18 @@ private fun PlayerCore(
             // !buffering gate) — the cluster now composes
             // whenever the chrome is up; while buffering, the
             // Play slot itself morphs to the loading indicator
-            // (the M3 PlayPauseButton behaviour) and −10s/+10s/
-            // Next stay. Next is ABSENT on the last episode, not
+            // (the M3 PlayPauseButton behaviour) and the seek
+            // buttons / Next stay. Next is ABSENT on the last episode, not
             // dead. The play/pause icon MORPHS (fade + scale,
             // M3 Emphasized, 150 ms) instead of snapping. Focus
-            // order: −10s, Play, +10s, Next, then the seek bar
+            // order: −skip, Play, +skip, Next, then the seek bar
             // (the bar keeps its focus-home status via its own
             // initial-focus claim when the chrome appears).
+            // 1.17.1 (Defect 5 corrected): the seek step is the
+            // viewer's Skip amount setting (default 10 s) —
+            // the buttons seek by it and their icons carry no
+            // baked-in number (the old Replay10/Forward10 pair
+            // hard-coded 10 s in both the step and the glyph).
             Row(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -3636,7 +3718,7 @@ private fun PlayerCore(
             ) {
                 IconButton(
                     onClick = {
-                        val target = (positionMs - 10_000L)
+                        val target = (positionMs - skipAmountSec * 1000L)
                             .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
                         exoPlayer.seekTo(target)
                         positionMs = target
@@ -3646,8 +3728,8 @@ private fun PlayerCore(
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(
-                        Icons.Filled.Replay10,
-                        contentDescription = "Back 10 seconds",
+                        Icons.Filled.FastRewind,
+                        contentDescription = "Back $skipAmountSec seconds",
                         tint = Color.White,
                         modifier = Modifier.size(40.dp)
                     )
@@ -3701,7 +3783,7 @@ private fun PlayerCore(
                 }
                 IconButton(
                     onClick = {
-                        val target = (positionMs + 10_000L)
+                        val target = (positionMs + skipAmountSec * 1000L)
                             .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
                         exoPlayer.seekTo(target)
                         positionMs = target
@@ -3711,8 +3793,8 @@ private fun PlayerCore(
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(
-                        Icons.Filled.Forward10,
-                        contentDescription = "Forward 10 seconds",
+                        Icons.Filled.FastForward,
+                        contentDescription = "Forward $skipAmountSec seconds",
                         tint = Color.White,
                         modifier = Modifier.size(40.dp)
                     )
@@ -3832,10 +3914,10 @@ private fun PlayerCore(
                         volumeLevel = it
                         exoPlayer.volume = it
                     },
-                    megaSkipSec = megaSkipSec,
-                    onMegaSkip = {
-                        megaSkipSec = it
-                        prefs.edit().putInt(PlayerPrefs.KEY_MEGASKIP_SEC, it).apply()
+                    skipAmountSec = skipAmountSec,
+                    onSkipAmount = {
+                        skipAmountSec = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, it).apply()
                     },
                     sleepSelection = sleepSelection,
                     onSleep = { applySleep(it) }
@@ -3869,8 +3951,21 @@ private fun PlayerCore(
         // the hand-off effect on activeSkip sends focus home to
         // the seek bar, and the anchor parks it when the chrome
         // is hidden, so focus never dies with the pill.
+        // 1.17.1 (Defect 5, owner's correction): the layer is
+        // visible ONLY while an interval is active — 1.17.0's
+        // gate carried `|| isTv` (to keep the MegaSkip pill
+        // permanently on screen), so on TV the pills NEVER
+        // left, and the MegaSkip pill beside it was a
+        // hard-coded +85s whose press didn't skip. Both are
+        // gone: MegaSkip is removed entirely (seeking lives
+        // in the chrome now, by the viewer's Skip amount
+        // setting), and this layer carries the ONE song pill
+        // (opening / ending), shown during its segment and
+        // hidden the moment the segment passes. [lastSkip]
+        // only renders the label through the exit fade; it
+        // never keeps the layer alive.
         AnimatedVisibility(
-            visible = (activeSkip != null || isTv) && !nextCardVisible && !settingsOpen &&
+            visible = activeSkip != null && !nextCardVisible && !settingsOpen &&
                 !loading && streamError == null && resumePrompt == null,
             enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
                 slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
@@ -3879,44 +3974,53 @@ private fun PlayerCore(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .then(
-                    if (isTv) Modifier.padding(end = du(40f), bottom = du(120f))
-                    else Modifier.padding(end = sidePad, bottom = 96.dp)
+                    // 1.17.1 (Defect 1): the end inset is
+                    // floored at the safe frame's — du(40)
+                    // under-runs a 48dp crop at scale 1.
+                    if (isTv) {
+                        Modifier.padding(
+                            end = maxOf(du(40f), LocalTvSafeFrame.current.insetHDp.dp),
+                            bottom = du(120f)
+                        )
+                    } else {
+                        Modifier.padding(end = sidePad, bottom = 96.dp)
+                    }
                 )
         ) {
             val iv = activeSkip ?: lastSkip
             if (isTv) {
-                // TV skip pills (spec §3.7): AniSkip's pill and the
-                // MegaSkip pill share the right-40 / bottom-120
-                // anchor — black 70% fill, 2u border (white 38% at
-                // rest, accent focused), H18/V10 padding, radius
-                // 24u, label 15u.
-                androidx.compose.foundation.layout.Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(du(10f))
-                ) {
-                    if (iv != null) {
-                        TvSkipPill(
-                            label = iv.label,
-                            claimFocus = true,
-                            onFocusChange = { skipPillFocused = it },
-                            onClick = { exoPlayer.seekTo((iv.endSec * 1000).toLong()) }
-                        )
-                    }
+                // TV song pill (1.17.1): the ONE remaining
+                // pill at the right-40 / bottom-120 anchor —
+                // black 70% fill, 2u border (white 38% at
+                // rest, accent focused), H18/V10 padding,
+                // radius 24u, label 15u. Its press seeks to
+                // the segment's end (and updates positionMs
+                // in the same press, so the pill's own state
+                // — and its dismissal — never waits on the
+                // position ticker).
+                if (iv != null) {
                     TvSkipPill(
-                        label = "+${megaSkipSec}s",
-                        claimFocus = iv == null,
-                        onFocusChange = { },
+                        label = iv.label,
+                        // The pill takes focus when it appears
+                        // (one OK press skips the song) — but
+                        // never steals it from open chrome; the
+                        // claim arms when the chrome hides.
+                        claimFocus = !controlsVisible,
+                        onFocusChange = { skipPillFocused = it },
                         onClick = {
-                            val target = (positionMs + megaSkipSec * 1000L)
-                                .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
-                            exoPlayer.seekTo(target)
-                            positionMs = target
+                            val endMs = (iv.endSec * 1000).toLong()
+                            exoPlayer.seekTo(endMs)
+                            positionMs = endMs
                         }
                     )
                 }
             } else if (iv != null) {
                 Button(
-                    onClick = { exoPlayer.seekTo((iv.endSec * 1000).toLong()) },
+                    onClick = {
+                        val endMs = (iv.endSec * 1000).toLong()
+                        exoPlayer.seekTo(endMs)
+                        positionMs = endMs
+                    },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -3959,8 +4063,14 @@ private fun PlayerCore(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .then(
-                    if (isTv) Modifier.padding(end = du(40f), bottom = du(160f))
-                    else Modifier.padding(end = sidePad, bottom = 96.dp)
+                    if (isTv) {
+                        Modifier.padding(
+                            end = maxOf(du(40f), LocalTvSafeFrame.current.insetHDp.dp),
+                            bottom = du(160f)
+                        )
+                    } else {
+                        Modifier.padding(end = sidePad, bottom = 96.dp)
+                    }
                 )
         ) {
             Column(
@@ -4008,7 +4118,7 @@ private fun PlayerCore(
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .height(48.dp)
-                            .tvInitialFocusIf(isTv)
+                            .tvClaimFocusUntilDelivered(isTv)
                             .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     ) {
                         Text("Cancel", color = Color.White, fontSize = 16.sp)
@@ -4052,15 +4162,18 @@ private fun PlayerCore(
 }
 
 /**
- * The player's settings & tracks sheet: a right-side panel whose
- * FIRST TWO ROWS are the named Audio and Subtitles choices with
- * their current values (Crunchyroll study A12, 1.1.9) — each opens
- * its option list in place. Quality / Speed / Screen follow, and
- * episode navigation (Previous / Next) closes the sheet — the
- * resting chrome no longer carries them (study A8). Every row
- * names something the stream or the source really carries.
- * Selections apply immediately and the subtitle/appearance choices
- * persist (PlayerPrefs). Back or a tap on the scrim closes it.
+ * The player's settings & tracks sheet: a right-side panel
+ * organised in TWO groups since 1.17.1 (Item 9, the
+ * declutter) — "This episode" (the playing source, the
+ * Audio and Subtitles summary rows whose choices unfold in
+ * place, server · quality, episode hops) and "Playback"
+ * (the standing settings: speed, skip amount, screen fit,
+ * volume, sleep timer). Before, ~13 sections piled in
+ * stream order with per-episode picks and standing
+ * settings mixed. Every row names something the stream or
+ * the source really carries; selections apply immediately
+ * and the subtitle/appearance choices persist (PlayerPrefs).
+ * Back or a tap on the scrim closes it.
  */
 @Composable
 private fun PlayerSettingsPanel(
@@ -4098,18 +4211,19 @@ private fun PlayerSettingsPanel(
     onDismiss: () -> Unit,
     // TV menu pages (1.15.0, spec §3.7 + C-N8): Provider names the
     // playing source; Sources is a door to the Sources screen;
-    // Volume and MegaSkip are content settings. Phone ignores them.
+    // Volume is a TV content setting; the skip amount is
+    // offered on both faces (1.17.1).
     sourceName: String? = null,
     onOpenSources: () -> Unit = {},
     volumeLevel: Float = 1f,
     onVolume: (Float) -> Unit = {},
-    megaSkipSec: Int = PlayerPrefs.MEGASKIP_DEFAULT_SEC,
-    onMegaSkip: (Int) -> Unit = {},
+    skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
+    onSkipAmount: (Int) -> Unit = {},
     // Sleep timer (1.16.0): a page of the TV menu beside Speed /
-    // MegaSkip / Fit. [sleepSelection] is 0 = Off, >0 = minutes,
+    // Fit. [sleepSelection] is 0 = Off, >0 = minutes,
     // -1 = end of episode; the panel is shared with the phone by
     // construction, but the page itself is TV-only like Volume
-    // and MegaSkip above.
+    // above.
     sleepSelection: Int = 0,
     onSleep: (Int) -> Unit = {}
 ) {
@@ -4154,7 +4268,24 @@ private fun PlayerSettingsPanel(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null
                 ) { }
-                .padding(horizontal = 24.dp, vertical = 20.dp)
+                // 1.17.1 (Defect 1): on TV the panel's end
+                // and bottom padding floor at the safe frame
+                // (24dp under-runs the crop); phone keeps its
+                // shipped insets.
+                .padding(
+                    start = 24.dp,
+                    end = if (isTv) {
+                        maxOf(24.dp, LocalTvSafeFrame.current.insetHDp.dp)
+                    } else {
+                        24.dp
+                    },
+                    top = 20.dp,
+                    bottom = if (isTv) {
+                        maxOf(20.dp, LocalTvSafeFrame.current.insetVDp.dp)
+                    } else {
+                        20.dp
+                    }
+                )
         ) {
             Text(
                 "Playback settings",
@@ -4169,15 +4300,31 @@ private fun PlayerSettingsPanel(
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier.padding(top = 8.dp)
             ) {
+                // 1.17.1 (Item 9 — the declutter): the panel
+                // is TWO groups a viewer can hold in their
+                // head — "This episode" (the picks that belong
+                // to what's playing: source, audio, subtitles,
+                // quality, episode hops) and "Playback" (the
+                // standing settings: speed, skip amount,
+                // screen fit, volume, sleep). 1.17.0 piled
+                // ~13 flat sections in stream order; nothing
+                // was removed — every row keeps its key, its
+                // focus-restore path and its behaviour.
+                item {
+                    PlayerSettingsGroupHeader(
+                        "This episode",
+                        "Choices for the episode that's playing.",
+                        isTv = isTv,
+                        first = true
+                    )
+                }
                 if (isTv) {
-                    // Menu pages (C-N8): Provider · Servers ·
-                    // Quality · Audio · Subtitles/CC · Captions
-                    // Styling · Volume · Speed · Sources · Fit —
-                    // pages of THIS menu, not a second overlay.
-                    // The qualities list below is the Servers ·
-                    // Quality page (the links the source returned,
-                    // best-first, are its servers).
-                    item { PlayerSettingsHeader("Provider", isTv = true) }
+                    // Playing from: the source feeding this
+                    // episode, named, with the door to the
+                    // Sources screen beside it (one area, one
+                    // decision — 1.17.0 headed these as two
+                    // sections, "Provider" and "Sources").
+                    item { PlayerSettingsHeader("Playing from", isTv = true) }
                     item {
                         Text(
                             sourceName ?: "Auto",
@@ -4186,7 +4333,6 @@ private fun PlayerSettingsPanel(
                             modifier = Modifier.padding(horizontal = du(14f), vertical = du(6f))
                         )
                     }
-                    item { PlayerSettingsHeader("Sources", isTv = true) }
                     item {
                         PlayerSettingsRow(
                             label = "Open Sources",
@@ -4330,7 +4476,7 @@ private fun PlayerSettingsPanel(
                             focusRequester = requesterFor("sub:$i")
                         )
                     }
-                    item { PlayerSettingsHeader(if (isTv) "Captions Styling — size" else "Subtitle size", isTv = isTv) }
+                    item { PlayerSettingsHeader("Subtitle size", isTv = isTv) }
                     items(3) { i ->
                         PlayerSettingsRow(
                             label = listOf("Small", "Medium", "Large")[i],
@@ -4346,7 +4492,7 @@ private fun PlayerSettingsPanel(
                             focusRequester = requesterFor("size:$i")
                         )
                     }
-                    item { PlayerSettingsHeader(if (isTv) "Captions Styling — position" else "Subtitle position", isTv = isTv) }
+                    item { PlayerSettingsHeader("Subtitle position", isTv = isTv) }
                     items(3) { i ->
                         PlayerSettingsRow(
                             label = listOf("Low", "Raised", "High")[i],
@@ -4381,94 +4527,9 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                item { PlayerSettingsHeader("Speed", isTv = isTv) }
-                items(5) { i ->
-                    val s = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)[i]
-                    PlayerSettingsRow(
-                        label = "${s}x",
-                        selected = speed == s,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("speed:$i")
-                            onSpeed(s)
-                        },
-                        focusKey = "speed:$i",
-                        focusRestore = focusRestore,
-                        focusRequester = requesterFor("speed:$i")
-                    )
-                }
-                item { PlayerSettingsHeader(if (isTv) "Fit" else "Screen", isTv = isTv) }
-                items(3) { i ->
-                    PlayerSettingsRow(
-                        label = listOf("Fit", "Zoom — fill the screen", "Stretch")[i],
-                        selected = resizePref == i,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("resize:$i")
-                            onResize(i)
-                        },
-                        focusKey = "resize:$i",
-                        focusRestore = focusRestore,
-                        focusRequester = requesterFor("resize:$i")
-                    )
-                }
-                if (isTv) {
-                    item { PlayerSettingsHeader("Volume", isTv = true) }
-                    items(3) { i ->
-                        val v = listOf(1f, 0.75f, 0.5f)[i]
-                        PlayerSettingsRow(
-                            label = listOf("100%", "75%", "50%")[i],
-                            selected = volumeLevel == v,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("vol:$i")
-                                onVolume(v)
-                            },
-                            focusKey = "vol:$i",
-                            focusRestore = focusRestore,
-                            focusRequester = requesterFor("vol:$i")
-                        )
-                    }
-                    item { PlayerSettingsHeader("MegaSkip", isTv = true) }
-                    items(5) { i ->
-                        val sec = listOf(30, 60, 85, 120, 180)[i]
-                        PlayerSettingsRow(
-                            label = "+${sec}s",
-                            selected = megaSkipSec == sec,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("mega:$i")
-                                onMegaSkip(sec)
-                            },
-                            focusKey = "mega:$i",
-                            focusRestore = focusRestore,
-                            focusRequester = requesterFor("mega:$i")
-                        )
-                    }
-                    item { PlayerSettingsHeader("Sleep", isTv = true) }
-                    items(6) { i ->
-                        val sel = listOf(0, 15, 30, 45, 60, -1)[i]
-                        PlayerSettingsRow(
-                            label = listOf(
-                                "Off", "15 min", "30 min", "45 min", "60 min", "End of episode"
-                            )[i],
-                            selected = sleepSelection == sel,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("sleep:$i")
-                                onSleep(sel)
-                            },
-                            focusKey = "sleep:$i",
-                            focusRestore = focusRestore,
-                            focusRequester = requesterFor("sleep:$i")
-                        )
-                    }
-                }
+                // Episode hops close the "This episode"
+                // group (1.17.1 declutter: they sat at the
+                // very bottom under the standing settings).
                 if (hasPrev || hasNext) {
                     item { PlayerSettingsHeader("Episodes", isTv = isTv) }
                     if (hasPrev) {
@@ -4505,6 +4566,107 @@ private fun PlayerSettingsPanel(
                             )
                         }
                     }
+                }
+                item {
+                    PlayerSettingsGroupHeader(
+                        "Playback",
+                        "Settings that stay the same for every episode.",
+                        isTv = isTv
+                    )
+                }
+                item { PlayerSettingsHeader("Speed", isTv = isTv) }
+                items(5) { i ->
+                    val s = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)[i]
+                    PlayerSettingsRow(
+                        label = "${s}x",
+                        selected = speed == s,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("speed:$i")
+                            onSpeed(s)
+                        },
+                        focusKey = "speed:$i",
+                        focusRestore = focusRestore,
+                        focusRequester = requesterFor("speed:$i")
+                    )
+                }
+                item { PlayerSettingsHeader("Screen fit", isTv = isTv) }
+                items(3) { i ->
+                    PlayerSettingsRow(
+                        label = listOf("Fit", "Zoom — fill the screen", "Stretch")[i],
+                        selected = resizePref == i,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("resize:$i")
+                            onResize(i)
+                        },
+                        focusKey = "resize:$i",
+                        focusRestore = focusRestore,
+                        focusRequester = requesterFor("resize:$i")
+                    )
+                }
+                if (isTv) {
+                    item { PlayerSettingsHeader("Volume", isTv = true) }
+                    items(3) { i ->
+                        val v = listOf(1f, 0.75f, 0.5f)[i]
+                        PlayerSettingsRow(
+                            label = listOf("100%", "75%", "50%")[i],
+                            selected = volumeLevel == v,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("vol:$i")
+                                onVolume(v)
+                            },
+                            focusKey = "vol:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("vol:$i")
+                        )
+                    }
+                    item { PlayerSettingsHeader("Sleep timer", isTv = true) }
+                    items(6) { i ->
+                        val sel = listOf(0, 15, 30, 45, 60, -1)[i]
+                        PlayerSettingsRow(
+                            label = listOf(
+                                "Off", "15 min", "30 min", "45 min", "60 min", "End of episode"
+                            )[i],
+                            selected = sleepSelection == sel,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sleep:$i")
+                                onSleep(sel)
+                            },
+                            focusKey = "sleep:$i",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("sleep:$i")
+                        )
+                    }
+                }
+                // Skip amount (1.17.1, Defect 5 corrected):
+                // how far the seek controls jump — the
+                // viewer's choice, both faces. 10 s default.
+                // This section replaces the TV-only MegaSkip
+                // page (30/60/85/120/180 with its baked-in
+                // +85s pill, removed on the owner's word).
+                item { PlayerSettingsHeader("Skip amount", isTv = isTv) }
+                items(PlayerPrefs.SKIP_AMOUNT_CHOICES.size) { i ->
+                    val sec = PlayerPrefs.SKIP_AMOUNT_CHOICES[i]
+                    PlayerSettingsRow(
+                        label = "$sec seconds",
+                        selected = skipAmountSec == sec,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("skip:$i")
+                            onSkipAmount(sec)
+                        },
+                        focusKey = "skip:$i",
+                        focusRestore = focusRestore,
+                        focusRequester = requesterFor("skip:$i")
+                    )
                 }
                 item { Spacer(modifier = Modifier.height(24.dp)) }
             }
@@ -4545,7 +4707,11 @@ private fun PlayerSettingsSummaryRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(60.dp)
-            .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
+            // 1.17.1 (Item 8): the panel's landing row
+            // claims with the retrying claim — a lost
+            // single-shot race left focus on the scrim,
+            // whose OK dismisses the panel.
+            .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { state ->
                 if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
@@ -4573,6 +4739,46 @@ private fun PlayerSettingsSummaryRow(
             modifier = Modifier.weight(1f)
         )
         Text(if (expanded) "▴" else "▾", color = Color.White, fontSize = 16.sp)
+    }
+}
+
+/**
+ * A GROUP title in the settings panel (1.17.1, Item 9):
+ * the two groups — "This episode" / "Playback" — are the
+ * panel's mental map, so they read bigger and plainer than
+ * the section headers inside them, with one short line
+ * saying what belongs there. [first] trims the top gap for
+ * the group that opens the panel.
+ */
+@Composable
+private fun PlayerSettingsGroupHeader(
+    text: String,
+    desc: String,
+    isTv: Boolean,
+    first: Boolean = false
+) {
+    Column(
+        modifier = Modifier.padding(
+            top = if (first) {
+                if (isTv) du(6f) else 6.dp
+            } else {
+                if (isTv) du(30f) else 30.dp
+            },
+            bottom = if (isTv) du(4f) else 4.dp
+        )
+    ) {
+        Text(
+            text,
+            color = Color.White,
+            fontSize = if (isTv) su(19f) else 20.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+        )
+        Text(
+            desc,
+            color = Color.White.copy(alpha = 0.55f),
+            fontSize = if (isTv) su(12f) else 13.sp,
+            modifier = Modifier.padding(top = if (isTv) du(2f) else 2.dp)
+        )
     }
 }
 
@@ -4631,14 +4837,25 @@ private fun PlayerSettingsRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
+                .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onFocusChanged { state ->
                     tvFocused = state.isFocused
                     if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
                 }
                 .clip(tvShape)
-                .background(if (tvFocused) accent else Color.Transparent)
+                // 1.17.1 (Item 9): a selected TV row also
+                // carries a quiet fill when unfocused — the
+                // check alone was easy to miss when scanning
+                // the panel; the phone rows already read
+                // selected by their fill.
+                .background(
+                    when {
+                        tvFocused -> accent
+                        selected -> Color.White.copy(alpha = 0.10f)
+                        else -> Color.Transparent
+                    }
+                )
                 .clickable { onClick() }
                 .padding(horizontal = du(14f), vertical = du(14f)),
             verticalAlignment = Alignment.CenterVertically
@@ -4668,7 +4885,7 @@ private fun PlayerSettingsRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(54.dp)
-            .then(if (claimFocus) Modifier.tvInitialFocusIf(isTv) else Modifier)
+            .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { state ->
                 if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
@@ -4720,6 +4937,11 @@ private fun TvChromeTopBar(
 ) {
     val accent = AccentStore.current.color
         // Top scrim: black 87% → 0, padding L48/T36/R48/B56u.
+        // 1.17.1 (Defect 1): every edge is at least the safe
+        // frame's inset — at the reference scale the design's
+        // top (36) and the sides' 48 in design units can
+        // under-run a real-dp overscan margin.
+        val safeFrame = LocalTvSafeFrame.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -4728,7 +4950,12 @@ private fun TvChromeTopBar(
                         colors = listOf(Color.Black.copy(alpha = 0.87f), Color.Transparent)
                     )
                 )
-                .padding(start = du(48f), top = du(36f), end = du(48f), bottom = du(56f)),
+                .padding(
+                    start = maxOf(du(48f), safeFrame.insetHDp.dp),
+                    top = maxOf(du(36f), safeFrame.insetVDp.dp),
+                    end = maxOf(du(48f), safeFrame.insetHDp.dp),
+                    bottom = du(56f)
+                ),
             verticalAlignment = Alignment.Top
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -4809,6 +5036,9 @@ private fun TvChromeBottomBar(
     }
         // Bottom scrim: black 0 → 87%, padding L48/T44/R48/B34u;
         // seek row, gap 18u, centred control row.
+        // 1.17.1 (Defect 1): edges floored at the safe
+        // frame's insets, as on the top bar.
+        val safeFrame = LocalTvSafeFrame.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -4817,7 +5047,12 @@ private fun TvChromeBottomBar(
                         colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.87f))
                     )
                 )
-                .padding(start = du(48f), top = du(44f), end = du(48f), bottom = du(34f))
+                .padding(
+                    start = maxOf(du(48f), safeFrame.insetHDp.dp),
+                    top = du(44f),
+                    end = maxOf(du(48f), safeFrame.insetHDp.dp),
+                    bottom = maxOf(du(34f), safeFrame.insetVDp.dp)
+                )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -4890,7 +5125,7 @@ private fun TvSeekBar(
         modifier = modifier
             .height(du(28f))
             .focusRequester(focusRequester)
-            .tvInitialFocusIf(true)
+            .tvClaimFocusUntilDelivered(true)
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
@@ -5032,7 +5267,15 @@ private fun TvEpisodesPanel(
                 .fillMaxHeight()
                 .width(du(520f))
                 .background(Color.Black.copy(alpha = 0.66f))
-                .padding(horizontal = du(30f), vertical = du(34f))
+                // 1.17.1 (Defect 1): the panel's right and
+                // bottom edges floor at the safe frame —
+                // du(30)/du(34) under-run a 48dp crop.
+                .padding(
+                    start = du(30f),
+                    end = maxOf(du(30f), LocalTvSafeFrame.current.insetHDp.dp),
+                    top = du(34f),
+                    bottom = maxOf(du(34f), LocalTvSafeFrame.current.insetVDp.dp)
+                )
         ) {
             Text(
                 "Episodes",
@@ -5104,7 +5347,19 @@ private fun TvEpisodesPanel(
                                 }
                             )
                             .onFocusChanged { rowFocused = it.isFocused }
-                            .then(if (current) Modifier.tvInitialFocusIf(true) else Modifier)
+                            // 1.17.1 (Item 8): the panel's
+                            // landing claim retries until
+                            // delivered — the single-shot
+                            // claim could lose the race and
+                            // leave focus on the chrome
+                            // UNDER the panel.
+                            .then(
+                                if (current) {
+                                    Modifier.tvClaimFocusUntilDelivered(true)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onSelect(n) }
                             .padding(horizontal = du(20f), vertical = du(14f)),
                         verticalAlignment = Alignment.CenterVertically
@@ -5162,7 +5417,15 @@ private fun TvSourcesPanel(
                 .fillMaxHeight()
                 .width(du(520f))
                 .background(Color.Black.copy(alpha = 0.66f))
-                .padding(horizontal = du(30f), vertical = du(34f))
+                // 1.17.1 (Defect 1): the panel's right and
+                // bottom edges floor at the safe frame —
+                // du(30)/du(34) under-run a 48dp crop.
+                .padding(
+                    start = du(30f),
+                    end = maxOf(du(30f), LocalTvSafeFrame.current.insetHDp.dp),
+                    top = du(34f),
+                    bottom = maxOf(du(34f), LocalTvSafeFrame.current.insetVDp.dp)
+                )
         ) {
             Text(
                 "Source",
@@ -5202,7 +5465,10 @@ private fun TvSourcesPanel(
                             .onFocusChanged { rowFocused = it.isFocused }
                             .then(
                                 if (active || (activeIndex < 0 && i == 0)) {
-                                    Modifier.tvInitialFocusIf(true)
+                                    // 1.17.1 (Item 8): retrying
+                                    // claim, same reason as the
+                                    // Episodes panel above.
+                                    Modifier.tvClaimFocusUntilDelivered(true)
                                 } else {
                                     Modifier
                                 }
@@ -5369,9 +5635,10 @@ private fun PhoneSourcesPanel(
 }
 
 /**
- * One TV skip pill (spec §3.7): padding H18/V10u, radius 24u,
- * black 70% fill, border 2u — white 38% at rest, accent focused;
- * label 15u. Shared by the AniSkip pill and the MegaSkip pill.
+ * The TV song-skip pill: padding H18/V10u, radius 24u,
+ * black 70% fill, border 2u — white 38% at rest, accent
+ * focused; label 15u. (Until 1.17.1 a second, MegaSkip pill
+ * shared this shape; it is removed — see the skip layer.)
  */
 @Composable
 private fun TvSkipPill(
@@ -5392,7 +5659,7 @@ private fun TvSkipPill(
                 focused = it.isFocused
                 onFocusChange(it.isFocused || it.hasFocus)
             }
-            .then(if (claimFocus) Modifier.tvInitialFocusIf(true) else Modifier)
+            .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(true) else Modifier)
             .clickable { onClick() }
             .padding(horizontal = du(18f), vertical = du(10f))
     ) {

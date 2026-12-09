@@ -250,10 +250,13 @@ class HeroBackdropProofTest {
             isArt(artBmp.getPixel(32, 32))
         )
         val bmp = drawFrame()
-        // xhdpi: 1dp = 2px. The 1.17.0 hero: x 0..960dp,
-        // y 0..378dp (the full window width, 0.70 x 540
-        // from the top edge — the D2 window basis at the
-        // reference window).
+        // xhdpi: 1dp = 2px. The hero: x 0..960dp (the art
+        // still bleeds the full window width), y 0..310.8dp
+        // — 1.17.1 (Defect 1): 0.70 x 444, the SAFE FRAME
+        // height this composition reads from the DEFAULT
+        // LocalTvSafeFrame (864x444 @48; no shell here to
+        // provide a measured one). 1.17.0 stood it at
+        // 378dp (0.70 x the raw 540 window).
         // (1) INSIDE the hero, right of the left scrim's
         // end (x = 900dp is at 0.94 of the width): the
         // hero's own content — never the page Bg leaking in.
@@ -285,12 +288,14 @@ class HeroBackdropProofTest {
             !isFlatBg(leftPx)
         )
         // (4) The gap between the hero's bottom edge
-        // (378dp) and the first row's title (at 400dp,
-        // after the first row's 22 top pad): (480dp, 400dp)
+        // (310.8dp) and the first row's title (at ~333dp,
+        // after the first row's 22 top pad): (480dp, 320dp)
         // is Bg — the art ends at the hero's bottom edge;
         // it does not bleed into the rows' zone. The
-        // bottom scrim lives INSIDE the hero (above 378dp).
-        val gapPx = bmp.getPixel(960, 800)
+        // bottom scrim lives INSIDE the hero (above
+        // 310.8dp). (1.17.0 sampled this at 400dp; that
+        // point now stands inside the first poster row.)
+        val gapPx = bmp.getPixel(960, 640)
         assertTrue(
             "below the hero must be solid Bg, not art (got ${Integer.toHexString(gapPx)})",
             isBg(gapPx)

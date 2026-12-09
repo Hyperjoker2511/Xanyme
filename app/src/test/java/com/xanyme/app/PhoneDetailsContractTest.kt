@@ -185,9 +185,14 @@ class PhoneDetailsContractTest {
                 )
             }
         }
-        composeRule.onNodeWithText("No source picked yet").assertIsDisplayed()
+        // 1.17.1 (Defect 6): with NO installed source
+        // carrying the anime, the empty state says exactly
+        // that — the episode list itself is never gated
+        // behind a pick any more; this state remains only
+        // for the no-source-has-it case.
+        composeRule.onNodeWithText("No installed source has this anime").assertIsDisplayed()
         composeRule.onNodeWithText(
-            "Episodes will appear here once a source is picked for this anime — sources live in the Sources tab."
+            "Every installed source was checked and none has this anime. Its episodes will appear here once a source that has it is installed — sources live in the Sources tab."
         ).assertIsDisplayed()
         assertTrue(
             "with no source that has this anime there must be no tappable pick rows",

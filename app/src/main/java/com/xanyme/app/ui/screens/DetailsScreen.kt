@@ -106,6 +106,7 @@ import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import com.xanyme.app.ui.theme.TextSecondary
+import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
@@ -241,6 +242,10 @@ fun DetailsScreen(
     // so clearing it leaves the full list exactly as it was.
     var epSearchText by remember { mutableStateOf("") }
     var epSearchNote by remember { mutableStateOf<String?>(null) }
+    // 1.17.1 (Defect 6): the plain note an unavailable
+    // episode's tap leaves under the episodes header when no
+    // source can play it (or the picked source lacks it).
+    var epTapNote by remember { mutableStateOf<String?>(null) }
     // Filler labels (1.7.0): the verified filler episode set for
     // this show (AnimeFillerList, cross-validated and cached by
     // FillerGuide). Empty until — and unless — a verified set
@@ -372,7 +377,7 @@ fun DetailsScreen(
         }
     }
     // The effective source — what the episode list shows and Play
-    // uses, derived ONLY from the user's choice:
+    // uses, derived from the user's choice:
     //  - manual pick: exactly that source, no substitution (a
     //    failed check does not substitute it either — item 8);
     //  - Auto: the first source (in match order) that returned
@@ -380,8 +385,14 @@ fun DetailsScreen(
     //    candidate failed its check, the first candidate — a
     //    source that fails to return episodes is skipped, which
     //    is Auto's failover;
-    //  - no pick yet: no effective source, and Play takes him to the
-    //    picker instead of choosing for him.
+    //  - no pick yet: AUTO — the standing default the picker
+    //    itself presents (its Auto row already renders selected
+    //    when pickChoice is null). 1.17.1 (Defect 6): this
+    //    branch used to yield NO effective source, so a title
+    //    the viewer had never picked showed "select source"
+    //    instead of its episodes — the Episodes tab is never
+    //    gated behind a pick; the AniList list always shows,
+    //    and resolution happens at tap time.
     val hasList = displayMatches.filterIsInstance<SourceMatch.Has>()
     val autoResolvedMatch = hasList.getOrNull(
         autoPickIndex(
@@ -391,8 +402,7 @@ fun DetailsScreen(
         )
     )
     val selected = when {
-        pickChoice == null -> null
-        pickChoice == "auto" -> autoResolvedMatch
+        pickChoice == "auto" || pickChoice == null -> autoResolvedMatch
         else -> hasList.firstOrNull { it.source.id.toString() == pickChoice }
     }
 
@@ -484,6 +494,7 @@ fun DetailsScreen(
         jumpText = ""
         epSearchText = ""
         epSearchNote = null
+        epTapNote = null
     }
 
     // Jump-to-episode: once the target's range is active, scroll
@@ -514,6 +525,46 @@ fun DetailsScreen(
         }
     }
 
+    // An unavailable episode tapped (1.17.1, Defect 6): the
+    // episode is on AniList's list — the list is the truth —
+    // but the effective source doesn't carry this number
+    // (some sources skip episodes). Under Auto the tap
+    // itself resolves: the first OTHER source in match
+    // order that has this episode number plays it, and the
+    // saved pick stays Auto. Under a specific pick the app
+    // says so in plain words and points at the Watch from
+    // road. It never renumbers AniList's list and never
+    // silently drops the episode.
+    fun onUnavailableEpisode(epNum: Int) {
+        val auto = pickChoice == null || pickChoice == "auto"
+        if (auto) {
+            val alt = hasList.firstOrNull { match ->
+                match.source.id != selected?.source?.id &&
+                    match.episodes.any {
+                        it.episode_number % 1f == 0f && it.episode_number.toInt() == epNum
+                    }
+            }
+            if (alt != null) {
+                val token = PlaybackStore.put(
+                    PlaybackRequest(
+                        source = alt.source,
+                        anime = alt.anime,
+                        episodes = alt.episodes,
+                        mediaId = mediaId,
+                        title = m.titleText(),
+                        coverUrl = m.coverUrl()
+                    )
+                )
+                onPlaySession(token, epNum)
+            } else {
+                epTapNote = "No installed source has episode $epNum."
+            }
+        } else {
+            epTapNote = "${selected?.source?.name ?: "This source"} doesn't have episode $epNum — " +
+                "you can pick another source in Watch from."
+        }
+    }
+
     fun playEpisode(epNum: Int) {
         if (selected != null) {
             // Play through the effective source — the one he picked,
@@ -539,11 +590,13 @@ fun DetailsScreen(
             // where they can be picked and tried.)
             onOpenSources()
         } else {
-            // A choice is his to make (nothing picked yet, or his
-            // picked source no longer has this title): switch to the
-            // Sources tab (the picker has its own tab since 1.1.7),
-            // scroll to the Watch-from picker and put focus on it —
-            // never pick a source for him.
+            // No effective source: since 1.17.1 (Defect 6) a
+            // no-pick title resolves through Auto, so this
+            // branch means NO installed source has this title
+            // at all. The road is the picker: switch to the
+            // Sources tab, scroll to the Watch-from picker and
+            // put focus on it, where what each source said is
+            // visible.
             tab = 2
             focusPickerTick++
         }
@@ -794,12 +847,24 @@ fun DetailsScreen(
                     )
                 )
             )
+            // 1.17.1 (Defect 1): every edge of this pane is
+            // at least the safe frame's inset — the design
+            // pads (48/28/32) stand where they clear it, the
+            // safe inset wins where they don't (the top's
+            // 28 sat inside a 48dp overscan crop).
+            val safeFrame = LocalTvSafeFrame.current
             LazyColumn(
                 state = tvListState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    start = du(48f), end = du(48f), top = du(28f),
-                    bottom = if (selectMode && tab == 1) du(84f) else du(32f)
+                    start = maxOf(du(48f), safeFrame.insetHDp.dp),
+                    end = maxOf(du(48f), safeFrame.insetHDp.dp),
+                    top = maxOf(du(28f), safeFrame.insetVDp.dp),
+                    bottom = if (selectMode && tab == 1) {
+                        du(84f)
+                    } else {
+                        maxOf(du(32f), safeFrame.insetVDp.dp)
+                    }
                 ),
                 verticalArrangement = Arrangement.spacedBy(du(12f))
             ) {
@@ -1202,16 +1267,6 @@ fun DetailsScreen(
                                 )
                             }
                         }
-                        pickChoice == null -> {
-                            item {
-                                TvDetailsEmptyState(
-                                    title = "Pick a source to see its episodes — Auto uses the first source that has this anime.",
-                                    body = null,
-                                    buttonLabel = "See sources",
-                                    onButton = { focusPickerTick++ }
-                                )
-                            }
-                        }
                         selected == null -> {
                             item {
                                 TvDetailsEmptyState(
@@ -1255,7 +1310,7 @@ fun DetailsScreen(
                                         } else {
                                             Text(
                                                 "Streaming from ${sel.source.name}" +
-                                                    (if (pickChoice == "auto") " (Auto)" else "") +
+                                                    (if (pickChoice == "auto" || pickChoice == null) " (Auto)" else "") +
                                                     " · ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}",
                                                 color = Color.White.copy(alpha = 0.60f),
                                                 fontSize = su(11f)
@@ -1263,6 +1318,19 @@ fun DetailsScreen(
                                             if (showFailover) {
                                                 Text(
                                                     failoverNote!!,
+                                                    color = TvAmber,
+                                                    fontSize = su(10f),
+                                                    modifier = Modifier.padding(top = du(3f))
+                                                )
+                                            }
+                                            // 1.17.1 (Defect 6): the
+                                            // unavailable-episode
+                                            // tap's plain answer,
+                                            // under the streaming
+                                            // line it belongs to.
+                                            if (epTapNote != null) {
+                                                Text(
+                                                    epTapNote!!,
                                                     color = TvAmber,
                                                     fontSize = su(10f),
                                                     modifier = Modifier.padding(top = du(3f))
@@ -1481,8 +1549,15 @@ fun DetailsScreen(
                                                     pickedEps + aep.number
                                                 }
                                             }
-                                        } else {
+                                        } else if (aep.sourceEpisode != null) {
                                             playEpisode(aep.number)
+                                        } else {
+                                            // 1.17.1 (Defect 6):
+                                            // an unavailable row's
+                                            // tap resolves honestly
+                                            // instead of playing
+                                            // nothing.
+                                            onUnavailableEpisode(aep.number)
                                         }
                                     },
                                     onToggleWatched = {
@@ -2000,7 +2075,16 @@ fun DetailsScreen(
         // Poster + titles — the poster sits over the backdrop wash,
         // large, corner 20, with a real shadow (DESIGN-V1 Details).
         item {
-            Column(modifier = Modifier.padding(start = sidePad, end = sidePad, top = 16.dp)) {
+            Column(
+                modifier = Modifier.padding(
+                    start = sidePad, end = sidePad,
+                    // 1.17.1 (Defect 1): on TV the header
+                    // starts below the safe margin (sidePad
+                    // IS SafeMargins there) — 16dp put the
+                    // poster inside the overscan crop.
+                    top = if (isTv) sidePad else 16.dp
+                )
+            ) {
             Row {
                 Column {
                     // The header poster's actions (Play / library
@@ -2655,7 +2739,7 @@ fun DetailsScreen(
                                     "No match found yet"
                                 },
                                 line2 = null,
-                                selected = pickChoice == "auto",
+                                selected = pickChoice == "auto" || pickChoice == null,
                                 isTv = isTv,
                                 onClick = {
                                     pickChoice = "auto"
@@ -2767,7 +2851,7 @@ fun DetailsScreen(
         if (selected != null) {
             item {
                 DetailsSectionTitle(
-                    if (pickChoice == "auto") {
+                    if (pickChoice == "auto" || pickChoice == null) {
                         "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  via Auto (${selected.source.name})"
                     } else {
                         "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  ${selected.source.name}"
@@ -2775,6 +2859,23 @@ fun DetailsScreen(
                     isTv,
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
+            }
+            // 1.17.1 (Defect 6): the unavailable-episode
+            // tap's plain answer, under the header it
+            // belongs to (the TV pane shows the same note
+            // under its streaming line).
+            if (epTapNote != null) {
+                item {
+                    Text(
+                        epTapNote!!,
+                        color = Color(0xFFFCD34D),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .detailsSheet()
+                            .padding(start = sidePad, end = sidePad, bottom = 8.dp)
+                    )
+                }
             }
             // Jump row, only when the show is long enough to need
             // it (more than one block of 50 — the blocks themselves
@@ -2995,6 +3096,7 @@ fun DetailsScreen(
                         isJumpTarget = pendingJumpEp == aep.number,
                         onJumpTargetReady = { pendingJumpEp = null },
                         onPlay = { playEpisode(it) },
+                        onUnavailable = { n -> onUnavailableEpisode(n) },
                         onActions = { epActionFor = it },
                         // The visible toggle and the dialog's
                         // mark action call the SAME markEpisode —
@@ -3589,8 +3691,9 @@ internal fun PhoneStatsStrip(m: Media) {
 }
 
 /**
- * The phone Episodes empty state (1.11.0): when no source is
- * picked yet, the phone layout has no source strip above the
+ * The phone Episodes empty state (1.11.0): when the episodes
+ * list can't stand (no source has this anime), the phone
+ * layout has no source strip above the
  * episodes, so this state carries the picker itself — an Auto
  * row and one row per source that has this anime, in the Sources
  * tab's card shape. Picking a row performs the same write the
@@ -3610,7 +3713,11 @@ internal fun PhoneEpisodesEmptyState(
     val showRows = hasMatches.isNotEmpty() || autoResolvedMatch != null
     Column(modifier = modifier) {
         Text(
-            "No source picked yet",
+            // 1.17.1 (Defect 6): with no pick resolving
+            // through Auto, this state is reached only when
+            // NO installed source has the anime — say that,
+            // not "pick a source" (a pick was never the gate).
+            if (showRows) "No source picked yet" else "No installed source has this anime",
             color = Color.White,
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold
@@ -3619,7 +3726,7 @@ internal fun PhoneEpisodesEmptyState(
             if (showRows) {
                 "Pick a source for this anime and its episodes will appear here."
             } else {
-                "Episodes will appear here once a source is picked for this anime — sources live in the Sources tab."
+                "Every installed source was checked and none has this anime. Its episodes will appear here once a source that has it is installed — sources live in the Sources tab."
             },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 14.sp,
@@ -4017,6 +4124,7 @@ internal fun DetailsEpisodeRow(
     isJumpTarget: Boolean,
     onJumpTargetReady: () -> Unit,
     onPlay: (Int) -> Unit,
+    onUnavailable: (Int) -> Unit = {},
     onActions: (Int) -> Unit,
     onToggleWatched: (Int) -> Unit
 ) {
@@ -4026,11 +4134,16 @@ internal fun DetailsEpisodeRow(
         // On AniList's list but NOT on the selected source
         // (1.1.9 anchor): the row stays visible and says so —
         // the list never silently shrinks to what one source
-        // carries. Not focusable, not clickable: there is
-        // nothing to play from this source for it.
+        // carries. 1.17.1 (Defect 6): the row IS tappable —
+        // the tap is where source resolution happens (Auto
+        // tries the next source that has this episode; a
+        // picked source lacking it says so in plain words).
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                .clickable { onUnavailable(epNum) }
                 .padding(horizontal = 10.dp, vertical = 10.dp)
                 .alpha(0.62f),
             verticalAlignment = Alignment.CenterVertically
@@ -5318,7 +5431,15 @@ internal fun TvDetailsEpRow(
                     }
                 }
                 .then(
-                    if (sep != null && !locked) {
+                    // 1.17.1 (Defect 6): an unavailable row
+                    // (sep == null) is clickable OUTSIDE select
+                    // mode — its tap routes to the pane's
+                    // unavailable handling (Auto: next source
+                    // that has the episode; picked: the plain
+                    // note). In select mode it stays inert —
+                    // an episode the source lacks can't be
+                    // ticked for download.
+                    if (!locked && (sep != null || !selectMode)) {
                         Modifier.clickable { onMain() }
                     } else {
                         Modifier

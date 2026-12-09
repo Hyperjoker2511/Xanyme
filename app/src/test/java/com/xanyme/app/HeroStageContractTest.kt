@@ -370,7 +370,16 @@ class HeroStageContractTest {
         // from the WINDOW (LocalTvWindow through the spec's
         // pure function) — the content-box fraction is gone
         // from BOTH hero-height sites (screen + loading face).
-        assertTrue(home.contains("TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp)"))
+        // 1.17.1 (Defect 1): the basis is now the SAFE FRAME
+        // derived from the window (LocalTvSafeFrame) — the
+        // hero takes its 70% of the frame the overscan crop
+        // cannot touch, at both sites.
+        assertTrue(home.contains("TvHomeSpec.heroHeightDp(safeFrame.heightDp)"))
+        assertTrue(home.contains("TvHomeSpec.heroHeightDp(LocalTvSafeFrame.current.heightDp)"))
+        assertFalse(
+            "the window-height basis is superseded by the safe frame",
+            home.contains("TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp)")
+        )
         assertFalse(
             "no content-box hero fraction anywhere",
             home.contains("maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION")
@@ -390,24 +399,26 @@ class HeroStageContractTest {
         // item is emitted first, then the orderedRows loop
         // renders its list in definition order — Upcoming →
         // Action → Popular → Recommend → Top Airing →
-        // Trending → the remaining genre rows
-        // (genreRows.drop(1)). The pin measures the two
-        // constructs separately: CW's item before the loop,
-        // and the key order inside the orderedRows definition
-        // (a single textual sweep across both would compare
-        // the definition against the CW call site, which says
-        // nothing about render order).
+        // Trending → the remaining genre rows. 1.17.1: the
+        // row keys are the staged loader's pending keys
+        // (HomeLoads), so the pin follows the new constructs
+        // — the ORDER property is unchanged. The pin measures
+        // the two constructs separately: CW's item before the
+        // loop, and the key order inside the orderedRows
+        // definition (a single textual sweep across both
+        // would compare the definition against the CW call
+        // site, which says nothing about render order).
         val tvStart = home.indexOf("private fun TvHomeScreen(")
         val region = home.substring(tvStart)
         val cwItem = region.indexOf("item(key = \"row-cw\")")
         val rowLoop = region.indexOf("for ((key, title, items) in orderedRows)")
-        val upcoming = region.indexOf("\"upcoming\", \"Upcoming\"")
-        val action = region.indexOf("\"genre-action\"")
+        val upcoming = region.indexOf("HomeLoads.KEY_UPCOMING, \"Upcoming\"")
+        val action = region.indexOf("HomeLoads.genreRowKey(HOME_GENRES[0])")
         val popular = region.indexOf("\"Popular\"")
-        val recommend = region.indexOf("\"Recommend\"")
+        val recommend = region.indexOf("HomeLoads.KEY_RECOMMEND, \"Recommend\"")
         val airing = region.indexOf("\"Top Airing\"")
         val trending = region.indexOf("\"Trending\"")
-        val restGenres = region.indexOf("genreRows.drop(1)")
+        val restGenres = region.indexOf("HOME_GENRES.drop(1)")
         assertTrue(
             "all rows present",
             cwItem >= 0 && rowLoop >= 0 && upcoming >= 0 && action >= 0 && popular >= 0 &&

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -779,6 +780,41 @@ fun Modifier.tvInitialFocusIf(condition: Boolean): Modifier {
         if (condition) runCatching { requester.requestFocus() }
     }
     return this.focusRequester(requester)
+}
+
+/**
+ * Claim focus and KEEP CLAIMING until it lands (1.17.1,
+ * Defect 5): [tvInitialFocusIf] fires one request and hopes —
+ * on the owner's box the player error screens' single-shot
+ * claims didn't land (the focused chrome control had just
+ * disposed, the request raced the frame), leaving Retry /
+ * "Try another source" composed, visible and DEAD to the
+ * remote. This variant retries per frame — the same
+ * claim-until-delivered loop the Home hero's Play claim
+ * uses — until the node itself reports focus, bounded at
+ * 90 frames so a never-attachable node can't spin forever.
+ * For surfaces where a dead button is a dead end (error
+ * views), never for ordinary first-focus claims.
+ */
+@Composable
+fun Modifier.tvClaimFocusUntilDelivered(condition: Boolean): Modifier {
+    val requester = remember { FocusRequester() }
+    var delivered by remember { mutableStateOf(false) }
+    LaunchedEffect(condition, delivered) {
+        if (condition && !delivered) {
+            var attempts = 0
+            while (!delivered && attempts < 90) {
+                runCatching { requester.requestFocus() }
+                if (!delivered) {
+                    attempts++
+                    withFrameNanos { }
+                }
+            }
+        }
+    }
+    return this
+        .focusRequester(requester)
+        .onFocusChanged { if (it.isFocused || it.hasFocus) delivered = true }
 }
 
 /**

@@ -32,6 +32,8 @@ import com.xanyme.app.ui.screens.rowFocusScrollOffset
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import com.xanyme.app.ui.tv.LocalTvWindow
+import com.xanyme.app.ui.tv.LocalTvSafeFrame
+import com.xanyme.app.ui.tv.TvSafeFrame
 import com.xanyme.app.ui.tv.TvWindow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -177,7 +179,17 @@ class HeroProductionProbeTest {
                 // A non-reference window, provided exactly as
                 // TvShell provides the measured one (1.16.0,
                 // D2): the hero's height must follow THIS.
-                CompositionLocalProvider(LocalTvWindow provides tvWindow) {
+                // 1.17.1 (Defect 1): the shell now ALSO
+                // provides the safe frame derived from the
+                // window (default 48dp inset — the
+                // SafeMargins default the box ships with),
+                // and the hero's height follows the FRAME.
+                CompositionLocalProvider(
+                    LocalTvWindow provides tvWindow,
+                    LocalTvSafeFrame provides TvSafeFrame.of(
+                        tvWindow.widthDp, tvWindow.heightDp, 48f
+                    )
+                ) {
                     HomeScreen(
                         isTv = true,
                         db = db,
@@ -197,6 +209,11 @@ class HeroProductionProbeTest {
                     )
                 }
             } else {
+                // The reference window (960x540) with the
+                // shell's safe frame over it: 864x444 @48.
+                CompositionLocalProvider(
+                    LocalTvSafeFrame provides TvSafeFrame.of(960f, 540f, 48f)
+                ) {
                 HomeScreen(
                     isTv = true,
                     db = db,
@@ -214,6 +231,7 @@ class HeroProductionProbeTest {
                         (airingFixture + trendingFixture).firstOrNull { it.id == id }
                     }
                 )
+                }
             }
         }
     }
@@ -254,26 +272,30 @@ class HeroProductionProbeTest {
         }
         awaitLoaded()
         // 1.17.0 (design v2): the switch pill floats at the
-        // top-right ON the art — the segment group's right
-        // edge sits at the pill's end inset (28u from the
-        // window's right edge, minus the pill's own 2.5u
-        // container pad: text right edge ≈ 960 - 28 - 2.5 =
-        // 929.5dp = 1859px), and the group stands in the
-        // pill's top zone (top 21u + pads/text ≈ under 45dp).
+        // top-right ON the art. 1.17.1 (Defect 1): the pill
+        // sits inside the SAFE FRAME — its end inset is the
+        // design's 28u PLUS the frame's 48dp, so the segment
+        // group's right edge ≈ 960 - 48 - 28 - 2.5 (the
+        // pill's own container pad) = 881.5dp = 1763px, and
+        // its top is 21u + 48 = 69dp down (text bottom ≈
+        // 69 + 2.5 + 5.5 + ~13 ≈ 90dp = 180px).
         val anime = nodeWithText("Anime")
         val catalogue = nodeWithText("Source Catalogue")
         val groupRightPx = catalogue.positionInRoot.x + catalogue.size.width
         assertTrue(
-            "the pill group must hug the top-right (right edge was ${groupRightPx}px of 1920)",
-            kotlin.math.abs(groupRightPx - 1859) <= 30
+            "the pill group must sit inside the safe frame's right inset (right edge was ${groupRightPx}px of 1920)",
+            kotlin.math.abs(groupRightPx - 1763) <= 30
         )
         assertTrue(
-            "the pill must float in the top zone over the art",
-            anime.positionInRoot.y >= 0 && anime.positionInRoot.y + anime.size.height <= 100 + 2
+            "the pill must float below the safe frame's top inset",
+            anime.positionInRoot.y >= 130 && anime.positionInRoot.y + anime.size.height <= 190
         )
         // The hero title: one line at 44u inside the
-        // full-bleed hero (top edge at the window's top,
-        // bottom edge at 378dp = 756px). The node's rendered
+        // full-bleed hero (top edge at the window's top —
+        // the ART still bleeds — bottom edge at 310.8dp =
+        // 622px: 70% of the 444dp SAFE FRAME height,
+        // 1.17.1 Defect 1; it was 378dp of the raw window
+        // in 1.17.0). The node's rendered
         // height in this THEMED composition follows the
         // theme font's natural line box (~44sp x 1.17 ≈
         // 103px — the 52u era measured 121-122px at the
@@ -292,7 +314,7 @@ class HeroProductionProbeTest {
         assertTrue(
             "hero title must stand inside the hero",
             title.positionInRoot.y >= 0 &&
-                title.positionInRoot.y + title.size.height <= 756 + 2
+                title.positionInRoot.y + title.size.height <= 622 + 2
         )
         // Play: 33u high (66px), inside the hero.
         val play = nodeWithText("Play")
@@ -303,7 +325,7 @@ class HeroProductionProbeTest {
         assertTrue(
             "Play must stand inside the hero",
             play.positionInRoot.y >= 0 &&
-                play.positionInRoot.y + play.size.height <= 756 + 2
+                play.positionInRoot.y + play.size.height <= 622 + 2
         )
         println(
             "PROBE pill right=$groupRightPx titleY=${title.positionInRoot.y} " +
@@ -312,7 +334,7 @@ class HeroProductionProbeTest {
     }
 
     @Test
-    fun posterRowGeometry_sixWholeAcrossAtStandardSize() {
+    fun posterRowGeometry_fiveWholePlusPeekInsideTheSafeFrame() {
         composeRule.setContent {
             XanymeTheme(darkTheme = true) { ProductionHome() }
         }
@@ -327,10 +349,11 @@ class HeroProductionProbeTest {
         )
         val firstSix = posters.take(6)
         for ((i, node) in firstSix.withIndex()) {
-            // Lefts in this composition (row content padding
-            // starts at 98u, the design v2 row inset):
-            // 98 + i x (124 + 16).
-            val expectedLeftPx = (98 + i * 140) * 2
+            // Lefts in this composition (1.17.1, Defect 1):
+            // the row's content padding starts at 98u (the
+            // design v2 row inset) PLUS the safe frame's
+            // 48dp = 146dp: 146 + i x (124 + 16).
+            val expectedLeftPx = (146 + i * 140) * 2
             assertTrue(
                 "poster $i left must be ${expectedLeftPx}px (was ${node.positionInRoot.x})",
                 kotlin.math.abs(node.positionInRoot.x - expectedLeftPx) <= 4
@@ -340,14 +363,19 @@ class HeroProductionProbeTest {
                 248, node.size.width
             )
         }
-        // The sixth poster's right edge: 98 + 5x140 + 124 =
-        // 922dp — inside the window (the shell inset is
-        // absent in this direct composition, so the row
-        // runs to the window's edge here; the across-count
-        // pin itself lives in HomeLayoutTest).
+        // The FIFTH poster's right edge: 146 + 4x140 + 124 =
+        // 830dp — inside the safe frame (right edge 912dp):
+        // five whole posters stand inside the frame. The
+        // SIXTH peeks: 146 + 5x140 + 124 = 970dp, past the
+        // window's 960 edge — the accepted 1.17.1 trade
+        // (visibility inside the crop beats a sixth whole
+        // poster; the pure across-count function pins stay
+        // in HomeLayoutTest).
+        val fifthRightDp = (firstSix[4].positionInRoot.x + firstSix[4].size.width) / 2
+        assertEquals(830f, fifthRightDp)
         val sixthRightDp = (firstSix[5].positionInRoot.x + firstSix[5].size.width) / 2
-        assertEquals(922f, sixthRightDp)
-        println("PROBE posters=${posters.size} sixthRight=${sixthRightDp}dp")
+        assertEquals(970f, sixthRightDp)
+        println("PROBE posters=${posters.size} fifthRight=${fifthRightDp}dp sixthRight=${sixthRightDp}dp")
     }
 
     @Test
@@ -398,16 +426,17 @@ class HeroProductionProbeTest {
     @Test
     fun heroHeightFollowsTheWindow_notTheContentBox() {
         // 1.16.0, brief D2 (fraction 0.70 since 1.17.0):
-        // with a 720dp-tall window provided (the composition
-        // itself stays 960x540 — only the LocalTvWindow
-        // value changes), the hero must stand 0.70 x 720 =
-        // 504dp tall, so the first row's title lands at hero
-        // 504 + first-row top pad 22 = 526dp = 1052px at
-        // xhdpi (the full-bleed hero starts at the window's
-        // top edge — no header, no hero pads). On the old
-        // content-box basis the same title sat far higher —
-        // the pin below separates the two well outside
-        // tolerance.
+        // the hero's height follows the WINDOW. 1.17.1
+        // (Defect 1): it follows the window THROUGH the
+        // safe frame — with a 720dp-tall window provided
+        // (the composition itself stays 960x540 — only the
+        // provided values change), the frame stands
+        // 720 - 2x48 = 624dp tall and the hero 0.70 x 624 =
+        // 436.8dp, so the first row's title lands at
+        // 436.8 + first-row top pad 22 = 458.8dp = 918px at
+        // xhdpi. On the 1.17.0 raw-window basis the same
+        // title sat at 526dp — the pin below separates the
+        // two well outside tolerance.
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 ProductionHome(tvWindow = TvWindow(1280f, 720f, 1f, 1280, 720))
@@ -415,10 +444,10 @@ class HeroProductionProbeTest {
         }
         awaitFaceGone()
         val title = nodeWithText("Top Airing")
-        val expectedPx = 526f * 2
+        val expectedPx = 458.8f * 2
         assertTrue(
             "first row title must sit at ~${expectedPx}px under a 720dp window " +
-                "(was ${title.positionInRoot.y}) — the hero must follow the window, D2",
+                "(was ${title.positionInRoot.y}) — the hero must follow the window through the safe frame, D2/1.17.1",
             kotlin.math.abs(title.positionInRoot.y - expectedPx) <= 10f
         )
         println("PROBE windowBasis titleY=${title.positionInRoot.y} expected=$expectedPx")
@@ -434,9 +463,11 @@ class HeroProductionProbeTest {
         //     assertion, not pixels (the 1.15.0 lesson:
         //     pixel proof of focus scroll is a Robolectric
         //     dead end). The left edge must never cross the
-        //     row's start content padding (98dp = 196px at
-        //     this density since 1.17.0; it was 12dp = 24px
-        //     in the 1.15/1.16 rounds recorded below): that
+        //     row's start content padding (146dp = 292px at
+        //     this density since 1.17.1 — 98dp design inset
+        //     + the safe frame's 48dp; it was 98dp in 1.17.0
+        //     and 12dp = 24px in the 1.15/1.16 rounds
+        //     recorded below): that
         //     crossing is the owner's
         //     "first poster half-cut" photo.
         //  2. Entry-requester handout: the production row
@@ -535,8 +566,11 @@ class HeroProductionProbeTest {
         // viewport, so here item 0 is asserted inside the
         // ROW's own bounds, captured with
         // onGloballyPositioned on the row's wrapper:
-        // left >= rowLeft + 196px - 2 (the same start-
-        // padding rule at 1.17.0's 98dp inset), right <= rowRight,
+        // left >= rowLeft + 292px - 2 (the same start-
+        // padding rule at 1.17.1's 146dp inset: 98dp design
+        // + the safe frame's 48dp default, which this
+        // direct composition reads from the DEFAULT
+        // LocalTvSafeFrame), right <= rowRight,
         // top >= rowTop, bottom <= rowBottom (the same
         // full-inside rule). Same property, measured
         // against the correct viewport — not a weakening.
@@ -586,8 +620,8 @@ class HeroProductionProbeTest {
             val b = node.boundsInRoot
             assertTrue(
                 "$whenLabel: item 0's left (${b.left}) must not cross the row's " +
-                    "start padding (row left ${rowBounds.left} + 196px)",
-                b.left >= rowBounds.left + 196f - 2f
+                    "start padding (row left ${rowBounds.left} + 292px)",
+                b.left >= rowBounds.left + 292f - 2f
             )
             assertTrue(
                 "$whenLabel: item 0 must lie fully inside the row viewport " +

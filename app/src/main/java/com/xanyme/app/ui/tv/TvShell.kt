@@ -25,7 +25,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import com.xanyme.app.data.AniListAuth
+import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.data.AniListAuthClient
 import com.xanyme.app.data.AniListViewerState
 import com.xanyme.app.data.AppDatabase
@@ -58,20 +60,25 @@ import kotlinx.coroutines.delay
  * short with black bands around it.
  *
  * Content inset on tab routes: left 78, top 24, right 24,
- * bottom 16 design units — the spec insets ONLY. 1.17.0:
- * route "home" is EXEMPT from the inset — Home v2 owns its
- * full-window geometry (full-bleed hero, rail-aligned rows,
- * floating switch pill); every other tab route keeps the
- * inset byte-identically. 1.15.0 also
- * stacked the user's stored SafeMargins dp on every edge
- * (D1, 1.16.0: that stacking is the squeezed frame in the
- * owner's box photos — top 24+48, bottom 16+48 at scale 1 —
- * and his TV does not crop, so "automatic for all TVs" means
- * the spec insets stand alone here). Screens that read
- * SafeMargins for their OWN padding are untouched; only the
- * shell's stacking goes. The inset is a padding on the
- * content box, measured from the screen edge; the rail overlays
- * the left of it and expanding the rail never moves it.
+ * bottom 16 design units. 1.17.0 exempted route "home"
+ * from the inset (Home v2 owned its full-window geometry).
+ *
+ * 1.17.1 (Defect 1): the OVERSCAN-SAFE FRAME is back, as one
+ * provided frame instead of per-screen stacking. The
+ * 1.16.0 D1 note below claimed the owner's TV does not crop
+ * — the 1.17.0 box photo overturned that: with Home exempt
+ * from every inset, the rail's icons were sliced at the
+ * left edge and the corner controls sat inside the crop.
+ * The shell now computes [TvSafeFrame] from the real window
+ * and the owner's stored SafeMargins value (default 48dp)
+ * and provides it as [LocalTvSafeFrame]: the rail is padded
+ * inside it, the tab-route content inset stacks on top of
+ * it (the design insets above are preserved RELATIVE to the
+ * safe frame), the exit hint lifts by it, and Home reads
+ * the same frame for its hero proportion and row insets.
+ * Backdrop art still bleeds edge-to-edge; controls and
+ * content never do. Screens that read SafeMargins for their
+ * OWN padding (Details, the player) are untouched.
  *
  * Back (C-B10 + nit N6), tab routes only:
  *  - (1.17.0: the rail never expands — the old "rail
@@ -220,25 +227,40 @@ fun TvShell(
                 )
             }
         }
+        // The overscan-safe frame (1.17.1, Defect 1): the
+        // real window shrunk by the owner's stored
+        // SafeMargins value on every edge. Provided to the
+        // whole TV tree; the rail padding and the content
+        // inset below are stated against it.
+        val safeFrame = remember(window) {
+            TvSafeFrame.of(
+                window.widthDp, window.heightDp,
+                SafeMargins.storedDp(context).toFloat()
+            )
+        }
         CompositionLocalProvider(
             LocalTvScale provides scale,
-            LocalTvWindow provides window
+            LocalTvWindow provides window,
+            LocalTvSafeFrame provides safeFrame
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
                         if (isTabRoute && currentRoute != "home") {
-                            // D1: the spec insets only — no
-                            // SafeMargins stacked on top (see
-                            // the header note). 1.17.0: "home"
-                            // is exempt — Home v2 owns its
-                            // full-window geometry.
+                            // 1.17.1: the spec insets stack on
+                            // the safe frame (they are preserved
+                            // relative to it) — a cropping TV
+                            // can no longer slice tab content.
+                            // "home" carries no shell padding:
+                            // Home reads LocalTvSafeFrame for
+                            // its own geometry so its backdrop
+                            // art still bleeds edge-to-edge.
                             Modifier.padding(
-                                start = du(78f),
-                                top = du(24f),
-                                end = du(24f),
-                                bottom = du(16f)
+                                start = du(78f) + safeFrame.insetHDp.dp,
+                                top = du(24f) + safeFrame.insetVDp.dp,
+                                end = du(24f) + safeFrame.insetHDp.dp,
+                                bottom = du(16f) + safeFrame.insetVDp.dp
                             )
                         } else {
                             Modifier
@@ -248,21 +270,36 @@ fun TvShell(
                 content()
             }
             if (isTabRoute) {
-                TvRail(
-                    currentRoute = currentRoute,
-                    signedIn = signedIn,
-                    viewerName = viewerName,
-                    avatarUrl = avatarUrl,
-                    avatarRequester = avatarRequester,
-                    itemRequesters = itemRequesters,
-                    onNavigate = onNavigate
-                )
+                // The rail sits INSIDE the safe frame on
+                // every tab route, Home included — 1.17.0
+                // drew it at the window's absolute left edge
+                // and the box's overscan crop sliced its
+                // icons (the owner's photo).
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = safeFrame.insetHDp.dp,
+                            top = safeFrame.insetVDp.dp,
+                            bottom = safeFrame.insetVDp.dp
+                        )
+                ) {
+                    TvRail(
+                        currentRoute = currentRoute,
+                        signedIn = signedIn,
+                        viewerName = viewerName,
+                        avatarUrl = avatarUrl,
+                        avatarRequester = avatarRequester,
+                        itemRequesters = itemRequesters,
+                        onNavigate = onNavigate
+                    )
+                }
             }
             if (exitHintVisible && currentRoute == "home") {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = du(32f))
+                        .padding(bottom = du(32f) + safeFrame.insetVDp.dp)
                         .background(TvColors.Surface, RoundedCornerShape(du(8f)))
                         .padding(horizontal = du(18f), vertical = du(10f)),
                     contentAlignment = Alignment.Center

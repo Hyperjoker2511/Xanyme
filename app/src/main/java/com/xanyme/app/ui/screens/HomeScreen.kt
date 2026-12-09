@@ -106,7 +106,7 @@ import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.TextSecondary
-import com.xanyme.app.ui.tv.LocalTvWindow
+import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.TvHeroStage
 import com.xanyme.app.ui.tv.du
@@ -229,6 +229,11 @@ fun HomeScreen(
     var upcoming by remember { mutableStateOf<List<Media>>(emptyList()) }
     var recommendations by remember { mutableStateOf<List<Media>>(emptyList()) }
     var genreRows by remember { mutableStateOf<List<Pair<String, List<Media>>>>(emptyList()) }
+    // 1.17.1 (Defects 2+3): the deferred rows still in flight,
+    // by row key — a listed row whose key is in this set shows
+    // its skeleton instead of vanishing while it waits its
+    // turn in the staged queue (see HomeLoads).
+    var pendingRows by remember { mutableStateOf<Set<String>>(emptySet()) }
     var continueItems by remember { mutableStateOf<List<Pair<Media, WatchProgress>>>(emptyList()) }
     // Whether the Continue Watching network load has settled
     // (1.14.0): TvHomeScreen needs it to tell a still-loading
@@ -260,54 +265,59 @@ fun HomeScreen(
         actionInList = actionMedia?.let { db.library().get(it.id) != null } ?: false
     }
 
+    // 1.17.1 (Defects 2+3): the STAGED load. 1.17.0 fired
+    // every row query in one coroutineScope and published
+    // all six state writes back-to-back only after the
+    // slowest settled — Home took very long to show
+    // anything, and when everything landed at once the
+    // whole screen composed + decoded in one burst (the
+    // post-load crash on the owner's 2 GB box). HomeLoads
+    // runs the three primaries concurrently, each guarded
+    // and published the moment IT lands; the deferred rows
+    // then fetch one at a time in row order, each published
+    // on landing, so the screen settles early and the work
+    // (and the image burst) spreads out. The error flag
+    // keeps its meaning: all three primaries empty.
     LaunchedEffect(reloadKey) {
         loading = true; error = false
+        pendingRows = HomeLoads.deferredRowKeys()
         try {
-            coroutineScope {
-                val t = async { loadTrending() }
-                val a = async { loadTopAiring() }
-                val s = async { loadPopularSeason() }
-                // 1.17.0: the new loads ride the same scope,
-                // each guarded to an empty list on failure —
-                // the error flag below stays driven by the
-                // original three alone.
-                val u = async {
-                    try {
-                        loadUpcoming()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        emptyList()
+            val allPrimaryEmpty = HomeLoads.runStaged(
+                primaries = listOf(
+                    { loadTrending() },
+                    { loadTopAiring() },
+                    { loadPopularSeason() }
+                ),
+                deferred = listOf(
+                    HomeLoads.KEY_UPCOMING to { loadUpcoming() },
+                    HomeLoads.KEY_RECOMMEND to { loadRecommendations() }
+                ) + HOME_GENRES.map { genre ->
+                    HomeLoads.genreRowKey(genre) to { loadGenre(genre) }
+                },
+                onPrimary = { index, items ->
+                    when (index) {
+                        0 -> trending = items
+                        1 -> topAiring = items
+                        else -> popularSeason = items
                     }
-                }
-                val r = async {
-                    try {
-                        loadRecommendations()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        emptyList()
-                    }
-                }
-                val g = HOME_GENRES.map { genre ->
-                    async {
-                        genre to try {
-                            loadGenre(genre)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            emptyList()
+                },
+                onDeferred = { key, items ->
+                    when (key) {
+                        HomeLoads.KEY_UPCOMING -> upcoming = items
+                        HomeLoads.KEY_RECOMMEND -> recommendations = items
+                        else -> {
+                            val genre = key.removePrefix(HomeLoads.GENRE_KEY_PREFIX)
+                            genreRows = genreRows.filter { it.first != genre } + (genre to items)
                         }
                     }
+                },
+                onPending = { pendingRows = it },
+                onPrimariesSettled = { settledAllEmpty ->
+                    error = settledAllEmpty
+                    loading = false
                 }
-                trending = t.await()
-                topAiring = a.await()
-                popularSeason = s.await()
-                upcoming = u.await()
-                recommendations = r.await()
-                genreRows = g.map { it.await() }
-            }
-            error = trending.isEmpty() && topAiring.isEmpty() && popularSeason.isEmpty()
+            )
+            error = allPrimaryEmpty
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -315,6 +325,7 @@ fun HomeScreen(
             error = true
         } finally {
             loading = false
+            pendingRows = emptySet()
         }
     }
 
@@ -432,6 +443,7 @@ fun HomeScreen(
                 upcoming = upcoming,
                 recommendations = recommendations,
                 genreRows = genreRows,
+                pendingRows = pendingRows,
                 continueItems = continueItems,
                 cwLoaded = cwLoaded,
                 loading = loading,
@@ -733,6 +745,84 @@ internal object TvHomeSpec {
  */
 
 /**
+ * The staged Home load (1.17.1, Defects 2+3) — the shape
+ * the 1.17.0 load should have had. [runStaged] runs the
+ * primary loads concurrently and publishes EACH the moment
+ * it lands (guarded: a throwing primary publishes empty,
+ * never takes the others down); only then does the
+ * deferred queue start, ONE row at a time in list order,
+ * each published on landing and removed from the pending
+ * set the screen reads for its skeletons. Nothing waits
+ * for the slowest row, and the post-load composition/image
+ * burst of the 1.17.0 single-scope load cannot recur.
+ * Pure sequencing — the loads and the publish sinks are
+ * injected, so the staging is JVM-testable without the
+ * network or the composition.
+ */
+internal object HomeLoads {
+    const val KEY_UPCOMING = "upcoming"
+    const val KEY_RECOMMEND = "recommend"
+    const val GENRE_KEY_PREFIX = "genre:"
+
+    /** The pending-set key for a genre row — the same key
+     *  the row list in TvHomeScreen is built with. */
+    fun genreRowKey(genre: String): String = GENRE_KEY_PREFIX + genre
+
+    /** Every deferred row key, in queue order. */
+    fun deferredRowKeys(): Set<String> =
+        (listOf(KEY_UPCOMING, KEY_RECOMMEND) + HOME_GENRES.map { genreRowKey(it) }).toSet()
+
+    /**
+     * Run the staged load. Returns true when every primary
+     * came back empty (the screen's error condition).
+     * [onPrimariesSettled] fires the moment the primaries
+     * have all landed — before the deferred queue starts —
+     * so the caller can drop its loading state early.
+     */
+    suspend fun runStaged(
+        primaries: List<suspend () -> List<Media>>,
+        deferred: List<Pair<String, suspend () -> List<Media>>>,
+        onPrimary: (Int, List<Media>) -> Unit,
+        onDeferred: (String, List<Media>) -> Unit,
+        onPending: (Set<String>) -> Unit,
+        onPrimariesSettled: (Boolean) -> Unit
+    ): Boolean {
+        val pending = deferred.map { it.first }.toMutableSet()
+        onPending(pending.toSet())
+        val primaryResults = coroutineScope {
+            primaries.mapIndexed { index, load ->
+                async {
+                    val items = try {
+                        load()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                    onPrimary(index, items)
+                    items
+                }
+            }.map { it.await() }
+        }
+        val allEmpty = primaryResults.all { it.isEmpty() }
+        onPrimariesSettled(allEmpty)
+        for ((key, load) in deferred) {
+            val items = try {
+                load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            onDeferred(key, items)
+            pending.remove(key)
+            onPending(pending.toSet())
+        }
+        return allEmpty
+    }
+}
+
+/**
  * The hero list (C-B9 — the ONLY hero source): the first 6 of
  * Top Airing; if Top Airing is empty, Trending's first 6.
  * Continue Watching NEVER feeds the hero.
@@ -823,6 +913,7 @@ private fun TvHomeScreen(
     upcoming: List<Media>,
     recommendations: List<Media>,
     genreRows: List<Pair<String, List<Media>>>,
+    pendingRows: Set<String>,
     continueItems: List<Pair<Media, WatchProgress>>,
     cwLoaded: Boolean,
     loading: Boolean,
@@ -893,7 +984,12 @@ private fun TvHomeScreen(
 
     // The hero (C-B9): the first 6 of Top Airing, Trending
     // as fallback, the local hero only while both are empty.
-    val heroList = heroListFor(topAiring, trending)
+    // 1.17.1 (Defect 3): remembered on its inputs — 1.17.0
+    // rebuilt the list instance on EVERY recomposition, and
+    // the effects keyed on it (the clamp below, the 9 s
+    // rotation) restarted each time, churning the hero
+    // while rows published.
+    val heroList = remember(topAiring, trending) { heroListFor(topAiring, trending) }
     var heroIndex by remember { mutableStateOf(0) }
     LaunchedEffect(heroList) {
         if (heroIndex >= heroList.size) heroIndex = 0
@@ -1067,7 +1163,15 @@ private fun TvHomeScreen(
         // insets) is deleted; no BoxWithConstraints remains
         // here. The 960×540 default keeps direct test
         // compositions on the reference frame.
-        val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
+        // 1.17.1 (Defect 1): the fraction's basis is the
+        // SAFE frame's height (LocalTvSafeFrame), not the
+        // raw window — the design proportion stands inside
+        // the part of the screen a cropping TV shows. The
+        // hero's ART still spans the full window width and
+        // starts at the window's top edge (it is a picture);
+        // its height is the safe-frame proportion.
+        val safeFrame = LocalTvSafeFrame.current
+        val heroH = TvHomeSpec.heroHeightDp(safeFrame.heightDp).dp
         // 1.17.0 (Home design v2): no header row — the switch
         // pill floats over the content at the top-right (see
         // the TvHomeHeader call after the when), and the hero
@@ -1086,7 +1190,7 @@ private fun TvHomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(top = du(64f))
+                            .padding(top = du(64f) + safeFrame.insetVDp.dp)
                     ) {
                         SourcesScreen(
                             isTv = true,
@@ -1197,7 +1301,7 @@ private fun TvHomeScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = du(12f), vertical = du(8f))
+                                        .padding(horizontal = du(12f) + safeFrame.insetHDp.dp, vertical = du(8f))
                                         .clip(RoundedCornerShape(du(16f)))
                                         .background(TvColors.Surface)
                                         .padding(du(20f))
@@ -1258,7 +1362,7 @@ private fun TvHomeScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = du(12f), vertical = du(6f))
+                                        .padding(horizontal = du(12f) + safeFrame.insetHDp.dp, vertical = du(6f))
                                         .clip(RoundedCornerShape(du(12f)))
                                         .background(TvColors.Surface)
                                         .padding(horizontal = du(20f), vertical = du(10f)),
@@ -1310,24 +1414,40 @@ private fun TvHomeScreen(
                         // Sci-Fi). A row whose list is still
                         // in flight shows its skeleton; a list
                         // that settled empty doesn't render.
-                        // Action is genreRows[0] by
-                        // construction (HOME_GENRES order);
-                        // the remaining genres follow
-                        // Trending via the same list.
+                        // Action leads the genre rows
+                        // (HOME_GENRES order); the remaining
+                        // genres follow Trending.
+                        // 1.17.1 (Defects 2+3): the genre
+                        // part is built from HOME_GENRES
+                        // itself, not from the landed prefix
+                        // of genreRows — every genre row
+                        // EXISTS from the first frame (as a
+                        // skeleton while its key is pending),
+                        // so rows publish in place as the
+                        // staged queue reaches them instead
+                        // of popping in and shifting the list.
+                        // Row keys are the HomeLoads pending
+                        // keys, so the skeleton test below is
+                        // the same key the loader publishes.
+                        val genreByName = genreRows.toMap()
                         val orderedRows: List<Triple<String, String, List<Media>>> =
                             listOf(
-                                Triple("upcoming", "Upcoming", upcoming),
+                                Triple(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming),
                                 Triple(
-                                    "genre-action",
-                                    genreRows.getOrNull(0)?.first ?: "Action",
-                                    genreRows.getOrNull(0)?.second ?: emptyList()
+                                    HomeLoads.genreRowKey(HOME_GENRES[0]),
+                                    HOME_GENRES[0],
+                                    genreByName[HOME_GENRES[0]] ?: emptyList()
                                 ),
                                 Triple("season", "Popular", popularSeason),
-                                Triple("recommend", "Recommend", recommendations),
+                                Triple(HomeLoads.KEY_RECOMMEND, "Recommend", recommendations),
                                 Triple("airing", "Top Airing", topAiring),
                                 Triple("trending", "Trending", trending)
-                            ) + genreRows.drop(1).map { (genre, items) ->
-                                Triple("genre-$genre", genre, items)
+                            ) + HOME_GENRES.drop(1).map { genre ->
+                                Triple(
+                                    HomeLoads.genreRowKey(genre),
+                                    genre,
+                                    genreByName[genre] ?: emptyList()
+                                )
                             }
                         val firstRowKey = when {
                             cwItems.isNotEmpty() -> "cw"
@@ -1376,7 +1496,7 @@ private fun TvHomeScreen(
                                         onPosterLongClick = { onPosterLongClick(it, false) }
                                     )
                                 }
-                            } else if (loading) {
+                            } else if (loading || key in pendingRows) {
                                 item(key = "row-$key-skeleton") {
                                     TvSkeletonRow(title = title, posterScale = posterScale, landscape = false)
                                 }
@@ -1408,8 +1528,8 @@ private fun TvHomeScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(
-                    end = du(TvHomeSpec.SWITCH_END),
-                    top = du(TvHomeSpec.SWITCH_TOP)
+                    end = du(TvHomeSpec.SWITCH_END) + safeFrame.insetHDp.dp,
+                    top = du(TvHomeSpec.SWITCH_TOP) + safeFrame.insetVDp.dp
                 )
         )
         if (showFace) {
@@ -1423,7 +1543,7 @@ private fun TvHomeScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = du(24f))
+                    .padding(bottom = du(24f) + safeFrame.insetVDp.dp)
                     .clip(RoundedCornerShape(du(20f)))
                     .background(Color.Black.copy(alpha = 0.72f))
                     .padding(horizontal = du(20f), vertical = du(10f))
@@ -1588,6 +1708,11 @@ fun TvHero(
         }
     }
     val playRequester = requesters?.getOrNull(0) ?: internalPlayRequester
+    // 1.17.1 (Defect 1): the hero's CONTROLS sit inside the
+    // safe frame — the copy block and the buttons row start
+    // after its left inset, Prev/Next + dots end before its
+    // right inset. The ART above them stays full-bleed.
+    val safeH = LocalTvSafeFrame.current.insetHDp.dp
     // 1.17.0 (Home design v2): FULL-BLEED — the art spans the
     // full window width and the hero height; no card, no
     // radius, no side/top padding. Flat Surface2 under the
@@ -1686,8 +1811,8 @@ fun TvHero(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(
-                                start = du(TvHomeSpec.HERO_CONTENT_START),
-                                end = du(TvHomeSpec.ROW_PAD_END),
+                                start = du(TvHomeSpec.HERO_CONTENT_START) + safeH,
+                                end = du(TvHomeSpec.ROW_PAD_END) + safeH,
                                 bottom = du(
                                     TvHomeSpec.HERO_COPY_BOTTOM +
                                         TvHomeSpec.HERO_BTN_H +
@@ -1791,7 +1916,7 @@ fun TvHero(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(
-                    start = du(TvHomeSpec.HERO_CONTENT_START),
+                    start = du(TvHomeSpec.HERO_CONTENT_START) + safeH,
                     bottom = du(TvHomeSpec.HERO_COPY_BOTTOM)
                 ),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.HERO_BTN_GAP))
@@ -1838,7 +1963,7 @@ fun TvHero(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(
-                        end = du(TvHomeSpec.SWITCH_END),
+                        end = du(TvHomeSpec.SWITCH_END) + safeH,
                         bottom = du(TvHomeSpec.HERO_COPY_BOTTOM)
                     ),
                 horizontalArrangement = Arrangement.spacedBy(du(9f)),
@@ -2005,6 +2130,9 @@ private fun TvHeroButton(
  *  L12 / R48u. */
 @Composable
 private fun TvSectionTitle(text: String) {
+    // 1.17.1 (Defect 1): the design pads stand relative to
+    // the safe frame — the title starts inside it.
+    val safeH = LocalTvSafeFrame.current.insetHDp.dp
     Text(
         text = text,
         color = Color.White,
@@ -2013,8 +2141,8 @@ private fun TvSectionTitle(text: String) {
         letterSpacing = su(-0.2f),
         maxLines = 1,
         modifier = Modifier.padding(
-            start = du(TvHomeSpec.SECTION_TITLE_PAD_L),
-            end = du(TvHomeSpec.SECTION_TITLE_PAD_R)
+            start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH,
+            end = du(TvHomeSpec.SECTION_TITLE_PAD_R) + safeH
         )
     )
 }
@@ -2046,6 +2174,9 @@ internal fun TvPosterRow(
     val density = androidx.compose.ui.platform.LocalDensity.current
     var viewportW by remember { mutableStateOf(0) }
     val cardW = TvHomeSpec.POSTER_W * posterScale
+    // 1.17.1 (Defect 1): row content sits inside the safe
+    // frame — the design pads stack on its insets.
+    val safeH = LocalTvSafeFrame.current.insetHDp.dp
     // Hoisted out of the focus callback: du() is @Composable, the
     // onFocused lambda is not — the px width is computed here, in
     // composition scope, and captured by the callback.
@@ -2064,8 +2195,8 @@ internal fun TvPosterRow(
                 .fillMaxWidth()
                 .onSizeChanged { viewportW = it.width },
             contentPadding = PaddingValues(
-                start = du(TvHomeSpec.SECTION_TITLE_PAD_L),
-                end = du(TvHomeSpec.ROW_PAD_END)
+                start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH,
+                end = du(TvHomeSpec.ROW_PAD_END) + safeH
             ),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
@@ -2163,10 +2294,21 @@ private fun TvPosterCard(
                 // crossfade stays OFF and `loaded` comes from
                 // onSuccess, so a memory-cached image starts
                 // at the target and skips the animation.
+                // 1.17.1 (Defect 3): the request is SIZE-BOUND
+                // at 2× the slot — 1.17.0 sent the bare URL
+                // and Coil decoded AniList's full-size cover
+                // into a 124u slot, the same unbounded-decode
+                // shape the Details investigation convicted;
+                // a screenful of those at once is the memory
+                // peak that killed the box after loading.
                 var artLoaded by remember { mutableStateOf(false) }
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val artWpx = with(density) { du(w).roundToPx() }
+                val artHpx = with(density) { du(h).roundToPx() }
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(artUrl)
+                        .size(artWpx * 2, artHpx * 2)
                         .crossfade(false)
                         .build(),
                     contentDescription = null,
@@ -2258,6 +2400,9 @@ private fun TvContinueWatchingRow(
     val scope = rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
     var viewportW by remember { mutableStateOf(0) }
+    // 1.17.1 (Defect 1): safe-frame insets under the design
+    // pads, as on the poster rows.
+    val safeH = LocalTvSafeFrame.current.insetHDp.dp
     // Hoisted: du() is @Composable, the onFocused lambda is not.
     val cwCardPx = with(density) { du(TvHomeSpec.CW_W).roundToPx() }
     // The first-row gap split applies here too (see
@@ -2273,8 +2418,8 @@ private fun TvContinueWatchingRow(
                 .fillMaxWidth()
                 .onSizeChanged { viewportW = it.width },
             contentPadding = PaddingValues(
-                start = du(TvHomeSpec.SECTION_TITLE_PAD_L),
-                end = du(TvHomeSpec.ROW_PAD_END)
+                start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH,
+                end = du(TvHomeSpec.ROW_PAD_END) + safeH
             ),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
@@ -2359,10 +2504,16 @@ private fun TvContinueWatchingCard(
                 // Image arrival (1.16.0, Part B): the pack's
                 // reveal, Coil crossfade OFF, `loaded` from
                 // onSuccess — as on the poster cards.
+                // 1.17.1 (Defect 3): size-bound at 2× the
+                // slot, as on the poster cards.
                 var artLoaded by remember { mutableStateOf(false) }
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val artWpx = with(density) { du(TvHomeSpec.CW_W).roundToPx() }
+                val artHpx = with(density) { du(TvHomeSpec.CW_H).roundToPx() }
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(artUrl)
+                        .size(artWpx * 2, artHpx * 2)
                         .crossfade(false)
                         .build(),
                     contentDescription = null,
@@ -2437,7 +2588,10 @@ private fun TvSkeletonRow(
         TvSectionTitle(title)
         Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
         Row(
-            modifier = Modifier.padding(start = du(TvHomeSpec.SECTION_TITLE_PAD_L)),
+            modifier = Modifier.padding(
+                start = du(TvHomeSpec.SECTION_TITLE_PAD_L) +
+                    LocalTvSafeFrame.current.insetHDp.dp
+            ),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
             repeat(6) { index ->
@@ -2465,9 +2619,10 @@ private fun TvSkeletonRow(
 fun TvHomeLoading(modifier: Modifier = Modifier) {
     Box(modifier = modifier.background(TvColors.Bg)) {
         // D2 (1.16.0): the skeleton hero stands at the same
-        // window-based height as the real hero (see
-        // TvHomeScreen) — no content-box fraction here either.
-        val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
+        // height as the real hero (see TvHomeScreen) — no
+        // content-box fraction here either. 1.17.1: the
+        // basis is the safe frame, like the real hero's.
+        val heroH = TvHomeSpec.heroHeightDp(LocalTvSafeFrame.current.heightDp).dp
         Column(modifier = Modifier.fillMaxSize()) {
             // The hero skeleton with the lockup centred
             // (1.17.0: full-bleed like the hero itself — no
@@ -2915,8 +3070,14 @@ fun HeroBanner(
             .height(340.dp)
             .background(BackgroundDark)
     ) {
+        // 1.17.1 (Defect 3): size-bound like every other
+        // hero request — the bare string model decoded the
+        // full-size banner.
         AsyncImage(
-            model = media.bannerImage ?: media.coverUrl(),
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(media.bannerImage ?: media.coverUrl())
+                .size(1280, 720)
+                .build(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
@@ -3079,8 +3240,14 @@ fun ContinueWatchingRow(
                                 onLongClick = { onPosterLongClick(m) }
                             )
                     ) {
+                        // 1.17.1 (Defect 3): size-bound at
+                        // 2× the 172×97dp slot — the bare
+                        // string model decoded full-size.
                         AsyncImage(
-                            model = m.bannerImage ?: m.coverUrl(),
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(m.bannerImage ?: m.coverUrl())
+                                .size(688, 388)
+                                .build(),
                             contentDescription = m.titleText(),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
