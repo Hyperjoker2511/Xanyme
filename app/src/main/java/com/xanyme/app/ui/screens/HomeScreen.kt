@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -74,6 +75,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -1204,7 +1206,7 @@ private fun TvHomeScreen(
     )
 
     val listState = rememberLazyListState()
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(TvColors.Bg)
@@ -1230,7 +1232,26 @@ private fun TvHomeScreen(
         // the art spans the full window width from the
         // window's top edge at the mockup's scale.
         val safeFrame = LocalTvSafeFrame.current
-        val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
+        // 1.17.3: the hero's height is measured HERE, at
+        // this screen's own root — the maxHeight of a
+        // bounded fillMaxSize BoxWithConstraints — captured
+        // BEFORE the LazyColumn below exists and applied to
+        // the hero item as an explicit height. Two traps are
+        // ruled out structurally: the fraction never travels
+        // through the scrolling column (whose axis hands its
+        // children infinite height, where a fraction has
+        // nothing to bite on), and it no longer depends on
+        // a window value provided by another composition —
+        // whatever any box reports, this root measures the
+        // same window the hero is drawn into. (Research
+        // verdict 2026-12-09: a fraction of the measured
+        // window is the only density-immune basis; a fixed
+        // dp height, or one derived from an assumed window,
+        // shrinks in exact proportion to the density the
+        // box happens to report — the owner's box behaves
+        // like ~213dpi against the harness's assumptions,
+        // and his 1.17.2 photo showed the hero at ~48%.)
+        val heroH = maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION
         // 1.17.0 (Home design v2): no header row — the switch
         // pill floats over the content at the top-right (see
         // the TvHomeHeader call after the when), and the hero
@@ -1782,6 +1803,7 @@ fun TvHero(
             .fillMaxWidth()
             .height(heroHeight)
             .background(TvColors.Surface2)
+            .testTag("tvHero")
             .onFocusChanged { state -> onFocusChanged(state.hasFocus) }
     ) {
         // The stage (1.16.0, Part B): backdrop + copy swap
@@ -2699,12 +2721,15 @@ private fun TvSkeletonRow(
  */
 @Composable
 fun TvHomeLoading(modifier: Modifier = Modifier) {
-    Box(modifier = modifier.background(TvColors.Bg)) {
+    BoxWithConstraints(modifier = modifier.background(TvColors.Bg)) {
         // D2 (1.16.0): the skeleton hero stands at the same
         // height as the real hero (see TvHomeScreen) — no
         // content-box fraction here either. 1.17.2: the
         // basis is the WINDOW height, like the real hero's.
-        val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
+        // 1.17.3: measured at THIS root, exactly like the
+        // real hero's (see TvHomeScreen) — a fraction of
+        // the measured window, never a provided value.
+        val heroH = maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION
         Column(modifier = Modifier.fillMaxSize()) {
             // The hero skeleton with the lockup centred
             // (1.17.0: full-bleed like the hero itself — no

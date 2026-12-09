@@ -195,6 +195,15 @@ sealed interface SourceSwitchOutcome {
 private const val DEFAULT_UA =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
 
+/**
+ * Stall watchdog threshold (1.17.3): how long playback may
+ * make NO progress while it should be playing before the
+ * watchdog walks the failover ladder. Long enough to ride
+ * out a slow source's bad patch (the slow-source grace),
+ * short enough that a dead stream doesn't sit frozen.
+ */
+private const val STALL_THRESHOLD_MS = 20_000L
+
 private fun Video.toLink(baseUrl: String?): VideoLink? {
     // ALL headers the source sent ride along to playback, not just
     // UA/Referer — some hosters refuse to stream without the rest.
@@ -1409,6 +1418,15 @@ private fun PlayerCore(
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<StageException?>(null) }
     var streamError by remember { mutableStateOf<String?>(null) }
+    // Stall watchdog state (1.17.3): the last position the
+    // ticker saw, when progress last ADVANCED
+    // (elapsedRealtime), and whether the watchdog already
+    // fired for the current stall — it fires once per stall
+    // and re-arms when progress resumes or a fresh link is
+    // prepared.
+    var stallLastPositionMs by remember { mutableLongStateOf(-1L) }
+    var stallLastAdvanceAtMs by remember { mutableLongStateOf(0L) }
+    var stallFired by remember { mutableStateOf(false) }
     var retryTick by remember { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
@@ -1847,6 +1865,10 @@ private fun PlayerCore(
         if (startAtMs > 0) exoPlayer.seekTo(startAtMs)
         exoPlayer.playWhenReady = play
         streamError = null
+        // A fresh link restarts the stall watchdog's grace
+        // window (1.17.3).
+        stallLastPositionMs = -1L
+        stallFired = false
     }
 
     /**
@@ -1889,6 +1911,51 @@ private fun PlayerCore(
             } else {
                 loading = false
                 streamError = "No other source could play this episode either."
+                showSourceOffer = false
+            }
+        }
+    }
+
+    /**
+     * Stall watchdog (1.17.3): playback should be playing
+     * but the position has not moved for
+     * [STALL_THRESHOLD_MS]. A stall delivers no player
+     * error — the picture just stops (the owner's frozen
+     * frame with the skip pills sitting on it) — so the
+     * error listener can never walk the ladder for it; the
+     * watchdog (fed by the position ticker) does, along the
+     * SAME rungs onPlayerError uses: next link, then next
+     * source, then the error view. The stall is announced
+     * in plain words and saved to Diagnostics. Fires once
+     * per stall; re-arms when progress resumes.
+     */
+    fun handleStall() {
+        scope.launch {
+            com.xanyme.app.data.Diagnostics.record(
+                db, activeSourceName ?: "Unknown source", "",
+                "Playing the stream",
+                "Playback stalled",
+                "No progress for ${STALL_THRESHOLD_MS / 1000} seconds " +
+                    "at ${positionMs}ms into the episode."
+            )
+        }
+        when {
+            currentIndex < videos.lastIndex -> {
+                currentIndex += 1
+                mergeFallbackUsed = false
+                audioPick = -1
+                playerNote =
+                    "The video stopped loading — trying link ${currentIndex + 1} of ${videos.size}."
+                prepare(videos[currentIndex], positionMs, true)
+            }
+            nextSourceLoader != null -> {
+                // tryNextSource announces the switch itself
+                // ("X couldn't play — trying Y") and lands on
+                // the error view when no source is left.
+                tryNextSource()
+            }
+            else -> {
+                streamError = "The video stopped loading, and there is nothing else to try."
                 showSourceOffer = false
             }
         }
@@ -2725,6 +2792,40 @@ private fun PlayerCore(
             ticks++
             if (ticks % 10 == 0 && exoPlayer.isPlaying) {
                 persist(positionMs, durationMs)
+            }
+            // Stall watchdog (1.17.3): progress is the
+            // position MOVING while the player should be
+            // playing — playWhenReady set, not ended or
+            // idle, no error up, no resolve in flight, no
+            // resume choice holding playback. Anything else
+            // (paused, ended, held) resets the clock, so
+            // the watchdog can only fire on a stream that
+            // owes the viewer motion and gives none.
+            val shouldBePlaying = exoPlayer.playWhenReady &&
+                exoPlayer.playbackState != Player.STATE_ENDED &&
+                exoPlayer.playbackState != Player.STATE_IDLE &&
+                streamError == null && !loading && resumePrompt == null &&
+                videos.isNotEmpty()
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            when {
+                !shouldBePlaying -> {
+                    stallLastPositionMs = positionMs
+                    stallLastAdvanceAtMs = nowMs
+                    stallFired = false
+                }
+                stallLastPositionMs < 0L -> {
+                    stallLastPositionMs = positionMs
+                    stallLastAdvanceAtMs = nowMs
+                }
+                kotlin.math.abs(positionMs - stallLastPositionMs) > 250L -> {
+                    stallLastPositionMs = positionMs
+                    stallLastAdvanceAtMs = nowMs
+                    stallFired = false
+                }
+                !stallFired && nowMs - stallLastAdvanceAtMs >= STALL_THRESHOLD_MS -> {
+                    stallFired = true
+                    handleStall()
+                }
             }
         }
     }

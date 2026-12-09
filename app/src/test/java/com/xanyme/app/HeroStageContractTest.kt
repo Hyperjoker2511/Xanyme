@@ -376,15 +376,26 @@ class HeroStageContractTest {
         // cluttered" verdict), so the height is 780/1080 of
         // the WINDOW again at both sites; the frame bounds
         // the hero's CONTENT only.
-        assertTrue(home.contains("TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp)"))
+        // 1.17.3: the hero's height is a fraction of the
+        // window measured at Home's OWN root — the bounded
+        // fillMaxSize BoxWithConstraints in TvHomeScreen
+        // (and TvHomeLoading), captured before the scrolling
+        // column exists. Not a provided window value (the
+        // 1.16.0–1.17.2 read), never the safe frame. The
+        // research verdict (2026-12-09): a fraction of the
+        // measured window is the only density-immune basis,
+        // and a fraction handed through a scrolling parent
+        // (infinite maxHeight) silently no-ops — the height
+        // is captured at the root and applied explicitly.
+        assertTrue(home.contains("maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION"))
+        assertFalse(
+            "the hero must not read a provided window value (1.17.3)",
+            home.contains("TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp)")
+        )
         assertFalse(
             "the frame must not size the hero (1.17.1's small-hero defect)",
             home.contains("TvHomeSpec.heroHeightDp(safeFrame.heightDp)") ||
                 home.contains("TvHomeSpec.heroHeightDp(LocalTvSafeFrame.current.heightDp)")
-        )
-        assertFalse(
-            "no content-box hero fraction anywhere",
-            home.contains("maxHeight * TvHomeSpec.HERO_HEIGHT_FRACTION")
         )
         // The hero swaps through TvHeroStage, and the row
         // centring goes through the Part A2 end clamp.

@@ -134,12 +134,41 @@ class MainActivity : ComponentActivity() {
         // Host API for runtime-loaded extensions: gives every extension
         // APK a shared OkHttp client through NetworkHelper.
         eu.kanade.tachiyomi.network.NetworkHelper.init(this)
+        // The last-crash recorder (1.17.3): one small record
+        // (time + exception headline) written to app storage
+        // by an uncaught-exception handler that then chains
+        // to the default handler — behaviour unchanged, but a
+        // crash now leaves evidence the Diagnostics screen
+        // can show. Installed first so the wiring below is
+        // covered too. (The crash investigation, 2026-12-09:
+        // the app kept NO crash record by design.)
+        com.xanyme.app.data.LastCrash.install(this)
         // Images (covers, banners, backdrops) fetch through the same
         // shared client (1.1.4) — same DNS-over-HTTPS resolver, same
         // cookies — instead of Coil's own default HTTP stack.
+        // 1.17.3 (crash investigation, 2026-12-09): the loader
+        // finally gets a memory budget of the app's own. It
+        // used to inherit Coil's defaults — a memory cache of
+        // 25% of heap (~48 MB of bitmaps at this box's 192 MB
+        // heap), hardware bitmaps (gralloc memory the heap
+        // never sees), and uncapped parallel decodes — for a
+        // plausible ~250–350 MB peak while browsing Home on
+        // a 2 GB box, which the low-memory killer ends
+        // silently. Now: the cache is capped at 24 MB in
+        // absolute bytes, bitmaps stay in ordinary
+        // heap-accounted memory (allowHardware false), and
+        // at most 2 decodes run at once, so the fling
+        // transient shrinks with the cache.
         coil.Coil.setImageLoader(
             coil.ImageLoader.Builder(this)
                 .callFactory(eu.kanade.tachiyomi.network.NetworkHelper.get().client)
+                .memoryCache {
+                    coil.memory.MemoryCache.Builder(this)
+                        .maxSizeBytes(24 * 1024 * 1024)
+                        .build()
+                }
+                .allowHardware(false)
+                .bitmapFactoryMaxParallelism(2)
                 .build()
         )
         // The Injekt registry (Step 0): extensions fetch Application,

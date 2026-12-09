@@ -111,6 +111,21 @@ fun DiagnosticsScreen(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
+                    // The last crash (1.17.3): the recorder's
+                    // one line — time + exception headline —
+                    // read from app storage. Absent when no
+                    // crash is on record. (A process kill
+                    // leaves no record; see LastCrash.)
+                    com.xanyme.app.data.LastCrash.read(
+                        androidx.compose.ui.platform.LocalContext.current
+                    )?.let { crash ->
+                        Text(
+                            "Last crash: $crash",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                 }
                 if (entries.isNotEmpty()) {
                     OutlinedButton(
