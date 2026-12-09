@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.room.Room
@@ -52,7 +53,7 @@ import org.robolectric.annotation.GraphicsMode
  * the HomeLayout engine and the root-backdrop hero channel
  * (HomeBackdropState) are GONE; the hero's identity is now
  * observed where the viewer sees it — the hero title text
- * on screen (the 52u node, told apart from the 14u poster
+ * on screen (the 44u node, told apart from the 14u poster
  * captions by its height).
  *
  * Pins:
@@ -65,14 +66,15 @@ import org.robolectric.annotation.GraphicsMode
  *    1); More Info opens Details;
  *  - auto-rotation advances the hero after ~9 s while
  *    focus rests in the hero (the landing state);
- *  - the header's Source Catalogue tab swaps hero+rows for
+ *  - the switch pill's Source Catalogue segment swaps hero+rows for
  *    the Sources surface IN PLACE (Play leaves the screen,
  *    the Sources header arrives) and Anime brings it back;
  *  - Continue Watching paints from the local Room join on
  *    frame one, while the network lists are still pending;
- *  - SOURCE: the frame's shape in HomeScreen.kt — fixed
- *    header, no pack bands, no engine, no backdrop publish,
- *    no 8 s advance; rows in the §3.3 order.
+ *  - SOURCE: the frame's shape in HomeScreen.kt — floating
+ *    switch pill (TvHomeHeader), no pack bands, no engine,
+ *    no backdrop publish, no 8 s advance; rows in the
+ *    1.17.0 order (Home v2 spec §1).
  *  - 1.16.0 SOURCE pins: the D2 window basis (no
  *    content-box hero fraction), the TvHeroStage swap, and
  *    the Part A2 centring clamp + Part B modifiers present.
@@ -182,6 +184,11 @@ class HeroStageContractTest {
                 loadTrending = { if (hangLoads) gate.await() else trendingFixture },
                 loadTopAiring = { if (hangLoads) gate.await() else airingFixture },
                 loadPopularSeason = { if (hangLoads) gate.await() else seasonFixture },
+                // 1.17.0: the new row seams stay hermetic —
+                // empty lists (the rows simply don't render).
+                loadUpcoming = { emptyList() },
+                loadRecommendations = { emptyList() },
+                loadGenre = { emptyList() },
                 loadMediaById = { id ->
                     (airingFixture + trendingFixture + seasonFixture).firstOrNull { it.id == id }
                 }
@@ -190,8 +197,9 @@ class HeroStageContractTest {
     }
 
     /** The hero title node for [title]: the text node whose
-     *  height is the 52u title's (a poster caption at 14u is
-     *  ~36px at xhdpi; one hero line is ~104px). */
+     *  height is the 44u title's (a poster caption at 14u is
+     *  ~36px at xhdpi; one hero line is ~88px at 1.0 line
+     *  height, ~103px in the themed line box). */
     private fun heroTitleExists(title: String): Boolean =
         composeRule.onAllNodesWithText(title).fetchSemanticsNodes()
             .any { it.size.height > 80 }
@@ -229,16 +237,19 @@ class HeroStageContractTest {
             XanymeTheme(darkTheme = true) { ProductionHome() }
         }
         awaitHero(airingFixture[0].title!!.english!!)
-        composeRule.onNodeWithText("Next").performClick()
+        // 1.17.0: Prev/Next are round icon-only glass buttons
+        // (design v2) — addressed by their content
+        // descriptions, which carry the old labels' names.
+        composeRule.onNodeWithContentDescription("Next").performClick()
         awaitHero(airingFixture[1].title!!.english!!)
-        composeRule.onNodeWithText("Next").performClick()
+        composeRule.onNodeWithContentDescription("Next").performClick()
         awaitHero(airingFixture[2].title!!.english!!)
-        composeRule.onNodeWithText("Prev").performClick()
+        composeRule.onNodeWithContentDescription("Prev").performClick()
         awaitHero(airingFixture[1].title!!.english!!)
-        composeRule.onNodeWithText("Prev").performClick()
+        composeRule.onNodeWithContentDescription("Prev").performClick()
         awaitHero(airingFixture[0].title!!.english!!)
         // Wrap: Prev on the first show lands on the last.
-        composeRule.onNodeWithText("Prev").performClick()
+        composeRule.onNodeWithContentDescription("Prev").performClick()
         awaitHero(airingFixture[5].title!!.english!!)
     }
 
@@ -340,7 +351,7 @@ class HeroStageContractTest {
     @Test
     fun homeScreenSource_carriesTheNewFrameShape() {
         val home = sourceOf("src/main/java/com/xanyme/app/ui/screens/HomeScreen.kt")
-        // The fixed header + the in-place Sources tab.
+        // The floating switch pill + the in-place Sources tab.
         assertTrue(home.contains("private fun TvHomeHeader("))
         assertTrue(home.contains("SourcesScreen("))
         assertTrue(home.contains("\"Source Catalogue\""))
@@ -375,17 +386,35 @@ class HeroStageContractTest {
         assertTrue(home.contains(".tvHeroDot(active = i == index)"))
         assertTrue(home.contains(".tvImageReveal(artLoaded)"))
         assertTrue(home.contains(".tvEnterStagger(index, replayKey)"))
-        // Rows in the §3.3 order inside TvHomeScreen.
+        // Rows in the 1.17.0 order (Home v2 spec §1) inside
+        // TvHomeScreen's orderedRows construction: Continue
+        // Watching (the row call) → Upcoming → Action →
+        // Popular → Recommend → Top Airing → Trending → the
+        // remaining genre rows (genreRows.drop(1)).
         val tvStart = home.indexOf("private fun TvHomeScreen(")
         val region = home.substring(tvStart)
         val cw = region.indexOf("TvContinueWatchingRow(")
+        val upcoming = region.indexOf("\"Upcoming\"")
+        val action = region.indexOf("\"genre-action\"")
+        val popular = region.indexOf("\"Popular\"")
+        val recommend = region.indexOf("\"Recommend\"")
         val airing = region.indexOf("\"Top Airing\"")
         val trending = region.indexOf("\"Trending\"")
-        val popular = region.indexOf("\"Popular\"")
-        assertTrue("all four rows present", cw >= 0 && airing >= 0 && trending >= 0 && popular >= 0)
+        val restGenres = region.indexOf("genreRows.drop(1)")
         assertTrue(
-            "row order is CW, Top Airing, Trending, Popular",
-            cw < airing && airing < trending && trending < popular
+            "all rows present",
+            cw >= 0 && upcoming >= 0 && action >= 0 && popular >= 0 &&
+                recommend >= 0 && airing >= 0 && trending >= 0 && restGenres >= 0
         )
+        assertTrue(
+            "row order is CW, Upcoming, Action, Popular, Recommend, Top Airing, Trending, rest genres",
+            cw < upcoming && upcoming < action && action < popular &&
+                popular < recommend && recommend < airing && airing < trending &&
+                trending < restGenres
+        )
+        // The new AniList seams feed the rows (1.17.0).
+        assertTrue(home.contains("AniListApi.upcoming(1, 12)"))
+        assertTrue(home.contains("AniListApi.recommendations(12)"))
+        assertTrue(home.contains("AniListApi.byGenre(g, 1, 12)"))
     }
 }

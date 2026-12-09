@@ -152,11 +152,13 @@ private fun Modifier.focusLink(
     }
 
 /**
- * Home (1.15.0 — the Zangetsu frame on TV): the TV face is
- * TvHomeScreen below — a fixed header row (logo mark + the
- * Anime / Source Catalogue pills) over a free-scroll list:
- * the hero box (art confined to it), Continue Watching, Top
- * Airing, Trending, Popular, on flat TvColors.Bg. The 1.14.0
+ * Home (1.15.0 — the Zangetsu frame on TV; 1.17.0 — Home
+ * design v2): the TV face is TvHomeScreen below — a floating
+ * glass switch pill (Anime / Source Catalogue) over a
+ * free-scroll list whose full-bleed hero spans the window,
+ * then the full AniList row set (Continue Watching,
+ * Upcoming, Action, Popular, Recommend, Top Airing,
+ * Trending, genre rows), on flat TvColors.Bg. The 1.14.0
  * pack Home (TvNavBar bands, the HomeLayout engine, the
  * root FullBleedBackdrop feed) is gone from the TV face.
  * The phone face is ONE LazyColumn exactly as shipped —
@@ -199,6 +201,14 @@ fun HomeScreen(
     loadTrending: suspend () -> List<Media> = { AniListApi.trending(1, 12) },
     loadTopAiring: suspend () -> List<Media> = { AniListApi.topAiring(1, 12) },
     loadPopularSeason: suspend () -> List<Media> = { AniListApi.popularThisSeason(1, 12) },
+    // 1.17.0 (Home v2): the full AniList row set's seams, in
+    // the same injectable shape. The genre seam is guarded
+    // per genre at the load site (a genre failure lands as
+    // an empty row, never as Home's error state — the error
+    // flag stays driven by the original three, below).
+    loadUpcoming: suspend () -> List<Media> = { AniListApi.upcoming(1, 12) },
+    loadRecommendations: suspend () -> List<Media> = { AniListApi.recommendations(12) },
+    loadGenre: suspend (String) -> List<Media> = { g -> AniListApi.byGenre(g, 1, 12) },
     loadMediaById: suspend (Int) -> Media? = { id -> AniListApi.mediaById(id) }
 ) {
     // TV-class hardening: MainActivity decides isTv from the UI mode
@@ -213,6 +223,12 @@ fun HomeScreen(
     var trending by remember { mutableStateOf<List<Media>>(emptyList()) }
     var topAiring by remember { mutableStateOf<List<Media>>(emptyList()) }
     var popularSeason by remember { mutableStateOf<List<Media>>(emptyList()) }
+    // 1.17.0 (Home v2): the new row set's state — Upcoming,
+    // the global Recommendations, and the genre rows (in
+    // HOME_GENRES order, as (genre, items) pairs).
+    var upcoming by remember { mutableStateOf<List<Media>>(emptyList()) }
+    var recommendations by remember { mutableStateOf<List<Media>>(emptyList()) }
+    var genreRows by remember { mutableStateOf<List<Pair<String, List<Media>>>>(emptyList()) }
     var continueItems by remember { mutableStateOf<List<Pair<Media, WatchProgress>>>(emptyList()) }
     // Whether the Continue Watching network load has settled
     // (1.14.0): TvHomeScreen needs it to tell a still-loading
@@ -251,9 +267,45 @@ fun HomeScreen(
                 val t = async { loadTrending() }
                 val a = async { loadTopAiring() }
                 val s = async { loadPopularSeason() }
+                // 1.17.0: the new loads ride the same scope,
+                // each guarded to an empty list on failure —
+                // the error flag below stays driven by the
+                // original three alone.
+                val u = async {
+                    try {
+                        loadUpcoming()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                }
+                val r = async {
+                    try {
+                        loadRecommendations()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                }
+                val g = HOME_GENRES.map { genre ->
+                    async {
+                        genre to try {
+                            loadGenre(genre)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            emptyList()
+                        }
+                    }
+                }
                 trending = t.await()
                 topAiring = a.await()
                 popularSeason = s.await()
+                upcoming = u.await()
+                recommendations = r.await()
+                genreRows = g.map { it.await() }
             }
             error = trending.isEmpty() && topAiring.isEmpty() && popularSeason.isEmpty()
         } catch (e: CancellationException) {
@@ -377,6 +429,9 @@ fun HomeScreen(
                 trending = trending,
                 topAiring = topAiring,
                 popularSeason = popularSeason,
+                upcoming = upcoming,
+                recommendations = recommendations,
+                genreRows = genreRows,
                 continueItems = continueItems,
                 cwLoaded = cwLoaded,
                 loading = loading,
@@ -531,15 +586,23 @@ fun HomeScreen(
  * bounds and pixels.
  */
 internal object TvHomeSpec {
-    const val HEADER_H = 56f
-    const val LOGO_SIZE = 42f
-    const val TAB_TEXT = 17f
-    const val TAB_PAD_H = 18f
-    const val TAB_PAD_V = 10f
-    const val TAB_RADIUS = 24f
+    // The floating switch pill (1.17.0, Home design v2 —
+    // LOCKED): overlaid at the top-right of Home's root,
+    // top du(21) / end du(28); container black 55% + 1dp
+    // white 22% border, radius full; segment text su(10.5)
+    // (the design's 21px ÷ 2), segment padding 13 x 5.5u,
+    // container padding 2.5u.
+    const val SWITCH_TOP = 21f
+    const val SWITCH_END = 28f
+    const val SWITCH_PAD = 2.5f
+    const val TAB_TEXT = 10.5f
+    const val TAB_PAD_H = 13f
+    const val TAB_PAD_V = 5.5f
 
-    /** Hero height as a fraction of the WINDOW height (§3.2). */
-    const val HERO_HEIGHT_FRACTION = 0.58f
+    /** Hero height as a fraction of the WINDOW height
+     *  (1.17.0, design v2: the full-bleed hero stands 70%
+     *  of the window — the design's 760 of 1080). */
+    const val HERO_HEIGHT_FRACTION = 0.70f
 
     /**
      * The hero's height in dp for a window [windowHeightDp]
@@ -551,50 +614,57 @@ internal object TvHomeSpec {
     fun heroHeightDp(windowHeightDp: Float): Float =
         windowHeightDp * HERO_HEIGHT_FRACTION
 
-    const val HERO_RADIUS = 28f
-    const val HERO_PAD_L = 4f
-    const val HERO_PAD_T = 8f
-    const val HERO_PAD_R = 28f
-
     /**
-     * 1.16.0, brief B item 2 (header/hero flow): the gap
-     * from the hero box's bottom edge to the FIRST row's
-     * title must total ≤ 34u. The split chosen here:
-     * HERO_PAD_B 12u (below the hero box) + the first row's
-     * FIRST_ROW_TOP_PAD 22u = 34u exactly. Inter-row spacing
-     * is untouched — every later row keeps ROW_TOP_PAD 26u.
+     * The first row's top pad (1.17.0): the full-bleed hero
+     * has no pads of its own any more, so the whole gap from
+     * the hero's bottom edge to the FIRST row's title is
+     * this one pad, 22u. Inter-row spacing is untouched —
+     * every later row keeps ROW_TOP_PAD 26u.
      */
-    const val HERO_PAD_B = 12f
     const val FIRST_ROW_TOP_PAD = 22f
-    const val HERO_COPY_SIDE = 24f
+    /** Hero content's start inset (design v2): the rail
+     *  (59u) plus its breathing room — the copy block, the
+     *  buttons row and every section row share du(98). */
+    const val HERO_CONTENT_START = 98f
     const val HERO_COPY_BOTTOM = 32f
-    const val HERO_TITLE = 52f
-    const val HERO_TITLE_TO_META_GAP = 14f
+    const val HERO_TITLE = 44f
+    const val EYEBROW_TEXT = 10f
+    const val EYEBROW_BAR_W = 17f
+    const val EYEBROW_BAR_H = 2.5f
+    const val EYEBROW_TO_TITLE_GAP = 10f
+    const val HERO_TITLE_TO_META_GAP = 11f
     const val HERO_META = 13f
-    const val HERO_META_TO_BUTTONS_GAP = 22f
-    const val HERO_BTN_H = 50f
-    const val HERO_BTN_GAP = 14f
-    const val HERO_BTN_RADIUS = 10f
-    const val PLAY_PAD_H = 28f
-    const val OTHER_PAD_H = 22f
-    const val DOTS_BOTTOM = 14f
+    const val HERO_META_TO_BUTTONS_GAP = 18f
+    const val HERO_BTN_H = 33f
+    const val HERO_BTN_GAP = 8f
+    const val HERO_BTN_RADIUS = 7f
+    const val PLAY_PAD_H = 18f
+    const val OTHER_PAD_H = 18f
+    /** Prev/Next round glass buttons + dots (design v2),
+     *  bottom-right of the hero. */
+    const val PN_SIZE = 31f
+    const val DOT_SIZE = 4.5f
+    const val DOT_ACTIVE_W = 15f
 
-    const val POSTER_W = 150f
-    const val POSTER_H = 225f
+    const val POSTER_W = 124f
+    const val POSTER_H = 186f
     const val POSTER_RADIUS = 12f
     const val POSTER_GAP = 16f
     const val POSTER_TITLE_GAP = 10f
     const val POSTER_TITLE = 14f
     const val SECTION_TITLE = 20f
-    const val SECTION_TITLE_PAD_L = 12f
-    const val SECTION_TITLE_PAD_R = 48f
+    /** Rows' horizontal padding (design v2): start du(98) —
+     *  aligned with the hero content — end du(28). */
+    const val SECTION_TITLE_PAD_L = 98f
+    const val SECTION_TITLE_PAD_R = 28f
     const val SECTION_TITLE_GAP = 14f
     const val ROW_TOP_PAD = 26f
+    const val ROW_PAD_END = 28f
     const val BADGE_TEXT = 9f
     const val BADGE_STAR = 10f
 
-    const val CW_W = 300f
-    const val CW_H = 176f
+    const val CW_W = 215f
+    const val CW_H = 121f
     const val CW_RADIUS = 10f
     const val CW_PROGRESS_H = 5f
     const val CW_TITLE_GAP = 8f
@@ -615,10 +685,11 @@ internal object TvHomeSpec {
 
     /**
      * How many posters fit WHOLE in [contentWidth] design units
-     * at [posterScale] (C-B1): posters are 150 wide, gaps 16.
-     * At the standard content width (960 − 78 − 24 = 858) and
-     * Standard scale this is 5 — the 6th poster peeks in the
-     * remaining 44. Small fits 6 whole; Large fits 4 + peek.
+     * at [posterScale] (C-B1, sizes 1.17.0): posters are 124
+     * wide, gaps 16. At the standard content width (960 − 98 −
+     * 28 = 834, the design v2 row insets) and Standard scale
+     * this is 6 whole (6×124 + 5×16 = 824) — the locked
+     * design's ~6-across. Small fits 7 whole; Large fits 5.
      */
     fun fullPostersAcross(contentWidth: Float, posterScale: Float): Int {
         val w = POSTER_W * posterScale
@@ -636,14 +707,15 @@ internal object TvHomeSpec {
     }
 
     /** C-B2 derived poster-row height: top pad 26 + title line
-     *  ≈25 + gap 14 + card + title gap 10 + title line ≈18. */
+     *  ≈25 + gap 14 + card + title gap 10 + title line ≈18
+     *  (card 186 at Standard since 1.17.0 → 279). */
     fun posterRowHeight(posterScale: Float): Float =
         ROW_TOP_PAD + 25f + SECTION_TITLE_GAP +
             POSTER_H * posterScale + POSTER_TITLE_GAP + 18f
 
     /** C-B2 derived Continue Watching row height: top pad 26 +
-     *  title line ≈23 + gap 14 + card 176 + title gap 8 + title
-     *  line ≈19 + sub line ≈17 ≈ 283. */
+     *  title line ≈23 + gap 14 + card 121 + title gap 8 + title
+     *  line ≈19 + sub line ≈17 ≈ 228 (1.17.0 CW size). */
     fun cwRowHeight(): Float =
         ROW_TOP_PAD + 23f + SECTION_TITLE_GAP + CW_H +
             CW_TITLE_GAP + 19f + 17f
@@ -693,29 +765,41 @@ internal fun rowFocusScrollOffset(
     }
 
 /**
- * The hero meta line (§3.2 as corrected by C-B4): up to 3
- * genres + the episode count (or the year when no count is
- * known), joined " · ", drawn uppercase at 13 w700 ls 1.6.
+ * The genre rows' order on TV Home (1.17.0, Home v2 spec
+ * §1): Action leads (it sits between Upcoming and Popular);
+ * the rest follow Trending in this order.
+ */
+internal val HOME_GENRES: List<String> =
+    listOf("Action", "Romance", "Comedy", "Fantasy", "Drama", "Sci-Fi")
+
+/**
+ * The hero meta line (1.17.0, Home design v2): up to 3
+ * genres · the year (the episode count when no year is
+ * known) · ★ score, joined " · ", drawn uppercase at 13
+ * w700 ls 1.6 with the ★ in gold (TvHero styles the glyph).
  */
 internal fun heroMetaLine(media: Media): String {
     val parts = mutableListOf<String>()
     media.genres?.take(3)?.let { parts += it }
-    val tail = media.episodes?.let { "$it episodes" } ?: media.seasonYear?.toString()
+    val tail = media.seasonYear?.toString() ?: media.episodes?.let { "$it episodes" }
     if (tail != null) parts += tail
+    media.scoreText()?.let { parts += "★ $it" }
     return parts.joinToString(" · ").uppercase()
 }
 
 /**
  * The TV Home (1.15.0 — the Zangetsu frame,
- * ZANGETSU-UI-SPEC-150 with the Goldfish corrections):
- * a FIXED header row (logo mark + the centred Anime /
- * Source Catalogue pills, C-B12) over a FREE-SCROLL vertical
- * list on flat TvColors.Bg. The hero's art is confined to
- * its box (§3.2) — nothing outside the box sits over art,
- * and Home publishes nothing to any root backdrop layer.
- * The Source Catalogue tab swaps hero+rows for the tree's
- * Sources surface, composed in place; the tab is a content
- * switch on Home, never a navigation away.
+ * ZANGETSU-UI-SPEC-150 with the Goldfish corrections;
+ * 1.17.0 — Home design v2, LOCKED): a floating glass switch
+ * pill (Anime / Source Catalogue) overlaid top-right on a
+ * FREE-SCROLL vertical list on flat TvColors.Bg, whose first
+ * item is the FULL-BLEED hero (art spans the full window
+ * width and 70% of its height; the design's three scrims
+ * ride with the art). Home publishes nothing to any root
+ * backdrop layer. The Source Catalogue tab swaps hero+rows
+ * for the tree's Sources surface, composed in place (the
+ * pill stays above it); the tab is a content switch on
+ * Home, never a navigation away.
  *
  * Data is the shipped Home data (Room first-frame join,
  * the AniList seam lists, Continue Watching from progress +
@@ -736,6 +820,9 @@ private fun TvHomeScreen(
     trending: List<Media>,
     topAiring: List<Media>,
     popularSeason: List<Media>,
+    upcoming: List<Media>,
+    recommendations: List<Media>,
+    genreRows: List<Pair<String, List<Media>>>,
     continueItems: List<Pair<Media, WatchProgress>>,
     cwLoaded: Boolean,
     loading: Boolean,
@@ -972,41 +1059,41 @@ private fun TvHomeScreen(
             .fillMaxSize()
             .background(TvColors.Bg)
     ) {
-        // D2 (1.16.0): the hero's height is 0.58 × the REAL
-        // window height from LocalTvWindow — the 1.15.0
+        // D2 (1.16.0): the hero's height is a fraction of
+        // the REAL window height from LocalTvWindow (0.70
+        // since 1.17.0) — the 1.15.0
         // content-box fraction (maxHeight inside this screen's
         // own BoxWithConstraints, already shrunk by the shell
         // insets) is deleted; no BoxWithConstraints remains
         // here. The 960×540 default keeps direct test
         // compositions on the reference frame.
         val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
-        Column(modifier = Modifier.fillMaxSize()) {
-            TvHomeHeader(
-                selected = tab,
-                onSelect = { picked ->
-                    tab = picked
-                    onAnyFocusGain()
-                    heroFocusInside = false
-                },
-                tabRequesters = tabRequesters,
-                downTarget = if (tab == 0) heroRequesters[0] else null,
-                onFocusGain = {
-                    onAnyFocusGain()
-                    heroFocusInside = false
-                }
-            )
-            when {
+        // 1.17.0 (Home design v2): no header row — the switch
+        // pill floats over the content at the top-right (see
+        // the TvHomeHeader call after the when), and the hero
+        // owns the window's top edge. Home is exempt from the
+        // shell's tab inset (TvShell), so this root Box IS the
+        // full window.
+        when {
                 tab == 1 -> {
                     // Source Catalogue (C-B12): the tree's
                     // Sources surface, composed in place with
                     // its own data path — a content switch on
                     // Home, not a navigation away. A source
-                    // tap still opens that source's page.
-                    SourcesScreen(
-                        isTv = true,
-                        db = db,
-                        onOpenSourcePage = { sourceId -> onNavigate("source/$sourceId") }
-                    )
+                    // tap still opens that source's page. The
+                    // top padding keeps the surface clear of
+                    // the floating switch pill above it.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = du(64f))
+                    ) {
+                        SourcesScreen(
+                            isTv = true,
+                            db = db,
+                            onOpenSourcePage = { sourceId -> onNavigate("source/$sourceId") }
+                        )
+                    }
                 }
                 error && !hasLocalContent -> {
                     Box(
@@ -1023,10 +1110,11 @@ private fun TvHomeScreen(
                             .fillMaxSize()
                             .graphicsLayer { alpha = contentAlpha }
                     ) {
-                        // The hero box (§3.2): art confined
-                        // to the box; before any show exists
-                        // the box holds its flat Surface2
-                        // skeleton at the same height.
+                        // The hero (1.17.0, design v2):
+                        // full-bleed across the window;
+                        // before any show exists its place
+                        // holds the flat Surface2 skeleton
+                        // at the same height.
                         item(key = "hero") {
                             if (hero != null) {
                                 val h = hero
@@ -1088,17 +1176,14 @@ private fun TvHomeScreen(
                                     }
                                 )
                             } else {
+                                // The hero skeleton (1.17.0):
+                                // full-bleed like the hero
+                                // itself — full window width,
+                                // no card, no pads, no radius.
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(
-                                            start = du(TvHomeSpec.HERO_PAD_L),
-                                            top = du(TvHomeSpec.HERO_PAD_T),
-                                            end = du(TvHomeSpec.HERO_PAD_R),
-                                            bottom = du(TvHomeSpec.HERO_PAD_B)
-                                        )
                                         .height(heroH)
-                                        .clip(RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS)))
                                         .background(TvColors.Surface2)
                                         .tvHomeShimmer()
                                 )
@@ -1216,17 +1301,37 @@ private fun TvHomeScreen(
                                 }
                             }
                         }
-                        // Rows (§3.3 order): Continue
-                        // Watching, Top Airing, Trending,
-                        // Popular. A row whose list is still
+                        // Rows (1.17.0, Home v2 spec §1
+                        // order): Continue Watching →
+                        // Upcoming → Action → Popular →
+                        // Recommend → Top Airing → Trending
+                        // → the remaining genre rows
+                        // (Romance, Comedy, Fantasy, Drama,
+                        // Sci-Fi). A row whose list is still
                         // in flight shows its skeleton; a list
                         // that settled empty doesn't render.
+                        // Action is genreRows[0] by
+                        // construction (HOME_GENRES order);
+                        // the remaining genres follow
+                        // Trending via the same list.
+                        val orderedRows: List<Triple<String, String, List<Media>>> =
+                            listOf(
+                                Triple("upcoming", "Upcoming", upcoming),
+                                Triple(
+                                    "genre-action",
+                                    genreRows.getOrNull(0)?.first ?: "Action",
+                                    genreRows.getOrNull(0)?.second ?: emptyList()
+                                ),
+                                Triple("season", "Popular", popularSeason),
+                                Triple("recommend", "Recommend", recommendations),
+                                Triple("airing", "Top Airing", topAiring),
+                                Triple("trending", "Trending", trending)
+                            ) + genreRows.drop(1).map { (genre, items) ->
+                                Triple("genre-$genre", genre, items)
+                            }
                         val firstRowKey = when {
                             cwItems.isNotEmpty() -> "cw"
-                            topAiring.isNotEmpty() -> "airing"
-                            trending.isNotEmpty() -> "trending"
-                            popularSeason.isNotEmpty() -> "season"
-                            else -> null
+                            else -> orderedRows.firstOrNull { it.third.isNotEmpty() }?.first
                         }
                         if (cwItems.isNotEmpty()) {
                             item(key = "row-cw") {
@@ -1253,12 +1358,7 @@ private fun TvHomeScreen(
                                 )
                             }
                         }
-                        val catalogue = listOf(
-                            Triple("airing", "Top Airing", topAiring),
-                            Triple("trending", "Trending", trending),
-                            Triple("season", "Popular", popularSeason)
-                        )
-                        for ((key, title, items) in catalogue) {
+                        for ((key, title, items) in orderedRows) {
                             if (items.isNotEmpty()) {
                                 item(key = "row-$key") {
                                     TvPosterRow(
@@ -1288,7 +1388,30 @@ private fun TvHomeScreen(
                     }
                 }
             }
-        }
+        // The floating switch pill (1.17.0, design v2):
+        // overlaid at the root's top-right, ON the hero art
+        // (or above the Sources surface on tab 1) — no band,
+        // no row of its own.
+        TvHomeHeader(
+            selected = tab,
+            onSelect = { picked ->
+                tab = picked
+                onAnyFocusGain()
+                heroFocusInside = false
+            },
+            tabRequesters = tabRequesters,
+            downTarget = if (tab == 0) heroRequesters[0] else null,
+            onFocusGain = {
+                onAnyFocusGain()
+                heroFocusInside = false
+            },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(
+                    end = du(TvHomeSpec.SWITCH_END),
+                    top = du(TvHomeSpec.SWITCH_TOP)
+                )
+        )
         if (showFace) {
             TvHomeLoading(
                 modifier = Modifier
@@ -1317,12 +1440,17 @@ private fun TvHomeScreen(
 }
 
 /**
- * The fixed header row (§3.1 as corrected by C-B12): height
- * 56u, the app's own splash_mark at 42x42 on the left, and
- * the centred tab pills — Anime / Source Catalogue (padding
- * 18x10u, radius 24u, text 17u; selected = white fill +
- * black text, unselected = transparent + secondary). The
- * row never scrolls away.
+ * The floating switch pill (1.17.0, Home design v2 —
+ * LOCKED): a glass pill overlaid at the top-right of
+ * TvHomeScreen's root Box (the caller applies end du(28) /
+ * top du(21)) — container black 55% + 1dp white 22% border,
+ * radius full, holding the existing 2-tab state: "Anime" /
+ * "Source Catalogue" (tab 1 still swaps in SourcesScreen in
+ * place, and the pill stays visible above that surface).
+ * Selected segment = white fill + black text; unselected =
+ * white 75% text. The tabRequesters and focus links are the
+ * shipped ones (hero Play's up-target is segment 0; a
+ * segment's down-target is Play on tab 0).
  */
 @Composable
 private fun TvHomeHeader(
@@ -1330,44 +1458,38 @@ private fun TvHomeHeader(
     onSelect: (Int) -> Unit,
     tabRequesters: List<FocusRequester>,
     downTarget: FocusRequester?,
-    onFocusGain: () -> Unit
+    onFocusGain: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(du(TvHomeSpec.HEADER_H)),
+        modifier = modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(
+                1.dp,
+                Color.White.copy(alpha = 0.22f),
+                RoundedCornerShape(percent = 50)
+            )
+            .padding(du(TvHomeSpec.SWITCH_PAD)),
+        horizontalArrangement = Arrangement.spacedBy(du(2f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Image(
-            painter = painterResource(R.drawable.splash_mark),
-            contentDescription = null,
-            modifier = Modifier.size(du(TvHomeSpec.LOGO_SIZE))
+        TvHeaderTab(
+            label = "Anime",
+            selected = selected == 0,
+            requester = tabRequesters[0],
+            downTarget = downTarget,
+            onFocusGain = onFocusGain,
+            onClick = { onSelect(0) }
         )
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(du(12f))) {
-                TvHeaderTab(
-                    label = "Anime",
-                    selected = selected == 0,
-                    requester = tabRequesters[0],
-                    downTarget = downTarget,
-                    onFocusGain = onFocusGain,
-                    onClick = { onSelect(0) }
-                )
-                TvHeaderTab(
-                    label = "Source Catalogue",
-                    selected = selected == 1,
-                    requester = tabRequesters[1],
-                    downTarget = downTarget,
-                    onFocusGain = onFocusGain,
-                    onClick = { onSelect(1) }
-                )
-            }
-        }
-        // Balances the logo so the pills sit at the centre.
-        Spacer(modifier = Modifier.width(du(TvHomeSpec.LOGO_SIZE)))
+        TvHeaderTab(
+            label = "Source Catalogue",
+            selected = selected == 1,
+            requester = tabRequesters[1],
+            downTarget = downTarget,
+            onFocusGain = onFocusGain,
+            onClick = { onSelect(1) }
+        )
     }
 }
 
@@ -1382,11 +1504,11 @@ private fun TvHeaderTab(
 ) {
     // The pill focus (§3.4) paints the white fill; the
     // content turning black is the caller's half of that
-    // treatment, so the tab tracks its own focus here.
+    // treatment, so the segment tracks its own focus here.
     var focused by remember { mutableStateOf(false) }
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(du(TvHomeSpec.TAB_RADIUS)))
+            .clip(RoundedCornerShape(percent = 50))
             .background(if (selected) Color.White else Color.Transparent)
             .tvPillFocus()
             .focusRequester(requester)
@@ -1404,7 +1526,7 @@ private fun TvHeaderTab(
     ) {
         Text(
             text = label,
-            color = if (selected || focused) Color.Black else TvColors.Secondary,
+            color = if (selected || focused) Color.Black else Color.White.copy(alpha = 0.75f),
             fontSize = su(TvHomeSpec.TAB_TEXT),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
@@ -1413,24 +1535,27 @@ private fun TvHeaderTab(
 }
 
 /**
- * The hero (§3.2 as corrected by C-B4/C-B9): a box 58% of
- * the window height, radius 28u, art confined inside it
- * (banner else cover, Crop, top-centre; flat Surface2 when
- * a show has no art). The copy block is TEXT ONLY — the
- * 52u w800 title (max 2 lines, ellipsis) and the uppercase
- * meta line — and the five buttons at 50u.
+ * The hero (1.17.0, Home design v2 — LOCKED): FULL-BLEED,
+ * 70% of the window height, art spanning the full window
+ * width (banner else cover, Crop, top-centre; flat
+ * Surface2 when a show has no art) — no card, no radius,
+ * no pads. The copy block at start du(98) / bottom du(32):
+ * the FEATURED eyebrow, the 44u w800 title (max 2 lines,
+ * ellipsis) and the uppercase meta line; the three glass
+ * buttons (Play white, My List / More Info glass) at the
+ * same bottom line, and Prev/Next + rotation dots at the
+ * bottom-right.
  *
  * 1.16.0: the backdrop and the copy swap through
- * TvHeroStage on rotation (Part B); the buttons and the
- * rotation dots stay OUTSIDE the stage as siblings in this
- * box — anything focusable inside an AnimatedContent loses
- * focus when the hero rotates. The scrims (Part A3) ride
- * with the backdrop: a strengthened left→right gradient
- * (#0B0B0F 95% → 55% → 0% at 0 / 0.5 / 0.8) PLUS a
- * bottom-up gradient confined to this box (transparent at
- * 45% of the hero height → 70% black at the bottom), so
- * the title/meta stay legible on a near-white backdrop
- * while the art's right side stays clear.
+ * TvHeroStage on rotation (Part B); the buttons, the step
+ * buttons and the dots stay OUTSIDE the stage as siblings
+ * in this box — anything focusable inside an AnimatedContent
+ * loses focus when the hero rotates. The scrims ride with
+ * the backdrop: the design's three gradients (left Bg
+ * 0.88 → 0.45 → 0; bottom fading to solid Bg at the hero's
+ * bottom edge; top Bg 0.45 → 0), so the title/meta stay
+ * legible on a near-white backdrop while the art's right
+ * side stays clear.
  *
  * [claimInitialFocus] is the gates' direct-composition
  * seam (the FullBleedHero seam, kept): production claims
@@ -1463,17 +1588,14 @@ fun TvHero(
         }
     }
     val playRequester = requesters?.getOrNull(0) ?: internalPlayRequester
+    // 1.17.0 (Home design v2): FULL-BLEED — the art spans the
+    // full window width and the hero height; no card, no
+    // radius, no side/top padding. Flat Surface2 under the
+    // art for a show with none.
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                start = du(TvHomeSpec.HERO_PAD_L),
-                top = du(TvHomeSpec.HERO_PAD_T),
-                end = du(TvHomeSpec.HERO_PAD_R),
-                bottom = du(TvHomeSpec.HERO_PAD_B)
-            )
             .height(heroHeight)
-            .clip(RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS)))
             .background(TvColors.Surface2)
             .onFocusChanged { state -> onFocusChanged(state.hasFocus) }
     ) {
@@ -1501,39 +1623,48 @@ fun TvHero(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    // The scrims (1.16.0, Part A3 — replaces
-                    // §3.2's single 90% → 30% → 0% wash, too
-                    // weak on bright art in the 1.15.0 box
-                    // proof): the left → right gradient,
-                    // #0B0B0F at 95% → 55% → 0%, stops
-                    // 0 / 0.5 / 0.8 — the art's right side
-                    // stays clear past 0.8.
+                    // The design v2 scrims (1.17.0 — the
+                    // locked home.html set): left Bg 0.88 →
+                    // 0.45 → 0 at 0 / 0.34 / 0.62; bottom
+                    // fading up to solid Bg at the hero's
+                    // bottom edge (0.55 at 16% up, clear by
+                    // 42% up — stated top-down below); top
+                    // Bg 0.45 → 0 by 14% (under the rail and
+                    // the switch pill).
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
                                     colorStops = arrayOf(
-                                        0f to TvColors.Bg.copy(alpha = 0.95f),
-                                        0.5f to TvColors.Bg.copy(alpha = 0.55f),
-                                        0.8f to TvColors.Bg.copy(alpha = 0f)
+                                        0f to TvColors.Bg.copy(alpha = 0.88f),
+                                        0.34f to TvColors.Bg.copy(alpha = 0.45f),
+                                        0.62f to TvColors.Bg.copy(alpha = 0f)
                                     )
                                 )
                             )
                     )
-                    // PLUS the bottom-up gradient, confined
-                    // to this hero box: transparent down to
-                    // 45% of the hero height, then to 70%
-                    // black at the bottom — the copy block
-                    // sits in its dark zone.
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
-                                        0.45f to Color.Transparent,
-                                        1f to Color.Black.copy(alpha = 0.70f)
+                                        0.58f to Color.Transparent,
+                                        0.84f to TvColors.Bg.copy(alpha = 0.55f),
+                                        1f to TvColors.Bg
+                                    )
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0f to TvColors.Bg.copy(alpha = 0.45f),
+                                        0.14f to Color.Transparent
                                     )
                                 )
                             )
@@ -1542,19 +1673,21 @@ fun TvHero(
             },
             content = { stageMedia ->
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // The copy block: left/right 24u; its
-                    // bottom edge rests HERO_BTN_H +
+                    // The copy block (1.17.0, design v2):
+                    // start du(98) — clear of the rail, aligned
+                    // with the rows below; its bottom edge
+                    // rests HERO_BTN_H +
                     // HERO_META_TO_BUTTONS_GAP above the
                     // buttons row's own bottom line (32u), so
-                    // title/meta/buttons keep the 1.15.0
-                    // stack's exact spacing with the buttons
-                    // outside the stage.
+                    // eyebrow/title/meta/buttons keep the
+                    // design's stack with the buttons outside
+                    // the stage.
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(
-                                start = du(TvHomeSpec.HERO_COPY_SIDE),
-                                end = du(TvHomeSpec.HERO_COPY_SIDE),
+                                start = du(TvHomeSpec.HERO_CONTENT_START),
+                                end = du(TvHomeSpec.ROW_PAD_END),
                                 bottom = du(
                                     TvHomeSpec.HERO_COPY_BOTTOM +
                                         TvHomeSpec.HERO_BTN_H +
@@ -1562,6 +1695,30 @@ fun TvHero(
                                 )
                             )
                     ) {
+                        // The FEATURED eyebrow (design v2):
+                        // a small white bar + the letterspaced
+                        // word at su(10) bold, white 85%.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(du(7f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(du(TvHomeSpec.EYEBROW_BAR_W))
+                                    .height(du(TvHomeSpec.EYEBROW_BAR_H))
+                                    .clip(RoundedCornerShape(du(1.5f)))
+                                    .background(Color.White)
+                            )
+                            Text(
+                                text = "FEATURED",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = su(TvHomeSpec.EYEBROW_TEXT),
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = su(1.75f),
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(du(TvHomeSpec.EYEBROW_TO_TITLE_GAP)))
                         Text(
                             text = stageMedia.titleText(),
                             color = Color.White,
@@ -1572,13 +1729,13 @@ fun TvHero(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             // C-B4's "line height 1.0": the style below
-                            // centres the glyphs in the set 52u line box
+                            // centres the glyphs in the set 44u line box
                             // (no font padding, trimmed line edges). The
                             // node's LAYOUT height in the app's themed
                             // composition still follows the theme font's
-                            // natural line box (~121px at xhdpi, measured
-                            // across two CI rounds and pinned as such in
-                            // HeroProductionProbeTest); the exact 52u
+                            // natural line box (~103px at xhdpi by the
+                            // 52u era's ratio, pinned as such in
+                            // HeroProductionProbeTest); the exact 44u
                             // line contract is measured unthemed by
                             // HeroTitleFitTest, whose windows this style
                             // keeps passing.
@@ -1593,8 +1750,26 @@ fun TvHero(
                         Spacer(modifier = Modifier.height(du(TvHomeSpec.HERO_TITLE_TO_META_GAP)))
                         val meta = heroMetaLine(stageMedia)
                         if (meta.isNotEmpty()) {
+                            // The ★ carries the GOLD star
+                            // (design v2); the rest of the
+                            // line is white 90%.
+                            val starAt = meta.indexOf('★')
+                            val metaText = if (starAt >= 0) {
+                                androidx.compose.ui.text.buildAnnotatedString {
+                                    append(meta)
+                                    addStyle(
+                                        androidx.compose.ui.text.SpanStyle(
+                                            color = TvColors.Gold
+                                        ),
+                                        starAt,
+                                        starAt + 1
+                                    )
+                                }
+                            } else {
+                                androidx.compose.ui.text.AnnotatedString(meta)
+                            }
                             Text(
-                                text = meta,
+                                text = metaText,
                                 color = Color.White.copy(alpha = 0.90f),
                                 fontSize = su(TvHomeSpec.HERO_META),
                                 fontWeight = FontWeight.W700,
@@ -1608,15 +1783,15 @@ fun TvHero(
             }
         )
         // The buttons row: a sibling of the stage, at the
-        // copy block's old bottom line (left/right 24u,
-        // bottom 32u) — focusable, so it never enters the
-        // AnimatedContent.
+        // copy block's bottom line (start du(98), bottom
+        // 32u) — focusable, so it never enters the
+        // AnimatedContent. THREE buttons only since 1.17.0:
+        // Prev/Next moved to the bottom-right cluster below.
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(
-                    start = du(TvHomeSpec.HERO_COPY_SIDE),
-                    end = du(TvHomeSpec.HERO_COPY_SIDE),
+                    start = du(TvHomeSpec.HERO_CONTENT_START),
                     bottom = du(TvHomeSpec.HERO_COPY_BOTTOM)
                 ),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.HERO_BTN_GAP))
@@ -1648,11 +1823,63 @@ fun TvHero(
                     downTarget = downTarget,
                     onClick = onMoreInfo
                 )
+        }
+        // Prev/Next + dots (1.17.0, design v2): the hero's
+        // bottom-right cluster (end du(28), bottom du(32)) —
+        // the rotation dots first (inactive = du(4.5) circles
+        // white 38%; active = an elongated white pill
+        // du(15) x du(4.5)), then two round glass step
+        // buttons du(31). They stay heroRequesters[3]/[4]
+        // with the existing stepHero behaviour and focus
+        // links. The active dot's brighten/grow rides
+        // tvHeroDot (1.16.0, Part B).
+        if (onPrevious != null || onNext != null || count > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = du(TvHomeSpec.SWITCH_END),
+                        bottom = du(TvHomeSpec.HERO_COPY_BOTTOM)
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(du(9f)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (count > 1) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(du(4.5f)),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = du(3f))
+                    ) {
+                        repeat(count) { i ->
+                            Box(
+                                modifier = Modifier
+                                    .width(
+                                        du(
+                                            if (i == index) {
+                                                TvHomeSpec.DOT_ACTIVE_W
+                                            } else {
+                                                TvHomeSpec.DOT_SIZE
+                                            }
+                                        )
+                                    )
+                                    .height(du(TvHomeSpec.DOT_SIZE))
+                                    .clip(RoundedCornerShape(du(3f)))
+                                    .background(
+                                        if (i == index) {
+                                            Color.White
+                                        } else {
+                                            Color.White.copy(alpha = 0.38f)
+                                        }
+                                    )
+                                    .tvHeroDot(active = i == index)
+                            )
+                        }
+                    }
+                }
                 if (onPrevious != null) {
-                    TvHeroButton(
+                    TvHeroStepButton(
                         icon = Icons.Filled.ChevronLeft,
-                        label = "Prev",
-                        primary = false,
+                        contentDescription = "Prev",
                         requester = requesters?.getOrNull(3),
                         upTarget = upTarget,
                         downTarget = downTarget,
@@ -1660,39 +1887,13 @@ fun TvHero(
                     )
                 }
                 if (onNext != null) {
-                    TvHeroButton(
+                    TvHeroStepButton(
                         icon = Icons.Filled.ChevronRight,
-                        label = "Next",
-                        primary = false,
+                        contentDescription = "Next",
                         requester = requesters?.getOrNull(4),
                         upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onNext
-                    )
-                }
-        }
-        // Rotation dots (C-B9): bottom 14u, centred; 7x7u,
-        // the active one widened to 20u at radius 4u. The
-        // active dot's brighten/grow rides tvHeroDot (1.16.0,
-        // Part B) over the existing size/fill styling.
-        if (count > 1) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = du(TvHomeSpec.DOTS_BOTTOM)),
-                horizontalArrangement = Arrangement.spacedBy(du(6f)),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                repeat(count) { i ->
-                    Box(
-                        modifier = Modifier
-                            .width(du(if (i == index) 20f else 7f))
-                            .height(du(7f))
-                            .clip(RoundedCornerShape(du(4f)))
-                            .background(
-                                if (i == index) Color.White else Color.White.copy(alpha = 0.35f)
-                            )
-                            .tvHeroDot(active = i == index)
                     )
                 }
             }
@@ -1701,11 +1902,49 @@ fun TvHero(
 }
 
 /**
- * One hero button (§3.2/§3.4): height 50u, radius 10u.
- * Play is the white primary (padding-x 28u, icon 24 dark,
- * label 16u w700 dark); the others are white-16% boxes
- * (fill + border, padding-x 22u, icon 20, label 15u w600
- * white). Focus is the foundation's box treatment.
+ * One Prev/Next step button (1.17.0, design v2): a round
+ * glass button du(31) — black 50% fill, 1dp white 30%
+ * border, white chevron. Focus is the foundation's box
+ * treatment at the circle shape. The content description
+ * carries the "Prev"/"Next" name the labelled buttons had
+ * before 1.17.0 (the gates address them by it).
+ */
+@Composable
+private fun TvHeroStepButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    requester: FocusRequester?,
+    upTarget: FocusRequester?,
+    downTarget: FocusRequester?,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(du(TvHomeSpec.PN_SIZE))
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.50f))
+            .border(1.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+            .tvBoxFocus(CircleShape)
+            .then(if (requester != null) Modifier.focusRequester(requester) else Modifier)
+            .focusLink(upTarget = upTarget, downTarget = downTarget)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(du(15f))
+        )
+    }
+}
+
+/**
+ * One hero button (1.17.0, design v2): height du(33),
+ * radius du(7). Play is the white primary (icon dark, label
+ * dark w700); the others are glass — white 16% fill + 1dp
+ * white 28% border, white label w600. Focus is the
+ * foundation's box treatment.
  */
 @Composable
 private fun TvHeroButton(
@@ -1727,7 +1966,7 @@ private fun TvHeroButton(
                 if (primary) {
                     Modifier
                 } else {
-                    Modifier.border(1.dp, Color.White.copy(alpha = 0.16f), shape)
+                    Modifier.border(1.dp, Color.White.copy(alpha = 0.28f), shape)
                 }
             )
             .tvBoxFocus()
@@ -1749,12 +1988,12 @@ private fun TvHeroButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (primary) TvColors.Bg else Color.White,
-                modifier = Modifier.size(du(if (primary) 24f else 20f))
+                modifier = Modifier.size(du(if (primary) 17f else 15f))
             )
             Text(
                 text = label,
                 color = if (primary) TvColors.Bg else Color.White,
-                fontSize = su(if (primary) 16f else 15f),
+                fontSize = su(if (primary) 13f else 12f),
                 fontWeight = if (primary) FontWeight.W700 else FontWeight.W600,
                 maxLines = 1
             )
@@ -1811,9 +2050,10 @@ internal fun TvPosterRow(
     // onFocused lambda is not — the px width is computed here, in
     // composition scope, and captured by the callback.
     val cardPx = with(density) { du(cardW).roundToPx() }
-    // The first row rides the brief's gap split (HERO_PAD_B
-    // 12u + FIRST_ROW_TOP_PAD 22u = 34u under the hero box);
-    // every later row keeps ROW_TOP_PAD (see TvHomeSpec).
+    // The first row rides FIRST_ROW_TOP_PAD 22u under the
+    // full-bleed hero (1.17.0 — the hero has no bottom pad
+    // of its own any more); every later row keeps
+    // ROW_TOP_PAD (see TvHomeSpec).
     val topPad = if (isFirstRow) TvHomeSpec.FIRST_ROW_TOP_PAD else TvHomeSpec.ROW_TOP_PAD
     Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle(title)
@@ -1825,7 +2065,7 @@ internal fun TvPosterRow(
                 .onSizeChanged { viewportW = it.width },
             contentPadding = PaddingValues(
                 start = du(TvHomeSpec.SECTION_TITLE_PAD_L),
-                end = du(24f)
+                end = du(TvHomeSpec.ROW_PAD_END)
             ),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
@@ -2034,7 +2274,7 @@ private fun TvContinueWatchingRow(
                 .onSizeChanged { viewportW = it.width },
             contentPadding = PaddingValues(
                 start = du(TvHomeSpec.SECTION_TITLE_PAD_L),
-                end = du(24f)
+                end = du(TvHomeSpec.ROW_PAD_END)
             ),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
@@ -2229,51 +2469,13 @@ fun TvHomeLoading(modifier: Modifier = Modifier) {
         // TvHomeScreen) — no content-box fraction here either.
         val heroH = TvHomeSpec.heroHeightDp(LocalTvWindow.current.heightDp).dp
         Column(modifier = Modifier.fillMaxSize()) {
-            // The header skeleton: the logo slot + two pills.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(du(TvHomeSpec.HEADER_H)),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(du(TvHomeSpec.LOGO_SIZE))
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.07f))
-                        .tvHomeShimmer()
-                )
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(du(12f))) {
-                        repeat(2) { index ->
-                            Box(
-                                modifier = Modifier
-                                    .width(du(110f))
-                                    .height(du(37f))
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.07f))
-                                    .tvHomeShimmer(delayMillis = index * 90)
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.width(du(TvHomeSpec.LOGO_SIZE)))
-            }
-            // The hero-box skeleton with the lockup centred.
+            // The hero skeleton with the lockup centred
+            // (1.17.0: full-bleed like the hero itself — no
+            // header row above it, no card, no pads).
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(
-                        start = du(TvHomeSpec.HERO_PAD_L),
-                        top = du(TvHomeSpec.HERO_PAD_T),
-                        end = du(TvHomeSpec.HERO_PAD_R),
-                        bottom = du(TvHomeSpec.HERO_PAD_B)
-                    )
                     .height(heroH)
-                    .clip(RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS)))
                     .background(TvColors.Surface2),
                 contentAlignment = Alignment.Center
             ) {

@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -111,6 +112,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.xanyme.app.data.AniListApi
+import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.HistoryEntry
@@ -163,6 +165,29 @@ sealed interface ResolveOutcome {
     ) : ResolveOutcome
 
     data class Failure(val stage: String, val reason: String, val detail: String = reason) : ResolveOutcome
+}
+
+/**
+ * One entry in the in-player source switcher (1.17.0, spec §4):
+ * [key] is "auto" or a source id string (the same shape the
+ * per-anime pick store carries); [note] is the plain line under
+ * the name ("Has this anime · N episodes", Auto's rule);
+ * [available] false renders the entry dimmed and untappable.
+ */
+data class PlayerSourceOption(
+    val key: String,
+    val name: String,
+    val note: String?,
+    val available: Boolean
+)
+
+/** The result of an in-player source switch (1.17.0, spec §4):
+ *  Success hands the core the new link set + the source's name;
+ *  Failure carries ONE plain-words reason for the on-screen note
+ *  and leaves the current playback completely untouched. */
+sealed interface SourceSwitchOutcome {
+    data class Success(val videos: List<VideoLink>, val sourceName: String) : SourceSwitchOutcome
+    data class Failure(val plainReason: String) : SourceSwitchOutcome
 }
 
 private const val DEFAULT_UA =
@@ -735,6 +760,12 @@ fun PlayerScreen(
     // failover may switch sources on its own (Auto / no pick) or
     // must offer the switch (a manual pick never switches silently).
     var savedPick by remember { mutableStateOf<String?>(null) }
+    // In-player source switching (1.17.0, spec §4): the options
+    // (Auto + the sources that HAVE this anime) and the active
+    // key. The key starts at the route's source, else the saved
+    // pick, else "auto" — the same precedence the loader uses.
+    var sourceOptions by remember { mutableStateOf<List<PlayerSourceOption>>(emptyList()) }
+    var activeKey by remember { mutableStateOf<String?>(sourceId) }
     LaunchedEffect(mediaId) {
         val m = AniListApi.mediaById(mediaId)
         if (m != null) {
@@ -743,6 +774,38 @@ fun PlayerScreen(
             totalEpisodes = m.episodes
         }
         savedPick = runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
+        if (activeKey == null) {
+            activeKey = savedPick ?: "auto"
+        }
+    }
+    // The switcher's option list: a Details-style matching pass
+    // (TitleMatcher per loaded source, mirroring
+    // DetailsScreen.runMatching's outcome mapping, simplified —
+    // only a Found becomes an option), computed once per anime.
+    LaunchedEffect(mediaId) {
+        val m = AniListApi.mediaById(mediaId) ?: return@LaunchedEffect
+        val built = mutableListOf(
+            PlayerSourceOption(
+                key = "auto",
+                name = "Auto",
+                note = "Uses the first source that has this anime",
+                available = true
+            )
+        )
+        for (source in LoadedExtensions.all()) {
+            when (val out = com.xanyme.app.data.TitleMatcher.match(source, m, db)) {
+                is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
+                    built += PlayerSourceOption(
+                        key = source.id.toString(),
+                        name = source.name,
+                        note = "Has this anime · ${out.episodes.size} episodes",
+                        available = true
+                    )
+                is com.xanyme.app.data.TitleMatcher.Outcome.NotFound -> Unit
+                is com.xanyme.app.data.TitleMatcher.Outcome.Errored -> Unit
+            }
+        }
+        sourceOptions = built
     }
     val isAutoPick = sourceId == null && (savedPick == null || savedPick == "auto")
     PlayerCore(
@@ -799,6 +862,31 @@ fun PlayerScreen(
             null
         },
         onOpenSources = onOpenSources,
+        // In-player source switching (1.17.0, spec §4): resolve
+        // the SAME episode through the picked source (or Auto
+        // when the key is "auto"); a successful switch PERSISTS
+        // the pick in the same store Details uses and refreshes
+        // savedPick, so isAutoPick re-derives — a manual pick
+        // never auto-fails-over afterwards (the existing rule).
+        sourceOptions = sourceOptions,
+        activeSourceKey = activeKey,
+        switchLoader = { key ->
+            when (val out = VideoResolver.resolveDetailed(
+                mediaId, episode, key.takeUnless { it == "auto" }, db
+            )) {
+                is ResolveOutcome.Success -> {
+                    runCatching {
+                        db.source().setPick(AnimeSourcePick(mediaId, key))
+                    }
+                    savedPick = key
+                    activeKey = key
+                    triedSourceIds = triedSourceIds + out.sourceId
+                    currentSourceName = out.sourceName
+                    SourceSwitchOutcome.Success(out.videos, out.sourceName)
+                }
+                is ResolveOutcome.Failure -> SourceSwitchOutcome.Failure(out.reason)
+            }
+        },
         // Prefetch (1.15.0, C-B8): the next episode resolves
         // through the same AniList resolver, parameterised by
         // EPISODE NUMBER, honouring the same preferred source as
@@ -875,6 +963,68 @@ fun SessionPlayerScreen(
             db.sourceShow().refByShow(req.source.id, req.anime.url)?.mediaId
         }.getOrNull()?.takeIf { it > 0 }
     }
+    // In-player source switching (1.17.0, spec §4): only when
+    // this session carries an AniList identity (the request's
+    // own mediaId, else the manual pairing's) — the switch
+    // resolves through the AniList road for the same episode
+    // number and persists the pick the same way PlayerScreen
+    // does. With no identity there is nothing to switch
+    // through, so no switchLoader is passed and no Source pill
+    // renders. NOTE (the session seam): this screen's own
+    // loader / Next / Prev keep riding THIS session's source —
+    // a pick made here applies from Details / Play onwards,
+    // because Next/Prev re-enter through the session token.
+    val sessionMediaId = req.mediaId ?: pairingMediaId
+    var sessionSourceOptions by remember { mutableStateOf<List<PlayerSourceOption>>(emptyList()) }
+    var sessionActiveKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(sessionMediaId) {
+        val mid = sessionMediaId ?: return@LaunchedEffect
+        if (sessionActiveKey == null) {
+            sessionActiveKey = runCatching { db.source().pick(mid)?.sourceId }.getOrNull()
+                ?: req.source.id.toString()
+        }
+        val m = AniListApi.mediaById(mid) ?: return@LaunchedEffect
+        val built = mutableListOf(
+            PlayerSourceOption(
+                key = "auto",
+                name = "Auto",
+                note = "Uses the first source that has this anime",
+                available = true
+            )
+        )
+        for (source in LoadedExtensions.all()) {
+            when (val out = com.xanyme.app.data.TitleMatcher.match(source, m, db)) {
+                is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
+                    built += PlayerSourceOption(
+                        key = source.id.toString(),
+                        name = source.name,
+                        note = "Has this anime · ${out.episodes.size} episodes",
+                        available = true
+                    )
+                is com.xanyme.app.data.TitleMatcher.Outcome.NotFound -> Unit
+                is com.xanyme.app.data.TitleMatcher.Outcome.Errored -> Unit
+            }
+        }
+        sessionSourceOptions = built
+    }
+    val sessionSwitchLoader: (suspend (String) -> SourceSwitchOutcome)? =
+        sessionMediaId?.let { mid ->
+            val loader: suspend (String) -> SourceSwitchOutcome = { key ->
+                when (val out = VideoResolver.resolveDetailed(
+                    mid, episodeNumber, key.takeUnless { it == "auto" }, db
+                )) {
+                    is ResolveOutcome.Success -> {
+                        runCatching {
+                            db.source().setPick(AnimeSourcePick(mid, key))
+                        }
+                        sessionActiveKey = key
+                        SourceSwitchOutcome.Success(out.videos, out.sourceName)
+                    }
+                    is ResolveOutcome.Failure -> SourceSwitchOutcome.Failure(out.reason)
+                }
+            }
+            loader
+        }
     PlayerCore(
         episodeLabel = "Episode $episodeNumber",
         title = req.title,
@@ -907,6 +1057,9 @@ fun SessionPlayerScreen(
         onPrev = prevEp?.let { p -> { onPlayEpisode(token, p) } },
         onOpenSources = onOpenSources,
         onOpenDiagnostics = onOpenDiagnostics,
+        sourceOptions = sessionSourceOptions,
+        activeSourceKey = sessionActiveKey,
+        switchLoader = sessionSwitchLoader,
         // Prefetch (1.15.0, C-B8): the next episode resolves
         // through the extension bridge, parameterised by the
         // EPISODE OBJECT, on this session's picked source only.
@@ -1219,7 +1372,15 @@ private fun PlayerCore(
     // source failover: there is nothing to fail over TO. Resume,
     // progress and watched marking are untouched: they key off
     // mediaId + episodeNumber exactly as on the streamed roads.
-    localMode: Boolean = false
+    localMode: Boolean = false,
+    // In-player source switching (1.17.0, spec §4): the options
+    // the Source pill offers, the key currently playing, and the
+    // loader that resolves the SAME episode from a picked key.
+    // All three default to "no switcher" — LocalPlayerScreen
+    // passes nothing and gets no Source pill.
+    sourceOptions: List<PlayerSourceOption> = emptyList(),
+    activeSourceKey: String? = null,
+    switchLoader: (suspend (String) -> SourceSwitchOutcome)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1353,6 +1514,13 @@ private fun PlayerCore(
     var sleepMinutes by remember { mutableStateOf(0) }
     var sleepRemainingMin by remember { mutableStateOf<Int?>(null) }
     var sleepAtEpisodeEnd by remember { mutableStateOf(false) }
+    // In-player source switching (1.17.0, spec §4): the options
+    // panel's open flag, and the switching flag — while a switch
+    // resolves, the loading spinner shows OVER the still-playing
+    // picture; the current link set is never torn down until a
+    // Success replaces it.
+    var sourcesOpen by remember { mutableStateOf(false) }
+    var sourceSwitching by remember { mutableStateOf(false) }
     // TV episodes panel + volume + MegaSkip (spec §3.7).
     var episodesOpen by remember { mutableStateOf(false) }
     var episodeRange by remember { mutableStateOf(0) }
@@ -1495,6 +1663,12 @@ private fun PlayerCore(
     // modelled outcome — panel → close, card → dismiss, nothing
     // open → exit — is the only outcome a press can produce.
     BackHandler {
+        if (sourcesOpen) {
+            // The source panel is an overlay in the episodes
+            // panel's family (1.17.0): Back closes it first.
+            sourcesOpen = false
+            return@BackHandler
+        }
         if (episodesOpen) {
             // The episodes panel is the topmost overlay on TV
             // (spec §5: Back closes panels first).
@@ -1695,6 +1869,72 @@ private fun PlayerCore(
                 loading = false
                 streamError = "No other source could play this episode either."
                 showSourceOffer = false
+            }
+        }
+    }
+
+    /**
+     * In-player source switch (1.17.0, spec §4): the viewer
+     * picked [key] in the Source panel. The panel closes, the
+     * current position is captured, and the switch loader runs
+     * WITHOUT tearing down the playing link set — the picture
+     * keeps playing under the switching spinner. On Success the
+     * new link set is applied EXACTLY the way [tryNextSource]
+     * applies its loader's result (the cross-source failover
+     * path): same state resets — videos, currentIndex, the
+     * stream-typing retry bookkeeping, the software-decoder
+     * retry flag, the merge fallback, the separate-audio pick,
+     * streamError / the source offer, and activeSourceName —
+     * plus the prefetch flag, so the next episode can prefetch
+     * through the new source. The captured position rides the
+     * resume path's pendingSeekMs mechanism (STATE_READY seeks
+     * there) and is also handed to prepare() directly, and
+     * playback autoplays iff it was playing. On Failure the
+     * plain reason becomes the note and playback is untouched.
+     */
+    fun switchSource(key: String) {
+        val loaderFn = switchLoader ?: return
+        sourcesOpen = false
+        if (key == activeSourceKey) return
+        val capturedPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            .takeIf { it > 0L } ?: positionMs
+        val wasPlaying = exoPlayer.playWhenReady
+        sourceSwitching = true
+        scope.launch {
+            val outcome = try {
+                loaderFn(key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                SourceSwitchOutcome.Failure(t.plainUserReason())
+            }
+            when (outcome) {
+                is SourceSwitchOutcome.Success -> {
+                    if (outcome.videos.isEmpty()) {
+                        sourceSwitching = false
+                        playerNote = "No playable videos came back from that source."
+                    } else {
+                        activeSourceName = outcome.sourceName
+                        videos = outcome.videos
+                        currentIndex = 0
+                        softwareRetryUsed = false
+                        hlsRetriedIndex = -1
+                        untypedRetriedIndex = -1
+                        mergeFallbackUsed = false
+                        audioPick = -1
+                        streamError = null
+                        showSourceOffer = false
+                        prefetchLaunched = false
+                        pendingSeekMs = capturedPositionMs
+                        sourceSwitching = false
+                        playerNote = "Switched to ${outcome.sourceName}"
+                        prepare(outcome.videos[0], capturedPositionMs, wasPlaying)
+                    }
+                }
+                is SourceSwitchOutcome.Failure -> {
+                    sourceSwitching = false
+                    playerNote = outcome.plainReason
+                }
             }
         }
     }
@@ -2365,11 +2605,12 @@ private fun PlayerCore(
 
     // Menus hide at 15 s (spec §3.7): an open panel left alone
     // closes itself; the episodes panel rides the same rule.
-    LaunchedEffect(settingsOpen, episodesOpen) {
-        if (settingsOpen || episodesOpen) {
+    LaunchedEffect(settingsOpen, episodesOpen, sourcesOpen) {
+        if (settingsOpen || episodesOpen || sourcesOpen) {
             delay(15_000)
             settingsOpen = false
             episodesOpen = false
+            sourcesOpen = false
         }
     }
 
@@ -2400,8 +2641,8 @@ private fun PlayerCore(
 
     // Controls auto-hide while playing (DESIGN-V1 Player: 5s);
     // they stay while paused, buffering or choosing in a menu.
-    LaunchedEffect(controlsVisible, isPlaying, settingsOpen) {
-        if (controlsVisible && isPlaying && !settingsOpen) {
+    LaunchedEffect(controlsVisible, isPlaying, settingsOpen, sourcesOpen) {
+        if (controlsVisible && isPlaying && !settingsOpen && !sourcesOpen) {
             delay(5000)
             controlsVisible = false
         }
@@ -2710,7 +2951,7 @@ private fun PlayerCore(
         // Park focus on the anchor whenever nothing else should
         // hold it: the controls are hidden (the 5 s auto-hide has
         // disposed the focused seek bar) and no overlay is up.
-        anchorParked = !controlsVisible && !settingsOpen && !nextCardVisible &&
+        anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !nextCardVisible &&
             resumePrompt == null && activeSkip == null,
         onToggleControls = { controlsVisible = !controlsVisible },
         onAnyKeyDown = {
@@ -2913,6 +3154,24 @@ private fun PlayerCore(
             }
         }
 
+        // Source-switch spinner (1.17.0): the existing loading
+        // affordance over the STILL-PLAYING picture — the switch
+        // never tears the current stream down while it resolves.
+        if (sourceSwitching && !loading) {
+            if (isTv) {
+                CircularProgressIndicator(
+                    color = AccentStore.current.color,
+                    strokeWidth = du(3f),
+                    modifier = Modifier.align(Alignment.Center).size(du(48f))
+                )
+            } else {
+                CircularProgressIndicator(
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+        }
+
         // Resume choice — shown before playback starts when this
         // episode has a saved position. Two big focusable choices;
         // Resume takes first focus on TV.
@@ -3036,7 +3295,25 @@ private fun PlayerCore(
                         },
                         onEpisodes = { episodesOpen = true },
                         onAudioSubs = { settingsSection = "audio"; settingsOpen = true },
-                        onNextEpisode = onNext
+                        onNextEpisode = onNext,
+                        // Source pill (1.17.0): appended AFTER the
+                        // existing pills, and only when a switcher
+                        // exists with a real choice to offer.
+                        sourceLabel = if (switchLoader != null && sourceOptions.size > 1) {
+                            if (activeSourceKey != null && activeSourceKey != "auto") {
+                                sourceOptions.firstOrNull { it.key == activeSourceKey }?.name
+                                    ?: "Source"
+                            } else {
+                                "Source"
+                            }
+                        } else {
+                            null
+                        },
+                        onSource = if (switchLoader != null && sourceOptions.size > 1) {
+                            { sourcesOpen = true }
+                        } else {
+                            null
+                        }
                     )
                 }
             )
@@ -3067,6 +3344,13 @@ private fun PlayerCore(
                             episodesOpen = false
                             onSelectEpisode?.invoke(n)
                         }
+                    )
+                }
+                if (sourcesOpen) {
+                    TvSourcesPanel(
+                        options = sourceOptions,
+                        activeKey = activeSourceKey,
+                        onSelect = { key -> switchSource(key) }
                     )
                 }
                 if (panelMounted) {
@@ -3289,6 +3573,20 @@ private fun PlayerCore(
                     modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(Icons.Filled.Subtitles, contentDescription = "Subtitles", tint = Color.White)
+                }
+                // Source quick door (1.17.0, spec §4): the phone
+                // bottom bar's quick-door row (Audio / Subtitles /
+                // Full screen) has a natural slot for the same
+                // door — it opens the same sources panel; no bar
+                // restructuring was needed, so the switcher is
+                // NOT TV-only.
+                if (switchLoader != null && sourceOptions.size > 1) {
+                    IconButton(
+                        onClick = { sourcesOpen = true },
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                    ) {
+                        Icon(Icons.Filled.SwapHoriz, contentDescription = "Source", tint = Color.White)
+                    }
                 }
                 // Full screen (1.12.0, phone only): the button
                 // beside Subtitles in the bottom bar — see the
@@ -3543,6 +3841,16 @@ private fun PlayerCore(
                     onSleep = { applySleep(it) }
                 )
                 }
+            }
+            // Phone sources panel (1.17.0): the same options the
+            // TV panel lists, in a phone-sized right-side panel.
+            if (sourcesOpen) {
+                PhoneSourcesPanel(
+                    options = sourceOptions,
+                    activeKey = activeSourceKey,
+                    onSelect = { key -> switchSource(key) },
+                    onDismiss = { sourcesOpen = false }
+                )
             }
         }
         // Skip pill (1.3.0, Part B; OWN LAYER since 1.5.0):
@@ -4486,7 +4794,12 @@ private fun TvChromeBottomBar(
     onSeekBy: (Long) -> Unit,
     onEpisodes: () -> Unit,
     onAudioSubs: () -> Unit,
-    onNextEpisode: (() -> Unit)?
+    onNextEpisode: (() -> Unit)?,
+    // Source pill (1.17.0, spec §4): appended after the existing
+    // pills so the bar's focus order is unchanged for everyone
+    // else; null [onSource] = no switcher, no pill.
+    sourceLabel: String? = null,
+    onSource: (() -> Unit)? = null
 ) {
     val accent = AccentStore.current.color
     fun fmt(ms: Long): String {
@@ -4541,6 +4854,9 @@ private fun TvChromeBottomBar(
                 TvControlPill(label = "Audio & subs", icon = Icons.Filled.Audiotrack, onClick = onAudioSubs)
                 if (onNextEpisode != null) {
                     TvControlPill(label = "Next episode", icon = Icons.Filled.SkipNext, onClick = onNextEpisode)
+                }
+                if (onSource != null) {
+                    TvControlPill(label = sourceLabel ?: "Source", icon = Icons.Filled.SwapHoriz, onClick = onSource)
                 }
             }
         }
@@ -4812,6 +5128,239 @@ private fun TvEpisodesPanel(
                                 androidx.compose.ui.text.font.FontWeight.Medium
                             }
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The TV source panel (1.17.0, spec §4): the TvEpisodesPanel
+ * pattern — right-docked, width 520u, black 66%, padding
+ * 30/34u, header 24u/700, rows padding H20/V14u, radius 10u,
+ * margin-b 8u. Each row names a source and its note; the ACTIVE
+ * key's row carries the episodes panel's current-episode
+ * treatment (accent 22% fill + accent 1.5u border + play glyph)
+ * plus a "Playing" tag, and it claims initial focus — focus
+ * lands on the active option. Unavailable options render
+ * dimmed and untappable. Back closes to the bar (the core's
+ * BackHandler owns that).
+ */
+@Composable
+private fun TvSourcesPanel(
+    options: List<PlayerSourceOption>,
+    activeKey: String?,
+    onSelect: (String) -> Unit
+) {
+    val accent = AccentStore.current.color
+    val activeIndex = options.indexOfFirst { it.key == activeKey }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(du(520f))
+                .background(Color.Black.copy(alpha = 0.66f))
+                .padding(horizontal = du(30f), vertical = du(34f))
+        ) {
+            Text(
+                "Source",
+                color = TvColors.Text,
+                fontSize = su(24f),
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.padding(top = du(18f))
+            ) {
+                items(options.size) { i ->
+                    val option = options[i]
+                    val active = option.key == activeKey
+                    var rowFocused by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = du(8f))
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(10f)))
+                            .background(
+                                when {
+                                    active -> accent.copy(alpha = 0.22f)
+                                    rowFocused -> Color.White.copy(alpha = 0.14f)
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .then(
+                                if (active) {
+                                    Modifier.border(
+                                        du(1.5f), accent,
+                                        androidx.compose.foundation.shape.RoundedCornerShape(du(10f))
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .onFocusChanged { rowFocused = it.isFocused }
+                            .then(
+                                if (active || (activeIndex < 0 && i == 0)) {
+                                    Modifier.tvInitialFocusIf(true)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .then(
+                                if (option.available) {
+                                    Modifier.clickable { onSelect(option.key) }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = du(20f), vertical = du(14f)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (active) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = "Playing",
+                                tint = accent,
+                                modifier = Modifier.size(du(20f))
+                            )
+                            Spacer(modifier = Modifier.width(du(10f)))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                option.name,
+                                color = if (option.available) {
+                                    Color.White
+                                } else {
+                                    Color.White.copy(alpha = 0.45f)
+                                },
+                                fontSize = su(16f),
+                                fontWeight = if (active) {
+                                    androidx.compose.ui.text.font.FontWeight.Bold
+                                } else {
+                                    androidx.compose.ui.text.font.FontWeight.Medium
+                                }
+                            )
+                            if (option.note != null) {
+                                Text(
+                                    option.note,
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = su(13f),
+                                    modifier = Modifier.padding(top = du(2f))
+                                )
+                            }
+                        }
+                        if (active) {
+                            Text(
+                                "Playing",
+                                color = accent,
+                                fontSize = su(14f),
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The phone source panel (1.17.0): the same option list as
+ * [TvSourcesPanel] in a phone-sized right-side panel over a
+ * dismiss scrim (the settings panel's shape). The active key
+ * is marked "Playing"; a tap switches, the scrim dismisses.
+ */
+@Composable
+private fun PhoneSourcesPanel(
+    options: List<PlayerSourceOption>,
+    activeKey: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable { onDismiss() }
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(300.dp)
+                .background(com.xanyme.app.ui.theme.SurfaceDark)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { }
+                .padding(horizontal = 24.dp, vertical = 20.dp)
+        ) {
+            Text(
+                "Source",
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.padding(top = 8.dp)
+            ) {
+                items(options.size) { i ->
+                    val option = options[i]
+                    val active = option.key == activeKey
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                            .background(
+                                if (active) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                } else {
+                                    Color.Transparent
+                                }
+                            )
+                            .then(
+                                if (option.available) {
+                                    Modifier.clickable { onSelect(option.key) }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                option.name,
+                                color = if (option.available) {
+                                    Color.White
+                                } else {
+                                    Color.White.copy(alpha = 0.45f)
+                                },
+                                fontSize = 16.sp,
+                                fontWeight = if (active) {
+                                    androidx.compose.ui.text.font.FontWeight.Bold
+                                } else {
+                                    androidx.compose.ui.text.font.FontWeight.Medium
+                                }
+                            )
+                            if (option.note != null) {
+                                Text(
+                                    option.note,
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                        }
+                        if (active) {
+                            Text(
+                                "Playing",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 14.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }

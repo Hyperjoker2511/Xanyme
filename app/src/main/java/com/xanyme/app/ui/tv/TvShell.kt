@@ -22,12 +22,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.AniListAuthClient
 import com.xanyme.app.data.AniListViewerState
@@ -61,7 +58,11 @@ import kotlinx.coroutines.delay
  * short with black bands around it.
  *
  * Content inset on tab routes: left 78, top 24, right 24,
- * bottom 16 design units — the spec insets ONLY. 1.15.0 also
+ * bottom 16 design units — the spec insets ONLY. 1.17.0:
+ * route "home" is EXEMPT from the inset — Home v2 owns its
+ * full-window geometry (full-bleed hero, rail-aligned rows,
+ * floating switch pill); every other tab route keeps the
+ * inset byte-identically. 1.15.0 also
  * stacked the user's stored SafeMargins dp on every edge
  * (D1, 1.16.0: that stacking is the squeezed frame in the
  * owner's box photos — top 24+48, bottom 16+48 at scale 1 —
@@ -73,8 +74,10 @@ import kotlinx.coroutines.delay
  * the left of it and expanding the rail never moves it.
  *
  * Back (C-B10 + nit N6), tab routes only:
- *  - rail expanded → Back collapses it, focus returns to
- *    content;
+ *  - (1.17.0: the rail never expands — the old "rail
+ *    expanded → Back collapses it" branch is gone with the
+ *    expansion state machine; the rail is a fixed slim
+ *    icons-only strip.)
  *  - a non-Home tab route → Back goes Home;
  *  - Home → the first Back shows a plain "Press Back again to
  *    exit" line (bottom-centre, composed here); a second Back
@@ -87,10 +90,8 @@ fun TvShell(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
     val isTabRoute = currentRoute in TV_TAB_ROUTES
 
-    var railExpanded by remember { mutableStateOf(false) }
     var exitHintVisible by remember { mutableStateOf(false) }
     var exitHintAtMs by remember { mutableStateOf(0L) }
 
@@ -121,19 +122,8 @@ fun TvShell(
     val viewerName = AniListViewerState.viewerName ?: storedName
     val avatarUrl = AniListViewerState.avatarUrl
 
-    fun collapseToContent() {
-        railExpanded = false
-        // Focus returns to the element that last held it in
-        // content where the focus system can find it: a Right
-        // move out of the rail lands on the nearest content
-        // element (C-B10's default — the hero Play / first row —
-        // is that element on the landing screen).
-        runCatching { focusManager.moveFocus(FocusDirection.Right) }
-    }
-
     BackHandler(enabled = isTabRoute) {
         when {
-            railExpanded -> collapseToContent()
             currentRoute != "home" -> onNavigate("home")
             else -> {
                 val now = System.currentTimeMillis()
@@ -152,10 +142,9 @@ fun TvShell(
             exitHintVisible = false
         }
     }
-    // Any route change stands the exit hint and the rail down.
+    // Any route change stands the exit hint down.
     LaunchedEffect(currentRoute) {
         exitHintVisible = false
-        railExpanded = false
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
@@ -239,10 +228,12 @@ fun TvShell(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (isTabRoute) {
+                        if (isTabRoute && currentRoute != "home") {
                             // D1: the spec insets only — no
                             // SafeMargins stacked on top (see
-                            // the header note).
+                            // the header note). 1.17.0: "home"
+                            // is exempt — Home v2 owns its
+                            // full-window geometry.
                             Modifier.padding(
                                 start = du(78f),
                                 top = du(24f),
@@ -257,27 +248,13 @@ fun TvShell(
                 content()
             }
             if (isTabRoute) {
-                if (railExpanded) {
-                    // The 72% black tint over the page behind the
-                    // expanded panel (C-B10 — tint only, no blur
-                    // anywhere on the TV face).
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.72f))
-                    )
-                }
                 TvRail(
-                    expanded = railExpanded,
-                    labelsVisible = railExpanded,
                     currentRoute = currentRoute,
                     signedIn = signedIn,
                     viewerName = viewerName,
                     avatarUrl = avatarUrl,
                     avatarRequester = avatarRequester,
                     itemRequesters = itemRequesters,
-                    onFocusEntered = { railExpanded = true },
-                    onCollapseToContent = { collapseToContent() },
                     onNavigate = onNavigate
                 )
             }

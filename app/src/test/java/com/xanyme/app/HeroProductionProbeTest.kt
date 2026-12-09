@@ -57,15 +57,15 @@ import org.robolectric.annotation.GraphicsMode
  * HomeScreen against the spec's own numbers at the
  * owner's canvas (960x540dp, xhdpi — 1dp = 2px, scale 1):
  *
- *  - the header row is 56 high and its Anime pill is
- *    centred on the screen's centre;
- *  - the hero title (52u) and the Play button (50u high)
- *    stand inside the hero box (58% of 540 = 313.2 high,
- *    below the 56 header);
+ *  - the switch pill floats at the top-right (its Anime
+ *    segment inside the pill zone, end 28u from the edge);
+ *  - the hero title (44u) and the Play button (33u high)
+ *    stand inside the full-bleed hero (70% of 540 = 378
+ *    high, from the window's top edge — 1.17.0 design v2);
  *  - the first catalogue row's posters are exactly
- *    150x225dp, five whole across at their C-B1 lefts
- *    (12 + i x 166);
- *  - a Continue Watching card is exactly 300x176dp with
+ *    124x186dp, six whole across at their lefts
+ *    (98 + i x 140);
+ *  - a Continue Watching card is exactly 215x121dp with
  *    its title and "E n · time left" sub BELOW the card
  *    (C-B2), never on the art.
  *
@@ -188,6 +188,9 @@ class HeroProductionProbeTest {
                         loadTrending = { trendingFixture },
                         loadTopAiring = { airingFixture },
                         loadPopularSeason = { emptyList() },
+                        loadUpcoming = { emptyList() },
+                        loadRecommendations = { emptyList() },
+                        loadGenre = { emptyList() },
                         loadMediaById = { id ->
                             (airingFixture + trendingFixture).firstOrNull { it.id == id }
                         }
@@ -204,6 +207,9 @@ class HeroProductionProbeTest {
                     loadTrending = { trendingFixture },
                     loadTopAiring = { airingFixture },
                     loadPopularSeason = { emptyList() },
+                    loadUpcoming = { emptyList() },
+                    loadRecommendations = { emptyList() },
+                    loadGenre = { emptyList() },
                     loadMediaById = { id ->
                         (airingFixture + trendingFixture).firstOrNull { it.id == id }
                     }
@@ -247,97 +253,101 @@ class HeroProductionProbeTest {
             XanymeTheme(darkTheme = true) { ProductionHome() }
         }
         awaitLoaded()
-        // The tab pills as a group are centred on the
-        // screen centre (960dp wide -> centre 960px at
-        // xhdpi), inside the 56dp (112px) header band.
+        // 1.17.0 (design v2): the switch pill floats at the
+        // top-right ON the art — the segment group's right
+        // edge sits at the pill's end inset (28u from the
+        // window's right edge, minus the pill's own 2.5u
+        // container pad: text right edge ≈ 960 - 28 - 2.5 =
+        // 929.5dp = 1859px), and the group stands in the
+        // pill's top zone (top 21u + pads/text ≈ under 45dp).
         val anime = nodeWithText("Anime")
         val catalogue = nodeWithText("Source Catalogue")
-        val groupCentreX =
-            (anime.positionInRoot.x + catalogue.positionInRoot.x + catalogue.size.width) / 2
+        val groupRightPx = catalogue.positionInRoot.x + catalogue.size.width
         assertTrue(
-            "the tab group must be centred (centre x was $groupCentreX of 1920)",
-            kotlin.math.abs(groupCentreX - 960) <= 40
+            "the pill group must hug the top-right (right edge was ${groupRightPx}px of 1920)",
+            kotlin.math.abs(groupRightPx - 1859) <= 30
         )
-        val animeCentreX = groupCentreX
         assertTrue(
-            "Anime pill must stand inside the 56dp header",
-            anime.positionInRoot.y >= 0 && anime.positionInRoot.y + anime.size.height <= 112 + 2
+            "the pill must float in the top zone over the art",
+            anime.positionInRoot.y >= 0 && anime.positionInRoot.y + anime.size.height <= 100 + 2
         )
-        // The hero title: one line at 52u inside the hero
-        // box (top edge at 56 + 8 = 64dp = 128px, bottom
-        // edge at 377dp = 754px). The node's rendered height
-        // in this THEMED composition measures 121-122px
-        // across two CI rounds — the theme font's natural
-        // line box (~52sp x 1.17) is what the layout height
-        // follows here; the spec'd quantities (fontSize 52u,
-        // lineHeight 52u) are the code values in TvHero, and
+        // The hero title: one line at 44u inside the
+        // full-bleed hero (top edge at the window's top,
+        // bottom edge at 378dp = 756px). The node's rendered
+        // height in this THEMED composition follows the
+        // theme font's natural line box (~44sp x 1.17 ≈
+        // 103px — the 52u era measured 121-122px at the
+        // same ratio); the spec'd quantities (fontSize 44u,
+        // lineHeight 44u) are the code values in TvHero, and
         // the exact line-height contract is owned by
-        // HeroTitleFitTest in its unthemed composition
-        // (46..60dp / 96..114dp windows, passing). This probe
-        // pins the themed rendered height so a real change
-        // (step-down, second line, bigger size) still fails.
+        // HeroTitleFitTest in its unthemed composition. This
+        // probe pins the themed rendered height so a real
+        // change (step-down, second line, bigger size)
+        // still fails.
         val title = nodeWithText("Airing 1")
         assertTrue(
-            "hero title line height must be ~121px in the themed composition (was ${title.size.height})",
-            title.size.height in 114..128
+            "hero title line height must be ~103px in the themed composition (was ${title.size.height})",
+            title.size.height in 96..110
         )
         assertTrue(
-            "hero title must stand inside the hero box",
-            title.positionInRoot.y >= 128 - 2 &&
-                title.positionInRoot.y + title.size.height <= 754 + 2
+            "hero title must stand inside the hero",
+            title.positionInRoot.y >= 0 &&
+                title.positionInRoot.y + title.size.height <= 756 + 2
         )
-        // Play: 50u high (100px), inside the hero box.
+        // Play: 33u high (66px), inside the hero.
         val play = nodeWithText("Play")
         assertTrue(
-            "Play must be 50dp high (was ${play.size.height}px)",
-            kotlin.math.abs(play.size.height - 100) <= 6
+            "Play must be 33dp high (was ${play.size.height}px)",
+            kotlin.math.abs(play.size.height - 66) <= 6
         )
         assertTrue(
-            "Play must stand inside the hero box",
-            play.positionInRoot.y >= 128 - 2 &&
-                play.positionInRoot.y + play.size.height <= 754 + 2
+            "Play must stand inside the hero",
+            play.positionInRoot.y >= 0 &&
+                play.positionInRoot.y + play.size.height <= 756 + 2
         )
         println(
-            "PROBE header animeCentre=$animeCentreX titleY=${title.positionInRoot.y} " +
+            "PROBE pill right=$groupRightPx titleY=${title.positionInRoot.y} " +
                 "titleH=${title.size.height} playH=${play.size.height}"
         )
     }
 
     @Test
-    fun posterRowGeometry_fiveWholeAcrossAtStandardSize() {
+    fun posterRowGeometry_sixWholeAcrossAtStandardSize() {
         composeRule.setContent {
             XanymeTheme(darkTheme = true) { ProductionHome() }
         }
         awaitLoaded()
-        // Posters: 150x225dp = 300x450px clickable cards.
-        val posters = clickNodesOfSize(300, 450)
+        // Posters: 124x186dp = 248x372px clickable cards
+        // (1.17.0 sizes).
+        val posters = clickNodesOfSize(248, 372)
             .sortedBy { it.positionInRoot.x }
         assertTrue(
-            "at least five whole posters must be composed (found ${posters.size})",
-            posters.size >= 5
+            "at least six whole posters must be composed (found ${posters.size})",
+            posters.size >= 6
         )
-        val firstFive = posters.take(5)
-        for ((i, node) in firstFive.withIndex()) {
-            // C-B1 lefts in this composition (row content
-            // padding starts at 12u): 12 + i x (150 + 16).
-            val expectedLeftPx = (12 + i * 166) * 2
+        val firstSix = posters.take(6)
+        for ((i, node) in firstSix.withIndex()) {
+            // Lefts in this composition (row content padding
+            // starts at 98u, the design v2 row inset):
+            // 98 + i x (124 + 16).
+            val expectedLeftPx = (98 + i * 140) * 2
             assertTrue(
                 "poster $i left must be ${expectedLeftPx}px (was ${node.positionInRoot.x})",
                 kotlin.math.abs(node.positionInRoot.x - expectedLeftPx) <= 4
             )
             assertEquals(
-                "poster $i must be exactly 150dp wide",
-                300, node.size.width
+                "poster $i must be exactly 124dp wide",
+                248, node.size.width
             )
         }
-        // The fifth poster's right edge: 12 + 4x166 + 150 =
-        // 826dp — inside the 858dp content width the spec
-        // computes (the shell inset is absent in this direct
-        // composition, so the row runs wider here; the
-        // across-count pin itself lives in HomeLayoutTest).
-        val fifthRightDp = (firstFive[4].positionInRoot.x + firstFive[4].size.width) / 2
-        assertEquals(826f, fifthRightDp)
-        println("PROBE posters=${posters.size} fifthRight=${fifthRightDp}dp")
+        // The sixth poster's right edge: 98 + 5x140 + 124 =
+        // 922dp — inside the window (the shell inset is
+        // absent in this direct composition, so the row
+        // runs to the window's edge here; the across-count
+        // pin itself lives in HomeLayoutTest).
+        val sixthRightDp = (firstSix[5].positionInRoot.x + firstSix[5].size.width) / 2
+        assertEquals(922f, sixthRightDp)
+        println("PROBE posters=${posters.size} sixthRight=${sixthRightDp}dp")
     }
 
     @Test
@@ -359,8 +369,8 @@ class HeroProductionProbeTest {
                 .fetchSemanticsNodes().isNotEmpty()
         }
         settle()
-        // The CW card: 300x176dp = 600x352px.
-        val cards = clickNodesOfSize(600, 352)
+        // The CW card: 215x121dp = 430x242px (1.17.0).
+        val cards = clickNodesOfSize(430, 242)
         assertTrue("one CW card must be composed (found ${cards.size})", cards.size >= 1)
         val card = cards.first()
         // Its title ("Airing 1" at 15u — the node BELOW the
@@ -387,15 +397,17 @@ class HeroProductionProbeTest {
 
     @Test
     fun heroHeightFollowsTheWindow_notTheContentBox() {
-        // 1.16.0, brief D2: with a 720dp-tall window provided
-        // (the composition itself stays 960x540 — only the
-        // LocalTvWindow value changes), the hero must stand
-        // 0.58 x 720 = 417.6dp tall, so the first row's title
-        // lands at header 56 + hero top pad 8 + hero 417.6 +
-        // hero bottom pad 12 + first-row top pad 22 = 515.6dp
-        // = 1031px at xhdpi. On the old content-box basis the
-        // same title sat at 411.2dp (822px) — the pin below
-        // separates the two by ~209px, far outside tolerance.
+        // 1.16.0, brief D2 (fraction 0.70 since 1.17.0):
+        // with a 720dp-tall window provided (the composition
+        // itself stays 960x540 — only the LocalTvWindow
+        // value changes), the hero must stand 0.70 x 720 =
+        // 504dp tall, so the first row's title lands at hero
+        // 504 + first-row top pad 22 = 526dp = 1052px at
+        // xhdpi (the full-bleed hero starts at the window's
+        // top edge — no header, no hero pads). On the old
+        // content-box basis the same title sat far higher —
+        // the pin below separates the two well outside
+        // tolerance.
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 ProductionHome(tvWindow = TvWindow(1280f, 720f, 1f, 1280, 720))
@@ -403,7 +415,7 @@ class HeroProductionProbeTest {
         }
         awaitFaceGone()
         val title = nodeWithText("Top Airing")
-        val expectedPx = 515.6f * 2
+        val expectedPx = 526f * 2
         assertTrue(
             "first row title must sit at ~${expectedPx}px under a 720dp window " +
                 "(was ${title.positionInRoot.y}) — the hero must follow the window, D2",
@@ -422,8 +434,10 @@ class HeroProductionProbeTest {
         //     assertion, not pixels (the 1.15.0 lesson:
         //     pixel proof of focus scroll is a Robolectric
         //     dead end). The left edge must never cross the
-        //     row's start content padding (12dp = 24px at
-        //     this density): that crossing is the owner's
+        //     row's start content padding (98dp = 196px at
+        //     this density since 1.17.0; it was 12dp = 24px
+        //     in the 1.15/1.16 rounds recorded below): that
+        //     crossing is the owner's
         //     "first poster half-cut" photo.
         //  2. Entry-requester handout: the production row
         //     hands out its first card's FocusRequester
@@ -521,8 +535,8 @@ class HeroProductionProbeTest {
         // viewport, so here item 0 is asserted inside the
         // ROW's own bounds, captured with
         // onGloballyPositioned on the row's wrapper:
-        // left >= rowLeft + 24px - 2 (the same 24px
-        // start-padding rule), right <= rowRight,
+        // left >= rowLeft + 196px - 2 (the same start-
+        // padding rule at 1.17.0's 98dp inset), right <= rowRight,
         // top >= rowTop, bottom <= rowBottom (the same
         // full-inside rule). Same property, measured
         // against the correct viewport — not a weakening.
@@ -563,7 +577,7 @@ class HeroProductionProbeTest {
         settle()
 
         fun firstPoster(): SemanticsNode =
-            clickNodesOfSize(300, 450).minByOrNull { it.positionInRoot.x }
+            clickNodesOfSize(248, 372).minByOrNull { it.positionInRoot.x }
                 ?: throw AssertionError("no poster card composed")
 
         fun assertInsideRow(node: SemanticsNode, whenLabel: String) {
@@ -572,8 +586,8 @@ class HeroProductionProbeTest {
             val b = node.boundsInRoot
             assertTrue(
                 "$whenLabel: item 0's left (${b.left}) must not cross the row's " +
-                    "start padding (row left ${rowBounds.left} + 24px)",
-                b.left >= rowBounds.left + 24f - 2f
+                    "start padding (row left ${rowBounds.left} + 196px)",
+                b.left >= rowBounds.left + 196f - 2f
             )
             assertTrue(
                 "$whenLabel: item 0 must lie fully inside the row viewport " +

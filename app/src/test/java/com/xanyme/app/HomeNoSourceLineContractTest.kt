@@ -238,6 +238,11 @@ class HomeNoSourceLineContractTest {
                         loadTrending = { rowItems },
                         loadTopAiring = { listOf(hero) + rowItems },
                         loadPopularSeason = { rowItems },
+                        // 1.17.0: the new row seams stay
+                        // hermetic — empty lists.
+                        loadUpcoming = { emptyList() },
+                        loadRecommendations = { emptyList() },
+                        loadGenre = { emptyList() },
                         loadMediaById = { id -> (listOf(hero) + rowItems).firstOrNull { it.id == id } }
                     )
                 }

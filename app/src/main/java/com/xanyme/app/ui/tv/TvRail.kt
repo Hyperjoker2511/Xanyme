@@ -6,15 +6,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Download
@@ -24,7 +22,6 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.getValue
@@ -38,18 +35,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import coil.compose.AsyncImage
 
 /** One rail destination (spec §2 decision 1 / §3.1): the six
@@ -71,290 +60,230 @@ val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
  *  the shell — own Back, no rail, no shell inset. */
 val TV_TAB_ROUTES: Set<String> = TV_RAIL_ITEMS.map { it.route }.toSet()
 
+/** The rail's geometry (1.17.0, Home design v2 — LOCKED):
+ *  a fixed slim strip du(59) wide under a horizontal gradient
+ *  scrim; tiles du(32) at radius du(9). */
+internal object TvRailSpec {
+    const val WIDTH = 59f
+    const val TILE = 32f
+    const val TILE_RADIUS = 9f
+    const val ICON = 17f
+    const val TOP_PAD = 23f
+    const val TILE_GAP = 11f
+}
+
 /**
- * The left rail (spec §3.1 + correction C-B10, 1.15.0): an
- * OVERLAY panel on a solid [TvColors.Bg] background — collapsed
- * 74 design units, expanded 224. Since 1.16.0 the expansion
- * rides the motion system: [animateRailProgress] drives the
- * panel's width in the layout phase ([Modifier.tvRailWidth],
- * on [TvMotion]'s critically-damped Settle spring — no wobble,
- * and a focus flick across the rail edge reverses it from its
- * current position) and the labels fade/drift in over the last
- * stretch of the glide ([Modifier.tvRailLabel]). It never
- * changes the content's geometry; the shell draws the 72%
- * black tint over the page behind the panel while expanded.
+ * The left rail (1.17.0 — Home design v2, LOCKED): a FIXED
+ * slim icons-only strip. Width du(59), a horizontal gradient
+ * scrim over the page (near-black 72% at the edge → 28% at
+ * 78% → transparent), NO expansion, NO labels, NO name text,
+ * NO logo box, NO tint box behind it.
  *
- * Contents, top to bottom: the AniList avatar block, then the
- * six [TV_RAIL_ITEMS]. Focus totality (C-B10) is wired with
- * explicit focus properties, not left to spatial search:
- * avatar's Down is the Home item; each item's Up/Down is its
- * neighbour; Down from Settings stays on Settings; Up from the
- * avatar stays on the avatar. Right on any rail stop collapses
- * the rail and returns focus to content ([onCollapseToContent]);
- * any rail stop gaining focus expands the rail
- * ([onFocusEntered]).
+ * Contents, top to bottom: the viewer avatar door (the
+ * AniList avatar image when signed in with one, else the
+ * person glyph — a focusable door to Settings/Account, as
+ * before), then [TV_RAIL_ITEMS] in order with Settings
+ * pinned to the bottom (a weight spacer before it).
  *
- * @param labelsVisible kept from the shell's call: the shell
- *   passes its expanded flag. Label visibility itself now
- *   rides the expansion progress (see [Modifier.tvRailLabel]),
- *   so labels are always composed and simply fade — a
- *   collapsing panel's words dissolve in its first stretch
- *   instead of vanishing at a threshold.
+ * Tiles are du(32) at radius du(9). The CURRENT route's tile
+ * is white-filled with a black icon; a FOCUSED tile takes
+ * the same white treatment; every other icon is white ~85%.
+ * Focus totality is wired with explicit focus properties,
+ * not left to spatial search: the avatar's Down is the Home
+ * item; each item's Up/Down is its neighbour; Down from
+ * Settings stays on Settings; Up from the avatar stays on
+ * the avatar. Right leaves the rail by ordinary spatial
+ * focus movement — there is no collapse any more.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvRail(
-    expanded: Boolean,
-    labelsVisible: Boolean,
     currentRoute: String,
     signedIn: Boolean,
     viewerName: String?,
     avatarUrl: String?,
     avatarRequester: FocusRequester,
     itemRequesters: List<FocusRequester>,
-    onFocusEntered: () -> Unit,
-    onCollapseToContent: () -> Unit,
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val progress = animateRailProgress(expanded)
-    Column(
+    Box(
         modifier = modifier
-            .tvRailWidth(
-                progress = { progress.value },
-                collapsed = du(74f),
-                expanded = du(224f)
-            )
+            .width(du(TvRailSpec.WIDTH))
             .fillMaxHeight()
-            .clip(RectangleShape)
-            .background(TvColors.Bg)
-            .padding(top = du(24f))
-    ) {
-        RailAvatarBlock(
-            signedIn = signedIn,
-            viewerName = viewerName,
-            avatarUrl = avatarUrl,
-            progress = { progress.value },
-            requester = avatarRequester,
-            downRequester = itemRequesters.first(),
-            onFocusEntered = onFocusEntered,
-            onCollapseToContent = onCollapseToContent,
-            onClick = { onNavigate("settings") }
-        )
-        Spacer(modifier = Modifier.height(du(10f)))
-        TV_RAIL_ITEMS.forEachIndexed { index, item ->
-            RailItem(
-                item = item,
-                selected = currentRoute == item.route,
-                progress = { progress.value },
-                requester = itemRequesters[index],
-                upRequester = if (index == 0) avatarRequester else itemRequesters[index - 1],
-                downRequester = if (index == TV_RAIL_ITEMS.lastIndex) {
-                    FocusRequester.Cancel
-                } else {
-                    itemRequesters[index + 1]
-                },
-                onFocusEntered = onFocusEntered,
-                onCollapseToContent = onCollapseToContent,
-                onClick = { onNavigate(item.route) }
+            .background(
+                Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0f to Color(0xFF08080B).copy(alpha = 0.72f),
+                        0.78f to Color(0xFF08080B).copy(alpha = 0.28f),
+                        1f to Color.Transparent
+                    )
+                )
             )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(top = du(TvRailSpec.TOP_PAD)),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            RailAvatarTile(
+                signedIn = signedIn,
+                viewerName = viewerName,
+                avatarUrl = avatarUrl,
+                requester = avatarRequester,
+                downRequester = itemRequesters.first(),
+                onClick = { onNavigate("settings") }
+            )
+            Spacer(modifier = Modifier.height(du(20f)))
+            // The rail items above Settings, in order.
+            val mainItems = TV_RAIL_ITEMS.dropLast(1)
+            mainItems.forEachIndexed { index, item ->
+                RailItem(
+                    item = item,
+                    selected = currentRoute == item.route,
+                    requester = itemRequesters[index],
+                    upRequester = if (index == 0) {
+                        avatarRequester
+                    } else {
+                        itemRequesters[index - 1]
+                    },
+                    downRequester = itemRequesters[index + 1],
+                    onClick = { onNavigate(item.route) }
+                )
+                Spacer(modifier = Modifier.height(du(TvRailSpec.TILE_GAP)))
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            // Settings sits at the bottom (design v2).
+            val settingsIndex = TV_RAIL_ITEMS.lastIndex
+            val settings = TV_RAIL_ITEMS[settingsIndex]
+            RailItem(
+                item = settings,
+                selected = currentRoute == settings.route,
+                requester = itemRequesters[settingsIndex],
+                upRequester = itemRequesters[settingsIndex - 1],
+                downRequester = FocusRequester.Cancel,
+                onClick = { onNavigate(settings.route) }
+            )
+            Spacer(modifier = Modifier.height(du(TvRailSpec.TILE_GAP)))
         }
     }
 }
 
-/** Right on a rail stop = collapse + return focus to content
- *  (C-B10). Consumed here so the press never also acts on the
- *  content the focus is returning to. */
-private fun Modifier.railRightKey(onCollapseToContent: () -> Unit): Modifier =
-    onPreviewKeyEvent { event ->
-        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
-            onCollapseToContent()
-            true
-        } else {
-            false
-        }
-    }
-
 /**
- * The avatar block (spec §3.1 + C-B10): a 42 design-unit circle
- * — the AniList avatar image when signed in with one, else the
- * account initial in the circle; signed out, the person glyph.
- * Beside it when expanded: the viewer's name at 14, or
- * "Sign in" when signed out. Focusable; OK opens the Settings
- * route. Focus draws the spec's 2-wide white border.
+ * The avatar door (design v2): a du(32) tile at radius du(9)
+ * — the AniList avatar image when signed in with one, else
+ * the person glyph. Focusable; OK opens the Settings route
+ * (Settings/Account, as before). Focus draws the white
+ * treatment: a white-filled tile for the glyph form, a white
+ * ring around the photo form.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun RailAvatarBlock(
+private fun RailAvatarTile(
     signedIn: Boolean,
     viewerName: String?,
     avatarUrl: String?,
-    progress: () -> Float,
     requester: FocusRequester,
     downRequester: FocusRequester,
-    onFocusEntered: () -> Unit,
-    onCollapseToContent: () -> Unit,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    Row(
+    val shape = RoundedCornerShape(du(TvRailSpec.TILE_RADIUS))
+    val hasPhoto = signedIn && !avatarUrl.isNullOrBlank()
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(du(58f))
+            .size(du(TvRailSpec.TILE))
             .focusRequester(requester)
             .onFocusChanged { state ->
-                val now = state.isFocused || state.hasFocus
-                if (now) onFocusEntered()
-                focused = now
+                focused = state.isFocused || state.hasFocus
             }
             .focusProperties {
                 up = FocusRequester.Cancel
                 down = downRequester
             }
-            .railRightKey(onCollapseToContent)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onClick() }
-            .padding(start = du(16f)),
-        verticalAlignment = Alignment.CenterVertically
+            .then(
+                when {
+                    hasPhoto && focused ->
+                        Modifier.border(du(2f), Color.White, shape)
+                    !hasPhoto && focused ->
+                        Modifier.background(Color.White, shape)
+                    else -> Modifier
+                }
+            )
+            .clip(shape),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(du(42f))
-                .then(
-                    if (focused) Modifier.border(du(2f), Color.White, CircleShape)
-                    else Modifier
-                )
-                .clip(CircleShape)
-                .background(TvColors.Surface2),
-            contentAlignment = Alignment.Center
-        ) {
-            when {
-                signedIn && !avatarUrl.isNullOrBlank() -> AsyncImage(
-                    model = avatarUrl,
-                    contentDescription = viewerName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(du(42f))
-                )
-                signedIn -> Text(
-                    text = viewerName?.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
-                    color = TvColors.Text,
-                    fontSize = su(18f),
-                    fontWeight = FontWeight.Bold
-                )
-                else -> Icon(
-                    imageVector = Icons.Filled.Person,
-                    contentDescription = "Sign in",
-                    tint = TvColors.Text,
-                    modifier = Modifier.size(du(24f))
-                )
-            }
+        when {
+            hasPhoto -> AsyncImage(
+                model = avatarUrl,
+                contentDescription = viewerName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(du(TvRailSpec.TILE))
+            )
+            else -> Icon(
+                imageVector = Icons.Filled.Person,
+                contentDescription = "Sign in",
+                tint = if (focused) Color.Black else Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(du(19f))
+            )
         }
-        Text(
-            text = if (signedIn) viewerName ?: "AniList" else "Sign in",
-            color = TvColors.Text,
-            fontSize = su(14f),
-            fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .padding(start = du(12f), end = du(12f))
-                .tvRailLabel(progress)
-        )
     }
 }
 
 /**
- * One rail item (spec §3.1): height 58, icon slot 38 with the
- * icon at 21, label 16 (w400, w700 white when focused).
- * Unselected: icon white 54%, text white 70%. The current
- * route's item reads full white. Focused: a 3-wide white left
- * border and the content scaled 1.06.
+ * One rail item (design v2): a du(32) tile at radius du(9),
+ * icon du(17). The current route's tile and a focused tile
+ * are white-filled with a black icon; otherwise the icon is
+ * white ~85% on transparency. No label, ever.
  */
 @Composable
 private fun RailItem(
     item: TvRailItem,
     selected: Boolean,
-    progress: () -> Float,
     requester: FocusRequester,
     upRequester: FocusRequester,
     downRequester: FocusRequester,
-    onFocusEntered: () -> Unit,
-    onCollapseToContent: () -> Unit,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    val lit = focused || selected
     Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(du(58f))
-    ) {
-        if (focused) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .width(du(3f))
-                    .fillMaxHeight()
-                    .background(Color.White)
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .focusRequester(requester)
-                .onFocusChanged { state ->
-                    val now = state.isFocused || state.hasFocus
-                    if (now) onFocusEntered()
-                    focused = now
-                }
-                .focusProperties {
-                    up = upRequester
-                    down = downRequester
-                }
-                .railRightKey(onCollapseToContent)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { onClick() }
-                .padding(start = du(18f))
-                .graphicsLayer {
-                    if (focused) {
-                        scaleX = 1.06f
-                        scaleY = 1.06f
-                    }
-                },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier.size(du(38f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = item.icon,
-                    contentDescription = item.label,
-                    tint = when {
-                        focused || selected -> Color.White
-                        else -> Color.White.copy(alpha = 0.54f)
-                    },
-                    modifier = Modifier.size(du(21f))
-                )
+            .size(du(TvRailSpec.TILE))
+            .focusRequester(requester)
+            .onFocusChanged { state ->
+                focused = state.isFocused || state.hasFocus
             }
-            Text(
-                text = item.label,
-                color = when {
-                    focused || selected -> Color.White
-                    else -> Color.White.copy(alpha = 0.70f)
-                },
-                fontSize = su(16f),
-                fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .padding(start = du(8f), end = du(12f))
-                    .tvRailLabel(progress)
-            )
-        }
+            .focusProperties {
+                up = upRequester
+                down = downRequester
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClick() }
+            .then(
+                if (lit) {
+                    Modifier.background(
+                        Color.White,
+                        RoundedCornerShape(du(TvRailSpec.TILE_RADIUS))
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = item.icon,
+            contentDescription = item.label,
+            tint = if (lit) Color.Black else Color.White.copy(alpha = 0.85f),
+            modifier = Modifier.size(du(TvRailSpec.ICON))
+        )
     }
 }

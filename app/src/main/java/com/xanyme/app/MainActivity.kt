@@ -605,7 +605,16 @@ fun XanymeApp(db: AppDatabase) {
                         onPlaySession = { token, ep -> navController.navigate("playerx/$token/$ep") },
                         onOpenDetails = { other -> navController.navigate("details/$other") },
                         onBack = { navController.popBackStack() },
-                        onOpenSources = { openSourcesGuided() }
+                        onOpenSources = { openSourcesGuided() },
+                        onBrowseGenre = { genre ->
+                            // A Details Overview genre chip
+                            // (1.17.0) opens Browse filtered to
+                            // that genre — the same navigation
+                            // Home's onBrowseGenre performs.
+                            navController.navigate(
+                                "browse?genre=${android.net.Uri.encode(genre)}"
+                            )
+                        }
                     )
                 }
                 composable(

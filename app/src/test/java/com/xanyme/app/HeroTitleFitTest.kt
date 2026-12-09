@@ -27,25 +27,31 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * 1.15.0 — the hero title's NEW fit contract (C-B4): the
- * title is TEXT ONLY at a FIXED 52u w800, line height 1.0,
+ * title is TEXT ONLY at a FIXED size w800, line height 1.0,
  * max 2 lines, ELLIPSIS. The 1.14.0 step-down measurement
  * (fitHeroTitleSize) is deleted with the pack — nothing
  * shrinks the title any more; a title that cannot fit two
- * lines at 52 truncates, and this gate proves both halves
- * with the real font metrics:
+ * lines truncates, and this gate proves both halves with
+ * the real font metrics:
  *
  *  - composed: the worst-case titles render in a node whose
- *    height is exactly two lines at 52 (never more, never
- *    stepped down — a short title is exactly one line), and
- *    the semantics text is the FULL title (ellipsis is a
- *    paint truncation, not a data truncation);
- *  - measured: at 52 w800 in the hero copy width the worst
- *    case genuinely overflows 2 lines (the ellipsis has
- *    work to do — the contract is exercised, not vacuous),
- *    while a short title fits on one line.
+ *    height is exactly two lines at the fixed size (never
+ *    more, never stepped down — a short title is exactly
+ *    one line), and the semantics text is the FULL title
+ *    (ellipsis is a paint truncation, not a data
+ *    truncation);
+ *  - measured: at the fixed size w800 in the hero copy
+ *    width the worst case genuinely overflows 2 lines (the
+ *    ellipsis has work to do — the contract is exercised,
+ *    not vacuous), while a short title fits on one line.
  *
  * The hero carries NO synopsis (decision 3): a description
  * on the fixture never appears in the hero.
+ *
+ * 1.17.0: the fixed size is 44u (Home design v2; it was
+ * 52u in the 1.15/1.16 frame) and the copy width is the
+ * v2 block (window 960 − start 98 − end 28 = 834u). The
+ * composed hero stands at the v2 height (0.70 x 540 = 378).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -75,7 +81,7 @@ class HeroTitleFitTest {
         composeRule.setContent {
             TvHero(
                 media = media(title),
-                heroHeight = 313.2.dp,
+                heroHeight = 378.dp,
                 inList = false,
                 index = 0,
                 count = 1,
@@ -94,40 +100,40 @@ class HeroTitleFitTest {
         return nodes.single().size.height / 2f
     }
 
-    @Test fun `worst-case title occupies exactly two lines at the fixed 52`() {
+    @Test fun `worst-case title occupies exactly two lines at the fixed 44`() {
         composeHero(worstCaseTitle)
         val h = titleHeightDp(worstCaseTitle)
-        // Two lines at 52u, line height 1.0: 104u, with the
+        // Two lines at 44u, line height 1.0: 88u, with the
         // font's line box tolerance — and crucially NOT the
-        // ~52 a stepped-down fit would have produced at a
+        // ~44 a stepped-down fit would have produced at a
         // smaller size wrapping differently, nor 3+ lines.
-        assertTrue("two-line height expected (~104dp), was $h", h in 96f..114f)
+        assertTrue("two-line height expected (~88dp), was $h", h in 80f..98f)
     }
 
     @Test fun `long real title occupies two lines, full text in semantics`() {
         composeHero(longRealTitle)
         val h = titleHeightDp(longRealTitle)
-        assertTrue("two-line height expected (~104dp), was $h", h in 96f..114f)
+        assertTrue("two-line height expected (~88dp), was $h", h in 80f..98f)
         // Semantics carries the whole title: the ellipsis is
         // paint-only.
         composeRule.onNodeWithText(longRealTitle).assertExists()
     }
 
-    @Test fun `short title is exactly one line at 52`() {
+    @Test fun `short title is exactly one line at 44`() {
         composeHero("One Piece")
         val h = titleHeightDp("One Piece")
-        assertTrue("one-line height expected (~52dp), was $h", h in 46f..60f)
+        assertTrue("one-line height expected (~44dp), was $h", h in 38f..52f)
     }
 
-    @Test fun `the ellipsis genuinely engages at 52 - measured`() {
+    @Test fun `the ellipsis genuinely engages at 44 - measured`() {
         var worstOverflows = false
         var shortFitsOneLine = false
         composeRule.setContent {
             val measurer = rememberTextMeasurer()
             val density = LocalDensity.current
-            // The hero copy width at 960: window 960 - hero
-            // pads (4 + 28) - copy side (24 + 24) = 880u.
-            val copyWidthPx = with(density) { 880.dp.roundToPx() }
+            // The hero copy width at 960 (1.17.0): window
+            // 960 - content start 98 - end 28 = 834u.
+            val copyWidthPx = with(density) { 834.dp.roundToPx() }
             val style = TextStyle(
                 fontSize = TvHomeSpec.HERO_TITLE.sp,
                 fontWeight = FontWeight.W800,
@@ -149,15 +155,17 @@ class HeroTitleFitTest {
             shortFitsOneLine = short.lineCount <= 1 && !short.hasVisualOverflow
         }
         composeRule.waitForIdle()
-        assertTrue("the worst case must overflow 2 lines at the fixed 52 (ellipsis contract)", worstOverflows)
-        assertTrue("a short title must fit one line at 52", shortFitsOneLine)
+        assertTrue("the worst case must overflow 2 lines at the fixed 44 (ellipsis contract)", worstOverflows)
+        assertTrue("a short title must fit one line at 44", shortFitsOneLine)
     }
 
     @Test fun `no synopsis in the hero, meta line present and uppercase`() {
         composeHero(longRealTitle)
         composeRule.onNodeWithText("A synopsis that must never appear in the hero.")
             .assertDoesNotExist()
-        composeRule.onNodeWithText("ACTION · ADVENTURE · FANTASY · 24 EPISODES")
+        // 1.17.0 meta: genres · year (the year wins over the
+        // episode count; no score on this fixture).
+        composeRule.onNodeWithText("ACTION · ADVENTURE · FANTASY · 2026")
             .assertExists()
     }
 }

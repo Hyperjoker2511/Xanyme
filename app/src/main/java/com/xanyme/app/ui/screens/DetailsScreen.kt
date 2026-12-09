@@ -1,6 +1,5 @@
 package com.xanyme.app.ui.screens
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.size
@@ -12,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,6 +66,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -106,7 +107,6 @@ import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import com.xanyme.app.ui.theme.TextSecondary
 import com.xanyme.app.ui.tv.TvColors
-import com.xanyme.app.ui.tv.TvMotion
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvBoxFocus
@@ -170,7 +170,11 @@ fun DetailsScreen(
     onPlaySession: (String, Int) -> Unit,
     onOpenDetails: (Int) -> Unit,
     onBack: () -> Unit,
-    onOpenSources: () -> Unit = {}
+    onOpenSources: () -> Unit = {},
+    // TV Overview genre chips (1.17.0): a chip tap browses
+    // that genre — wired in MainActivity to the same
+    // browse?genre= navigation Home's chips use.
+    onBrowseGenre: (String) -> Unit = {}
 ) {
     var media by remember { mutableStateOf<Media?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -643,83 +647,107 @@ fun DetailsScreen(
         }
     }
 
-    // ---- TV Details (1.15.0, Zangetsu frame §3.5 as corrected
-    // by C-B5 / C-B14): two panes on flat TvColors.Bg, measured
-    // from the screen edge — no rail, no shell inset, no
-    // backdrop band anywhere. Every action and data path is the
+    // ---- TV Details (1.17.0, the commissioned single-scroll
+    // design — spec §2/§3, accent WHITE per decision D-ACCENT):
+    // ONE LazyColumn over a full-bleed backdrop washing into
+    // TvColors.Bg. Header (poster + "Your progress", pills,
+    // title, romaji, 3-line synopsis, 5-stat card, countdown),
+    // THREE actions (Resume/Play, Download, Status), the
+    // focus-select tab row, then the active tab's body as
+    // items of the SAME column — episode rows stay individual
+    // lazy items, so the recycling discipline of the 2026-12-02
+    // lag restructure holds (a plain switch stands in for the
+    // two-pane frame's AnimatedContent host, which cannot wrap
+    // lazy items). Supersedes the 1.15.0 two-pane frame: its
+    // extra left-pane doors (Search episodes as a button, the
+    // matched-source line, a standalone Tracking button) are
+    // gone by design — Tracking opens from inside the status
+    // sheet instead. Every action and data path is the
     // screen's existing engine (playEpisode, markEpisode, the
-    // source picks, pairing, AniList sync), shared with the
-    // phone face; only the presentation is new. 1.16.0: the
-    // frame's Download button joins the left pane in §3.5's
-    // order now that the Downloads engine exists (it opens the
-    // Episodes tab, where each row carries its own download
-    // action following DownloadEngine.items) — in 1.15.0 it was
-    // omitted on purpose, a dead button being forbidden.
+    // pick store, pairing, AniList sync, DownloadEngine),
+    // shared with the phone face; only the presentation is new.
     val tvDetailsPane: @Composable () -> Unit = {
-        val accent = AccentStore.current.color
         val tvContext = androidx.compose.ui.platform.LocalContext.current
-        val trackerConnected = remember { AniListAuth.isSignedIn(tvContext) }
         val tvListState = androidx.compose.foundation.lazy.rememberLazyListState()
         val tvPlayFocus = remember { androidx.compose.ui.focus.FocusRequester() }
         val tvPickerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-        val tvEpisodesTabFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-        var tvEpisodesFocusTick by remember { mutableStateOf(0) }
-        // Downloads (1.16.0): the engine's live item list —
-        // each episode row's download action reads its face
-        // from here, keyed by (mediaId, episode number, the
-        // current source pick's id).
+        val tvFirstRowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+        // Downloads (1.16.0): the engine's live item list — the
+        // episode rows' download-state lines and the select
+        // mode's Downloaded locks read it, keyed by (mediaId,
+        // episode number, the effective source's id).
         val downloadItems by DownloadEngine.items.collectAsState()
-        // The pane's plain-words note for a download tap that
-        // can't run (the episode isn't on the picked source);
-        // shown under the Episodes header — the epSearchNote
-        // pattern, homed in the tab the tap happened in.
-        var tvDownloadNote by remember { mutableStateOf<String?>(null) }
         var tvFocusClaimed by remember { mutableStateOf(false) }
+        // Download select mode (spec §3): the ticked episode
+        // numbers, spanning ranges; entering lands on the
+        // Episodes tab, leaving (tab switch / Cancel / confirm)
+        // clears the ticks.
+        var selectMode by remember { mutableStateOf(false) }
+        var pickedEps by remember { mutableStateOf<Set<Int>>(emptySet()) }
+        var tvSelectFocusTick by remember { mutableStateOf(0) }
+        fun exitSelectMode() {
+            selectMode = false
+            pickedEps = emptySet()
+        }
+        fun selectTab(i: Int) {
+            if (i != 1 && selectMode) exitSelectMode()
+            tab = i
+        }
+        // The pick write path (the same one the phone Sources
+        // tab performs): the in-memory choice and the stored
+        // per-anime pick move together.
+        fun setPick(choice: String) {
+            pickChoice = choice
+            scope.launch { db.source().setPick(AnimeSourcePick(mediaId, choice)) }
+        }
         // Play autofocus, latched once per screen entry (the
-        // same discipline as the phone face's claim below).
+        // same discipline as the phone face's claim).
         LaunchedEffect(Unit) {
             if (!tvFocusClaimed) {
                 tvFocusClaimed = true
                 runCatching { tvPlayFocus.requestFocus() }
             }
         }
-        // Play with no pick: the Sources tab opens and focus
-        // lands on its Auto row — the TV twin of the phone
-        // picker-focus effect above.
+        // "See sources" (the Episodes empty states): the
+        // Sources tab opens and focus lands on its Auto card —
+        // the TV twin of the phone picker-focus effect above
+        // (Play with no pick bumps the same tick via
+        // playEpisode).
         LaunchedEffect(focusPickerTick) {
             if (focusPickerTick > 0) {
                 tab = 2
                 runCatching { tvPickerFocus.requestFocus() }
             }
         }
-        // Download (left pane): the Episodes tab opens and
-        // focus lands on its tab segment — the same tick +
-        // requester discipline as the picker effect above;
-        // landing focus on the segment also selects it
-        // (the tab bar's switch-on-focus rule).
-        LaunchedEffect(tvEpisodesFocusTick) {
-            if (tvEpisodesFocusTick > 0) {
-                tab = 1
-                runCatching { tvEpisodesTabFocus.requestFocus() }
+        // Download pressed: the Episodes tab is showing in
+        // select mode; focus lands on the first episode row
+        // once it has composed (the two-frame latch).
+        LaunchedEffect(tvSelectFocusTick) {
+            if (tvSelectFocusTick > 0) {
+                androidx.compose.runtime.withFrameNanos { }
+                androidx.compose.runtime.withFrameNanos { }
+                runCatching { tvFirstRowFocus.requestFocus() }
             }
         }
-        // Jump-to-episode scroll against the TV list: header
-        // item, then (multi-range shows only) the jump/search
-        // item and the range rail precede the first row.
+        // Jump-to-episode scroll against this list: chrome
+        // items 0–2 (header, actions, tabs), the episodes
+        // header at 3, then — multi-range shows only — the
+        // jump/search item and the top range rail precede the
+        // first row.
         LaunchedEffect(pendingJumpEp, activeChunkIdx) {
             val n = pendingJumpEp ?: return@LaunchedEffect
             val pos = activeChunk.indexOfFirst { it.number == n }
             if (pos >= 0) {
-                val firstRow = 1 + (if (epChunks.size > 1) 2 else 0)
+                val firstRow = 4 + (if (epChunks.size > 1) 2 else 0)
                 runCatching { tvListState.animateScrollToItem(firstRow + pos) }
             }
         }
         val nextEp = (watchedEp + 1).coerceAtLeast(1)
-        val tvPlayLabel = if (watchedEp > 0 || (epProgress[nextEp]?.positionMs ?: 0L) > 0L) {
-            "Continue E$nextEp"
-        } else {
-            "Play"
-        }
+        val tvPlayLabel = detailsPlayLabel(
+            watchedEp = watchedEp,
+            nextEp = nextEp,
+            nextPositionMs = epProgress[nextEp]?.positionMs ?: 0L
+        )
         val cleanSynopsis = remember(m.description) {
             m.description
                 ?.replace(Regex("<[^>]*>"), "")
@@ -727,967 +755,1164 @@ fun DetailsScreen(
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
         }
-        Row(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
-            // ---- Left pane: fixed 300u, the focus column ----
-            Column(modifier = Modifier.width(du(300f)).fillMaxHeight()) {
-                // Back (padding L8 / T4).
-                Row(modifier = Modifier.padding(start = du(8f), top = du(4f))) {
-                    var backFocused by remember { mutableStateOf(false) }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(du(24f)))
-                            .background(if (backFocused) Color.White else Color.Transparent)
-                            .tvPillFocus()
-                            .onFocusChanged { backFocused = it.isFocused }
-                            .clickable { onBack() }
-                            .padding(horizontal = du(14f), vertical = du(8f)),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = if (backFocused) Color.Black else TvColors.Text,
-                            modifier = Modifier.size(du(20f))
+        // Auto's failover, when it happened: the sources Auto
+        // passed over because they couldn't load. Shown on the
+        // Episodes header and the Sources tab while the pick
+        // is Auto's (or not yet made).
+        val failoverNote = autoFailoverNote(displayMatches, autoResolvedMatch)
+        val showFailover = (pickChoice == "auto" || pickChoice == null) && failoverNote != null
+        Box(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
+            // Full-bleed backdrop: the banner (fallback cover)
+            // behind everything, washing to TvColors.Bg — solid
+            // by ~62% of the height, and from the left edge.
+            AsyncImage(
+                model = coil.request.ImageRequest.Builder(tvContext)
+                    .data(m.bannerImage ?: m.coverUrl()).size(960, 540).crossfade(false).build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.38f to Color.Transparent,
+                            0.62f to TvColors.Bg,
+                            1f to TvColors.Bg
                         )
-                        Spacer(modifier = Modifier.width(du(6f)))
-                        Text(
-                            "Back",
-                            color = if (backFocused) Color.Black else TvColors.Text,
-                            fontSize = su(15f),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                // Poster — flex-5 zone, cover-fit (the crop is
-                // the frame's own behaviour, C-N1). Long-press /
-                // focused actions button opens the same poster
-                // actions dialog as the phone face.
-                Box(
-                    modifier = Modifier
-                        .weight(5f)
-                        .fillMaxWidth()
-                        .padding(start = du(20f), top = du(8f), end = du(12f))
-                ) {
-                    var posterFocused by remember { mutableStateOf(false) }
-                    AsyncImage(
-                        model = coil.request.ImageRequest.Builder(tvContext)
-                            .data(m.coverUrl()).size(320, 480).crossfade(false).build(),
-                        contentDescription = m.titleText(),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(du(12f)))
-                            .background(TvColors.Surface2)
-                            .tvFloatFocus()
-                            .onFocusChanged { posterFocused = it.isFocused || it.hasFocus }
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = { posterActionsOpen = true }
-                            )
                     )
-                    if (posterFocused) {
-                        com.xanyme.app.ui.components.PosterActionsButton(
-                            onClick = { posterActionsOpen = true },
-                            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                )
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0f to TvColors.Bg.copy(alpha = 0.90f),
+                            0.5f to TvColors.Bg.copy(alpha = 0.40f),
+                            1f to Color.Transparent
                         )
-                    }
-                }
-                // Title / meta / buttons — flex-4 scroll zone.
-                Column(
-                    modifier = Modifier
-                        .weight(4f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = du(20f), top = du(14f), end = du(12f), bottom = du(16f))
-                ) {
-                    Text(
-                        m.titleText(),
-                        color = TvColors.Text,
-                        fontSize = su(18f),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
                     )
-                    val metaParts = mutableListOf<String>()
-                    m.seasonYear?.let { metaParts += it.toString() }
-                    metaParts += if (m.episodes != null) {
-                        "${m.episodes} episodes"
-                    } else {
-                        episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
-                    }
-                    metaParts += prettyStatus(m.status)
-                    Text(
-                        metaParts.joinToString(" · "),
-                        color = TvColors.Secondary,
-                        fontSize = su(13f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = du(6f))
-                    )
-                    // "Your progress" — the pre-frame header
-                    // element, homed under the meta line.
-                    val totalEps = m.episodes ?: 0
-                    if (watchedEp > 0 && totalEps > 0) {
-                        Text(
-                            "Your progress — $watchedEp of $totalEps",
-                            color = TvColors.Secondary,
-                            fontSize = su(13f),
-                            modifier = Modifier.padding(top = du(10f))
-                        )
-                        androidx.compose.material3.LinearProgressIndicator(
-                            progress = { watchedEp.toFloat() / totalEps },
-                            color = accent,
-                            trackColor = TvColors.Surface2,
-                            modifier = Modifier
-                                .padding(top = du(6f))
-                                .fillMaxWidth()
-                                .height(du(4f))
-                                .clip(RoundedCornerShape(du(2f)))
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(du(22f)))
-                    Column(verticalArrangement = Arrangement.spacedBy(du(10f))) {
-                        // Play — white fill, black icon, autofocused.
-                        TvDetailsActionButton(
-                            label = tvPlayLabel,
-                            icon = Icons.Filled.PlayArrow,
-                            fill = Color.White,
-                            contentColor = Color.Black,
-                            iconSize = 26f,
-                            modifier = Modifier.focusRequester(tvPlayFocus),
-                            onClick = { playEpisode(nextEp) }
-                        )
-                        // Download (1.16.0, §3.5 order) — same
-                        // 52u / r8 / surface2 metrics as its
-                        // siblings. The button is the door, not
-                        // the download: it opens the Episodes
-                        // tab and moves focus to its segment;
-                        // each episode row there carries the
-                        // download action itself.
-                        TvDetailsActionButton(
-                            label = "Download",
-                            icon = Icons.Filled.Download,
-                            fill = TvColors.Surface2,
-                            contentColor = TvColors.Text,
-                            onClick = {
-                                tab = 1
-                                tvEpisodesFocusTick++
-                            }
-                        )
-                        // Matched-source line + "Wrong title?"
-                        // (Q10 / C-B5): a summary of the pick
-                        // state — Auto-first, naming its pick —
-                        // and the door into the Sources tab,
-                        // where the full picker and the pairing
-                        // correction live.
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(du(52f))
-                                .clip(RoundedCornerShape(du(8f)))
-                                .background(TvColors.Surface2)
-                                .tvBoxFocus(RoundedCornerShape(du(8f)))
-                                .clickable { tab = 2 }
-                                .padding(horizontal = du(16f)),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    when {
-                                        LoadedExtensions.all().isEmpty() -> "No sources installed"
-                                        pickChoice == null -> "No source picked yet"
-                                        pickChoice == "auto" ->
-                                            autoResolvedMatch?.let { "Auto · ${it.source.name}" }
-                                                ?: "Auto · no match yet"
-                                        selected != null -> selected.source.name
-                                        else -> "Your pick isn't available"
-                                    },
-                                    color = TvColors.Text,
-                                    fontSize = su(14f),
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                )
+            )
+            LazyColumn(
+                state = tvListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = du(48f), end = du(48f), top = du(28f),
+                    bottom = if (selectMode && tab == 1) du(84f) else du(32f)
+                ),
+                verticalArrangement = Arrangement.spacedBy(du(12f))
+            ) {
+                // ---- Header ----
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(du(22f))) {
+                        Column(modifier = Modifier.width(du(120f))) {
+                            var posterFocused by remember { mutableStateOf(false) }
+                            Box {
+                                AsyncImage(
+                                    model = coil.request.ImageRequest.Builder(tvContext)
+                                        .data(m.coverUrl()).size(240, 360).crossfade(false).build(),
+                                    contentDescription = m.titleText(),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(du(120f), du(180f))
+                                        .clip(RoundedCornerShape(du(10f)))
+                                        .background(TvColors.Surface2)
+                                        .tvFloatFocus()
+                                        .onFocusChanged { posterFocused = it.isFocused || it.hasFocus }
+                                        .combinedClickable(
+                                            onClick = {},
+                                            onLongClick = { posterActionsOpen = true }
+                                        )
                                 )
+                                if (posterFocused) {
+                                    com.xanyme.app.ui.components.PosterActionsButton(
+                                        onClick = { posterActionsOpen = true },
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                                    )
+                                }
+                            }
+                            // "Your progress" under the poster:
+                            // watched of the AniList total, or
+                            // of the matched count when AniList
+                            // gives no total.
+                            val progressTotal = m.episodes ?: matchedCount
+                            if ((watchedEp > 0 || epProgress.isNotEmpty()) && progressTotal > 0) {
                                 Text(
-                                    if (pickChoice != null && selected != null) {
-                                        "${com.xanyme.app.data.coverageText(matchedCount, m.episodes)} · Wrong title?"
-                                    } else {
-                                        "Wrong title?"
-                                    },
-                                    color = TvColors.Secondary,
+                                    "Your progress — $watchedEp of $progressTotal",
+                                    color = Color.White.copy(alpha = 0.80f),
+                                    fontSize = su(9f),
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(top = du(6f))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = du(3f))
+                                        .fillMaxWidth()
+                                        .height(du(2.5f))
+                                        .clip(RoundedCornerShape(du(2f)))
+                                        .background(Color.White.copy(alpha = 0.15f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(
+                                                (watchedEp.toFloat() / progressTotal).coerceIn(0f, 1f)
+                                            )
+                                            .fillMaxHeight()
+                                            .background(Color.White)
+                                    )
+                                }
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(du(6f)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Status pill: glass, coloured dot
+                                // (Releasing emerald, Finished
+                                // sky, anything else amber).
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(du(24f)))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .padding(horizontal = du(8f), vertical = du(3f)),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(du(5f))
+                                            .clip(RoundedCornerShape(du(3f)))
+                                            .background(
+                                                when (m.status?.uppercase()) {
+                                                    "RELEASING" -> TvEmerald
+                                                    "FINISHED" -> TvSky
+                                                    else -> TvAmber
+                                                }
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.width(du(4f)))
+                                    Text(
+                                        prettyStatus(m.status),
+                                        color = TvColors.Text,
+                                        fontSize = su(9f),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                m.scoreText()?.let { score ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(du(24f)))
+                                            .background(Color.White.copy(alpha = 0.10f))
+                                            .padding(horizontal = du(8f), vertical = du(3f)),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("★", color = TvColors.Gold, fontSize = su(9f), fontWeight = FontWeight.Bold)
+                                        Spacer(modifier = Modifier.width(du(3f)))
+                                        Text(score, color = TvColors.Text, fontSize = su(9f), fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            Text(
+                                m.titleText(),
+                                color = TvColors.Text,
+                                fontSize = su(26f),
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = du(6f))
+                            )
+                            m.title?.romaji?.takeIf { it.isNotBlank() && it != m.titleText() }?.let { romaji ->
+                                Text(
+                                    romaji,
+                                    color = Color.White.copy(alpha = 0.55f),
                                     fontSize = su(12f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = du(2f))
                                 )
                             }
-                        }
-                        TvDetailsActionButton(
-                            label = "Search episodes",
-                            icon = Icons.Filled.Search,
-                            fill = TvColors.Surface2,
-                            contentColor = TvColors.Text,
-                            onClick = { tab = 1 }
-                        )
-                        // My List / current status — the sheet
-                        // (body level) sets the status. Active
-                        // (in the list) = accent icon + label.
-                        TvDetailsActionButton(
-                            label = if (inLibrary) prettyLibraryStatus(libraryStatus) else "My List",
-                            icon = if (inLibrary) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                            fill = TvColors.Surface2,
-                            contentColor = if (inLibrary) accent else TvColors.Text,
-                            onClick = { statusSheetOpen = true }
-                        )
-                        // Tracking — only when a tracker is
-                        // connected (AniList signed in).
-                        if (trackerConnected) {
-                            TvDetailsActionButton(
-                                label = "Tracking",
-                                icon = Icons.Filled.Sync,
-                                fill = TvColors.Surface2,
-                                contentColor = TvColors.Text,
-                                onClick = { trackingSheetOpen = true }
+                            cleanSynopsis?.let { synopsis ->
+                                Text(
+                                    synopsis,
+                                    color = Color.White.copy(alpha = 0.80f),
+                                    fontSize = su(11f),
+                                    lineHeight = su(15f),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = du(6f))
+                                )
+                            }
+                            // Stats card: five stats, hairline
+                            // dividers, one glass surface.
+                            val statCells = listOf(
+                                "Status" to prettyStatus(m.status),
+                                "Format" to prettyFormat(m.format),
+                                "Year" to (m.seasonYear?.toString() ?: "—"),
+                                "Episodes" to if (
+                                    m.status.equals("RELEASING", ignoreCase = true) &&
+                                    m.nextAiringEpisode?.episode != null && m.episodes != null
+                                ) {
+                                    "${(m.nextAiringEpisode!!.episode!! - 1).coerceAtLeast(0)} / ${m.episodes}"
+                                } else {
+                                    episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
+                                },
+                                "Duration" to (m.duration?.let { "$it min" } ?: "—")
                             )
-                        }
-                    }
-                }
-            }
-            // 1px hairline divider between the panes.
-            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(TvColors.Surface2))
-            // ---- Right pane: tab bar + tab body ----
-            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                // Tab bar, 56u — the tree's LIVE tab set in
-                // frame metrics (C-B5): Overview / Episodes /
-                // Sources / Related (Related only when
-                // relations exist, as today).
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(du(56f))
-                        .padding(horizontal = du(12f)),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(du(6f))
-                ) {
-                    TvDetailsTab("Overview", tab == 0) { tab = 0 }
-                    TvDetailsTab(
-                        "Episodes",
-                        tab == 1,
-                        modifier = Modifier.focusRequester(tvEpisodesTabFocus)
-                    ) { tab = 1 }
-                    TvDetailsTab("Sources", tab == 2) { tab = 2 }
-                    if (hasRelated) {
-                        TvDetailsTab("Related", tab == 3) { tab = 3 }
-                    }
-                }
-                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(TvColors.Surface2))
-                // Tab body (1.16.0, Part B): the four bodies
-                // switch through AnimatedContent on TvMotion's
-                // direction-aware tab transform — heading to a
-                // later tab slides the new body in from the
-                // right while the old one drifts left, going
-                // back mirrors it. The tab bar above keeps its
-                // behaviour exactly (switch-on-focus, same
-                // segments); only this switching host is new,
-                // and the bodies themselves are untouched.
-                AnimatedContent(
-                    targetState = tab,
-                    transitionSpec = TvMotion.tab { tabIndexOf(it) },
-                    label = "TvDetailsTabs",
-                    modifier = Modifier.fillMaxSize()
-                ) { activeTab ->
-                when {
-                    activeTab == 0 -> {
-                        // Overview — ONLY fetched data (C-B5):
-                        // synopsis, year, format, score, episode
-                        // count, status, genres, and the "18+"
-                        // chip when isAdult. No studios (cut,
-                        // R2-B1), no cast/director/version rows.
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                start = du(28f), end = du(28f), top = du(20f), bottom = du(24f)
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(du(16f))
-                        ) {
-                            if (m.isAdult) {
-                                item {
-                                    Box(
+                            Row(
+                                modifier = Modifier
+                                    .padding(top = du(8f))
+                                    .clip(RoundedCornerShape(du(8f)))
+                                    .background(Color.White.copy(alpha = 0.07f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(du(8f)))
+                                    .padding(vertical = du(8f)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                statCells.forEachIndexed { idx, (label, value) ->
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height(du(18f))
+                                                .background(Color.White.copy(alpha = 0.10f))
+                                        )
+                                    }
+                                    Column(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(du(6f)))
-                                            .background(TvColors.Surface2)
-                                            .padding(horizontal = du(10f), vertical = du(4f))
+                                            .weight(1f)
+                                            .padding(horizontal = du(8f))
                                     ) {
                                         Text(
-                                            "18+",
+                                            label.uppercase(),
+                                            color = Color.White.copy(alpha = 0.45f),
+                                            fontSize = su(7f),
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = su(0.8f),
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            value,
                                             color = TvColors.Text,
-                                            fontSize = su(12f),
-                                            fontWeight = FontWeight.Bold
+                                            fontSize = su(11f),
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = du(1f))
                                         )
                                     }
                                 }
                             }
-                            if (cleanSynopsis != null) {
+                            tvCountdownText(m.status, m.nextAiringEpisode, nowSec)?.let { countdown ->
+                                Text(
+                                    countdown,
+                                    color = TvColors.Text,
+                                    fontSize = su(11f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = du(6f))
+                                )
+                            }
+                        }
+                    }
+                }
+                // ---- Actions: THREE only ----
+                item {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(du(8f)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Resume/Play — white fill, black text;
+                        // the label is the phone branch's
+                        // resume-aware logic (detailsPlayLabel).
+                        Row(
+                            modifier = Modifier
+                                .height(du(27f))
+                                .clip(RoundedCornerShape(du(8f)))
+                                .background(Color.White)
+                                .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                .focusRequester(tvPlayFocus)
+                                .clickable { playEpisode(nextEp) }
+                                .padding(horizontal = du(16f)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(du(13f))
+                            )
+                            Spacer(modifier = Modifier.width(du(6f)))
+                            Text(
+                                tvPlayLabel,
+                                color = Color.Black,
+                                fontSize = su(12f),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        // Download — glass; the door into
+                        // select mode (spec §3). With no
+                        // effective source it can only open the
+                        // Episodes tab, whose empty states say
+                        // why in plain words.
+                        Row(
+                            modifier = Modifier
+                                .height(du(27f))
+                                .clip(RoundedCornerShape(du(8f)))
+                                .background(
+                                    if (selectMode) Color.White else Color.White.copy(alpha = 0.12f)
+                                )
+                                .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                .clickable {
+                                    when {
+                                        selectMode -> exitSelectMode()
+                                        selected != null -> {
+                                            selectMode = true
+                                            pickedEps = emptySet()
+                                            tab = 1
+                                            tvSelectFocusTick++
+                                        }
+                                        else -> tab = 1
+                                    }
+                                }
+                                .padding(horizontal = du(16f)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.Download,
+                                contentDescription = null,
+                                tint = if (selectMode) Color.Black else TvColors.Text,
+                                modifier = Modifier.size(du(12f))
+                            )
+                            Spacer(modifier = Modifier.width(du(6f)))
+                            Text(
+                                if (selectMode) "Selecting…" else "Download",
+                                color = if (selectMode) Color.Black else TvColors.Text,
+                                fontSize = su(12f),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        // Status — glass; opens the EXISTING
+                        // body-level status sheet (the five
+                        // statuses + removal, via
+                        // setLibraryStatus).
+                        Row(
+                            modifier = Modifier
+                                .height(du(27f))
+                                .clip(RoundedCornerShape(du(8f)))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                .clickable { statusSheetOpen = true }
+                                .padding(horizontal = du(16f)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to list",
+                                color = TvColors.Text,
+                                fontSize = su(12f),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.width(du(4f)))
+                            Text("▾", color = TvColors.Text, fontSize = su(10f))
+                        }
+                    }
+                }
+                // ---- Tabs (focus selects) ----
+                item {
+                    Column {
+                        Row(horizontalArrangement = Arrangement.spacedBy(du(6f))) {
+                            TvDetailsTab("Overview", tab == 0) { selectTab(0) }
+                            TvDetailsTab(
+                                if (anchoredEps.isNotEmpty()) {
+                                    "Episodes ${anchoredEps.size}"
+                                } else {
+                                    "Episodes"
+                                },
+                                tab == 1
+                            ) { selectTab(1) }
+                            TvDetailsTab("Sources", tab == 2) { selectTab(2) }
+                            if (hasRelated) {
+                                TvDetailsTab("Related", tab == 3) { selectTab(3) }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = du(6f))
+                                .height(1.dp)
+                                .background(Color.White.copy(alpha = 0.10f))
+                        )
+                    }
+                }
+                // ---- Overview ----
+                if (tab == 0) {
+                    if (!m.genres.isNullOrEmpty()) {
+                        item {
+                            Column {
+                                TvDetailsSectionLabel("Genres")
+                                LazyRow(
+                                    modifier = Modifier.padding(top = du(6f)),
+                                    horizontalArrangement = Arrangement.spacedBy(du(6f))
+                                ) {
+                                    items(m.genres) { g ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(du(24f)))
+                                                .background(Color.White.copy(alpha = 0.10f))
+                                                .tvBoxFocus(RoundedCornerShape(du(24f)))
+                                                .clickable { onBrowseGenre(g) }
+                                                .padding(horizontal = du(12f), vertical = du(5f))
+                                        ) {
+                                            Text(
+                                                g,
+                                                color = TvColors.Text,
+                                                fontSize = su(11f),
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Column {
+                            TvDetailsSectionLabel("Synopsis")
+                            Text(
+                                cleanSynopsis ?: "No synopsis available.",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = su(12f),
+                                lineHeight = su(17f),
+                                modifier = Modifier.padding(top = du(6f))
+                            )
+                        }
+                    }
+                }
+                // ---- Episodes ----
+                if (tab == 1) {
+                    when {
+                        LoadedExtensions.all().isEmpty() -> {
+                            item {
+                                TvDetailsEmptyState(
+                                    title = "No sources installed",
+                                    body = "Install a source from the Sources screen to watch this anime.",
+                                    buttonLabel = "Go to Sources",
+                                    onButton = onOpenSources
+                                )
+                            }
+                        }
+                        pickChoice == null -> {
+                            item {
+                                TvDetailsEmptyState(
+                                    title = "Pick a source to see its episodes — Auto uses the first source that has this anime.",
+                                    body = null,
+                                    buttonLabel = "See sources",
+                                    onButton = { focusPickerTick++ }
+                                )
+                            }
+                        }
+                        selected == null -> {
+                            item {
+                                TvDetailsEmptyState(
+                                    title = "None of your installed sources have this anime",
+                                    body = "Every source was checked. Install another source to watch it, or look at what each one said.",
+                                    buttonLabel = "See sources",
+                                    onButton = { focusPickerTick++ }
+                                )
+                            }
+                        }
+                        anchoredEps.isEmpty() -> {
+                            item {
+                                TvDetailsEmptyState(
+                                    title = "Not aired yet",
+                                    body = "Episodes will show up here once the first one airs.",
+                                    buttonLabel = null,
+                                    onButton = null
+                                )
+                            }
+                        }
+                        else -> {
+                            val sel = selected!!
+                            val selSourceId = sel.source.id.toString()
+                            val downloadedEps = downloadItems
+                                .filter {
+                                    it.mediaId == mediaId && it.sourceId == selSourceId &&
+                                        it.state == DownloadState.DONE
+                                }
+                                .map { it.episodeNumber }
+                                .toSet()
+                            item {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        if (selectMode) {
+                                            Text(
+                                                "Select episodes · tick a range pill to take the whole range",
+                                                color = TvColors.Text,
+                                                fontSize = su(11f),
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        } else {
+                                            Text(
+                                                "Streaming from ${sel.source.name}" +
+                                                    (if (pickChoice == "auto") " (Auto)" else "") +
+                                                    " · ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}",
+                                                color = Color.White.copy(alpha = 0.60f),
+                                                fontSize = su(11f)
+                                            )
+                                            if (showFailover) {
+                                                Text(
+                                                    failoverNote!!,
+                                                    color = TvAmber,
+                                                    fontSize = su(10f),
+                                                    modifier = Modifier.padding(top = du(3f))
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (selectMode) {
+                                        val allSelectable =
+                                            selectableEpisodeNumbers(anchoredEps, downloadedEps)
+                                        val everything = allSelectable.isNotEmpty() &&
+                                            pickedEps.containsAll(allSelectable)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(du(24f)))
+                                                .background(Color.White.copy(alpha = 0.10f))
+                                                .tvBoxFocus(RoundedCornerShape(du(24f)))
+                                                .clickable {
+                                                    pickedEps = if (everything) {
+                                                        emptySet()
+                                                    } else {
+                                                        allSelectable.toSet()
+                                                    }
+                                                }
+                                                .padding(horizontal = du(12f), vertical = du(5f))
+                                        ) {
+                                            Text(
+                                                if (everything) "Clear all" else "Select all",
+                                                color = TvColors.Text,
+                                                fontSize = su(10f),
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (epChunks.size > 1) {
                                 item {
                                     Column {
-                                        Text(
-                                            cleanSynopsis,
-                                            color = TvColors.Text,
-                                            fontSize = su(18f),
-                                            lineHeight = su(26.1f),
-                                            maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                            overflow = TextOverflow.Ellipsis
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = jumpText,
+                                                onValueChange = { jumpText = it.filter { c -> c.isDigit() }.take(5) },
+                                                label = { Text("Go to episode") },
+                                                singleLine = true,
+                                                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                                    focusedContainerColor = TvColors.Surface,
+                                                    unfocusedContainerColor = TvColors.Surface,
+                                                    focusedBorderColor = Color.White,
+                                                    unfocusedBorderColor = TvColors.Surface2,
+                                                    focusedTextColor = TvColors.Text,
+                                                    unfocusedTextColor = TvColors.Text,
+                                                    focusedLabelColor = Color.White,
+                                                    unfocusedLabelColor = TvColors.Secondary,
+                                                    cursorColor = Color.White
+                                                ),
+                                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                                                ),
+                                                modifier = Modifier.width(du(200f))
+                                            )
+                                            Spacer(modifier = Modifier.width(du(12f)))
+                                            TvSmallButton(
+                                                "Go",
+                                                onClick = {
+                                                    val n = jumpText.toIntOrNull()
+                                                    if (n != null) {
+                                                        val ci = epChunks.indexOfFirst { ch ->
+                                                            ch.any { it.number == n }
+                                                        }
+                                                        if (ci >= 0) {
+                                                            epRangeIdx = ci
+                                                            pendingJumpEp = n
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(top = du(12f)),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = epSearchText,
+                                                onValueChange = { epSearchText = it.take(60) },
+                                                label = { Text("Search episodes") },
+                                                singleLine = true,
+                                                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                                    focusedContainerColor = TvColors.Surface,
+                                                    unfocusedContainerColor = TvColors.Surface,
+                                                    focusedBorderColor = Color.White,
+                                                    unfocusedBorderColor = TvColors.Surface2,
+                                                    focusedTextColor = TvColors.Text,
+                                                    unfocusedTextColor = TvColors.Text,
+                                                    focusedLabelColor = Color.White,
+                                                    unfocusedLabelColor = TvColors.Secondary,
+                                                    cursorColor = Color.White
+                                                ),
+                                                modifier = Modifier.width(du(320f))
+                                            )
+                                            Spacer(modifier = Modifier.width(du(12f)))
+                                            TvSmallButton(
+                                                "Search",
+                                                onClick = {
+                                                    val q = epSearchText.trim()
+                                                    if (q.isEmpty()) {
+                                                        epSearchNote = null
+                                                    } else {
+                                                        val found =
+                                                            com.xanyme.app.data.episodeSearchMatches(q, anchoredEps)
+                                                        val first = found.firstOrNull()
+                                                        if (first == null) {
+                                                            epSearchNote = "No episode matches \"$q\""
+                                                        } else {
+                                                            val ci = epChunks.indexOfFirst { ch ->
+                                                                ch.any { it.number == first.number }
+                                                            }
+                                                            if (ci >= 0) {
+                                                                epRangeIdx = ci
+                                                                pendingJumpEp = first.number
+                                                            }
+                                                            epSearchNote = when {
+                                                                found.size == 1 ->
+                                                                    "Episode ${first.number} — tap it to watch"
+                                                                else ->
+                                                                    "${found.size} episodes match \"$q\" — showing the first, Episode ${first.number}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                            if (epSearchText.isNotEmpty() || epSearchNote != null) {
+                                                Spacer(modifier = Modifier.width(du(12f)))
+                                                TvSmallButton(
+                                                    "Clear",
+                                                    onClick = {
+                                                        epSearchText = ""
+                                                        epSearchNote = null
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        if (epSearchNote != null) {
+                                            Text(
+                                                epSearchNote!!,
+                                                color = TvColors.Secondary,
+                                                fontSize = su(14f),
+                                                modifier = Modifier.padding(top = du(8f))
+                                            )
+                                        }
+                                    }
+                                }
+                                item {
+                                    TvEpisodeRangeRail(
+                                        ranges = epRanges,
+                                        activeIndex = activeChunkIdx,
+                                        tickStates = if (selectMode) {
+                                            epChunks.map { ch ->
+                                                rangeTickState(
+                                                    selectableEpisodeNumbers(ch, downloadedEps),
+                                                    pickedEps
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onSelect = { ci ->
+                                            epRangeIdx = ci
+                                            if (selectMode) {
+                                                pickedEps = toggledRangeSelection(
+                                                    pickedEps,
+                                                    selectableEpisodeNumbers(epChunks[ci], downloadedEps)
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            itemsIndexed(
+                                activeChunk,
+                                key = { _, aep ->
+                                    "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                                }
+                            ) { rowIdx, aep ->
+                                TvDetailsEpRow(
+                                    aep = aep,
+                                    watchedEp = watchedEp,
+                                    prog = epProgress[aep.number],
+                                    showDurationMins = m.duration,
+                                    coverUrl = m.coverUrl(),
+                                    sourceName = sel.source.name,
+                                    isFiller = aep.number in fillerEpisodes,
+                                    isResume = aep.number == nextEp,
+                                    downloadItem = downloadItems.firstOrNull {
+                                        it.mediaId == mediaId &&
+                                            it.episodeNumber == aep.number &&
+                                            it.sourceId == selSourceId
+                                    },
+                                    selectMode = selectMode,
+                                    checked = aep.number in pickedEps,
+                                    isJumpTarget = pendingJumpEp == aep.number,
+                                    onJumpTargetReady = { pendingJumpEp = null },
+                                    rowFocusRequester = if (rowIdx == 0) tvFirstRowFocus else null,
+                                    onMain = {
+                                        if (selectMode) {
+                                            if (aep.sourceEpisode != null &&
+                                                aep.number !in downloadedEps
+                                            ) {
+                                                pickedEps = if (aep.number in pickedEps) {
+                                                    pickedEps - aep.number
+                                                } else {
+                                                    pickedEps + aep.number
+                                                }
+                                            }
+                                        } else {
+                                            playEpisode(aep.number)
+                                        }
+                                    },
+                                    onToggleWatched = {
+                                        markEpisode(aep.number, watched = !(aep.number <= watchedEp))
+                                    },
+                                    onActions = { epActionFor = aep.number }
+                                )
+                            }
+                            if (epChunks.size > 1) {
+                                item {
+                                    TvEpisodeRangeRail(
+                                        ranges = epRanges,
+                                        activeIndex = activeChunkIdx,
+                                        tickStates = if (selectMode) {
+                                            epChunks.map { ch ->
+                                                rangeTickState(
+                                                    selectableEpisodeNumbers(ch, downloadedEps),
+                                                    pickedEps
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onSelect = { ci ->
+                                            epRangeIdx = ci
+                                            if (selectMode) {
+                                                pickedEps = toggledRangeSelection(
+                                                    pickedEps,
+                                                    selectableEpisodeNumbers(epChunks[ci], downloadedEps)
+                                                )
+                                            }
+                                            scope.launch {
+                                                // Land on the new range's
+                                                // first rows, like a
+                                                // top-rail selection: the
+                                                // top rail is item 5 of
+                                                // this list.
+                                                runCatching { tvListState.animateScrollToItem(5) }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            item { Spacer(modifier = Modifier.height(du(20f))) }
+                        }
+                    }
+                }
+                // ---- Sources ----
+                if (tab == 2) {
+                    item {
+                        Column {
+                            Text(
+                                "Watch from",
+                                color = TvColors.Text,
+                                fontSize = su(16f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Your choice is remembered for this anime.",
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = su(11f),
+                                modifier = Modifier.padding(top = du(2f))
+                            )
+                            if (showFailover) {
+                                Row(
+                                    modifier = Modifier
+                                        .padding(top = du(8f))
+                                        .clip(RoundedCornerShape(du(8f)))
+                                        .background(TvAmber.copy(alpha = 0.12f))
+                                        .border(
+                                            1.dp, TvAmber.copy(alpha = 0.25f),
+                                            RoundedCornerShape(du(8f))
                                         )
-                                        if (cleanSynopsis.length > 300) {
+                                        .padding(du(10f)),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("↪", color = TvAmber, fontSize = su(11f))
+                                    Spacer(modifier = Modifier.width(du(6f)))
+                                    Text(
+                                        failoverNote!!,
+                                        color = Color(0xFFFDE68A),
+                                        fontSize = su(11f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        if (LoadedExtensions.all().isEmpty()) {
+                            Column {
+                                Text(
+                                    "No sources are installed yet. Install a source from the Sources screen to play this anime.",
+                                    color = TvColors.Secondary,
+                                    fontSize = su(12f)
+                                )
+                                Spacer(modifier = Modifier.height(du(8f)))
+                                TvSmallButton("Go to Sources", onClick = onOpenSources)
+                            }
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(du(8f))) {
+                                item {
+                                    TvSourceCard(
+                                        title = "Auto",
+                                        line = if (autoResolvedMatch != null) {
+                                            "Auto · playing ${autoResolvedMatch.source.name}"
+                                        } else {
+                                            "Auto · no source has this anime"
+                                        },
+                                        sub = if (showFailover) {
+                                            "Skipped ${autoSkippedNames(displayMatches, autoResolvedMatch).joinToString(", ")}"
+                                        } else {
+                                            "Uses the first source that has it"
+                                        },
+                                        selected = pickChoice == "auto" || pickChoice == null,
+                                        good = autoResolvedMatch != null,
+                                        modifier = Modifier.focusRequester(tvPickerFocus),
+                                        onClick = { setPick("auto") }
+                                    )
+                                }
+                                items(displayMatches, key = { it.source.id }) { match ->
+                                    val line: String
+                                    val good: Boolean
+                                    val dim: Boolean
+                                    when (match) {
+                                        is SourceMatch.Has -> {
+                                            val srcCount = match.episodes.count { ep ->
+                                                ep.episode_number % 1f == 0f &&
+                                                    (m.episodes == null ||
+                                                        ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
+                                            }
+                                            val aired = (m.nextAiringEpisode?.episode?.minus(1))
+                                                ?: m.episodes ?: srcCount
+                                            line = "Has this anime · ${minOf(aired, srcCount)} episodes"
+                                            good = true
+                                            dim = false
+                                        }
+                                        is SourceMatch.Errored -> {
+                                            line = "Couldn't load — try again later"
+                                            good = false
+                                            dim = true
+                                        }
+                                        is SourceMatch.HealthFailed -> {
+                                            line = "Couldn't load — try again later"
+                                            good = false
+                                            dim = true
+                                        }
+                                        is SourceMatch.NoMatch -> {
+                                            line = "Doesn't have this anime"
+                                            good = false
+                                            dim = true
+                                        }
+                                        is SourceMatch.Checking -> {
+                                            line = "Checking…"
+                                            good = false
+                                            dim = false
+                                        }
+                                    }
+                                    TvSourceCard(
+                                        title = match.source.name,
+                                        line = line,
+                                        sub = when {
+                                            pickChoice == "auto" &&
+                                                autoResolvedMatch?.source?.id == match.source.id ->
+                                                "In use by Auto"
+                                            match is SourceMatch.Has && match.checkFailed ->
+                                                "Didn't pass its check — you can still try it"
+                                            match is SourceMatch.Has && match.paired ->
+                                                "Paired by you"
+                                            else -> null
+                                        },
+                                        selected = pickChoice == match.source.id.toString(),
+                                        good = good,
+                                        dim = dim,
+                                        onClick = if (match is SourceMatch.Has) {
+                                            { setPick(match.source.id.toString()) }
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // The pairing door, under the strip: the
+                    // selected source's re-pair / unpair when it
+                    // was paired by hand, and "Find it on X" for
+                    // every source that didn't match — the same
+                    // pairingSource dialog the phone tab opens.
+                    val selMatch = displayMatches.firstOrNull {
+                        it.source.id == selected?.source?.id
+                    }
+                    val unmatched = displayMatches.filter {
+                        it is SourceMatch.NoMatch || it is SourceMatch.Errored
+                    }
+                    if ((selMatch is SourceMatch.Has && selMatch.paired) || unmatched.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(du(8f))) {
+                                if (selMatch is SourceMatch.Has && selMatch.paired) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(du(8f))
+                                    ) {
+                                        Text(
+                                            "Wrong title?",
+                                            color = Color.White.copy(alpha = 0.60f),
+                                            fontSize = su(11f),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TvSmallButton(
+                                            "Change pairing",
+                                            onClick = { pairingSource = selMatch.source }
+                                        )
+                                        TvSmallButton(
+                                            "Remove pairing",
+                                            onClick = {
+                                                scope.launch {
+                                                    db.sourceShow().deletePair(mediaId, selMatch.source.id)
+                                                    pairTick++
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                                for (match in unmatched) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(du(8f))
+                                    ) {
+                                        Text(
+                                            "Wrong title on ${match.source.name}?",
+                                            color = Color.White.copy(alpha = 0.60f),
+                                            fontSize = su(11f),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TvSmallButton(
+                                            "Find it on ${match.source.name}",
+                                            onClick = { pairingSource = match.source }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // ---- Related ----
+                if (tab == 3 && hasRelated) {
+                    items(related.chunked(6), key = { row -> row.first().second.id }) { rowEntries ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(du(10f))) {
+                            for ((edge, node) in rowEntries) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(2f / 3f)
+                                            .clip(RoundedCornerShape(du(8f)))
+                                            .background(TvColors.Surface2)
+                                            .tvFloatFocus()
+                                            .clickable { onOpenDetails(node.id) }
+                                    ) {
+                                        AsyncImage(
+                                            model = coil.request.ImageRequest.Builder(tvContext)
+                                                .data(node.coverUrl()).size(240, 360).crossfade(false).build(),
+                                            contentDescription = node.titleText(),
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        node.scoreText()?.let { score ->
                                             Box(
                                                 modifier = Modifier
-                                                    .padding(top = du(12f))
-                                                    .clip(RoundedCornerShape(du(8f)))
-                                                    .background(TvColors.Surface2)
-                                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
-                                                    .clickable { expanded = !expanded }
-                                                    .padding(horizontal = du(14f), vertical = du(8f))
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(du(4f))
+                                                    .clip(RoundedCornerShape(du(24f)))
+                                                    .background(Color.Black.copy(alpha = 0.70f))
+                                                    .padding(horizontal = du(5f), vertical = du(2f))
                                             ) {
                                                 Text(
-                                                    if (expanded) "Show less" else "Read more",
-                                                    color = TvColors.Text,
-                                                    fontSize = su(14f),
+                                                    "★ $score",
+                                                    color = TvColors.Gold,
+                                                    fontSize = su(8f),
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(du(10f))) {
-                                    TvFactRow(
-                                        "Year",
-                                        when {
-                                            m.seasonYear != null && !m.season.isNullOrBlank() ->
-                                                "${m.season.lowercase().replaceFirstChar { it.uppercase() }} ${m.seasonYear}"
-                                            m.seasonYear != null -> m.seasonYear.toString()
-                                            else -> "—"
-                                        }
+                                    Text(
+                                        node.titleText(),
+                                        color = TvColors.Text,
+                                        fontSize = su(10f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = du(4f))
                                     )
-                                    TvFactRow("Format", prettyFormat(m.format))
-                                    m.scoreText()?.let { TvFactRow("Score", "★ $it", TvColors.Gold) }
-                                    TvFactRow(
-                                        "Episodes",
-                                        episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
+                                    Text(
+                                        edge.relationType?.replace("_", " ")?.lowercase()
+                                            ?.replaceFirstChar { it.uppercase() } ?: "",
+                                        color = Color.White.copy(alpha = 0.70f),
+                                        fontSize = su(9f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = du(1f))
                                     )
-                                    TvFactRow("Status", prettyStatus(m.status))
-                                    m.duration?.let { TvFactRow("Duration", "$it min") }
                                 }
                             }
-                            item { CountdownLine(m, nowSec) }
-                            if (!m.genres.isNullOrEmpty()) {
-                                item {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(du(8f))) {
-                                        items(m.genres) { g ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(du(24f)))
-                                                    .background(TvColors.Surface2)
-                                                    .padding(horizontal = du(14f), vertical = du(7f))
-                                            ) {
-                                                Text(
-                                                    g,
-                                                    color = TvColors.Text,
-                                                    fontSize = su(14f),
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    activeTab == 2 -> {
-                        // Sources — the full picker, surviving
-                        // IN FULL (C-B5): Auto first naming its
-                        // pick, per-source coverage, pairing
-                        // correction. Restyled to frame metrics
-                        // only; the writes are the picker's own.
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                start = du(28f), end = du(28f), top = du(20f), bottom = du(24f)
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(du(8f))
-                        ) {
-                            item {
-                                Text(
-                                    "Watch from",
-                                    color = TvColors.Text,
-                                    fontSize = su(20f),
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(bottom = du(4f))
-                                )
-                            }
-                            if (LoadedExtensions.all().isEmpty()) {
-                                item {
-                                    Column {
-                                        Text(
-                                            "No sources are installed yet. Install a source from the Sources screen to play this anime.",
-                                            color = TvColors.Secondary,
-                                            fontSize = su(15f)
-                                        )
-                                        Spacer(modifier = Modifier.height(du(12f)))
-                                        TvSmallButton("Go to Sources", onClick = onOpenSources)
-                                    }
-                                }
-                            } else {
-                                item {
-                                    val autoSelected = pickChoice == "auto"
-                                    val autoResolved = autoResolvedMatch
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(du(12f)))
-                                            .background(TvColors.Surface)
-                                            .then(
-                                                if (autoSelected) {
-                                                    Modifier.border(2.dp, accent, RoundedCornerShape(du(12f)))
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                            .focusRequester(tvPickerFocus)
-                                            .tvFrameRowFocus(accent)
-                                            .clickable {
-                                                pickChoice = "auto"
-                                                scope.launch {
-                                                    db.source().setPick(AnimeSourcePick(mediaId, "auto"))
-                                                }
-                                            }
-                                            .padding(du(16f)),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                "Auto",
-                                                color = TvColors.Text,
-                                                fontSize = su(16f),
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1
-                                            )
-                                            Text(
-                                                if (autoResolved != null) {
-                                                    "Plays from ${autoResolved.source.name} — the first source that has this anime"
-                                                } else {
-                                                    "No match found yet"
-                                                },
-                                                color = TvColors.Secondary,
-                                                fontSize = su(14f),
-                                                modifier = Modifier.padding(top = du(2f))
-                                            )
-                                        }
-                                        if (autoSelected) {
-                                            DetailsTag("Selected")
-                                        }
-                                    }
-                                }
-                                items(displayMatches, key = { it.source.id }) { match ->
-                                    val isSelected = pickChoice == match.source.id.toString()
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(du(12f)))
-                                            .background(TvColors.Surface)
-                                            .then(
-                                                if (isSelected) {
-                                                    Modifier.border(2.dp, accent, RoundedCornerShape(du(12f)))
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .tvFrameRowFocus(accent)
-                                                .then(
-                                                    if (match is SourceMatch.Has) {
-                                                        Modifier.clickable {
-                                                            pickChoice = match.source.id.toString()
-                                                            scope.launch {
-                                                                db.source().setPick(
-                                                                    AnimeSourcePick(
-                                                                        mediaId,
-                                                                        match.source.id.toString()
-                                                                    )
-                                                                )
-                                                            }
-                                                        }
-                                                    } else {
-                                                        Modifier
-                                                    }
-                                                )
-                                                .padding(du(16f)),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    match.source.name,
-                                                    color = TvColors.Text,
-                                                    fontSize = su(16f),
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                val stateText: String
-                                                val stateColor: Color
-                                                when (match) {
-                                                    is SourceMatch.Has -> {
-                                                        if (match.checkFailed) {
-                                                            stateText = "Didn't pass its check — you can still try it"
-                                                            stateColor = MaterialTheme.colorScheme.error
-                                                        } else {
-                                                            stateText = com.xanyme.app.data.coverageText(
-                                                                match.episodes.count { ep ->
-                                                                    ep.episode_number % 1f == 0f &&
-                                                                        (m.episodes == null ||
-                                                                            ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
-                                                                },
-                                                                m.episodes
-                                                            )
-                                                            stateColor = TvColors.Secondary
-                                                        }
-                                                    }
-                                                    is SourceMatch.NoMatch -> {
-                                                        stateText = "Couldn't find it on ${match.source.name}"
-                                                        stateColor = TvColors.Secondary
-                                                    }
-                                                    is SourceMatch.Errored -> {
-                                                        stateText = "Couldn't check"
-                                                        stateColor = TvColors.Secondary
-                                                    }
-                                                    is SourceMatch.HealthFailed -> {
-                                                        val r = showableReason(match.reason)
-                                                        stateText = if (r != null) {
-                                                            "Didn't pass its check: $r"
-                                                        } else {
-                                                            "Didn't pass its check"
-                                                        }
-                                                        stateColor = MaterialTheme.colorScheme.error
-                                                    }
-                                                    is SourceMatch.Checking -> {
-                                                        stateText = "Checking…"
-                                                        stateColor = TvColors.Secondary
-                                                    }
-                                                }
-                                                Text(
-                                                    stateText,
-                                                    color = stateColor,
-                                                    fontSize = su(14f),
-                                                    modifier = Modifier.padding(top = du(2f))
-                                                )
-                                                if (match is SourceMatch.Has && match.anime.title.isNotBlank() &&
-                                                    !match.anime.title.equals(m.titleText(), ignoreCase = true)
-                                                ) {
-                                                    Text(
-                                                        "Listed as “${match.anime.title}”",
-                                                        color = TvColors.Secondary,
-                                                        fontSize = su(13f),
-                                                        modifier = Modifier.padding(top = du(2f))
-                                                    )
-                                                }
-                                                if (match is SourceMatch.Has && match.paired) {
-                                                    Text(
-                                                        "Paired by you",
-                                                        color = TvColors.Secondary,
-                                                        fontSize = su(13f),
-                                                        modifier = Modifier.padding(top = du(2f))
-                                                    )
-                                                }
-                                            }
-                                            if (isSelected) {
-                                                DetailsTag("Selected")
-                                            }
-                                            if (pickChoice == "auto" && selected?.source?.id == match.source.id) {
-                                                DetailsTag("Auto's pick")
-                                            }
-                                        }
-                                        // Pairing controls — siblings
-                                        // below the pick row, as on
-                                        // the phone face (never
-                                        // nested inside the clickable).
-                                        if (match is SourceMatch.Has && match.paired) {
-                                            Row(
-                                                modifier = Modifier.padding(
-                                                    start = du(16f), end = du(16f), bottom = du(14f)
-                                                ),
-                                                horizontalArrangement = Arrangement.spacedBy(du(8f))
-                                            ) {
-                                                TvSmallButton(
-                                                    "Change pairing",
-                                                    onClick = { pairingSource = match.source }
-                                                )
-                                                TvSmallButton(
-                                                    "Remove pairing",
-                                                    onClick = {
-                                                        scope.launch {
-                                                            db.sourceShow().deletePair(mediaId, match.source.id)
-                                                            pairTick++
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                        }
-                                        if (match is SourceMatch.NoMatch || match is SourceMatch.Errored) {
-                                            Box(modifier = Modifier.padding(start = du(16f), bottom = du(14f))) {
-                                                TvSmallButton(
-                                                    "Find it on ${match.source.name}",
-                                                    onClick = { pairingSource = match.source }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    activeTab == 3 && hasRelated -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(start = du(28f), end = du(28f), top = du(20f))
-                        ) {
-                            Text(
-                                "Related",
-                                color = TvColors.Text,
-                                fontSize = su(20f),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            LazyRow(
-                                modifier = Modifier.padding(top = du(16f)),
-                                horizontalArrangement = Arrangement.spacedBy(du(14f))
-                            ) {
-                                items(related, key = { it.second.id }) { (edge, node) ->
-                                    Column {
-                                        com.xanyme.app.ui.components.PosterCard(
-                                            media = node,
-                                            width = 150.dp,
-                                            height = 225.dp,
-                                            isTv = true,
-                                            onClick = { onOpenDetails(node.id) }
-                                        )
-                                        Text(
-                                            edge.relationType?.replace("_", " ")?.lowercase()
-                                                ?.replaceFirstChar { it.uppercase() } ?: "",
-                                            color = TvColors.Secondary,
-                                            fontSize = su(13f),
-                                            modifier = Modifier.padding(top = du(6f))
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        // Episodes (the default tab) — the
-                        // AniList-anchored list on the existing
-                        // anchor/range machinery, rows as today
-                        // (the shared DetailsEpisodeRow), range
-                        // chips in blocks of 50 above the list
-                        // and mirrored below it.
-                        if (selected == null) {
-                            Box(modifier = Modifier.fillMaxSize().padding(du(28f))) {
-                                Text(
-                                    "Episodes appear here once a source is picked for this anime — use the source line on the left, or open the Sources tab.",
-                                    color = TvColors.Secondary,
-                                    fontSize = su(15f)
-                                )
-                            }
-                        } else {
-                            // Non-null alias for the nested lazy
-                            // items below (smart casts do not
-                            // propagate into every nested lambda).
-                            val sel = selected
-                            LazyColumn(state = tvListState, modifier = Modifier.fillMaxSize()) {
-                                item {
-                                    Column {
-                                        Text(
-                                            if (pickChoice == "auto") {
-                                                "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  via Auto (${sel.source.name})"
-                                            } else {
-                                                "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  ${sel.source.name}"
-                                            },
-                                            color = TvColors.Secondary,
-                                            fontSize = su(15f),
-                                            modifier = Modifier.padding(
-                                                start = du(28f), end = du(28f), top = du(20f), bottom = du(8f)
-                                            )
-                                        )
-                                        // The download note (1.16.0):
-                                        // a row's download tap that
-                                        // can't run says why here, in
-                                        // plain words, instead of
-                                        // doing nothing.
-                                        if (tvDownloadNote != null) {
-                                            Text(
-                                                tvDownloadNote!!,
-                                                color = TvColors.Secondary,
-                                                fontSize = su(14f),
-                                                modifier = Modifier.padding(
-                                                    start = du(28f), end = du(28f), bottom = du(8f)
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                                if (epChunks.size > 1) {
-                                    item {
-                                        Column(
-                                            modifier = Modifier.padding(
-                                                start = du(28f), end = du(28f), top = du(4f)
-                                            )
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                OutlinedTextField(
-                                                    value = jumpText,
-                                                    onValueChange = { jumpText = it.filter { c -> c.isDigit() }.take(5) },
-                                                    label = { Text("Go to episode") },
-                                                    singleLine = true,
-                                                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                                        focusedContainerColor = TvColors.Surface,
-                                                        unfocusedContainerColor = TvColors.Surface,
-                                                        focusedBorderColor = accent,
-                                                        unfocusedBorderColor = TvColors.Surface2,
-                                                        focusedTextColor = TvColors.Text,
-                                                        unfocusedTextColor = TvColors.Text,
-                                                        focusedLabelColor = accent,
-                                                        unfocusedLabelColor = TvColors.Secondary,
-                                                        cursorColor = accent
-                                                    ),
-                                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                                                    ),
-                                                    modifier = Modifier.width(du(200f))
-                                                )
-                                                Spacer(modifier = Modifier.width(du(12f)))
-                                                TvSmallButton(
-                                                    "Go",
-                                                    onClick = {
-                                                        val n = jumpText.toIntOrNull()
-                                                        if (n != null) {
-                                                            val ci = epChunks.indexOfFirst { ch ->
-                                                                ch.any { it.number == n }
-                                                            }
-                                                            if (ci >= 0) {
-                                                                epRangeIdx = ci
-                                                                pendingJumpEp = n
-                                                            }
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().padding(top = du(12f)),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                OutlinedTextField(
-                                                    value = epSearchText,
-                                                    onValueChange = { epSearchText = it.take(60) },
-                                                    label = { Text("Search episodes") },
-                                                    singleLine = true,
-                                                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                                        focusedContainerColor = TvColors.Surface,
-                                                        unfocusedContainerColor = TvColors.Surface,
-                                                        focusedBorderColor = accent,
-                                                        unfocusedBorderColor = TvColors.Surface2,
-                                                        focusedTextColor = TvColors.Text,
-                                                        unfocusedTextColor = TvColors.Text,
-                                                        focusedLabelColor = accent,
-                                                        unfocusedLabelColor = TvColors.Secondary,
-                                                        cursorColor = accent
-                                                    ),
-                                                    modifier = Modifier.width(du(320f))
-                                                )
-                                                Spacer(modifier = Modifier.width(du(12f)))
-                                                TvSmallButton(
-                                                    "Search",
-                                                    onClick = {
-                                                        val q = epSearchText.trim()
-                                                        if (q.isEmpty()) {
-                                                            epSearchNote = null
-                                                        } else {
-                                                            val found =
-                                                                com.xanyme.app.data.episodeSearchMatches(q, anchoredEps)
-                                                            val first = found.firstOrNull()
-                                                            if (first == null) {
-                                                                epSearchNote = "No episode matches \"$q\""
-                                                            } else {
-                                                                val ci = epChunks.indexOfFirst { ch ->
-                                                                    ch.any { it.number == first.number }
-                                                                }
-                                                                if (ci >= 0) {
-                                                                    epRangeIdx = ci
-                                                                    pendingJumpEp = first.number
-                                                                }
-                                                                epSearchNote = when {
-                                                                    found.size == 1 ->
-                                                                        "Episode ${first.number} — tap it to watch"
-                                                                    else ->
-                                                                        "${found.size} episodes match \"$q\" — showing the first, Episode ${first.number}"
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                )
-                                                if (epSearchText.isNotEmpty() || epSearchNote != null) {
-                                                    Spacer(modifier = Modifier.width(du(12f)))
-                                                    TvSmallButton(
-                                                        "Clear",
-                                                        onClick = {
-                                                            epSearchText = ""
-                                                            epSearchNote = null
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                            if (epSearchNote != null) {
-                                                Text(
-                                                    epSearchNote!!,
-                                                    color = TvColors.Secondary,
-                                                    fontSize = su(14f),
-                                                    modifier = Modifier.padding(top = du(8f))
-                                                )
-                                            }
-                                        }
-                                    }
-                                    item {
-                                        TvEpisodeRangeRail(
-                                            ranges = epRanges,
-                                            activeIndex = activeChunkIdx,
-                                            onSelect = { epRangeIdx = it },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = du(28f), end = du(28f), top = du(8f))
-                                        )
-                                    }
-                                }
-                                itemsIndexed(
-                                    activeChunk,
-                                    key = { _, aep ->
-                                        "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
-                                    }
-                                ) { rowIdx, aep ->
-                                    Column(
-                                        modifier = Modifier.padding(start = du(28f), end = du(28f))
-                                    ) {
-                                        DetailsEpisodeRow(
-                                            aep = aep,
-                                            isTv = true,
-                                            coverUrl = m.coverUrl(),
-                                            watchedEp = watchedEp,
-                                            prog = epProgress[aep.number],
-                                            showDurationMins = m.duration,
-                                            sourceName = sel.source.name,
-                                            isFiller = aep.number in fillerEpisodes,
-                                            isJumpTarget = pendingJumpEp == aep.number,
-                                            onJumpTargetReady = { pendingJumpEp = null },
-                                            onPlay = { playEpisode(it) },
-                                            onActions = { epActionFor = it },
-                                            onToggleWatched = { n ->
-                                                markEpisode(n, watched = !(n <= watchedEp))
-                                            }
-                                        )
-                                        // Download action (1.16.0):
-                                        // homed in this TV wrapper,
-                                        // NOT in the shared row — the
-                                        // phone face composes
-                                        // DetailsEpisodeRow too and
-                                        // gains no download UI. Its
-                                        // face follows the engine's
-                                        // item for this episode on
-                                        // the CURRENT pick (sel — the
-                                        // same pick Play uses: Auto's
-                                        // resolved match or the
-                                        // remembered per-anime pick).
-                                        TvEpisodeDownloadAction(
-                                            item = downloadItems.firstOrNull {
-                                                it.mediaId == mediaId &&
-                                                    it.episodeNumber == aep.number &&
-                                                    it.sourceId == sel.source.id.toString()
-                                            },
-                                            available = aep.sourceEpisode != null,
-                                            onDownload = {
-                                                val sep = aep.sourceEpisode
-                                                if (sep != null) {
-                                                    tvDownloadNote = null
-                                                    DownloadEngine.enqueue(
-                                                        context = tvContext,
-                                                        mediaId = mediaId,
-                                                        title = m.titleText(),
-                                                        coverUrl = m.coverUrl(),
-                                                        episodeNumber = aep.number,
-                                                        episodeTitle = aep.anilistTitle?.trim()
-                                                            ?.takeIf { it.isNotBlank() }
-                                                            ?: sep.name.trim().takeIf {
-                                                                it.isNotBlank() &&
-                                                                    !it.equals(
-                                                                        "Episode ${aep.number}",
-                                                                        ignoreCase = true
-                                                                    )
-                                                            } ?: "Episode ${aep.number}",
-                                                        source = sel.source,
-                                                        anime = sel.anime,
-                                                        episode = sep
-                                                    )
-                                                }
-                                            },
-                                            onUnavailable = {
-                                                tvDownloadNote =
-                                                    "Episode ${aep.number} isn't on ${sel.source.name}, so it can't be downloaded."
-                                            },
-                                            modifier = Modifier
-                                                .align(Alignment.End)
-                                                .padding(top = du(4f), bottom = du(2f))
-                                        )
-                                        if (rowIdx < activeChunk.lastIndex) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(1.dp)
-                                                    .background(TvColors.Surface2)
-                                            )
-                                        }
-                                    }
-                                }
-                                if (epChunks.size > 1) {
-                                    item {
-                                        TvEpisodeRangeRail(
-                                            ranges = epRanges,
-                                            activeIndex = activeChunkIdx,
-                                            onSelect = { ci ->
-                                                epRangeIdx = ci
-                                                scope.launch {
-                                                    // Land on the new
-                                                    // range's first rows,
-                                                    // like a top-rail
-                                                    // selection: the top
-                                                    // rail is item 2 of
-                                                    // this list.
-                                                    runCatching { tvListState.animateScrollToItem(2) }
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = du(28f), end = du(28f), top = du(8f))
-                                        )
-                                    }
-                                }
-                                item { Spacer(modifier = Modifier.height(du(32f))) }
+                            repeat(6 - rowEntries.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
                 }
+            }
+            // ---- Download select bar (spec §3) ----
+            if (selectMode && tab == 1) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(TvColors.Bg.copy(alpha = 0.92f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(Color.White.copy(alpha = 0.10f))
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = du(48f), vertical = du(10f)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (pickedEps.isEmpty()) {
+                                    "Select episodes to download"
+                                } else {
+                                    "${pickedEps.size} episode${if (pickedEps.size == 1) "" else "s"} selected"
+                                },
+                                color = TvColors.Text,
+                                fontSize = su(12f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Downloads queue and run one after another. Finished episodes play offline from Downloads.",
+                                color = Color.White.copy(alpha = 0.50f),
+                                fontSize = su(9f),
+                                modifier = Modifier.padding(top = du(2f))
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(du(8f))) {
+                            Row(
+                                modifier = Modifier
+                                    .height(du(24f))
+                                    .clip(RoundedCornerShape(du(8f)))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                    .clickable { exitSelectMode() }
+                                    .padding(horizontal = du(14f)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Cancel",
+                                    color = TvColors.Text,
+                                    fontSize = su(11f),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            val canDownload = pickedEps.isNotEmpty() && selected != null
+                            Row(
+                                modifier = Modifier
+                                    .height(du(24f))
+                                    .clip(RoundedCornerShape(du(8f)))
+                                    .background(
+                                        if (canDownload) Color.White else Color.White.copy(alpha = 0.15f)
+                                    )
+                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                    .then(
+                                        if (canDownload) {
+                                            Modifier.clickable {
+                                                val sel = selected
+                                                if (sel != null) {
+                                                    for (n in pickedEps.sorted()) {
+                                                        val aep = anchoredEps.firstOrNull {
+                                                            it.number == n
+                                                        } ?: continue
+                                                        val sep = aep.sourceEpisode ?: continue
+                                                        DownloadEngine.enqueue(
+                                                            context = tvContext,
+                                                            mediaId = mediaId,
+                                                            title = m.titleText(),
+                                                            coverUrl = m.coverUrl(),
+                                                            episodeNumber = n,
+                                                            episodeTitle = aep.anilistTitle?.trim()
+                                                                ?.takeIf { it.isNotBlank() }
+                                                                ?: sep.name.trim().takeIf {
+                                                                    it.isNotBlank() &&
+                                                                        !it.equals(
+                                                                            "Episode $n",
+                                                                            ignoreCase = true
+                                                                        )
+                                                                } ?: "Episode $n",
+                                                            source = sel.source,
+                                                            anime = sel.anime,
+                                                            episode = sep
+                                                        )
+                                                    }
+                                                }
+                                                exitSelectMode()
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .padding(horizontal = du(14f)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Download ${pickedEps.size}",
+                                    color = if (canDownload) {
+                                        Color.Black
+                                    } else {
+                                        Color.White.copy(alpha = 0.40f)
+                                    },
+                                    fontSize = su(11f),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2834,30 +3059,24 @@ fun DetailsScreen(
                 }
             }
         } else {
-            if (isTv) {
-                item {
-                    Text(
-                        "Episodes appear here once a source is picked for this anime — pick one in the strip above.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 15.sp,
-                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
-                    )
-                }
-            } else {
-                item {
-                    PhoneEpisodesEmptyState(
-                        displayMatches = displayMatches,
-                        autoResolvedMatch = autoResolvedMatch,
-                        pickChoice = pickChoice,
-                        onPick = { choice ->
-                            pickChoice = choice
-                            scope.launch {
-                                db.source().setPick(AnimeSourcePick(mediaId, choice))
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
-                    )
-                }
+            // (The isTv sub-branch that used to sit here was
+            // unreachable — TV routes to tvDetailsPane above —
+            // and carried the old dead-end episodes wording;
+            // 1.17.0 removes it so that wording survives
+            // nowhere. The phone state below is unchanged.)
+            item {
+                PhoneEpisodesEmptyState(
+                    displayMatches = displayMatches,
+                    autoResolvedMatch = autoResolvedMatch,
+                    pickChoice = pickChoice,
+                    onPick = { choice ->
+                        pickChoice = choice
+                        scope.launch {
+                            db.source().setPick(AnimeSourcePick(mediaId, choice))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
+                )
             }
         }
         }
@@ -3075,6 +3294,25 @@ fun DetailsScreen(
                                 color = MaterialTheme.colorScheme.error,
                                 fontSize = 16.sp
                             )
+                        }
+                    }
+                    // Tracking (1.17.0): the commissioned Details
+                    // design has THREE actions only, so the TV
+                    // pane's standalone Tracking button is gone —
+                    // the door lives here instead, opening the
+                    // existing tracking sheet, and only when a
+                    // tracker is connected (AniList signed in),
+                    // exactly the old button's condition.
+                    val statusSheetContext = androidx.compose.ui.platform.LocalContext.current
+                    if (AniListAuth.isSignedIn(statusSheetContext)) {
+                        TextButton(
+                            onClick = {
+                                statusSheetOpen = false
+                                trackingSheetOpen = true
+                            },
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
+                        ) {
+                            Text("AniList tracking", color = Color.White, fontSize = 16.sp)
                         }
                     }
                     TextButton(
@@ -4107,6 +4345,68 @@ internal fun DetailsWatchedToggle(
     isTv: Boolean,
     onToggle: () -> Unit
 ) {
+    if (isTv) {
+        // 1.17.0: the commissioned design's toggle pill — a
+        // circle (emerald-filled with a check when watched,
+        // an outline ring when not) beside a state label
+        // ("Watched" / "Mark watched"), in design units. The
+        // write path is unchanged: onToggle is the caller's
+        // markEpisode call, exactly as the phone pill's.
+        Row(
+            modifier = Modifier
+                .padding(start = du(6f))
+                .height(du(30f))
+                .clip(RoundedCornerShape(du(15f)))
+                .background(
+                    if (isWatched) {
+                        TvEmerald.copy(alpha = 0.25f)
+                    } else {
+                        Color.White.copy(alpha = 0.07f)
+                    }
+                )
+                .tvPillFocus()
+                // One semantics node, like the Material Button
+                // this pill replaces: the label and the click
+                // action read as a single stop.
+                .semantics(mergeDescendants = true) {}
+                .clickable { onToggle() }
+                .padding(horizontal = du(10f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(du(15f))
+                    .clip(RoundedCornerShape(du(8f)))
+                    .background(if (isWatched) TvEmerald else Color.Transparent)
+                    .then(
+                        if (isWatched) {
+                            Modifier
+                        } else {
+                            Modifier.border(
+                                du(1.5f),
+                                Color.White.copy(alpha = 0.40f),
+                                RoundedCornerShape(du(8f))
+                            )
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isWatched) {
+                    Text("✓", color = Color.Black, fontSize = su(9f), fontWeight = FontWeight.ExtraBold)
+                }
+            }
+            Spacer(modifier = Modifier.width(du(6f)))
+            Text(
+                if (isWatched) "Watched" else "Mark watched",
+                color = if (isWatched) Color(0xFF6EE7B7) else Color.White.copy(alpha = 0.65f),
+                fontSize = su(10f),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        return
+    }
     // Compact on phone (1.12.0): 38dp tall, a 16dp glyph, a
     // 13sp label and tighter side padding — the full TV pill
     // (44/18/14) ate the phone row's width and starved the
@@ -4490,7 +4790,17 @@ private fun TvDetailsTab(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(du(24f)))
-            .background(if (focused) Color.White else Color.Transparent)
+            // 1.17.0: the SELECTED tab carries a white 12% fill
+            // at rest, so the active tab reads even when focus
+            // sits elsewhere on the page; focus still takes the
+            // full white pill.
+            .background(
+                when {
+                    focused -> Color.White
+                    selected -> Color.White.copy(alpha = 0.12f)
+                    else -> Color.Transparent
+                }
+            )
             .tvPillFocus()
             .onFocusChanged { state ->
                 focused = state.isFocused
@@ -4527,7 +4837,11 @@ private fun TvEpisodeRangeRail(
     ranges: List<Pair<Int, Int>>,
     activeIndex: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Download select mode (1.17.0): per-range tick state
+    // (0 = none picked, 1 = some, 2 = all) drawn as a small
+    // tick box before the label; null outside select mode.
+    tickStates: List<Int>? = null
 ) {
     LazyRow(
         modifier = modifier,
@@ -4546,13 +4860,695 @@ private fun TvEpisodeRangeRail(
                     .clickable { onSelect(ci) }
                     .padding(horizontal = du(14f), vertical = du(10f))
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (tickStates != null) {
+                        val st = tickStates.getOrElse(ci) { 0 }
+                        val onWhite = isActive || focused
+                        Box(
+                            modifier = Modifier
+                                .size(du(11f))
+                                .clip(RoundedCornerShape(du(3f)))
+                                .background(
+                                    if (st > 0) {
+                                        if (onWhite) Color.Black else Color.White
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                )
+                                .then(
+                                    if (st > 0) {
+                                        Modifier
+                                    } else {
+                                        Modifier.border(
+                                            du(1.5f),
+                                            if (onWhite) {
+                                                Color.Black.copy(alpha = 0.5f)
+                                            } else {
+                                                Color.White.copy(alpha = 0.5f)
+                                            },
+                                            RoundedCornerShape(du(3f))
+                                        )
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (st == 2) {
+                                Text(
+                                    "✓",
+                                    color = if (onWhite) Color.White else Color.Black,
+                                    fontSize = su(8f),
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            } else if (st == 1) {
+                                Text(
+                                    "–",
+                                    color = if (onWhite) Color.White else Color.Black,
+                                    fontSize = su(8f),
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(du(6f)))
+                    }
+                    Text(
+                        "$first – $last",
+                        color = if (isActive || focused) Color.Black else TvColors.Secondary,
+                        fontSize = su(15f),
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---- TV Details 1.17.0 components ----
+// The commissioned single-scroll design's pieces. Semantic
+// colours (the brief's D-ACCENT keeps them; only the
+// prototype's ORANGE accent became white): emerald for
+// watched/downloaded, sky for downloading, amber for the
+// filler tag and Auto's failover note.
+
+private val TvEmerald: Color = Color(0xFF34D399)
+private val TvSky: Color = Color(0xFF38BDF8)
+private val TvAmber: Color = Color(0xFFFBBF24)
+
+/**
+ * The Resume/Play label (the phone branch's logic, 1.1.8,
+ * extracted pure so the TV pane and the gates share it): a
+ * saved position on the next episode names the resume point;
+ * some episodes watched but nothing saved on the next one
+ * still names the episode; a fresh title just says Play.
+ */
+internal fun detailsPlayLabel(watchedEp: Int, nextEp: Int, nextPositionMs: Long): String = when {
+    nextPositionMs > 0 -> {
+        val s = (nextPositionMs / 1000).toInt()
+        "Resume Episode $nextEp · Left at ${s / 60}:${"%02d".format(s % 60)}"
+    }
+    watchedEp > 0 -> "Resume Episode $nextEp"
+    else -> "Play"
+}
+
+/**
+ * The sources Auto passed over, in match order: every source
+ * that HAS this anime but sits before Auto's pick was skipped
+ * because its check failed (autoPickIndex takes the first
+ * candidate whose check did not fail). Empty when Auto's pick
+ * is the first candidate — no failover happened.
+ */
+internal fun autoSkippedNames(
+    displayMatches: List<SourceMatch>,
+    autoResolved: SourceMatch.Has?
+): List<String> {
+    if (autoResolved == null) return emptyList()
+    val hasList = displayMatches.filterIsInstance<SourceMatch.Has>()
+    val idx = hasList.indexOfFirst { it.source.id == autoResolved.source.id }
+    if (idx <= 0) return emptyList()
+    return hasList.take(idx).map { it.source.name }
+}
+
+/** Auto's failover note, or null when Auto did not skip any
+ *  source: "↪ {names} couldn't load — Auto is using {name}". */
+internal fun autoFailoverNote(
+    displayMatches: List<SourceMatch>,
+    autoResolved: SourceMatch.Has?
+): String? {
+    val skipped = autoSkippedNames(displayMatches, autoResolved)
+    if (skipped.isEmpty() || autoResolved == null) return null
+    return "↪ ${skipped.joinToString(", ")} couldn't load — Auto is using ${autoResolved.source.name}"
+}
+
+/**
+ * The TV countdown line's text (1.17.0): [CountdownLine]'s
+ * wording logic over the same inputs, phrased as the
+ * commissioned design's "Episode N airs in …". Null when the
+ * title isn't releasing or AniList gives no future airing.
+ */
+internal fun tvCountdownText(
+    status: String?,
+    next: com.xanyme.app.data.NextAiringEpisode?,
+    nowSec: Long
+): String? {
+    if (!status.equals("RELEASING", ignoreCase = true)) return null
+    val airingAt = next?.airingAt ?: return null
+    val ep = next.episode ?: return null
+    val remain = airingAt - nowSec
+    if (remain <= 0) return null
+    val days = remain / 86400
+    val hrs = (remain % 86400) / 3600
+    val mins = (remain % 3600) / 60
+    val parts = mutableListOf<String>()
+    if (days > 0) parts += "$days ${if (days == 1L) "day" else "days"}"
+    if (hrs > 0 || days > 0) parts += "$hrs ${if (hrs == 1L) "hr" else "hrs"}"
+    parts += "$mins ${if (mins == 1L) "min" else "mins"}"
+    return "Episode $ep airs in ${parts.joinToString(" ")}"
+}
+
+/**
+ * The episode numbers the download select mode may tick:
+ * episodes the effective source actually carries, minus the
+ * ones already downloaded (those rows are locked). Pure, so
+ * the gates drive it directly.
+ */
+internal fun selectableEpisodeNumbers(
+    episodes: List<com.xanyme.app.data.AnchoredEpisode>,
+    downloaded: Set<Int>
+): List<Int> =
+    episodes
+        .filter { it.sourceEpisode != null && it.number !in downloaded }
+        .map { it.number }
+        .distinct()
+
+/**
+ * A range pill's select-mode toggle: when every selectable
+ * number of the range is already picked, the pill unticks
+ * them all; otherwise it ticks them all.
+ */
+internal fun toggledRangeSelection(picked: Set<Int>, rangeNumbers: List<Int>): Set<Int> {
+    if (rangeNumbers.isEmpty()) return picked
+    return if (rangeNumbers.all { it in picked }) {
+        picked - rangeNumbers.toSet()
+    } else {
+        picked + rangeNumbers
+    }
+}
+
+/** A range's tick state for the rail: 0 none, 1 some, 2 all. */
+internal fun rangeTickState(rangeNumbers: List<Int>, picked: Set<Int>): Int = when {
+    rangeNumbers.isEmpty() -> 0
+    rangeNumbers.all { it in picked } -> 2
+    rangeNumbers.any { it in picked } -> 1
+    else -> 0
+}
+
+/** An uppercase section label of the 1.17.0 TV Details tabs. */
+@Composable
+private fun TvDetailsSectionLabel(text: String) {
+    Text(
+        text.uppercase(),
+        color = Color.White.copy(alpha = 0.45f),
+        fontSize = su(9f),
+        fontWeight = FontWeight.Bold,
+        letterSpacing = su(1f)
+    )
+}
+
+/**
+ * One of the Episodes tab's honest empty states (1.17.0): a
+ * quiet surface box with the plain-words title, an optional
+ * body line and an optional door button. The three states
+ * (no sources installed / no pick yet / the pick found
+ * nothing) are distinct texts at the call site — never the
+ * old dead-end wording.
+ */
+@Composable
+private fun TvDetailsEmptyState(
+    title: String,
+    body: String?,
+    buttonLabel: String?,
+    onButton: (() -> Unit)?
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(du(8f)))
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(du(8f)))
+            .padding(du(16f))
+    ) {
+        Text(
+            title,
+            color = TvColors.Text,
+            fontSize = su(14f),
+            fontWeight = FontWeight.Bold
+        )
+        if (body != null) {
+            Text(
+                body,
+                color = Color.White.copy(alpha = 0.60f),
+                fontSize = su(11f),
+                modifier = Modifier.padding(top = du(4f))
+            )
+        }
+        if (buttonLabel != null && onButton != null) {
+            Box(modifier = Modifier.padding(top = du(10f))) {
+                TvSmallButton(buttonLabel, onClick = onButton)
+            }
+        }
+    }
+}
+
+/**
+ * One card of the Sources tab's horizontal strip (1.17.0):
+ * 152×88u, the source's name, its plain-words line, and an
+ * optional sub-line. The selected card carries the white
+ * ring and the white "Selected" pill (D-ACCENT); a null
+ * [onClick] renders the card inert — its line already says
+ * why it can't be picked.
+ */
+@Composable
+private fun TvSourceCard(
+    title: String,
+    line: String,
+    sub: String?,
+    selected: Boolean,
+    good: Boolean,
+    dim: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)?
+) {
+    Column(
+        modifier = modifier
+            .width(du(152f))
+            .height(du(88f))
+            .clip(RoundedCornerShape(du(8f)))
+            .background(
+                if (selected) {
+                    Color.White.copy(alpha = 0.16f)
+                } else {
+                    Color.White.copy(alpha = 0.07f)
+                }
+            )
+            .border(
+                if (selected) 2.dp else 1.dp,
+                if (selected) Color.White else Color.White.copy(alpha = 0.10f),
+                RoundedCornerShape(du(8f))
+            )
+            .tvBoxFocus(RoundedCornerShape(du(8f)))
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .padding(du(10f)),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                color = if (dim) TvColors.Secondary else TvColors.Text,
+                fontSize = su(13f),
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(du(24f)))
+                        .background(Color.White)
+                        .padding(horizontal = du(6f), vertical = du(2f))
+                ) {
+                    Text(
+                        "Selected",
+                        color = Color.Black,
+                        fontSize = su(8f),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+        Column {
+            Text(
+                line,
+                color = when {
+                    good -> TvEmerald
+                    dim -> Color.White.copy(alpha = 0.45f)
+                    else -> Color.White.copy(alpha = 0.85f)
+                },
+                fontSize = su(10f),
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (sub != null) {
                 Text(
-                    "$first – $last",
-                    color = if (isActive || focused) Color.Black else TvColors.Secondary,
-                    fontSize = su(15f),
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                    sub,
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = su(9f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = du(2f))
                 )
             }
+        }
+    }
+}
+
+/** A small tag on a TV episode row (Filler / Continue /
+ *  Up next / EXTRA), in the caller's colour family. */
+@Composable
+private fun TvEpTag(text: String, bg: Color, fg: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(du(3f)))
+            .background(bg)
+            .padding(horizontal = du(5f), vertical = du(1f))
+    ) {
+        Text(
+            text,
+            color = fg,
+            fontSize = su(8f),
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * One episode row of the 1.17.0 TV Episodes tab, built from
+ * the screen's existing data (the AniList-anchored episode,
+ * its saved progress, the filler set, the engine's download
+ * item). The main surface is one focus stop — OK plays (or,
+ * in select mode, ticks the row), Menu / long-OK opens the
+ * episode actions — and the watched toggle is its sibling
+ * stop at the row's end, hidden in select mode. An episode
+ * the source doesn't carry renders dimmed and inert, saying
+ * so. A downloaded episode in select mode is LOCKED: no
+ * tick, dimmed, its tap does nothing.
+ */
+@Composable
+internal fun TvDetailsEpRow(
+    aep: com.xanyme.app.data.AnchoredEpisode,
+    watchedEp: Int,
+    prog: com.xanyme.app.data.WatchProgress?,
+    showDurationMins: Int?,
+    coverUrl: String?,
+    sourceName: String,
+    isFiller: Boolean,
+    isResume: Boolean,
+    downloadItem: DownloadItem?,
+    selectMode: Boolean,
+    checked: Boolean,
+    isJumpTarget: Boolean,
+    onJumpTargetReady: () -> Unit,
+    rowFocusRequester: androidx.compose.ui.focus.FocusRequester? = null,
+    onMain: () -> Unit,
+    onToggleWatched: () -> Unit,
+    onActions: () -> Unit
+) {
+    val epNum = aep.number
+    val sep = aep.sourceEpisode
+    val watched = watchedEp > 0 && epNum <= watchedEp
+    val downloaded = downloadItem?.state == DownloadState.DONE
+    val locked = selectMode && downloaded
+    val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    // Go-to-episode landing, the shared row's discipline:
+    // once the jump target's row is composed, focus moves to
+    // it and the target clears.
+    if (isJumpTarget) {
+        LaunchedEffect(isJumpTarget) {
+            runCatching { rowFocus.requestFocus() }
+            onJumpTargetReady()
+        }
+    }
+    val aniTitle = aep.anilistTitle?.trim()
+    val srcName = sep?.name?.trim()
+    val epTitle = aniTitle?.takeIf { it.isNotBlank() }
+        ?: srcName?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
+    val chipMins = prog?.durationMs?.takeIf { it > 0 }?.let { maxOf(1L, it / 60000) }
+        ?: showDurationMins?.takeIf { it > 0 }?.toLong()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(du(6f)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(du(8f)))
+                .background(
+                    when {
+                        locked -> Color.White.copy(alpha = 0.04f)
+                        selectMode && checked -> Color.White.copy(alpha = 0.20f)
+                        else -> Color.White.copy(alpha = 0.07f)
+                    }
+                )
+                .then(
+                    if (selectMode && checked && !locked) {
+                        Modifier.border(2.dp, Color.White, RoundedCornerShape(du(8f)))
+                    } else {
+                        Modifier
+                    }
+                )
+                .then(if (locked) Modifier.alpha(0.6f) else Modifier)
+                .tvRowFocus(true, RoundedCornerShape(du(8f)))
+                .focusRequester(rowFocus)
+                .then(
+                    if (rowFocusRequester != null) {
+                        Modifier.focusRequester(rowFocusRequester)
+                    } else {
+                        Modifier
+                    }
+                )
+                .onPreviewKeyEvent { event ->
+                    val isMenu = event.key == Key.Menu &&
+                        event.type == KeyEventType.KeyDown
+                    val isLongCenter =
+                        event.type == KeyEventType.KeyUp &&
+                            (event.key == Key.DirectionCenter ||
+                                event.key == Key.Enter ||
+                                event.key == Key.NumPadEnter) &&
+                            event.nativeKeyEvent.isLongPress
+                    if ((isMenu || isLongCenter) && sep != null && !selectMode) {
+                        onActions()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .then(
+                    if (sep != null && !locked) {
+                        Modifier.clickable { onMain() }
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(du(6f)),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(du(10f))
+        ) {
+            if (selectMode && sep != null) {
+                Box(
+                    modifier = Modifier
+                        .size(du(15f))
+                        .clip(RoundedCornerShape(du(4f)))
+                        .background(
+                            if (checked && !locked) Color.White else Color.Transparent
+                        )
+                        .then(
+                            if (checked && !locked) {
+                                Modifier
+                            } else {
+                                Modifier.border(
+                                    du(1.5f),
+                                    Color.White.copy(alpha = if (locked) 0.20f else 0.60f),
+                                    RoundedCornerShape(du(4f))
+                                )
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (checked && !locked) {
+                        Text("✓", color = Color.Black, fontSize = su(10f), fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+            // 16:9 thumbnail, 104u wide: AniList's still when
+            // it has one, else the shared placeholder block.
+            Box(
+                modifier = Modifier
+                    .width(du(104f))
+                    .height(du(58.5f))
+                    .clip(RoundedCornerShape(du(6f)))
+                    .background(TvColors.Surface2),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!aep.thumbnail.isNullOrBlank()) {
+                    AsyncImage(
+                        model = coil.request.ImageRequest.Builder(
+                            androidx.compose.ui.platform.LocalContext.current
+                        ).data(aep.thumbnail).size(208, 117).crossfade(false).build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    EpisodeThumbnailPlaceholder(epNum, coverUrl, true)
+                }
+                if (watched) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(du(3f))
+                            .size(du(11f))
+                            .clip(RoundedCornerShape(du(6f)))
+                            .background(TvEmerald),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("✓", color = Color.Black, fontSize = su(7f), fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+                if (chipMins != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(du(3f))
+                            .clip(RoundedCornerShape(du(3f)))
+                            .background(Color.Black.copy(alpha = 0.60f))
+                            .padding(horizontal = du(4f), vertical = du(1f))
+                    ) {
+                        Text(
+                            "${chipMins}m",
+                            color = Color.White,
+                            fontSize = su(8f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                // Partial progress at the thumbnail's bottom
+                // edge — WHITE fill (D-ACCENT).
+                if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(du(2.5f))
+                            .background(Color.White.copy(alpha = 0.25f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(
+                                    (prog.positionMs.toFloat() / prog.durationMs.toFloat())
+                                        .coerceIn(0f, 1f)
+                                )
+                                .fillMaxHeight()
+                                .background(Color.White)
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(du(6f))
+                ) {
+                    Text(
+                        "EPISODE $epNum",
+                        color = Color.White.copy(alpha = 0.50f),
+                        fontSize = su(9f),
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = su(0.8f)
+                    )
+                    if (aep.isExtra) {
+                        TvEpTag(
+                            "EXTRA",
+                            Color.White.copy(alpha = 0.15f),
+                            Color.White
+                        )
+                    }
+                    if (isFiller) {
+                        TvEpTag(
+                            "Filler",
+                            TvAmber.copy(alpha = 0.20f),
+                            Color(0xFFFCD34D)
+                        )
+                    }
+                    if (isResume && !selectMode) {
+                        TvEpTag(
+                            if ((prog?.positionMs ?: 0L) > 0L) "Continue" else "Up next",
+                            Color.White.copy(alpha = 0.15f),
+                            Color.White
+                        )
+                    }
+                }
+                Text(
+                    epTitle ?: "Episode $epNum",
+                    color = if (watched) {
+                        Color.White.copy(alpha = 0.60f)
+                    } else {
+                        TvColors.Text
+                    },
+                    fontSize = su(12f),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = du(2f))
+                )
+                Row(
+                    modifier = Modifier.padding(top = du(2f)),
+                    horizontalArrangement = Arrangement.spacedBy(du(8f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (sep == null) {
+                        Text(
+                            "Not on $sourceName",
+                            color = Color.White.copy(alpha = 0.50f),
+                            fontSize = su(9f)
+                        )
+                    } else {
+                        if (chipMins != null) {
+                            Text(
+                                "$chipMins min",
+                                color = Color.White.copy(alpha = 0.50f),
+                                fontSize = su(9f)
+                            )
+                        }
+                        if (prog != null && prog.positionMs > 0) {
+                            val leftSec = (prog.positionMs / 1000).toInt()
+                            Text(
+                                "Left at ${leftSec / 60}:${"%02d".format(leftSec % 60)}",
+                                color = Color.White.copy(alpha = 0.50f),
+                                fontSize = su(9f)
+                            )
+                        }
+                        val dl = downloadItem
+                        if (dl != null) {
+                            when (dl.state) {
+                                DownloadState.DONE -> Text(
+                                    "Downloaded ✓",
+                                    color = TvEmerald,
+                                    fontSize = su(9f),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                DownloadState.DOWNLOADING -> {
+                                    val pct = dl.progressPercent.takeIf { it >= 0 }
+                                        ?: if (dl.totalBytes > 0) {
+                                            (dl.downloadedBytes * 100 / dl.totalBytes).toInt()
+                                        } else {
+                                            null
+                                        }
+                                    Text(
+                                        if (pct != null) "Downloading $pct%" else "Downloading",
+                                        color = TvSky,
+                                        fontSize = su(9f),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                DownloadState.QUEUED -> Text(
+                                    "Queued",
+                                    color = Color.White.copy(alpha = 0.60f),
+                                    fontSize = su(9f)
+                                )
+                                DownloadState.FAILED -> Text(
+                                    dl.plainError ?: "Download failed",
+                                    color = Color.White.copy(alpha = 0.70f),
+                                    fontSize = su(9f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!selectMode && sep != null) {
+            DetailsWatchedToggle(
+                isWatched = watched,
+                isTv = true,
+                onToggle = onToggleWatched
+            )
         }
     }
 }

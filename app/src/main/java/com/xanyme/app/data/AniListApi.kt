@@ -46,6 +46,18 @@ data class AiringScheduleEntry(
     val media: Media? = null
 )
 
+// ---- Recommendation wire types (1.17.0) ----
+// The Page of a recommendations query carries `recommendations`,
+// not `media`, so it needs its own wrapper pair; PageInfo is shared.
+data class RecommendationEntry(
+    val mediaRecommendation: Media? = null
+)
+data class RecommendationPageData(
+    val recommendations: List<RecommendationEntry>? = null,
+    val pageInfo: PageInfo? = null
+)
+data class RecommendationPageWrapper(val Page: RecommendationPageData? = null)
+
 interface AniListService {
     @POST("/")
     suspend fun query(@Body body: GraphQlRequest): GraphQlResponse<PageWrapper<Media>>
@@ -55,6 +67,9 @@ interface AniListService {
 
     @POST("/")
     suspend fun airing(@Body body: GraphQlRequest): GraphQlResponse<AiringPageWrapper>
+
+    @POST("/")
+    suspend fun recommendations(@Body body: GraphQlRequest): GraphQlResponse<RecommendationPageWrapper>
 }
 
 private const val MEDIA_FIELDS = """
@@ -133,6 +148,49 @@ object AniListApi {
                     mapOf("page" to page, "perPage" to perPage)
                 )
             ).data?.Page?.media.orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun upcoming(page: Int = 1, perPage: Int = 12): List<Media> {
+        val (season, year) = currentSeason()
+        val (nextSeason, nextYear) = when (season) {
+            "WINTER" -> "SPRING" to year
+            "SPRING" -> "SUMMER" to year
+            "SUMMER" -> "FALL" to year
+            else -> "WINTER" to year + 1
+        }
+        return runCatching {
+            AniListRateGate.shared.acquire()
+            service.query(
+                GraphQlRequest(
+                    pageQuery(
+                        "POPULARITY_DESC",
+                        "season: $nextSeason, seasonYear: $nextYear, status: NOT_YET_RELEASED"
+                    ),
+                    mapOf("page" to page, "perPage" to perPage)
+                )
+            ).data?.Page?.media.orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun byGenre(genre: String, page: Int = 1, perPage: Int = 12): List<Media> =
+        browse(page, perPage, genre = genre, sort = "POPULARITY_DESC").first
+
+    suspend fun recommendations(perPage: Int = 12): List<Media> {
+        val q = """query(${'$'}page: Int, ${'$'}perPage: Int) {
+            Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                pageInfo { total currentPage hasNextPage }
+                recommendations(sort: RATING_DESC) { mediaRecommendation { $MEDIA_FIELDS } }
+            }
+        }"""
+        return runCatching {
+            AniListRateGate.shared.acquire()
+            service.recommendations(
+                GraphQlRequest(q, mapOf("page" to 1, "perPage" to perPage))
+            ).data?.Page?.recommendations.orEmpty()
+                .mapNotNull { it.mediaRecommendation }
+                .distinctBy { it.id }
+                .take(perPage)
         }.getOrDefault(emptyList())
     }
 

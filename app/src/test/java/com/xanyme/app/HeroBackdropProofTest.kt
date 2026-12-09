@@ -64,6 +64,18 @@ import org.robolectric.annotation.GraphicsMode
  * re-pointed: the adaptive veil left Home with the root
  * backdrop (BackdropVeil survives only as a TopBar helper
  * in MainActivity, another surface's contract).
+ *
+ * 1.17.0 — INVERTED AGAIN by the locked Home design v2:
+ * the hero is FULL-BLEED once more — art spans the full
+ * window width and 70% of its height from the top edge,
+ * with the rail and the switch pill floating ON it. The
+ * pixel pins below now assert the v2 shape: the hero zone
+ * (inside, top band, left edge) is the hero's own content,
+ * never page Bg leaking in; BELOW the hero (the gap to the
+ * first row) is solid Bg — art must not bleed past the
+ * hero's bottom edge either. The source pin follows: no
+ * rounded-card clip on the hero, and the design's three
+ * scrims at their v2 stops.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -156,12 +168,21 @@ class HeroBackdropProofTest {
             kotlin.math.abs(AndroidColor.green(c) - 0x0B) <= 6 &&
             kotlin.math.abs(AndroidColor.blue(c) - 0x0F) <= 6
 
+    /** The flat exact TvColors.Bg (±1 per channel) — the
+     *  colour an unpainted pad strip / page background
+     *  carries, as opposed to a scrim composite over art or
+     *  Surface2. */
+    private fun isFlatBg(c: Int): Boolean =
+        kotlin.math.abs(AndroidColor.red(c) - 0x0B) <= 1 &&
+            kotlin.math.abs(AndroidColor.green(c) - 0x0B) <= 1 &&
+            kotlin.math.abs(AndroidColor.blue(c) - 0x0F) <= 1
+
     private fun isArt(c: Int): Boolean =
         AndroidColor.blue(c) > 150 && AndroidColor.red(c) in 70..150 &&
             AndroidColor.green(c) in 130..210
 
     @Test
-    fun artIsConfinedToTheHeroBox_belowAndBesideItIsSolidBg() {
+    fun artSpansTheFullWindowWidth_belowTheHeroIsSolidBg() {
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 // The 1.15.0 production composition: HomeScreen
@@ -179,6 +200,9 @@ class HeroBackdropProofTest {
                         loadTrending = { trendingFixture },
                         loadTopAiring = { airingFixture },
                         loadPopularSeason = { emptyList() },
+                        loadUpcoming = { emptyList() },
+                        loadRecommendations = { emptyList() },
+                        loadGenre = { emptyList() },
                         loadMediaById = { id ->
                             (airingFixture + trendingFixture).firstOrNull { it.id == id }
                         }
@@ -203,10 +227,11 @@ class HeroBackdropProofTest {
         // AsyncImage surface in the tree shares this
         // environment limit; on device the painter paints —
         // the owner's 1.14.0 box photos are that proof. So
-        // this gate proves CONFINEMENT, the regression it
-        // exists for: the loader resolves the art, the box
-        // owns its interior, and every pixel OUTSIDE the box
-        // is Bg — art bleeding out is what must never return.)
+        // this gate proves the hero's EXTENT, the regression
+        // it exists for: the loader resolves the art, the
+        // hero owns the full window width and the top 70%,
+        // and every pixel BELOW the hero is Bg — art
+        // bleeding into the rows is what must never return.)
         val app = RuntimeEnvironment.getApplication()
         val result = kotlinx.coroutines.runBlocking {
             Coil.imageLoader(app).execute(
@@ -225,47 +250,55 @@ class HeroBackdropProofTest {
             isArt(artBmp.getPixel(32, 32))
         )
         val bmp = drawFrame()
-        // xhdpi: 1dp = 2px. Hero box: x 4..932dp, y 64..377dp
-        // (header 56 + top pad 8 + height 313.2 — the D2
-        // window basis at the reference window: 0.58 x 540).
-        // (1) INSIDE the box, right of the scrim's end
-        // (x = 900dp is at 0.94 of the box width): the box's
-        // own content — never the page Bg leaking in.
+        // xhdpi: 1dp = 2px. The 1.17.0 hero: x 0..960dp,
+        // y 0..378dp (the full window width, 0.70 x 540
+        // from the top edge — the D2 window basis at the
+        // reference window).
+        // (1) INSIDE the hero, right of the left scrim's
+        // end (x = 900dp is at 0.94 of the width): the
+        // hero's own content — never the page Bg leaking in.
         val insideArt = bmp.getPixel(1800, 400)
         assertTrue(
-            "inside the hero box must be the box's own content, not page Bg (got ${Integer.toHexString(insideArt)})",
+            "inside the hero must be the hero's own content, not page Bg (got ${Integer.toHexString(insideArt)})",
             !isBg(insideArt)
         )
-        // (2) The header band's right side (940dp, 28dp):
-        // solid Bg — no art behind the header.
+        // (2) The top band's right side (940dp, 28dp): the
+        // hero reaches the window's top edge — its own
+        // content under the top scrim, NOT the solid Bg a
+        // header band would paint. (The 1.15/1.16 frame
+        // demanded Bg here; design v2 inverts it.)
         val headerPx = bmp.getPixel(1880, 56)
         assertTrue(
-            "the header band must be solid Bg (got ${Integer.toHexString(headerPx)})",
-            isBg(headerPx)
+            "the top band must be hero content, not a solid Bg header band (got ${Integer.toHexString(headerPx)})",
+            !isBg(headerPx)
         )
-        // (3) Left of the hero box (2dp, 200dp): the 4u
-        // outer pad strip is Bg.
+        // (3) The left edge (2dp, 200dp): the hero reaches
+        // the window's left edge too — full-bleed, no pad
+        // strip. The old frame painted this strip the FLAT
+        // exact Bg; here the left scrim (Bg 0.88) lies over
+        // the hero's Surface2 base, a composite measurably
+        // off the flat colour (the loose isBg tolerance
+        // can't separate them, so this pin is exact).
         val leftPx = bmp.getPixel(4, 400)
         assertTrue(
-            "left of the hero box must be solid Bg (got ${Integer.toHexString(leftPx)})",
-            isBg(leftPx)
+            "the left edge must be scrim-over-hero, not the flat Bg pad strip (got ${Integer.toHexString(leftPx)})",
+            !isFlatBg(leftPx)
         )
-        // (4) The gap between the hero box's bottom edge
-        // (389dp incl. its 1.16.0 bottom pad of 12) and the
-        // first row's title (at 411dp, after the first row's
-        // 22 top pad): (480dp, 400dp) is Bg — the old Full
-        // Bleed proof demanded art here; the frame forbids
-        // it. The new bottom-up scrim lives INSIDE the hero
-        // box (above 377dp), so this premise is unchanged.
+        // (4) The gap between the hero's bottom edge
+        // (378dp) and the first row's title (at 400dp,
+        // after the first row's 22 top pad): (480dp, 400dp)
+        // is Bg — the art ends at the hero's bottom edge;
+        // it does not bleed into the rows' zone. The
+        // bottom scrim lives INSIDE the hero (above 378dp).
         val gapPx = bmp.getPixel(960, 800)
         assertTrue(
-            "below the hero box must be solid Bg, not art (got ${Integer.toHexString(gapPx)})",
+            "below the hero must be solid Bg, not art (got ${Integer.toHexString(gapPx)})",
             isBg(gapPx)
         )
         assertFalse("the gap pixel must not be art", isArt(gapPx))
         println(
-            "HEROPROOF inverted inside=${Integer.toHexString(insideArt)} " +
-                "header=${Integer.toHexString(headerPx)} left=${Integer.toHexString(leftPx)} " +
+            "HEROPROOF v2 inside=${Integer.toHexString(insideArt)} " +
+                "top=${Integer.toHexString(headerPx)} left=${Integer.toHexString(leftPx)} " +
                 "gap=${Integer.toHexString(gapPx)}"
         )
     }
@@ -282,7 +315,7 @@ class HeroBackdropProofTest {
     }
 
     @Test
-    fun homeScreenSource_confinesArtToTheHero() {
+    fun homeScreenSource_heroIsFullBleedWithTheDesignScrims() {
         val home = sourceOf("src/main/java/com/xanyme/app/ui/screens/HomeScreen.kt")
         val tvStart = home.indexOf("private fun TvHomeScreen(")
         val tvEnd = home.indexOf("private fun TvHomeHeader(")
@@ -296,25 +329,37 @@ class HeroBackdropProofTest {
             "the TV Home must not compose the old backdrop",
             tvRegion.contains("FullBleedBackdrop(")
         )
-        // The hero's art request lives in TvHero, inside the
-        // clipped box (the clip precedes the art in source).
+        // The hero's art request lives in TvHero. 1.17.0
+        // (design v2): NO rounded-card clip on the hero —
+        // the art spans the full window width (the old
+        // HERO_RADIUS clip pin is superseded with the card).
         val heroStart = home.indexOf("fun TvHero(")
-        val heroRegion = home.substring(heroStart, home.indexOf("private fun TvHeroButton("))
-        val clipAt = heroRegion.indexOf("RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS))")
+        val heroRegion = home.substring(heroStart, home.indexOf("private fun TvHeroStepButton("))
         val artAt = heroRegion.indexOf("AsyncImage(")
-        assertTrue("hero clip present before the art", clipAt >= 0 && artAt > clipAt)
-        // The scrims (1.16.0, Part A3): the left gradient
-        // strengthened to Bg 95% -> 55% -> 0% at 0 / 0.5 /
-        // 0.8, PLUS the bottom-up gradient confined to the
-        // hero box (transparent at 45% of the hero height
-        // -> 70% black at the bottom).
-        assertTrue(heroRegion.contains("0f to TvColors.Bg.copy(alpha = 0.95f)"))
-        assertTrue(heroRegion.contains("0.5f to TvColors.Bg.copy(alpha = 0.55f)"))
-        assertTrue(heroRegion.contains("0.8f to TvColors.Bg.copy(alpha = 0f)"))
-        assertTrue(heroRegion.contains("0.45f to Color.Transparent"))
-        assertTrue(heroRegion.contains("1f to Color.Black.copy(alpha = 0.70f)"))
-        // The 1.15.0 single wash is gone.
-        assertFalse(heroRegion.contains("alpha = 0.30f"))
-        assertFalse(heroRegion.contains("0.72f to Color.Transparent"))
+        assertTrue("hero art present", artAt >= 0)
+        assertFalse(
+            "no rounded-card clip on the full-bleed hero",
+            heroRegion.contains("RoundedCornerShape(du(TvHomeSpec.HERO_RADIUS))")
+        )
+        assertFalse(
+            "no hero card padding",
+            heroRegion.contains("TvHomeSpec.HERO_PAD")
+        )
+        // The design v2 scrims: left Bg 0.88 → 0.45 → 0 at
+        // 0 / 0.34 / 0.62; bottom fading to solid Bg at the
+        // hero's bottom edge (0.55 at the 0.84 stop); top
+        // Bg 0.45 → 0 by 0.14.
+        assertTrue(heroRegion.contains("0f to TvColors.Bg.copy(alpha = 0.88f)"))
+        assertTrue(heroRegion.contains("0.34f to TvColors.Bg.copy(alpha = 0.45f)"))
+        assertTrue(heroRegion.contains("0.62f to TvColors.Bg.copy(alpha = 0f)"))
+        assertTrue(heroRegion.contains("0.58f to Color.Transparent"))
+        assertTrue(heroRegion.contains("0.84f to TvColors.Bg.copy(alpha = 0.55f)"))
+        assertTrue(heroRegion.contains("1f to TvColors.Bg"))
+        assertTrue(heroRegion.contains("0f to TvColors.Bg.copy(alpha = 0.45f)"))
+        assertTrue(heroRegion.contains("0.14f to Color.Transparent"))
+        // The 1.16.0 scrim set is gone.
+        assertFalse(heroRegion.contains("alpha = 0.95f"))
+        assertFalse(heroRegion.contains("0.45f to Color.Transparent"))
+        assertFalse(heroRegion.contains("Color.Black.copy(alpha = 0.70f)"))
     }
 }
