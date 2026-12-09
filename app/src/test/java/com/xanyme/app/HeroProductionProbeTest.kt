@@ -477,6 +477,43 @@ class HeroProductionProbeTest {
         // is NOT tested by this gate — it remains box
         // proof.
         //
+        // Round 5, the direct-row composition above with
+        // that same onFirstRowEntry requester claim: the
+        // requester WAS captured, the claim WAS made, and
+        // after 15 s neither an isFocused() semantics node
+        // nor the card's onFocusChanged witness
+        // (focusGainCount) ever fired. (That round's
+        // timeout also escaped the landing wait's catch,
+        // because ComposeTimeoutException extends
+        // AssertionError, not Exception — the catch is
+        // widened to Throwable this round so the PROBE
+        // landed evidence prints instead; no assertion
+        // changes.)
+        //
+        // Round 6 hypothesis + mechanism (this round):
+        // NOTHING in this suite's composed tests has ever
+        // been observed holding focus, while clicks and
+        // timers work fine — five transports failing the
+        // same silent way suggests one shared precondition
+        // is missing, not five separate bugs. The standing
+        // hypothesis: under this Robolectric setup the
+        // AndroidComposeView never receives VIEW-level
+        // focus, so every Compose-layer focus grant
+        // silently no-ops. The mechanism tried here is a
+        // view-focus precondition: before the existing
+        // entry-requester claim, the test traverses the
+        // activity's decor view hierarchy for the first
+        // view whose class name contains
+        // "AndroidComposeView", calls requestFocus() on
+        // it on the UI thread (runOnUiThread), waits for
+        // idle, and prints a PROBE line reporting whether
+        // that view then reports isFocused. The existing
+        // claim path then runs unchanged. Recorded
+        // honestly for the next reader: if this round
+        // also fails to land focus, the view-focus
+        // precondition was tried too and is not (or not
+        // by itself) the cause.
+        //
         // The viewport assertion, mapped honestly: the
         // old form asserted against the ROOT bounds
         // (0..1920 x 0..1080) only because in
@@ -554,6 +591,79 @@ class HeroProductionProbeTest {
                 "rowBounds=$capturedRowBounds"
         )
 
+        // Round 6 view-focus precondition (see the gate
+        // comment above): grant VIEW-level focus to the
+        // AndroidComposeView before any Compose-layer
+        // claim. The view is located by traversing the
+        // activity's decor view hierarchy for the first
+        // view whose class name contains
+        // "AndroidComposeView"; the grant runs on the UI
+        // thread via the rule's runOnUiThread. If no such
+        // view is found, fall back to requestFocus() on
+        // the decor view itself, then on its first
+        // focusable descendant reached via the view tree.
+        var composeViewFound = false
+        var composeViewFocused = false
+        var composeViewDescription = "none"
+        composeRule.runOnUiThread {
+            fun findComposeView(view: android.view.View): android.view.View? {
+                if (view.javaClass.name.contains("AndroidComposeView")) return view
+                if (view is android.view.ViewGroup) {
+                    for (i in 0 until view.childCount) {
+                        val found = findComposeView(view.getChildAt(i))
+                        if (found != null) return found
+                    }
+                }
+                return null
+            }
+            fun findFocusableDescendant(
+                view: android.view.View,
+                root: android.view.View
+            ): android.view.View? {
+                if (view !== root && view.isFocusable) {
+                    return view
+                }
+                if (view is android.view.ViewGroup) {
+                    for (i in 0 until view.childCount) {
+                        val found = findFocusableDescendant(view.getChildAt(i), root)
+                        if (found != null) return found
+                    }
+                }
+                return null
+            }
+            val decorView = composeRule.activity.window.decorView
+            val composeView = findComposeView(decorView)
+            if (composeView != null) {
+                composeViewFound = true
+                composeViewDescription = composeView.javaClass.name
+                composeView.requestFocus()
+                composeViewFocused = composeView.isFocused
+            } else {
+                // Fallback: decor view itself, then its
+                // first focusable descendant.
+                decorView.requestFocus()
+                composeViewDescription =
+                    "no AndroidComposeView found; decorView=" +
+                        decorView.javaClass.name +
+                        " decorIsFocused=${decorView.isFocused}"
+                composeViewFocused = decorView.isFocused
+                val focusable = findFocusableDescendant(decorView, decorView)
+                if (focusable != null) {
+                    focusable.requestFocus()
+                    composeViewFound = true
+                    composeViewDescription +=
+                        "; fallbackFocusable=" + focusable.javaClass.name
+                    composeViewFocused = focusable.isFocused
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        println(
+            "PROBE viewFocus composeViewFound=$composeViewFound " +
+                "composeView=$composeViewDescription " +
+                "isFocused=$composeViewFocused"
+        )
+
         // Deliver the claim through the row's own
         // onFirstRowEntry requester (see the gate comment
         // above for the three transports falsified before
@@ -595,7 +705,7 @@ class HeroProductionProbeTest {
                     .any { overlapsPoster(it) }
         try {
             composeRule.waitUntil(15_000) { focusHasLanded() }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // Recorded by the PROBE line and the
             // unconditional assertion below — not a pass.
             println(
