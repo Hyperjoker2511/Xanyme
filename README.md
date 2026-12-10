@@ -16,10 +16,13 @@
 
 ## Screenshots
 
-Screenshots from the TV app are on the way.
+<p align="center">
+  <img src="docs/screenshots/home.jpg" alt="Xanyme Home on TV">
+</p>
 
-<!-- screenshot 1 (Home): save the photo as docs/screenshots/home.png, then replace this line with: <p align="center"><img src="docs/screenshots/home.png" alt="Xanyme Home on TV"></p> -->
-<!-- screenshot 2 (anime page): save the photo as docs/screenshots/details.png, then replace this line with: <p align="center"><img src="docs/screenshots/details.png" alt="Xanyme anime page on TV"></p> -->
+<p align="center">
+  <img src="docs/screenshots/details.jpg" alt="Xanyme anime page on TV">
+</p>
 
 ## Features
 
