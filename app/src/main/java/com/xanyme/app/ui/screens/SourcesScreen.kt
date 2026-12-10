@@ -63,6 +63,7 @@ import com.xanyme.app.data.V1_SHORTLIST
 import com.xanyme.app.data.catalogueAvailable
 import com.xanyme.app.data.sourceIdentityKey
 import com.xanyme.app.data.userReason
+import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -1271,7 +1272,7 @@ fun InstalledSourceRow(
                                 if (claimRequester != null && claimGate != null) {
                                     Modifier
                                         .focusRequester(claimRequester)
-                                        .com.xanyme.app.ui.components.trackFocusAttach(claimGate)
+                                        .trackFocusAttach(claimGate)
                                 } else {
                                     Modifier
                                 }

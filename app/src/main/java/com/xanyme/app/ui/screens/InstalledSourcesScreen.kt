@@ -53,6 +53,7 @@ import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SourceTestStore
 import com.xanyme.app.ui.components.SectionTitle
+import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
@@ -628,7 +629,7 @@ internal fun InstalledEntryRow(
                     if (claimRequester != null && claimGate != null) {
                         Modifier
                             .focusRequester(claimRequester)
-                            .com.xanyme.app.ui.components.trackFocusAttach(claimGate)
+                            .trackFocusAttach(claimGate)
                     } else {
                         Modifier
                     }
