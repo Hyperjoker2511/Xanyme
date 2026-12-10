@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.PlayArrow
@@ -79,6 +80,10 @@ val BOTTOM_NAV = listOf(
     NavItem("browse", "Browse", Icons.Filled.PlayArrow),
     NavItem("search", "Search", Icons.Filled.Search),
     NavItem("library", "Library", Icons.Filled.LibraryBooks),
+    // History (1.17.9, owner's ruling): the full watched
+    // record is a nav destination of its own, beside Library —
+    // Continue Watching stays the recent few on Home.
+    NavItem("history", "History", Icons.Filled.History),
     // "Sources" in the nav is the USE-side Installed Sources page
     // (1.1.9, Aniyomi's arrangement); the management screen keeps
     // its own "sources" route, reached from that page.
@@ -96,7 +101,7 @@ val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountC
  * source pages, the player and the details screens keep their
  * own chrome.
  */
-internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "sources", "installed")
+internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "sources", "installed", "history")
 
 /**
  * The phone top bar's visibility rule (1.11.0), kept pure so
@@ -431,6 +436,18 @@ fun XanymeApp(db: AppDatabase) {
                             navController.navigate("player/$id/$ep")
                         },
                         onOpenDiagnostics = { navController.navigate("diagnostics") },
+                        // A source page opened from Home's
+                        // Source Catalogue tab (1.17.9): a PLAIN
+                        // push, deliberately NOT the tab
+                        // navigator below — the tab lambda's
+                        // popUpTo("home") made Home the entry
+                        // under the source page, so Back from a
+                        // source landed on Home instead of back
+                        // on the catalogue the viewer came from
+                        // (owner's 1.17.8 box test).
+                        onOpenSourcePage = { sourceId ->
+                            navController.navigate("source/$sourceId")
+                        },
                         // The current route's identity + the
                         // navigate lambda (kept for the Home
                         // screen's own chrome during the 1.15.0
@@ -532,6 +549,23 @@ fun XanymeApp(db: AppDatabase) {
                         },
                         onOpenSourceShow = { token -> navController.navigate("sdetails/$token") },
                         onOpenSchedule = { navController.navigate("schedule") }
+                    )
+                }
+                composable(
+                    "history",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
+                    // History (1.17.9): a tab route on both
+                    // faces — the TV rail's new door and the
+                    // phone's bottom bar both land here.
+                    com.xanyme.app.ui.screens.HistoryScreen(
+                        isTv = isTv,
+                        db = db,
+                        onOpenDetails = { id ->
+                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
+                            navController.navigate("details/$id")
+                        }
                     )
                 }
                 composable(

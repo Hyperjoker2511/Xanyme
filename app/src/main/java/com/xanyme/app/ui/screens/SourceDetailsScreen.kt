@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -104,6 +105,11 @@ fun SourceDetailsScreen(
     onOpenSources: () -> Unit = {},
     onOpenDetails: (Int) -> Unit = {}
 ) {
+    // Own Back handling (1.17.9): see DiagnosticsScreen —
+    // full-screen routes carry their own handler instead of
+    // relying on the NavController's dispatcher callback
+    // alone.
+    BackHandler { onBack() }
     val entry = remember(token) { SourceShowStore.get(token) }
     val sidePad = if (isTv) 64.dp else 16.dp
     val scope = rememberCoroutineScope()

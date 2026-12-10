@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -249,6 +250,13 @@ fun SourceBrowseScreen(
     onBack: () -> Unit,
     onOpenSources: () -> Unit = {}
 ) {
+    // Own Back handling (1.17.9): see DiagnosticsScreen —
+    // full-screen routes carry their own handler instead of
+    // relying on the NavController's dispatcher callback
+    // alone. Back here returns to whichever list opened this
+    // source page (the caller's pop), never a hard-coded
+    // destination.
+    BackHandler { onBack() }
     val source = remember(sourceId) { LoadedExtensions.byId(sourceId) }
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(LocalContext.current, isTv)
 

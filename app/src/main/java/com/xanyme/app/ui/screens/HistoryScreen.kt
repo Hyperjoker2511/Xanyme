@@ -1,0 +1,247 @@
+package com.xanyme.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.HistoryEntry
+import com.xanyme.app.ui.components.SafeMargins
+import com.xanyme.app.ui.components.tvClaimFocusUntilDelivered
+import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.theme.SurfaceFill
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * The History page (1.17.9 — the owner's ruling: "It should
+ * have history bar on nav bar. Continue watching is only for
+ * some recent viewed anime — can't dump on it all history").
+ *
+ * Continue Watching on Home stays what it is — the recent
+ * few, in progress. THIS page is the full record: every
+ * anime the viewer has watched, newest first, one row per
+ * anime carrying its poster, its title, the last episode
+ * watched and when, and the saved position of that episode
+ * when one exists. A tap opens the anime's Details, where
+ * Play resumes exactly as the Continue Watching card does.
+ *
+ * The data is the history table the player already writes
+ * on every persist (a row per episode play, written when
+ * playback starts counting — including plays that run to
+ * the end: the end-of-episode persist inserts it too), so
+ * finished watches and dropped-off watches are both here;
+ * the table is not an in-progress list. Rows are grouped
+ * per anime here, at read time — the stored rows keep
+ * their per-episode grain.
+ */
+@Composable
+fun HistoryScreen(
+    isTv: Boolean,
+    db: AppDatabase,
+    onOpenDetails: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    val history by db.history().all().collectAsState(initial = emptyList())
+    val progressRows by db.progress().recentFlow().collectAsState(initial = emptyList())
+    val sidePad = SafeMargins.margin(context, isTv)
+    val timeFormat = remember { SimpleDateFormat("d MMM, HH:mm", Locale.ENGLISH) }
+
+    // One row per anime: its newest history entry, newest
+    // first. The progress join is by (mediaId, that episode)
+    // first, then the anime's newest progress of any episode.
+    val animeRows: List<HistoryEntry> = remember(history) {
+        history.groupBy { it.mediaId }
+            .values
+            .mapNotNull { rows -> rows.maxByOrNull { it.watchedAt } }
+            .sortedByDescending { it.watchedAt }
+    }
+    val progressByMedia = remember(progressRows) {
+        progressRows.groupBy { it.mediaId }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = sidePad)
+    ) {
+        item {
+            Column(modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)) {
+                Text(
+                    "History",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = if (isTv) su(32f) else 28.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Everything you've watched, newest first",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = if (isTv) su(15f) else 15.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+        if (animeRows.isEmpty()) {
+            item {
+                Text(
+                    "Nothing here yet. Anime you watch will appear in this list.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = if (isTv) su(15f) else 15.sp,
+                    modifier = Modifier.padding(top = 24.dp)
+                )
+            }
+        }
+        itemsIndexed(animeRows, key = { _, e -> e.mediaId }) { index, entry ->
+            val progress = progressByMedia[entry.mediaId]?.let { rows ->
+                rows.firstOrNull { it.episode == entry.episode } ?: rows.firstOrNull()
+            }
+            HistoryRow(
+                entry = entry,
+                progress = progress,
+                watchedLabel = timeFormat.format(Date(entry.watchedAt)),
+                isTv = isTv,
+                claimFocus = isTv && index == 0,
+                onClick = if (entry.mediaId > 0) {
+                    { onOpenDetails(entry.mediaId) }
+                } else {
+                    null
+                }
+            )
+        }
+        item { Spacer(modifier = Modifier.height(48.dp)) }
+    }
+}
+
+@Composable
+private fun HistoryRow(
+    entry: HistoryEntry,
+    progress: com.xanyme.app.data.WatchProgress?,
+    watchedLabel: String,
+    isTv: Boolean,
+    claimFocus: Boolean,
+    onClick: (() -> Unit)?
+) {
+    val posterW = if (isTv) du(54f) else 54.dp
+    val posterH = if (isTv) du(81f) else 81.dp
+    val shape = RoundedCornerShape(if (isTv) du(10f) else 10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .then(
+                if (claimFocus) {
+                    Modifier.tvClaimFocusUntilDelivered(true)
+                } else {
+                    Modifier
+                }
+            )
+            .tvRowFocus(isTv, shape)
+            .clip(shape)
+            .background(SurfaceFill)
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .padding(if (isTv) du(12f) else 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(posterW, posterH)
+                .clip(RoundedCornerShape(if (isTv) du(6f) else 6.dp))
+                .background(TvColors.Surface2)
+        ) {
+            if (entry.coverUrl != null) {
+                AsyncImage(
+                    model = entry.coverUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(if (isTv) du(14f) else 14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                entry.title,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = if (isTv) su(17f) else 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "Episode ${entry.episode}  •  $watchedLabel",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = if (isTv) su(14f) else 14.sp,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+            if (progress != null && progress.durationMs > 0) {
+                val fraction = (progress.positionMs.toFloat() / progress.durationMs.toFloat())
+                    .coerceIn(0f, 1f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = if (isTv) du(8f) else 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(if (isTv) du(180f) else 180.dp)
+                            .height(if (isTv) du(5f) else 5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(fraction)
+                                .background(AccentStore.current.color)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(if (isTv) du(10f) else 10.dp))
+                    Text(
+                        "Left at ${historyClock(progress.positionMs)} of ${historyClock(progress.durationMs)}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = if (isTv) su(13f) else 13.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun historyClock(ms: Long): String {
+    if (ms <= 0) return "0:00"
+    val sec = (ms / 1000).toInt()
+    return "%d:%02d".format(sec / 60, sec % 60)
+}

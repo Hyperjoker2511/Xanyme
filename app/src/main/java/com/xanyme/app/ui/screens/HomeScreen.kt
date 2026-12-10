@@ -60,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,6 +133,7 @@ import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.LocalTvWindow
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.TvHeroStage
+import com.xanyme.app.ui.tv.TvMotion
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvEnterStagger
@@ -301,6 +303,56 @@ private fun pivotScrollDistance(
  * TvHomeScreen; the phone keeps the shipped grey loading
  * box while the lists settle.
  */
+/**
+ * Home's built state, held at process level (1.17.9).
+ *
+ * Until now every Home value — the six AniList lists, the
+ * Continue Watching join, the settled flags — lived in
+ * plain `remember` inside [HomeScreen]. Navigation Compose
+ * disposes a destination's composition when another screen
+ * covers it, so EVERY return (from Details, from a source
+ * page, from the player) recomposed Home empty and replayed
+ * the whole staged load: the owner's 1.17.8 box words were
+ * "it's loading again all of the home page", and the
+ * remembered poster whose row had not republished yet could
+ * not reclaim focus, which is how returns kept stranding
+ * focus on the rail. The lists now write through to this
+ * cache as they land and initialise from it, so a return is
+ * an instant restoration — same rows, same Continue
+ * Watching, and (via the scroll fields TvHomeScreen keeps
+ * updated) the same scroll place. A cache older than
+ * [REFRESH_AFTER_MS] is refreshed in place by the staged
+ * load, so a long session never serves a day-old Home.
+ * Process-lifetime only: a cold start loads exactly as
+ * before.
+ */
+internal object HomeStateCache {
+    const val REFRESH_AFTER_MS: Long = 30L * 60L * 1000L
+
+    var trending: List<Media> = emptyList()
+    var topAiring: List<Media> = emptyList()
+    var popularSeason: List<Media> = emptyList()
+    var upcoming: List<Media> = emptyList()
+    var recommendations: List<Media> = emptyList()
+    var genreRows: List<Pair<String, List<Media>>> = emptyList()
+    var continueItems: List<Pair<Media, WatchProgress>> = emptyList()
+    var cwLoaded: Boolean = false
+    var primariesLoaded: Boolean = false
+    var allPrimaryEmpty: Boolean = false
+    var loadedAtMs: Long = 0L
+    var scrollIndex: Int = 0
+    var scrollOffset: Int = 0
+    // The header switch's tab (0 Anime / 1 Source
+    // Catalogue): kept so a return from a source page lands
+    // back on the catalogue the viewer came from, not on
+    // the Anime tab.
+    var tab: Int = 0
+
+    fun fresh(): Boolean =
+        primariesLoaded &&
+            System.currentTimeMillis() - loadedAtMs < REFRESH_AFTER_MS
+}
+
 @Composable
 fun HomeScreen(
     isTv: Boolean,
@@ -309,6 +361,10 @@ fun HomeScreen(
     onPlay: (Int, Int) -> Unit,
     onBrowseGenre: (String?) -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
+    // A source page opened from the TV Home's Source
+    // Catalogue tab (1.17.9): a plain push (MainActivity),
+    // NOT the tab navigator — see MainActivity's wiring.
+    onOpenSourcePage: (Long) -> Unit = {},
     // The TV Home's own route identity, for the pack nav
     // (1.14.0, spec §2.1): MainActivity passes
     // currentRouteBase and its navigate lambda; TvNavBar
@@ -348,29 +404,39 @@ fun HomeScreen(
     val tv = isTv || remember {
         context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
     }
-    var trending by remember { mutableStateOf<List<Media>>(emptyList()) }
-    var topAiring by remember { mutableStateOf<List<Media>>(emptyList()) }
-    var popularSeason by remember { mutableStateOf<List<Media>>(emptyList()) }
+    // 1.17.9: every list initialises from HomeStateCache —
+    // on a return visit the rows are on screen from the
+    // first frame, exactly as they were left (see the
+    // cache's KDoc). A cold process finds the cache empty
+    // and everything below behaves as it always did.
+    var trending by remember { mutableStateOf(HomeStateCache.trending) }
+    var topAiring by remember { mutableStateOf(HomeStateCache.topAiring) }
+    var popularSeason by remember { mutableStateOf(HomeStateCache.popularSeason) }
     // 1.17.0 (Home v2): the new row set's state — Upcoming,
     // the global Recommendations, and the genre rows (in
     // HOME_GENRES order, as (genre, items) pairs).
-    var upcoming by remember { mutableStateOf<List<Media>>(emptyList()) }
-    var recommendations by remember { mutableStateOf<List<Media>>(emptyList()) }
-    var genreRows by remember { mutableStateOf<List<Pair<String, List<Media>>>>(emptyList()) }
+    var upcoming by remember { mutableStateOf(HomeStateCache.upcoming) }
+    var recommendations by remember { mutableStateOf(HomeStateCache.recommendations) }
+    var genreRows by remember { mutableStateOf(HomeStateCache.genreRows) }
     // 1.17.1 (Defects 2+3): the deferred rows still in flight,
     // by row key — a listed row whose key is in this set shows
     // its skeleton instead of vanishing while it waits its
     // turn in the staged queue (see HomeLoads).
     var pendingRows by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var continueItems by remember { mutableStateOf<List<Pair<Media, WatchProgress>>>(emptyList()) }
-    // Whether the Continue Watching network load has settled
+    var continueItems by remember { mutableStateOf(HomeStateCache.continueItems) }
+    // Whether the Continue Watching load has settled
     // (1.14.0): TvHomeScreen needs it to tell a still-loading
     // CW row (skeleton) from a genuinely empty one.
-    var cwLoaded by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf(false) }
+    var cwLoaded by remember { mutableStateOf(HomeStateCache.cwLoaded) }
+    var loading by remember { mutableStateOf(!HomeStateCache.primariesLoaded) }
+    var error by remember {
+        mutableStateOf(HomeStateCache.primariesLoaded && HomeStateCache.allPrimaryEmpty)
+    }
     // Bumped by the error retry so the load effect actually reloads.
     var reloadKey by remember { mutableStateOf(0) }
+    // The error view's retry is the one road that forces a
+    // real reload over a settled cache (1.17.9).
+    var forceReload by remember { mutableStateOf(false) }
     // Long-press / Menu-key poster actions target.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
     // Whether the long-pressed poster came from the Continue
@@ -407,6 +473,18 @@ fun HomeScreen(
     // (and the image burst) spreads out. The error flag
     // keeps its meaning: all three primaries empty.
     LaunchedEffect(reloadKey) {
+        // 1.17.9: a fresh cache IS this visit's data — the
+        // states above already hold it, so the staged load
+        // stands down entirely (no "loading again" replay on
+        // a return). The error retry (forceReload) and a
+        // stale cache take the full load below, which writes
+        // through to the cache as every list lands.
+        if (HomeStateCache.fresh() && !forceReload) {
+            loading = false
+            error = HomeStateCache.allPrimaryEmpty
+            return@LaunchedEffect
+        }
+        forceReload = false
         loading = true; error = false
         pendingRows = HomeLoads.deferredRowKeys()
         try {
@@ -425,18 +503,23 @@ fun HomeScreen(
                 },
                 onPrimary = { index, items ->
                     when (index) {
-                        0 -> trending = items
-                        1 -> topAiring = items
-                        else -> popularSeason = items
+                        0 -> { trending = items; HomeStateCache.trending = items }
+                        1 -> { topAiring = items; HomeStateCache.topAiring = items }
+                        else -> { popularSeason = items; HomeStateCache.popularSeason = items }
                     }
                 },
                 onDeferred = { key, items ->
                     when (key) {
-                        HomeLoads.KEY_UPCOMING -> upcoming = items
-                        HomeLoads.KEY_RECOMMEND -> recommendations = items
+                        HomeLoads.KEY_UPCOMING -> {
+                            upcoming = items; HomeStateCache.upcoming = items
+                        }
+                        HomeLoads.KEY_RECOMMEND -> {
+                            recommendations = items; HomeStateCache.recommendations = items
+                        }
                         else -> {
                             val genre = key.removePrefix(HomeLoads.GENRE_KEY_PREFIX)
                             genreRows = genreRows.filter { it.first != genre } + (genre to items)
+                            HomeStateCache.genreRows = genreRows
                         }
                     }
                 },
@@ -444,6 +527,9 @@ fun HomeScreen(
                 onPrimariesSettled = { settledAllEmpty ->
                     error = settledAllEmpty
                     loading = false
+                    HomeStateCache.primariesLoaded = true
+                    HomeStateCache.allPrimaryEmpty = settledAllEmpty
+                    HomeStateCache.loadedAtMs = System.currentTimeMillis()
                 }
             )
             error = allPrimaryEmpty
@@ -458,41 +544,67 @@ fun HomeScreen(
         }
     }
 
-    // Continue Watching: newest progress first, one card per show.
-    // Ids whose media lookup fails are skipped, never fatal.
-    LaunchedEffect(reloadKey) {
-        cwLoaded = false
-        val recent = try {
-            db.progress().recent()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
-        }
-        val picks = recent.distinctBy { it.mediaId }.take(10)
-        val loaded = mutableListOf<Pair<Media, WatchProgress>>()
+    // Continue Watching observes the progress table itself
+    // (1.17.9). FOUND (owner's 1.17.8 box test — watched an
+    // anime, stopped a few minutes in: it was "not in CW until
+    // he restarted the app", then "after some time the entry
+    // vanished"): the load was a ONE-SHOT read keyed to
+    // reloadKey, so a watch recorded during the session never
+    // appeared until a restart — and every card's existence
+    // depended on a per-card AniList lookup (time-boxed,
+    // sequential): a lookup that failed, timed out or hit
+    // AniList's rate gate silently DROPPED the card, which is
+    // what "vanished" was. Now: the row rebuilds from each
+    // table emission (a watch shows on the next Home visit,
+    // no restart); the time-box stays (1.17.6), but a failed
+    // lookup falls back to the library's own locally stored
+    // record (title/cover), so a saved progress row can
+    // never be dropped by the network. CW's rule is
+    // unchanged: newest first, one card per show, the recent
+    // few, in-progress only (ProgressDao.recentFlow) — the
+    // full record lives on the History page.
+    // Media for the cards, by AniList id — a remembered join
+    // cache so a table emission rebuilds from what is already
+    // known instead of re-fetching every card.
+    val cwMediaCache = remember { mutableStateMapOf<Int, Media>() }
+    val progressRows by db.progress().recentFlow().collectAsState(initial = null)
+    LaunchedEffect(progressRows, reloadKey) {
+        val rows = progressRows ?: return@LaunchedEffect
+        val picks = rows.distinctBy { it.mediaId }.take(10)
+        val built = ArrayList<Pair<Media, WatchProgress>>(picks.size)
         for (p in picks) {
-            val m = try {
-                // 1.17.6 (the cold-open fix): every lookup is
-                // time-boxed. These calls are network-backed
-                // (AniList) and run SEQUENTIALLY — one hung
-                // lookup used to hold cwLoaded hostage for as
-                // long as the network felt like taking, and
-                // everything gated on cwLoaded (the stale
-                // focus-memory sweep, the Home-at-open probe)
-                // stalled with it. Now a slow lookup simply
-                // skips its card and the flag always settles
-                // in bounded time.
+            val cached = cwMediaCache[p.mediaId]
+            if (cached != null) {
+                built += cached to p
+                continue
+            }
+            val fetched = try {
                 withTimeoutOrNull(CW_LOOKUP_TIMEOUT_MS) { loadMediaById(p.mediaId) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 null
             }
-            if (m != null) loaded += m to p
+            val media = fetched ?: db.library().get(p.mediaId)?.let { entry ->
+                // The local join, exactly as the first-frame
+                // local Continue Watching builds it below:
+                // the library's stored title and cover are
+                // all a card needs; Details fetches the rest.
+                Media(
+                    id = entry.mediaId,
+                    title = MediaTitle(english = entry.title),
+                    coverImage = CoverImage(large = entry.coverUrl)
+                )
+            }
+            if (media != null) {
+                cwMediaCache[p.mediaId] = media
+                built += media to p
+            }
         }
-        continueItems = loaded
+        continueItems = built
         cwLoaded = true
+        HomeStateCache.continueItems = built
+        HomeStateCache.cwLoaded = true
     }
 
     // The phone cards' size (1.13.3, the owner's word on
@@ -547,7 +659,10 @@ fun HomeScreen(
         return
     }
     if (!tv && error) {
-        ErrorView("Couldn't load anime. Check your connection.") { reloadKey++ }
+        ErrorView("Couldn't load anime. Check your connection.") {
+            forceReload = true
+            reloadKey++
+        }
         return
     }
 
@@ -587,7 +702,10 @@ fun HomeScreen(
                 cwLoaded = cwLoaded,
                 loading = loading,
                 error = error,
-                onRetry = { reloadKey++ },
+                onRetry = {
+                    forceReload = true
+                    reloadKey++
+                },
                 allSourcesDown = allSourcesDown,
                 updateAvailable = updateAvailable,
                 updateCurrentLabel = com.xanyme.app.data.UpdateNotice.currentVersion(noticeContext),
@@ -598,7 +716,8 @@ fun HomeScreen(
                 dialogOpen = actionMedia != null,
                 onPosterLongClick = { m, fromCw ->
                     actionMedia = m; actionFromCw = fromCw
-                }
+                },
+                onOpenSourcePage = onOpenSourcePage
             )
         } else {
             // The phone Home: ONE LazyColumn, exactly as
@@ -1121,14 +1240,21 @@ private fun TvHomeScreen(
     updateCurrentLabel: String,
     onDismissUpdate: () -> Unit,
     dialogOpen: Boolean,
-    onPosterLongClick: (Media, Boolean) -> Unit
+    onPosterLongClick: (Media, Boolean) -> Unit,
+    // Source pages open from the Source Catalogue tab as a
+    // plain push (1.17.9) — NOT through the tab navigator
+    // (onNavigate), whose popUpTo("home") made Back from a
+    // source page land on Home instead of the list.
+    onOpenSourcePage: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val posterScale = PosterSizeSetting.scaleFactor(PosterSizeSetting.current(context))
 
     // Header tabs (C-B12): 0 = Anime, 1 = Source Catalogue.
-    var tab by remember { mutableStateOf(0) }
+    // 1.17.9: initialised from HomeStateCache (see its tab
+    // note) so returns restore the tab the viewer left.
+    var tab by remember { mutableStateOf(HomeStateCache.tab) }
     val tabTargets = remember { List(2) { FocusLinkTarget() } }
     // Hero buttons, in the spec's order: Play, My List,
     // More Info, Prev, Next.
@@ -1247,6 +1373,20 @@ private fun TvHomeScreen(
     // owner's next test reads its own verdict.
     val returnPendingAtEntry = remember { TvFocusMemory.lastDetailsId != null }
     var returnPending by remember { mutableStateOf(returnPendingAtEntry) }
+    // 1.17.9: OBSERVED return landings — the only writers
+    // of the Diagnostics Return line now (see the
+    // resolution effect below). returnLandedPoster is set
+    // by a poster row's focus-gain hook while a return is
+    // pending; returnLandedPlay by the Play claim's own
+    // delivery, or by a hero focus gain after the fallback
+    // armed. The 1.17.8 line was written at ARM time and
+    // flatly contradicted the claim-failure card beside it
+    // on the owner's box ("Play took focus" next to "Play
+    // could not take focus"); nothing is recorded until
+    // focus is actually seen somewhere.
+    var returnLandedPoster by remember { mutableStateOf(false) }
+    var returnLandedPlay by remember { mutableStateOf(false) }
+    var returnFallbackArmed by remember { mutableStateOf(false) }
     // The opening Play claim (kept shape): armed once per
     // visit, never on a Details return; stood down by the
     // first focus gain anywhere on Home.
@@ -1337,6 +1477,10 @@ private fun TvHomeScreen(
             val delivered = heroTargets[0].requester.claimWhenAttached(playAttachGate)
             if (delivered) {
                 playClaimDelivered = true
+                // 1.17.9: a delivered claim IS an observed
+                // landing — the honest Return line's Play
+                // witness (see the resolution effect).
+                if (returnPending) returnLandedPlay = true
             } else {
                 com.xanyme.app.data.Diagnostics.record(
                     db, "Home hero", "home", "Focus claim",
@@ -1411,49 +1555,6 @@ private fun TvHomeScreen(
     LaunchedEffect(Unit) {
         delay(6_000)
         sweepStaleFocusMemory()
-    }
-
-    // 1.17.8: the pending return's resolution. The poster
-    // clears the id itself at the moment it recomposes and
-    // reclaims (tvRestoreFocus), however late its row
-    // republishes — this effect simply watches for that
-    // clear and writes the verdict to Diagnostics. If ~4 s
-    // pass with the id still standing, the poster is not
-    // coming (its row never composes at rest, or the lists
-    // moved on): the id is cleared HERE and the Play claim
-    // arms, so the landing is inside the page. The poll is
-    // the only reader of the id on this path and the
-    // poster the only writer; 250 ms is far inside any
-    // human timescale at work here.
-    LaunchedEffect(Unit) {
-        if (!returnPendingAtEntry) return@LaunchedEffect
-        var waitedMs = 0L
-        var claimed = false
-        while (waitedMs <= 4_000L) {
-            if (TvFocusMemory.lastDetailsId == null) {
-                claimed = true
-                break
-            }
-            delay(250)
-            waitedMs += 250
-        }
-        returnPending = false
-        if (claimed) {
-            com.xanyme.app.data.Diagnostics.record(
-                db, "Home return", "home", "Return",
-                "Return: poster took focus",
-                "The remembered poster recomposed on the return to Home and reclaimed focus."
-            )
-        } else {
-            TvFocusMemory.lastDetailsId = null
-            playClaimArmed = true
-            com.xanyme.app.data.Diagnostics.record(
-                db, "Home return", "home", "Return",
-                "Return: poster never appeared — Play took focus",
-                "The remembered poster did not recompose within 4 s of the return to Home, " +
-                    "so the memory was cleared and the Play claim armed; focus lands inside the page."
-            )
-        }
     }
 
     // Rotation (C-B9 — the only rule): every 9 s, only while
@@ -1574,7 +1675,27 @@ private fun TvHomeScreen(
     // exactly it and keep the platform's horizontal
     // behaviour untouched.
 
-    val listState = rememberLazyListState()
+    // 1.17.9: the column starts where the cache says it was
+    // left (a return restores its place from the first
+    // frame) and writes its place back as it moves. On the
+    // opening-claim path the scroll-back below still pulls
+    // the column to item 0 when Play's claim delivers,
+    // exactly as before — the restore serves the returns
+    // whose claim does not run (a Details return above
+    // all), where the resolution effect's row scroll takes
+    // over from the restored place.
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = HomeStateCache.scrollIndex,
+        initialFirstVisibleItemScrollOffset = HomeStateCache.scrollOffset
+    )
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            HomeStateCache.scrollIndex = index
+            HomeStateCache.scrollOffset = offset
+        }
+    }
     val platformBringIntoViewSpec = LocalBringIntoViewSpec.current
     val homeBringIntoViewSpec = remember(listState) {
         HomeBringIntoViewSpec(listState) { heroFocusForSpec }
@@ -1593,6 +1714,167 @@ private fun TvHomeScreen(
             listState.scrollToItem(0)
         }
     }
+
+    // 1.17.9: the remembered poster's place in the column —
+    // which published row holds it and that row's index in
+    // the LazyColumn — so a return can scroll the column to
+    // the row. A poster three rows down never composes at
+    // rest (the column only composes near the viewport), so
+    // its reclaim never fired: the other half of why
+    // returns stranded. Mirrors the items block below
+    // exactly: hero, then the banner/notice when present,
+    // then Continue Watching, then the content rows in
+    // order (a row occupies its slot whether it renders
+    // posters or its skeleton). Null while the poster is in
+    // no published row.
+    val returnTarget: Pair<Int, Int>? = remember(
+        cwItems, upcoming, popularSeason, recommendations,
+        topAiring, trending, genreRows, loading, pendingRows,
+        cwLoaded, localLoaded, allSourcesDown, updateAvailable
+    ) {
+        val id = TvFocusMemory.lastDetailsId
+        var found: Pair<Int, Int>? = null
+        if (id != null) {
+            var idx = 1 // the hero item
+            if (allSourcesDown) idx++
+            if (updateAvailable != null) idx++
+            val genreByName = genreRows.toMap()
+            val rows: List<Pair<List<Media>, Boolean>> =
+                listOf(
+                    cwItems.map { it.first } to
+                        (cwItems.isNotEmpty() || !cwLoaded || !localLoaded)
+                ) + listOf(
+                    upcoming to true,
+                    (genreByName[HOME_GENRES[0]] ?: emptyList()) to true,
+                    popularSeason to true,
+                    recommendations to true,
+                    topAiring to true,
+                    trending to true
+                ) + HOME_GENRES.drop(1).map { genre ->
+                    (genreByName[genre] ?: emptyList<Media>()) to true
+                }
+            // A content row occupies its slot when it shows
+            // posters OR its skeleton; the skeleton test
+            // needs the row key, so the walk is index-based
+            // over the same key order as the items block.
+            val rowKeys: List<String> =
+                listOf("cw", HomeLoads.KEY_UPCOMING, HomeLoads.genreRowKey(HOME_GENRES[0]),
+                    "season", HomeLoads.KEY_RECOMMEND, "airing", "trending") +
+                    HOME_GENRES.drop(1).map { HomeLoads.genreRowKey(it) }
+            for (i in rows.indices) {
+                val (items, cwOccupies) = rows[i]
+                val occupies = if (i == 0) {
+                    cwOccupies
+                } else {
+                    items.isNotEmpty() || loading || rowKeys[i] in pendingRows
+                }
+                if (!occupies) continue
+                val at = items.indexOfFirst { it.id == id }
+                if (at >= 0) {
+                    found = idx to at
+                    break
+                }
+                idx++
+            }
+        }
+        found
+    }
+
+    // The return's row scroll: while a return is pending
+    // and the remembered poster's row is published, bring
+    // that row into the column's view so the poster
+    // composes (its own claim then does the rest). Re-runs
+    // as the published rows change under the pending return.
+    LaunchedEffect(returnPending, returnTarget) {
+        val target = returnTarget
+        if (returnPending && target != null) {
+            runCatching { listState.scrollToItem(target.first) }
+        }
+    }
+
+    // 1.17.9: the pending return's resolution — honest
+    // edition. FOUND on the owner's 1.17.8 box test: the
+    // 1.17.8 version of this effect wrote the Diagnostics
+    // Return line at the moment the fallback ARMED the Play
+    // claim ("poster never appeared — Play took focus"),
+    // while the claim itself had already failed and written
+    // its own card beside it ("Play could not take focus
+    // when the hero appeared") — two adjacent cards
+    // contradicting each other, because the line recorded
+    // an intention, not an observation. The line is now
+    // written ONLY from an observed focus gain:
+    // returnLandedPoster (a poster row's focus hook saw
+    // focus while the return was pending — the remembered
+    // poster clears the id itself in tvRestoreFocus, so
+    // flag and clear agree) or returnLandedPlay (the Play
+    // claim's own delivery, or a hero focus gain after the
+    // fallback armed). A third outcome — neither observed
+    // inside the window — is recorded as what it is.
+    //
+    // The fallback's order also changed (the round brief):
+    // the column scrolls to the TOP first and the Play
+    // claim arms only once the hero is back in view —
+    // arming against an off-screen hero is how the claim
+    // failed silently before.
+    LaunchedEffect(Unit) {
+        if (!returnPendingAtEntry) return@LaunchedEffect
+        // Phase 1: wait for the poster (its own clear of
+        // the id, or its row's observed focus gain).
+        var waitedMs = 0L
+        while (waitedMs <= 4_000L) {
+            if (TvFocusMemory.lastDetailsId == null || returnLandedPoster) break
+            delay(250)
+            waitedMs += 250
+        }
+        if (TvFocusMemory.lastDetailsId == null || returnLandedPoster) {
+            returnPending = false
+            com.xanyme.app.data.Diagnostics.record(
+                db, "Home return", "home", "Return",
+                "Return: poster took focus",
+                "Observed: the remembered poster gained focus on the return to Home " +
+                    "(its row's focus hook reported the gain; the poster cleared its " +
+                    "return memory in tvRestoreFocus)."
+            )
+            return@LaunchedEffect
+        }
+        // Fallback: hero first, THEN arm the claim.
+        runCatching { listState.scrollToItem(0) }
+        TvFocusMemory.lastDetailsId = null
+        returnFallbackArmed = true
+        playClaimArmed = true
+        // Phase 2: wait for an observed landing — Play's
+        // delivery, or the poster arriving late after all.
+        waitedMs = 0L
+        while (waitedMs <= 4_000L) {
+            if (returnLandedPlay || returnLandedPoster) break
+            delay(250)
+            waitedMs += 250
+        }
+        returnPending = false
+        when {
+            returnLandedPoster -> com.xanyme.app.data.Diagnostics.record(
+                db, "Home return", "home", "Return",
+                "Return: poster took focus",
+                "Observed: the remembered poster gained focus during the fallback " +
+                    "window, after the column scrolled to its row."
+            )
+            returnLandedPlay -> com.xanyme.app.data.Diagnostics.record(
+                db, "Home return", "home", "Return",
+                "Return: poster never appeared — Play took focus",
+                "Observed: the remembered poster never gained focus; the column was " +
+                    "scrolled to the hero first and the Play claim then delivered " +
+                    "focus to Play."
+            )
+            else -> com.xanyme.app.data.Diagnostics.record(
+                db, "Home return", "home", "Return",
+                "Return: focus did not land in the page",
+                "Neither the remembered poster nor Play was observed gaining focus " +
+                    "within the return window; the Play claim was armed after " +
+                    "scrolling to the hero."
+            )
+        }
+    }
+
     // The probe's settle shot (1.17.4; trigger reworked
     // 1.17.6): once the hero exists, wait for the opening
     // Play claim to deliver — or a bounded beat, on a visit
@@ -1725,18 +2007,52 @@ private fun TvHomeScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(top = du(64f) + safeFrame.insetVDp.dp)
+                                // 1.17.9 (owner's photo: the
+                                // rail lying over this page's
+                                // text — "Installed", the
+                                // search field and source
+                                // names ran under the bar):
+                                // "home" IS a tab route, so
+                                // the floating rail is drawn
+                                // over this surface, but Home
+                                // is exempt from the shell's
+                                // tab inset and this surface
+                                // carried only TOP padding —
+                                // its content started at the
+                                // window's left edge, under
+                                // the rail. The surface now
+                                // takes the same start inset
+                                // the shell gives every other
+                                // tab page (du(78) + the safe
+                                // frame), so nothing here can
+                                // run under the rail.
+                                .padding(
+                                    start = du(78f) + safeFrame.insetHDp.dp,
+                                    top = du(64f) + safeFrame.insetVDp.dp
+                                )
                         ) {
                             SourcesScreen(
                                 isTv = true,
                                 db = db,
-                                onOpenSourcePage = { sourceId -> onNavigate("source/$sourceId") }
+                                // 1.17.9: a PLAIN push (the
+                                // caller's onOpenSourcePage),
+                                // not the tab navigator — the
+                                // navigator's popUpTo("home")
+                                // made Back from a source
+                                // page land on Home instead
+                                // of back on this list (the
+                                // item-2 root; see
+                                // MainActivity's wiring).
+                                onOpenSourcePage = { sourceId ->
+                                    onOpenSourcePage(sourceId)
+                                }
                             )
                         }
                         TvHomeHeader(
                             selected = tab,
                             onSelect = { picked ->
                                 tab = picked
+                                HomeStateCache.tab = picked
                                 onAnyFocusGain()
                                 heroFocusInside = false
                             },
@@ -1768,6 +2084,7 @@ private fun TvHomeScreen(
                             selected = tab,
                             onSelect = { picked ->
                                 tab = picked
+                                HomeStateCache.tab = picked
                                 onAnyFocusGain()
                                 heroFocusInside = false
                             },
@@ -1878,6 +2195,14 @@ private fun TvHomeScreen(
                                             heroFocusClaimed = true
                                             heroFocusInside = true
                                             probeFocusLabel = "Play"
+                                            // 1.17.9: a hero focus
+                                            // gain after the return
+                                            // fallback armed is the
+                                            // honest Return line's
+                                            // Play witness.
+                                            if (returnPending && returnFallbackArmed) {
+                                                returnLandedPlay = true
+                                            }
                                             onAnyFocusGain()
                                         } else if (heroFocusClaimed) {
                                             heroFocusInside = false
@@ -1908,6 +2233,7 @@ private fun TvHomeScreen(
                                     selected = tab,
                                     onSelect = { picked ->
                                         tab = picked
+                                        HomeStateCache.tab = picked
                                         onAnyFocusGain()
                                         heroFocusInside = false
                                     },
@@ -2110,10 +2436,17 @@ private fun TvHomeScreen(
                                     isFirstRow = firstRowKey == "cw",
                                     firstRowUpTarget = firstRowUpTarget,
                                     onFirstRowEntry = { firstRowEntryTarget = it },
+                                    restoreFocusIndex = cwItems.indexOfFirst {
+                                        it.first.id == TvFocusMemory.lastDetailsId
+                                    },
                                     onFocusGain = {
                                         onAnyFocusGain()
                                         heroFocusInside = false
                                         probeFocusLabel = "Poster"
+                                        // 1.17.9: an observed
+                                        // poster landing on a
+                                        // pending return.
+                                        if (returnPending) returnLandedPoster = true
                                     },
                                     onOpenDetails = onOpenDetails,
                                     onPosterLongClick = { onPosterLongClick(it, true) }
@@ -2145,10 +2478,17 @@ private fun TvHomeScreen(
                                         isFirstRow = firstRowKey == key,
                                         firstRowUpTarget = firstRowUpTarget,
                                         onFirstRowEntry = { firstRowEntryTarget = it },
+                                        restoreFocusIndex = items.indexOfFirst {
+                                            it.id == TvFocusMemory.lastDetailsId
+                                        },
                                         onFocusGain = {
                                             onAnyFocusGain()
                                             heroFocusInside = false
                                             probeFocusLabel = "Poster"
+                                            // 1.17.9: an observed
+                                            // poster landing on a
+                                            // pending return.
+                                            if (returnPending) returnLandedPoster = true
                                         },
                                         onOpenDetails = onOpenDetails,
                                         onPosterLongClick = { onPosterLongClick(it, false) }
@@ -2238,7 +2578,9 @@ private fun TvHomeHeader(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(percent = 50))
-            .background(Color.Black.copy(alpha = 0.55f))
+            // 1.17.9: deepened from 0.55 — the scrim half of
+            // the pill-legibility fix (see TvHeaderTab).
+            .background(Color.Black.copy(alpha = 0.68f))
             .border(
                 1.dp,
                 Color.White.copy(alpha = 0.22f),
@@ -2291,20 +2633,55 @@ private fun TvHeaderTab(
     //   neither             → transparent, white 75% text
     // No path can pair a white fill with white text.
     var focused by remember { mutableStateOf(false) }
-    val fill = when {
-        focused -> Color.White
-        selected -> Color.White.copy(alpha = 0.28f)
-        else -> Color.Transparent
-    }
     val textColor = when {
         focused -> Color.Black
         selected -> Color.White
         else -> Color.White.copy(alpha = 0.75f)
     }
+    // 1.17.9 (owner: "hard to navigate, I can't see what
+    // I'm selecting"): the 1.17.7 fix made the two states
+    // CONSISTENT, but on the box they still read too much
+    // alike over bright hero art — a white fill beside a
+    // 28%-white fill, same size, same shape. Focus now
+    // differs on three channels at once, not one: the
+    // focused segment additionally SCALES UP (1.08, on the
+    // house motion spec) and takes a dark ring, while the
+    // merely-selected segment's fill drops to 16% so it
+    // reads as a quiet marker, not a rival highlight. The
+    // pill's container behind both also deepens (see
+    // TvHomeHeader) so bright art cannot wash either state
+    // out. The single-`focused`-state rule above stands —
+    // every channel reads the same state.
+    val focusScale by animateFloatAsState(
+        targetValue = if (focused) 1.08f else 1f,
+        animationSpec = TvMotion.FocusIn,
+        label = "headerTabFocusScale"
+    )
+    val selectedFill = Color.White.copy(alpha = 0.16f)
+    val shownFill = when {
+        focused -> Color.White
+        selected -> selectedFill
+        else -> Color.Transparent
+    }
     Box(
         modifier = Modifier
+            .graphicsLayer {
+                scaleX = focusScale
+                scaleY = focusScale
+            }
             .clip(RoundedCornerShape(percent = 50))
-            .background(fill)
+            .background(shownFill)
+            .then(
+                if (focused) {
+                    Modifier.border(
+                        2.5.dp,
+                        Color.Black.copy(alpha = 0.85f),
+                        RoundedCornerShape(percent = 50)
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .focusLinkTarget(target)
             .focusLink(downTarget = downTarget)
             .clickable(onClick = onClick)
@@ -2876,9 +3253,20 @@ internal fun TvPosterRow(
     onFirstRowEntry: (FocusLinkTarget) -> Unit,
     onFocusGain: () -> Unit,
     onOpenDetails: (Int) -> Unit,
-    onPosterLongClick: (Media) -> Unit
+    onPosterLongClick: (Media) -> Unit,
+    // 1.17.9: the index of the remembered (return) poster
+    // in this row, or -1 — the row scrolls it into its own
+    // view so it composes and its tvRestoreFocus claim can
+    // fire (a poster off the row's right edge never
+    // composed, the horizontal twin of the column problem).
+    restoreFocusIndex: Int = -1
 ) {
     val rowState = rememberLazyListState()
+    LaunchedEffect(restoreFocusIndex) {
+        if (restoreFocusIndex > 0) {
+            runCatching { rowState.scrollToItem(restoreFocusIndex) }
+        }
+    }
     val scope = rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
     var viewportW by remember { mutableStateOf(0) }
@@ -3165,9 +3553,17 @@ private fun TvContinueWatchingRow(
     onFirstRowEntry: (FocusLinkTarget) -> Unit,
     onFocusGain: () -> Unit,
     onOpenDetails: (Int) -> Unit,
-    onPosterLongClick: (Media) -> Unit
+    onPosterLongClick: (Media) -> Unit,
+    // 1.17.9: the remembered (return) poster's index in
+    // this row, or -1 — see TvPosterRow's copy.
+    restoreFocusIndex: Int = -1
 ) {
     val rowState = rememberLazyListState()
+    LaunchedEffect(restoreFocusIndex) {
+        if (restoreFocusIndex > 0) {
+            runCatching { rowState.scrollToItem(restoreFocusIndex) }
+        }
+    }
     val scope = rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
     var viewportW by remember { mutableStateOf(0) }

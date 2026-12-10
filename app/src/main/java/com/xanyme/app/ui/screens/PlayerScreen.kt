@@ -3124,7 +3124,30 @@ private fun PlayerCore(
         // disposed the focused seek bar) and no overlay is up.
         anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !nextCardVisible &&
             resumePrompt == null && activeSkip == null && streamError == null,
-        onToggleControls = { controlsVisible = !controlsVisible },
+        // 1.17.9 (owner: "I can't pause the video"): on TV the
+        // anchor's click IS the pause gesture — the TV chrome
+        // has never carried a play/pause button (TvChromeBottomBar's
+        // own KDoc: "No play/pause button: OK toggles") — but
+        // the click only flipped the controls' VISIBILITY and
+        // never touched the player, so the one press the owner
+        // had did nothing to the video. On TV the toggle now
+        // pauses/plays AND shows the bar in the same press;
+        // the phone keeps the plain visibility toggle (its
+        // chrome has real transport buttons). Remote media
+        // keys land beside it, wired through PlayerRootBox.
+        onToggleControls = {
+            if (isTv) {
+                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                controlsVisible = true
+            } else {
+                controlsVisible = !controlsVisible
+            }
+        },
+        onMediaPlayPause = {
+            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+        },
+        onMediaPlay = { exoPlayer.play() },
+        onMediaPause = { exoPlayer.pause() },
         onAnyKeyDown = {
             // Any keypress stops the next-episode countdown (R1).
             if (nextCardVisible && !nextCardStopped) {
@@ -3470,6 +3493,14 @@ private fun PlayerCore(
                         durationMs = durationMs,
                         bufferedMs = bufferedMs,
                         seekFocusRequester = seekFocusRequester,
+                        // 1.17.9: transport wiring — the
+                        // Pause/Play pill and the seek bar's
+                        // setting-driven step.
+                        isPlaying = isPlaying,
+                        skipAmountSec = skipAmountSec,
+                        onTogglePlayPause = {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        },
                         onSeekBy = { delta ->
                             val target = (positionMs + delta)
                                 .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
@@ -4109,11 +4140,13 @@ private fun PlayerCore(
                 if (iv != null) {
                     TvSkipPill(
                         label = iv.label,
-                        // The pill takes focus when it appears
-                        // (one OK press skips the song) — but
-                        // never steals it from open chrome; the
-                        // claim arms when the chrome hides.
-                        claimFocus = !controlsVisible,
+                        // 1.17.9: NO focus claim on appear —
+                        // the pill used to seize focus the
+                        // moment a song started, so the
+                        // owner's centre press (meant as
+                        // pause) fired the skip. It fires
+                        // now only on a deliberate navigation
+                        // onto it. See TvSkipPill's KDoc.
                         onFocusChange = { skipPillFocused = it },
                         onClick = {
                             val endMs = (iv.endSec * 1000).toLong()
@@ -4405,6 +4438,31 @@ private fun PlayerSettingsPanel(
             // panel opens on the two summary rows; a tap unfolds
             // that choice's options in place.
             var expanded by remember { mutableStateOf(initialExpanded) }
+            // 1.17.9 (item 10 — owner: "same as before —
+            // continue scroll, full clutter"): on TV the two
+            // groups are no longer one long list. The panel
+            // opens on TWO DOORS ("This episode" / "Playback",
+            // the group headers of 1.17.1 become the doors);
+            // opening one shows ONLY that group's rows, with
+            // a "‹ All settings" row at the top; Back returns
+            // to the doors, and Back from the doors dismisses
+            // the panel (the player's own handler). Every
+            // row, key and focus-restore path inside the
+            // groups is unchanged — only which items compose
+            // is gated. The phone keeps the single list
+            // exactly as shipped: [page] stays null there and
+            // every gate below passes.
+            var page by remember {
+                mutableStateOf(
+                    if (isTv && initialExpanded != null) "episode" else null
+                )
+            }
+            androidx.activity.compose.BackHandler(enabled = isTv && page != null) {
+                focusRestore.onRowSelected(
+                    if (page == "episode") "door:episode" else "door:playback"
+                )
+                page = null
+            }
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier.padding(top = 8.dp)
             ) {
@@ -4418,15 +4476,62 @@ private fun PlayerSettingsPanel(
                 // ~13 flat sections in stream order; nothing
                 // was removed — every row keeps its key, its
                 // focus-restore path and its behaviour.
-                item {
-                    PlayerSettingsGroupHeader(
-                        "This episode",
-                        "Choices for the episode that's playing.",
-                        isTv = isTv,
-                        first = true
-                    )
+                // 1.17.9: the group header's three shapes —
+                // phone: the header, as shipped. TV doors
+                // view: the DOOR row. TV episode page: the
+                // way back, then the header.
+                if (!isTv) {
+                    item {
+                        PlayerSettingsGroupHeader(
+                            "This episode",
+                            "Choices for the episode that's playing.",
+                            isTv = isTv,
+                            first = true
+                        )
+                    }
+                } else if (page == null) {
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "This episode",
+                            value = "Source, audio, subtitles, quality",
+                            expanded = false,
+                            isTv = isTv,
+                            claimFocus = true,
+                            onClick = {
+                                focusRestore.onRowSelected("door:episode")
+                                page = "episode"
+                            },
+                            focusKey = "door:episode",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("door:episode")
+                        )
+                    }
+                } else if (page == "episode") {
+                    item {
+                        PlayerSettingsRow(
+                            label = "‹ All settings",
+                            selected = false,
+                            isTv = isTv,
+                            claimFocus = true,
+                            onClick = {
+                                focusRestore.onRowSelected("door:episode")
+                                page = null
+                            },
+                            focusKey = "back:settings",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("back:settings")
+                        )
+                    }
+                    item {
+                        PlayerSettingsGroupHeader(
+                            "This episode",
+                            "Choices for the episode that's playing.",
+                            isTv = isTv,
+                            first = true
+                        )
+                    }
                 }
-                if (isTv) {
+                if (isTv && page == "episode") {
                     // Playing from: the source feeding this
                     // episode, named, with the door to the
                     // Sources screen beside it (one area, one
@@ -4458,24 +4563,26 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                // Audio — the first row, naming its current value.
-                item {
-                    PlayerSettingsSummaryRow(
-                        label = "Audio",
-                        value = currentAudioLabel,
-                        expanded = expanded == "audio",
-                        isTv = isTv,
-                        claimFocus = initialExpanded != "subs",
-                        onClick = {
-                            focusRestore.onRowSelected(PanelFocusRestore.HOME_KEY)
-                            expanded = if (expanded == "audio") null else "audio"
-                        },
-                        focusKey = PanelFocusRestore.HOME_KEY,
-                        focusRestore = focusRestore,
-                        focusRequester = requesterFor(PanelFocusRestore.HOME_KEY)
-                    )
+                if (!isTv || page == "episode") {
+                    // Audio — the first row, naming its current value.
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Audio",
+                            value = currentAudioLabel,
+                            expanded = expanded == "audio",
+                            isTv = isTv,
+                            claimFocus = initialExpanded != "subs",
+                            onClick = {
+                                focusRestore.onRowSelected(PanelFocusRestore.HOME_KEY)
+                                expanded = if (expanded == "audio") null else "audio"
+                            },
+                            focusKey = PanelFocusRestore.HOME_KEY,
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor(PanelFocusRestore.HOME_KEY)
+                        )
+                    }
                 }
-                if (expanded == "audio") {
+                if (expanded == "audio" && (!isTv || page == "episode")) {
                     // The playing track's real format (1.1.8): codec,
                     // channels, sample rate, bitrate — read from the
                     // stream's own Format data, so if sound ever
@@ -4520,24 +4627,26 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                // Subtitles — the second row, naming its choice.
-                item {
-                    PlayerSettingsSummaryRow(
-                        label = "Subtitles",
-                        value = currentSubLabel,
-                        expanded = expanded == "subs",
-                        isTv = isTv,
-                        claimFocus = initialExpanded == "subs",
-                        onClick = {
-                            focusRestore.onRowSelected("sum:subs")
-                            expanded = if (expanded == "subs") null else "subs"
-                        },
-                        focusKey = "sum:subs",
-                        focusRestore = focusRestore,
-                        focusRequester = requesterFor("sum:subs")
-                    )
+                if (!isTv || page == "episode") {
+                    // Subtitles — the second row, naming its choice.
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Subtitles",
+                            value = currentSubLabel,
+                            expanded = expanded == "subs",
+                            isTv = isTv,
+                            claimFocus = initialExpanded == "subs",
+                            onClick = {
+                                focusRestore.onRowSelected("sum:subs")
+                                expanded = if (expanded == "subs") null else "subs"
+                            },
+                            focusKey = "sum:subs",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("sum:subs")
+                        )
+                    }
                 }
-                if (expanded == "subs") {
+                if (expanded == "subs" && (!isTv || page == "episode")) {
                     item {
                         PlayerSettingsRow(
                             label = "Off",
@@ -4617,7 +4726,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (qualities.isNotEmpty()) {
+                if (qualities.isNotEmpty() && (!isTv || page == "episode")) {
                     item { PlayerSettingsHeader(if (isTv) "Servers · Quality" else "Quality", isTv = isTv) }
                     items(qualities.size) { idx ->
                         PlayerSettingsRow(
@@ -4638,7 +4747,7 @@ private fun PlayerSettingsPanel(
                 // Episode hops close the "This episode"
                 // group (1.17.1 declutter: they sat at the
                 // very bottom under the standing settings).
-                if (hasPrev || hasNext) {
+                if ((hasPrev || hasNext) && (!isTv || page == "episode")) {
                     item { PlayerSettingsHeader("Episodes", isTv = isTv) }
                     if (hasPrev) {
                         item {
@@ -4675,13 +4784,58 @@ private fun PlayerSettingsPanel(
                         }
                     }
                 }
-                item {
-                    PlayerSettingsGroupHeader(
-                        "Playback",
-                        "Settings that stay the same for every episode.",
-                        isTv = isTv
-                    )
+                // 1.17.9: the Playback group's three shapes,
+                // mirroring the This-episode group above.
+                if (!isTv) {
+                    item {
+                        PlayerSettingsGroupHeader(
+                            "Playback",
+                            "Settings that stay the same for every episode.",
+                            isTv = isTv
+                        )
+                    }
+                } else if (page == null) {
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Playback",
+                            value = "Speed, skip amount, screen fit, sleep",
+                            expanded = false,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("door:playback")
+                                page = "playback"
+                            },
+                            focusKey = "door:playback",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("door:playback")
+                        )
+                    }
+                } else if (page == "playback") {
+                    item {
+                        PlayerSettingsRow(
+                            label = "‹ All settings",
+                            selected = false,
+                            isTv = isTv,
+                            claimFocus = true,
+                            onClick = {
+                                focusRestore.onRowSelected("door:playback")
+                                page = null
+                            },
+                            focusKey = "back:settings",
+                            focusRestore = focusRestore,
+                            focusRequester = requesterFor("back:settings")
+                        )
+                    }
+                    item {
+                        PlayerSettingsGroupHeader(
+                            "Playback",
+                            "Settings that stay the same for every episode.",
+                            isTv = isTv
+                        )
+                    }
                 }
+                if (!isTv || page == "playback") {
                 item { PlayerSettingsHeader("Speed", isTv = isTv) }
                 items(5) { i ->
                     val s = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)[i]
@@ -4689,7 +4843,9 @@ private fun PlayerSettingsPanel(
                         label = "${s}x",
                         selected = speed == s,
                         isTv = isTv,
-                        claimFocus = false,
+                        // 1.17.9: entering the Playback page
+                        // lands on its first row.
+                        claimFocus = isTv && page == "playback" && i == 0,
                         onClick = {
                             focusRestore.onRowSelected("speed:$i")
                             onSpeed(s)
@@ -4775,6 +4931,7 @@ private fun PlayerSettingsPanel(
                         focusRestore = focusRestore,
                         focusRequester = requesterFor("skip:$i")
                     )
+                }
                 }
                 item { Spacer(modifier = Modifier.height(24.dp)) }
             }
@@ -5035,10 +5192,18 @@ private fun PlayerSettingsRow(
  * wrapper owns the show/hide animation; these two are the
  * chrome's contents, unchanged. Speed, Quality, Sources and
  * Fit are NOT a second overlay — they are pages of the
- * track/settings menu this chrome opens. No play/pause button:
- * OK toggles (the root anchor's click). All metrics are design
+ * track/settings menu this chrome opens. All metrics are design
  * units via the TV foundation (du/su); the player is fullscreen,
  * so paddings measure from the screen edge.
+ *
+ * 1.17.9: the "No play/pause button: OK toggles" rule above
+ * is RETIRED — it was the convicted root of the owner's
+ * "I can't pause the video": OK's toggle only flipped the
+ * controls' visibility and never touched the player. The
+ * bottom bar now leads its pill row with a real Pause/Play
+ * pill, the seek bar's own OK toggles play/pause, and the
+ * root anchor's click (TV) pauses/plays while showing the
+ * bar. Remote media keys work too (PlayerRootBox).
  */
 @Composable
 private fun TvChromeTopBar(
@@ -5134,6 +5299,14 @@ private fun TvChromeBottomBar(
     onEpisodes: () -> Unit,
     onAudioSubs: () -> Unit,
     onNextEpisode: (() -> Unit)?,
+    // 1.17.9: the bar finally carries transport — a
+    // Pause/Play pill leads the pill row (the bar's KDoc
+    // below records why it had none), and the seek bar's
+    // Left/Right step is the viewer's skip-amount setting,
+    // passed through to TvSeekBar.
+    isPlaying: Boolean = false,
+    skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
+    onTogglePlayPause: () -> Unit = {},
     // Source pill (1.17.0, spec §4): appended after the existing
     // pills so the bar's focus order is unchanged for everyone
     // else; null [onSource] = no switcher, no pill.
@@ -5181,6 +5354,8 @@ private fun TvChromeBottomBar(
                     accent = accent,
                     focusRequester = seekFocusRequester,
                     onSeekBy = onSeekBy,
+                    skipAmountSec = skipAmountSec,
+                    onTogglePlayPause = onTogglePlayPause,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(du(8f)))
@@ -5197,6 +5372,15 @@ private fun TvChromeBottomBar(
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // 1.17.9: Pause/Play leads the row — the
+                // first control, in the focus order the eye
+                // reads (the seek bar above hands Down to
+                // the row; the row starts here).
+                TvControlPill(
+                    label = if (isPlaying) "Pause" else "Play",
+                    icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    onClick = onTogglePlayPause
+                )
                 TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes)
                 TvControlPill(label = "Audio & subs", icon = Icons.Filled.Audiotrack, onClick = onAudioSubs)
                 if (onNextEpisode != null) {
@@ -5213,10 +5397,21 @@ private fun TvChromeBottomBar(
  * The TV seek bar (spec §3.7 + C-B8): track 6u, thumb r8u, focus
  * overlay r14u, and THREE segments — played = accent;
  * buffered-ahead = white 45% from the playhead to
- * bufferedPosition; remainder = white 24%. D-pad Left/Right seek
- * ±10 s while it holds focus; it is the controls' focus home
- * (the shared seekFocusRequester, so the skip pill's focus
- * hand-off lands here exactly as on the phone slider).
+ * bufferedPosition; remainder = white 24%. It is the controls'
+ * focus home (the shared seekFocusRequester, so the skip
+ * pill's focus hand-off lands here exactly as on the phone
+ * slider).
+ *
+ * 1.17.9: D-pad Left/Right seek by the viewer's SKIP-AMOUNT
+ * SETTING ([skipAmountSec], 5–90 s) — the step was hardcoded
+ * ±10 s and the setting was never passed in, which is why
+ * the owner's "Can't skip" sat beside a working-looking bar
+ * (and beside phone skip buttons that did honour it). The
+ * bar's own OK now toggles play/pause (it was an empty
+ * clickable). Focus reads bigger: the ring turns WHITE and
+ * thickens (3u, r16u), the track thickens (10u) and the
+ * thumb grows (r10u) while focused — one glance at TV
+ * distance says where focus is.
  */
 @Composable
 private fun TvSeekBar(
@@ -5226,13 +5421,15 @@ private fun TvSeekBar(
     accent: Color,
     focusRequester: androidx.compose.ui.focus.FocusRequester,
     onSeekBy: (Long) -> Unit,
+    skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
+    onTogglePlayPause: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val trackH = du(6f)
-    val thumbR = du(8f)
-    val overlayR = du(14f)
-    val ringW = du(2f)
+    val trackH = if (focused) du(10f) else du(6f)
+    val thumbR = if (focused) du(10f) else du(8f)
+    val overlayR = if (focused) du(16f) else du(14f)
+    val ringW = if (focused) du(3f) else du(2f)
     Box(
         modifier = modifier
             .height(du(28f))
@@ -5243,11 +5440,11 @@ private fun TvSeekBar(
                 if (event.type == KeyEventType.KeyDown) {
                     when (event.key) {
                         Key.DirectionLeft -> {
-                            onSeekBy(-10_000L)
+                            onSeekBy(-skipAmountSec * 1000L)
                             true
                         }
                         Key.DirectionRight -> {
-                            onSeekBy(10_000L)
+                            onSeekBy(skipAmountSec * 1000L)
                             true
                         }
                         else -> false
@@ -5257,7 +5454,7 @@ private fun TvSeekBar(
                 }
             }
             .focusable()
-            .clickable { }
+            .clickable { onTogglePlayPause() }
     ) {
         androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
@@ -5299,11 +5496,15 @@ private fun TvSeekBar(
                     cornerRadius = corner
                 )
             }
-            // Focus overlay ring (r14u) then the thumb (r8u).
+            // Focus overlay ring then the thumb. 1.17.9: the
+            // ring is WHITE (not the accent — on a violet
+            // accent over dark video it was the "invisible
+            // focus" the owner reported) and thicker/larger
+            // while focused (see the KDoc).
             val thumbX = playedFrac * w
             if (focused) {
                 drawCircle(
-                    color = accent,
+                    color = Color.White,
                     radius = overlayR.toPx(),
                     center = androidx.compose.ui.geometry.Offset(thumbX, cy),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = ringW.toPx())
@@ -5321,8 +5522,14 @@ private fun TvSeekBar(
 /**
  * One TV control-row pill (spec §3.7): padding H18/V11u, margin
  * H6u, radius 24u, icon 20u, label 15u/600; focused = solid accent
- * fill with near-black content, rest = white 14%; no scale,
- * 120 ms colour change.
+ * fill with near-black content, rest = white 14%; 120 ms colour
+ * change.
+ *
+ * 1.17.9: the focused pill additionally takes a 2u WHITE
+ * border and a 1.06 scale (house focus spec) — fill alone
+ * was the "can't see what I'm selecting" complaint inside
+ * the player too; border + scale read at TV distance even
+ * where the accent sits close to the video's colours.
  */
 @Composable
 private fun TvControlPill(
@@ -5333,11 +5540,28 @@ private fun TvControlPill(
     var focused by remember { mutableStateOf(false) }
     val accent = AccentStore.current.color
     val content = if (focused) Color(0xFF0B0B10) else Color.White
+    val focusScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (focused) 1.06f else 1f,
+        animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
+        label = "controlPillFocusScale"
+    )
+    val pillShape = androidx.compose.foundation.shape.RoundedCornerShape(du(24f))
     Row(
         modifier = Modifier
             .padding(horizontal = du(6f))
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(24f)))
+            .graphicsLayer {
+                scaleX = focusScale
+                scaleY = focusScale
+            }
+            .clip(pillShape)
             .background(if (focused) accent else Color.White.copy(alpha = 0.14f))
+            .then(
+                if (focused) {
+                    Modifier.border(du(2f), Color.White, pillShape)
+                } else {
+                    Modifier
+                }
+            )
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
             .padding(horizontal = du(18f), vertical = du(11f)),
@@ -5748,30 +5972,55 @@ private fun PhoneSourcesPanel(
 
 /**
  * The TV song-skip pill: padding H18/V10u, radius 24u,
- * black 70% fill, border 2u — white 38% at rest, accent
- * focused; label 15u. (Until 1.17.1 a second, MegaSkip pill
- * shared this shape; it is removed — see the skip layer.)
+ * black 70% fill, border — white 38% at rest, accent 3u
+ * focused (1.17.9: thicker, plus a small scale, so a
+ * deliberate landing reads at TV distance); label 15u.
+ * (Until 1.17.1 a second, MegaSkip pill shared this shape;
+ * it is removed — see the skip layer.)
+ *
+ * 1.17.9: the pill NO LONGER CLAIMS focus when it appears.
+ * It used to (the caller passed claimFocus = !controlsVisible
+ * into tvClaimFocusUntilDelivered): the moment an ending
+ * song started, the pill seized focus, and the owner's
+ * centre press — meant as PAUSE — fired Skip song instead
+ * (his live report during the 1.17.8 test). A transient
+ * prompt must never take focus uninvited: the pill now
+ * appears quietly, fires only when the viewer deliberately
+ * navigates onto it and presses, and the interval-end
+ * hand-off (PlayerCore) still returns focus to the seek
+ * bar if the pill genuinely holds it when the song ends.
  */
 @Composable
 private fun TvSkipPill(
     label: String,
-    claimFocus: Boolean,
     onFocusChange: (Boolean) -> Unit,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
     val accent = AccentStore.current.color
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(du(24f))
+    val focusScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (focused) 1.05f else 1f,
+        animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
+        label = "skipPillFocusScale"
+    )
     Box(
         modifier = Modifier
+            .graphicsLayer {
+                scaleX = focusScale
+                scaleY = focusScale
+            }
             .clip(shape)
             .background(Color.Black.copy(alpha = 0.70f))
-            .border(du(2f), if (focused) accent else Color.White.copy(alpha = 0.38f), shape)
+            .border(
+                if (focused) du(3f) else du(2f),
+                if (focused) accent else Color.White.copy(alpha = 0.38f),
+                shape
+            )
             .onFocusChanged {
                 focused = it.isFocused
                 onFocusChange(it.isFocused || it.hasFocus)
             }
-            .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(true) else Modifier)
             .clickable { onClick() }
             .padding(horizontal = du(18f), vertical = du(10f))
     ) {
@@ -5824,6 +6073,14 @@ internal fun PlayerRootBox(
     anchorParked: Boolean,
     onToggleControls: () -> Unit,
     onAnyKeyDown: () -> Unit,
+    // Remote media keys (1.17.9): handled in the preview
+    // handler below, ahead of the parked-anchor swallow, so
+    // a media Pause works even while the controls are
+    // hidden — before this round no media-key handling
+    // existed anywhere in the player.
+    onMediaPlayPause: (() -> Unit)? = null,
+    onMediaPlay: (() -> Unit)? = null,
+    onMediaPause: (() -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
     val anchorGate = remember { FocusAttachGate() }
@@ -5839,8 +6096,28 @@ internal fun PlayerRootBox(
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     onAnyKeyDown()
+                    // Media keys (1.17.9): act on the player
+                    // itself and consume the press, so it can
+                    // never fall through to whatever control
+                    // happens to hold focus.
+                    when (event.key) {
+                        Key.MediaPlayPause -> {
+                            onMediaPlayPause?.invoke()
+                            onMediaPlayPause != null
+                        }
+                        Key.MediaPlay -> {
+                            onMediaPlay?.invoke()
+                            onMediaPlay != null
+                        }
+                        Key.MediaPause -> {
+                            onMediaPause?.invoke()
+                            onMediaPause != null
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
                 }
-                false
             }
             .focusRequester(anchorRequester)
             .trackFocusAttach(anchorGate)

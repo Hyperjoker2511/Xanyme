@@ -976,6 +976,68 @@ fun Modifier.tvInitialFocus(): Modifier {
 }
 
 /**
+ * Neighbour focus for lists whose rows can be REMOVED while
+ * one of them (or a dialog it opened) holds focus (1.17.9).
+ * The owner's box case: uninstall a source and focus dumped
+ * to the nav rail — the focused row left composition, the
+ * confirmation dialog that held focus closed with it, and
+ * nothing in the page ever claimed focus again, so the
+ * framework's default landing (the shell's rail) won.
+ *
+ * The rule: when the row that last held focus disappears
+ * from the list, focus lands on the nearest surviving row —
+ * the one that slid into its place, or the previous row if
+ * it was last. Rows report their focus by key (an
+ * onFocusChanged with hasFocus on the row's wrapper is
+ * enough — the tree's standing idiom) and register a
+ * requester + attach gate for their primary stop;
+ * [rememberNeighbourFocusClaim] watches the key order and
+ * issues the claim through the one legal road
+ * ([claimWhenAttached]) when the focused key vanishes.
+ */
+class NeighbourFocus {
+    val requesters = mutableMapOf<String, FocusRequester>()
+    val gates = mutableMapOf<String, FocusAttachGate>()
+    var focusedKey: String? by mutableStateOf(null)
+
+    fun requesterFor(key: String): FocusRequester =
+        requesters.getOrPut(key) { FocusRequester() }
+
+    fun gateFor(key: String): FocusAttachGate =
+        gates.getOrPut(key) { FocusAttachGate() }
+}
+
+/**
+ * The claim half of [NeighbourFocus]: remembers the previous
+ * key order; when the focused key is gone from [keysInOrder],
+ * claims the surviving neighbour (same index, clamped to the
+ * new last row) and adopts it as the focused key.
+ */
+@Composable
+fun rememberNeighbourFocusClaim(neighbour: NeighbourFocus, keysInOrder: List<String>) {
+    var prevKeys by remember { mutableStateOf<List<String>>(emptyList()) }
+    val orderStamp = remember(keysInOrder) { keysInOrder.joinToString(" ") }
+    LaunchedEffect(orderStamp) {
+        val focused = neighbour.focusedKey
+        if (focused != null && focused !in keysInOrder && prevKeys.isNotEmpty()) {
+            val idx = prevKeys.indexOf(focused)
+            val target = when {
+                keysInOrder.isEmpty() -> null
+                idx < 0 -> keysInOrder.first()
+                idx <= keysInOrder.lastIndex -> keysInOrder[idx]
+                else -> keysInOrder.last()
+            }
+            if (target != null) {
+                neighbour.requesterFor(target)
+                    .claimWhenAttached(neighbour.gateFor(target))
+                neighbour.focusedKey = target
+            }
+        }
+        prevKeys = keysInOrder
+    }
+}
+
+/**
  * Attach to a focusable element representing [id]; if that id is the
  * one remembered in [TvFocusMemory] (the viewer is returning from
  * its Details), it takes focus once and clears the memory.

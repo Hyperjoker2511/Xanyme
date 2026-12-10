@@ -275,6 +275,15 @@ interface ProgressDao {
 
     @Query("SELECT * FROM progress ORDER BY updatedAt DESC LIMIT 50")
     suspend fun recent(): List<WatchProgress>
+
+    // The same read as a Flow (1.17.9): Continue Watching
+    // observes the table, so a progress write (the player
+    // persisting a position) refreshes the row in the same
+    // session — the one-shot [recent] load only ever ran
+    // when Home composed, and a card's presence then still
+    // depended on a network lookup (see HomeScreen).
+    @Query("SELECT * FROM progress ORDER BY updatedAt DESC LIMIT 50")
+    fun recentFlow(): Flow<List<WatchProgress>>
 }
 
 @Dao

@@ -31,6 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -189,6 +192,18 @@ fun InstalledSourcesScreen(
         }.sortedBy { it.name.lowercase() }
     }
 
+    // Neighbour focus (1.17.9): when the group that held
+    // focus is uninstalled, focus lands on the nearest
+    // surviving group's row instead of dumping to the nav
+    // rail (owner's 1.17.8 box test). Every row reports its
+    // group key on focus; entry rows register the claim
+    // target. See NeighbourFocus in Common.kt.
+    val neighbourFocus = remember { com.xanyme.app.ui.components.NeighbourFocus() }
+    com.xanyme.app.ui.components.rememberNeighbourFocusClaim(
+        neighbourFocus,
+        groups.map { it.key }
+    )
+
     // One section's health, in plain words: the four-leg verdict
     // when one exists, else the live registry state. (Extracted
     // from the 1.1.9 row body — same words, same colours.)
@@ -329,6 +344,14 @@ fun InstalledSourcesScreen(
                 // clickable container, the content its own stop,
                 // Uninstall a real button beside it — is
                 // contract-tested. See its own comment.
+                // 1.17.9: the wrapper reports the group's focus
+                // for the neighbour-focus memory, and the row
+                // registers its claim target with it.
+                Box(
+                    modifier = Modifier.onFocusChanged { state ->
+                        if (state.hasFocus) neighbourFocus.focusedKey = group.key
+                    }
+                ) {
                 InstalledEntryRow(
                     name = group.name,
                     subLine = subLine,
@@ -337,6 +360,8 @@ fun InstalledSourcesScreen(
                     iconBitmap = iconBitmap,
                     browseLabel = if (single != null) "Browse ›" else null,
                     isTv = isTv,
+                    claimRequester = neighbourFocus.requesterFor(group.key),
+                    claimGate = neighbourFocus.gateFor(group.key),
                     onContentClick = {
                         if (single != null) {
                             onOpenSourcePage(single.first.id)
@@ -354,6 +379,7 @@ fun InstalledSourcesScreen(
                         { uninstallGroup = group }
                     }
                 )
+                }
             }
             // The sections inside a multi-source entry: each
             // keeps its own name/language, its own check words
@@ -372,6 +398,14 @@ fun InstalledSourcesScreen(
                     // button removes the WHOLE extension (a
                     // section is not removed alone — one file),
                     // and the confirmation says so.
+                    // 1.17.9: focus on a section row reports
+                    // its GROUP's key to the neighbour-focus
+                    // memory (the group is the removable unit).
+                    Box(
+                        modifier = Modifier.onFocusChanged { state ->
+                            if (state.hasFocus) neighbourFocus.focusedKey = group.key
+                        }
+                    ) {
                     InstalledSectionRow(
                         title = if (sectionName == group.name) langName
                         else "$sectionName  •  $langName",
@@ -383,6 +417,7 @@ fun InstalledSourcesScreen(
                             { uninstallGroup = group }
                         }
                     )
+                    }
                 }
             }
         }
@@ -566,7 +601,14 @@ internal fun InstalledEntryRow(
     browseLabel: String?,
     isTv: Boolean,
     onContentClick: () -> Unit,
-    onUninstallRequest: (() -> Unit)?
+    onUninstallRequest: (() -> Unit)?,
+    // Neighbour focus (1.17.9): the claim target for this
+    // row's primary stop — when the previously focused group
+    // is removed, the surviving neighbour's content stop is
+    // claimed through these. Null = no memory wired (previews
+    // and contract compositions).
+    claimRequester: FocusRequester? = null,
+    claimGate: com.xanyme.app.ui.components.FocusAttachGate? = null
 ) {
     Row(
         modifier = Modifier
@@ -582,6 +624,15 @@ internal fun InstalledEntryRow(
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(8.dp))
+                .then(
+                    if (claimRequester != null && claimGate != null) {
+                        Modifier
+                            .focusRequester(claimRequester)
+                            .com.xanyme.app.ui.components.trackFocusAttach(claimGate)
+                    } else {
+                        Modifier
+                    }
+                )
                 .then(
                     if (onUninstallRequest != null) {
                         Modifier.menuKeyAction { onUninstallRequest() }

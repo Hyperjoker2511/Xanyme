@@ -38,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -386,6 +388,19 @@ fun SourcesScreen(
     } else {
         installed
     }
+    // Neighbour focus (1.17.9): uninstalling the row that
+    // held focus lands focus on the nearest surviving row,
+    // not on the nav rail — the same rule as the Installed
+    // Sources page, through the shared NeighbourFocus
+    // mechanism (Common.kt).
+    val neighbourFocus = remember { com.xanyme.app.ui.components.NeighbourFocus() }
+    com.xanyme.app.ui.components.rememberNeighbourFocusClaim(
+        neighbourFocus,
+        // While searching, the list is a FILTER, not a
+        // removal — the claim stands down (empty keys), so
+        // typing can never have focus stolen to a row.
+        if (searching) emptyList() else installedShown.map { it.id }
+    )
 
     // Start-here guidance leads the screen whenever nothing is
     // installed yet, and whenever the viewer was routed here because
@@ -588,6 +603,14 @@ fun SourcesScreen(
             }
         } else {
             items(installedShown, key = { it.id }) { src ->
+                // 1.17.9: the wrapper reports this row's focus
+                // to the neighbour-focus memory; the row
+                // registers its claim target with it (below).
+                Box(
+                    modifier = Modifier.onFocusChanged { state ->
+                        if (state.hasFocus) neighbourFocus.focusedKey = src.id
+                    }
+                ) {
                 val loadedSource = LoadedExtensions.byName(src.name)
                 // Every loaded section of this row's extension
                 // (1.3.0 fix): a multi-source extension's row used
@@ -626,6 +649,8 @@ fun SourcesScreen(
                     updateError = updateErrors[src.pkg],
                     enabled = src.enabled,
                     isTv = isTv,
+                    claimRequester = neighbourFocus.requesterFor(src.id),
+                    claimGate = neighbourFocus.gateFor(src.id),
                     onOpen = loadedSource?.let { ls -> { onOpenSourcePage(ls.id) } },
                     onUpdate = { doUpdate(src.pkg) },
                     onTest = {
@@ -717,6 +742,7 @@ fun SourcesScreen(
                     }
                 }
               }
+                }
             }
         }
         // Available — one clearly separated section PER REPO.
@@ -1212,6 +1238,11 @@ fun InstalledSourceRow(
     updateError: String?,
     enabled: Boolean,
     isTv: Boolean,
+    // Neighbour focus (1.17.9): the claim target for this
+    // row's primary stop (the name column) — see
+    // InstalledSourcesScreen's copy of the same wiring.
+    claimRequester: androidx.compose.ui.focus.FocusRequester? = null,
+    claimGate: com.xanyme.app.ui.components.FocusAttachGate? = null,
     onOpen: (() -> Unit)?,
     onUpdate: () -> Unit,
     onTest: () -> Unit,
@@ -1236,6 +1267,15 @@ fun InstalledSourceRow(
                     if (onOpen != null) {
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (claimRequester != null && claimGate != null) {
+                                    Modifier
+                                        .focusRequester(claimRequester)
+                                        .com.xanyme.app.ui.components.trackFocusAttach(claimGate)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onOpen() }
                             .padding(end = 4.dp)
                     } else {

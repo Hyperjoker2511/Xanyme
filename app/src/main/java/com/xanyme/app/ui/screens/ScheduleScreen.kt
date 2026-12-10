@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,6 +94,11 @@ fun ScheduleScreen(
     onBack: () -> Unit,
     onOpenDetails: (Media) -> Unit = {}
 ) {
+    // Own Back handling (1.17.9): see DiagnosticsScreen —
+    // full-screen routes carry their own handler instead of
+    // relying on the NavController's dispatcher callback
+    // alone (on the box, Back on Diagnostics exited the app).
+    BackHandler { onBack() }
     val library by db.library().all().collectAsState(initial = emptyList())
     val watchingIds = remember(library) {
         library.filter { it.status == "WATCHING" }.map { it.mediaId }.toSet()

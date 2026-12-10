@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.size
@@ -181,6 +182,14 @@ fun DetailsScreen(
     // browse?genre= navigation Home's chips use.
     onBrowseGenre: (String) -> Unit = {}
 ) {
+    // Own Back handling (1.17.9): see DiagnosticsScreen —
+    // full-screen routes carry their own handler instead of
+    // relying on the NavController's dispatcher callback
+    // alone. Sheets and dialogs composed above this screen
+    // register their own dispatcher callbacks after this
+    // one, so an open sheet still takes Back first; with
+    // nothing open, Back pops to where the viewer came from.
+    BackHandler { onBack() }
     var media by remember { mutableStateOf<Media?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }

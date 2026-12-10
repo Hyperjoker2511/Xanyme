@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,19 @@ fun DiagnosticsScreen(
     db: AppDatabase,
     onBack: () -> Unit
 ) {
+    // Own Back handling (1.17.9): until now this screen —
+    // like Schedule, Source details, Source browse and
+    // Details — carried NO BackHandler and relied solely on
+    // the NavController's dispatcher callback to pop it.
+    // On the owner's box that single framework callback did
+    // not fire here and the press fell through to the
+    // activity default: Back on Diagnostics EXITED THE APP.
+    // The TV shell's doc has always said full-screen routes
+    // "keep their own Back handling"; this is that handling,
+    // wired to the same onBack the Back button calls. An
+    // open dialog's own dispatcher callback is registered
+    // after this one, so dialogs still get Back first.
+    BackHandler { onBack() }
     val entries by db.diagnostics().recent().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     var expandedId by remember { mutableStateOf<Long?>(null) }

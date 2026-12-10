@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Search
@@ -52,6 +53,10 @@ val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
     TvRailItem("home", "Home", Icons.Filled.Home),
     TvRailItem("search", "Search", Icons.Filled.Search),
     TvRailItem("library", "My List", Icons.Filled.LibraryBooks),
+    // History (1.17.9, owner's ruling): the full watched
+    // record gets its own door on the bar — Continue Watching
+    // on Home stays the recent few, it is not a history dump.
+    TvRailItem("history", "History", Icons.Filled.History),
     TvRailItem("downloads", "Downloads", Icons.Filled.Download),
     TvRailItem("schedule", "Schedule", Icons.Filled.DateRange),
     TvRailItem("settings", "Settings", Icons.Filled.Settings)
