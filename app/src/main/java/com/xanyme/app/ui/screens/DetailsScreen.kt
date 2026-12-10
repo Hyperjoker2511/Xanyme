@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
@@ -450,12 +451,47 @@ fun DetailsScreen(
     // unavailable, the source's extras appended at the end. When
     // AniList reports no episode count, the anchor falls back to
     // the source's own list exactly as it stands.
+    // The spine's length (1.17.7): the AIRED count, not
+    // AniList's planned total. latestAiredCount already
+    // encodes the rule (a releasing show: next episode − 1;
+    // a finished show: the total); the planned total is the
+    // fallback when aired is unknowable. Before, a releasing
+    // show's list ran to its announced total — rows beyond
+    // the aired count that no source could ever have, all
+    // reading "not on this source". The header already spoke
+    // in aired terms ("10 so far"); the list now matches it.
+    val spineCount: Int? = remember(m.status, m.episodes, m.nextAiringEpisode) {
+        com.xanyme.app.data.latestAiredCount(
+            m.status, m.episodes, m.nextAiringEpisode?.episode
+        ) ?: m.episodes
+    }
     val anchoredEps: List<com.xanyme.app.data.AnchoredEpisode> =
-        remember(selected?.source?.id, selected?.episodes, m.episodes, streamEps) {
+        remember(selected?.source?.id, selected?.episodes, spineCount, streamEps) {
             com.xanyme.app.data.anchorEpisodes(
-                m.episodes, streamEps, selected?.episodes ?: emptyList()
+                spineCount, streamEps, selected?.episodes ?: emptyList()
             )
         }
+    // 1.17.7 Details additions, all from the one Details
+    // fetch: per-anime recommendations (rating order, the
+    // show itself and duplicates dropped, capped at 12),
+    // the non-spoiler tags (rank order), and the trailer.
+    val recommendationList: List<com.xanyme.app.data.Media> =
+        remember(m.recommendations) {
+            val seen = HashSet<Int>()
+            m.recommendations?.nodes.orEmpty()
+                .filter { it.mediaRecommendation != null }
+                .sortedByDescending { it.rating ?: 0 }
+                .mapNotNull { it.mediaRecommendation }
+                .filter { it.id != 0 && it.id != m.id && seen.add(it.id) }
+                .take(12)
+        }
+    val visibleTags: List<com.xanyme.app.data.MediaTag> = remember(m.tags) {
+        m.tags.orEmpty()
+            .filter { !it.isMediaSpoiler && !it.isGeneralSpoiler }
+            .sortedByDescending { it.rank ?: 0 }
+    }
+    val trailerId: String? = remember(m.trailer) { m.trailerYoutubeId() }
+    var trailerOpen by remember { mutableStateOf(false) }
     val epChunks: List<List<com.xanyme.app.data.AnchoredEpisode>> =
         remember(anchoredEps) { anchoredEps.chunked(50) }
     // The ranges as (first, last) number pairs for the rail item.
@@ -1087,6 +1123,17 @@ fun DetailsScreen(
                                     modifier = Modifier.padding(top = du(6f))
                                 )
                             }
+                            // The info line (1.17.7): aired
+                            // dates · source material · season
+                            // ranking, when AniList has them.
+                            detailsInfoLine(m)?.let { infoLine ->
+                                Text(
+                                    infoLine,
+                                    color = Color.White.copy(alpha = 0.60f),
+                                    fontSize = su(10f),
+                                    modifier = Modifier.padding(top = du(4f))
+                                )
+                            }
                         }
                     }
                 }
@@ -1125,6 +1172,38 @@ fun DetailsScreen(
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
+                        }
+                        // Trailer (1.17.7) — glass, beside
+                        // Play, only when AniList carries a
+                        // YouTube trailer for this show. Opens
+                        // the full-screen trailer dialog; see
+                        // TrailerPlayer.kt.
+                        if (trailerId != null) {
+                            Row(
+                                modifier = Modifier
+                                    .height(du(27f))
+                                    .clip(RoundedCornerShape(du(8f)))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                    .clickable { trailerOpen = true }
+                                    .padding(horizontal = du(16f)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Filled.Movie,
+                                    contentDescription = null,
+                                    tint = TvColors.Text,
+                                    modifier = Modifier.size(du(12f))
+                                )
+                                Spacer(modifier = Modifier.width(du(6f)))
+                                Text(
+                                    "Trailer",
+                                    color = TvColors.Text,
+                                    fontSize = su(12f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                         // Download — glass; the door into
                         // select mode (spec §3). With no
@@ -1253,6 +1332,41 @@ fun DetailsScreen(
                             }
                         }
                     }
+                    // Tags (1.17.7): AniList's community tags
+                    // with their agreement rank, spoiler tags
+                    // hidden — beside the genres, same chip
+                    // language, read-only.
+                    if (visibleTags.isNotEmpty()) {
+                        item {
+                            Column {
+                                TvDetailsSectionLabel("Tags")
+                                LazyRow(
+                                    modifier = Modifier.padding(top = du(6f)),
+                                    horizontalArrangement = Arrangement.spacedBy(du(6f))
+                                ) {
+                                    items(visibleTags) { tag ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(du(24f)))
+                                                .background(Color.White.copy(alpha = 0.10f))
+                                                .padding(horizontal = du(12f), vertical = du(5f))
+                                        ) {
+                                            Text(
+                                                if (tag.rank != null) {
+                                                    "${tag.name} · ${tag.rank}%"
+                                                } else {
+                                                    tag.name.orEmpty()
+                                                },
+                                                color = TvColors.Text,
+                                                fontSize = su(11f),
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     item {
                         Column {
                             TvDetailsSectionLabel("Synopsis")
@@ -1265,30 +1379,58 @@ fun DetailsScreen(
                             )
                         }
                     }
+                    // Recommendations (1.17.7): AniList's
+                    // per-anime picks in rating order; a tap
+                    // opens that anime's Details. Hidden
+                    // entirely when AniList has none.
+                    if (recommendationList.isNotEmpty()) {
+                        item {
+                            TvDetailsSectionLabel("Recommendations")
+                        }
+                        item {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(du(10f)),
+                                modifier = Modifier.padding(top = du(2f))
+                            ) {
+                                items(recommendationList) { rec ->
+                                    Column(
+                                        modifier = Modifier.width(du(104f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = du(104f), height = du(147f))
+                                                .clip(RoundedCornerShape(du(8f)))
+                                                .background(TvColors.Surface2)
+                                                .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                                .clickable { onOpenDetails(rec.id) }
+                                        ) {
+                                            if (!rec.coverImageLarge.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = rec.coverImageLarge,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            rec.displayTitle(),
+                                            color = TvColors.Text,
+                                            fontSize = su(10f),
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = du(5f))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 // ---- Episodes ----
                 if (tab == 1) {
                     when {
-                        LoadedExtensions.all().isEmpty() -> {
-                            item {
-                                TvDetailsEmptyState(
-                                    title = "No sources installed",
-                                    body = "Install a source from the Sources screen to watch this anime.",
-                                    buttonLabel = "Go to Sources",
-                                    onButton = onOpenSources
-                                )
-                            }
-                        }
-                        selected == null -> {
-                            item {
-                                TvDetailsEmptyState(
-                                    title = "None of your installed sources have this anime",
-                                    body = "Every source was checked. Install another source to watch it, or look at what each one said.",
-                                    buttonLabel = "See sources",
-                                    onButton = { focusPickerTick++ }
-                                )
-                            }
-                        }
                         anchoredEps.isEmpty() -> {
                             item {
                                 TvDetailsEmptyState(
@@ -1300,8 +1442,22 @@ fun DetailsScreen(
                             }
                         }
                         else -> {
-                            val sel = selected!!
-                            val selSourceId = sel.source.id.toString()
+                            // 1.17.7 (the owner's Episodes rule):
+                            // the AniList list renders
+                            // UNCONDITIONALLY — it is the tab's
+                            // spine, and source status is
+                            // independent state. Before, both
+                            // "no sources installed" and
+                            // `selected == null` rendered an
+                            // empty state INSTEAD of the list:
+                            // the owner's photo showed a show
+                            // AniList carries 10 episodes for
+                            // with not one episode on its tab.
+                            // Now a compact banner sits above
+                            // the list when no source carries
+                            // the show; the list is always there.
+                            val sel = selected
+                            val selSourceId = sel?.source?.id?.toString().orEmpty()
                             val downloadedEps = downloadItems
                                 .filter {
                                     it.mediaId == mediaId && it.sourceId == selSourceId &&
@@ -1309,6 +1465,61 @@ fun DetailsScreen(
                                 }
                                 .map { it.episodeNumber }
                                 .toSet()
+                            if (sel == null) {
+                                item {
+                                    Column {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                if (LoadedExtensions.all().isEmpty()) {
+                                                    "This anime isn't in your installed sources — no sources are installed yet."
+                                                } else {
+                                                    "This anime isn't in your installed sources."
+                                                },
+                                                color = Color.White.copy(alpha = 0.75f),
+                                                fontSize = su(11f),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(du(24f)))
+                                                    .background(Color.White.copy(alpha = 0.10f))
+                                                    .tvBoxFocus(RoundedCornerShape(du(24f)))
+                                                    .clickable {
+                                                        if (LoadedExtensions.all().isEmpty()) {
+                                                            onOpenSources()
+                                                        } else {
+                                                            focusPickerTick++
+                                                        }
+                                                    }
+                                                    .padding(horizontal = du(12f), vertical = du(5f))
+                                            ) {
+                                                Text(
+                                                    if (LoadedExtensions.all().isEmpty()) {
+                                                        "Go to Sources"
+                                                    } else {
+                                                        "See sources"
+                                                    },
+                                                    color = TvColors.Text,
+                                                    fontSize = su(10f),
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                        // The unavailable-tap note
+                                        // lives under the banner when
+                                        // there is no streaming line
+                                        // for it to sit under.
+                                        if (epTapNote != null) {
+                                            Text(
+                                                epTapNote!!,
+                                                color = TvAmber,
+                                                fontSize = su(10f),
+                                                modifier = Modifier.padding(top = du(3f))
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
                             item {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -1323,7 +1534,7 @@ fun DetailsScreen(
                                             Text(
                                                 "Streaming from ${sel.source.name}" +
                                                     (if (pickChoice == "auto" || pickChoice == null) " (Auto)" else "") +
-                                                    " · ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}",
+                                                    " · ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}",
                                                 color = Color.White.copy(alpha = 0.60f),
                                                 fontSize = su(11f)
                                             )
@@ -1378,6 +1589,7 @@ fun DetailsScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                             if (epChunks.size > 1) {
                                 item {
@@ -1537,7 +1749,7 @@ fun DetailsScreen(
                                     prog = epProgress[aep.number],
                                     showDurationMins = m.duration,
                                     coverUrl = m.coverUrl(),
-                                    sourceName = sel.source.name,
+                                    sourceName = sel?.source?.name,
                                     isFiller = aep.number in fillerEpisodes,
                                     isResume = aep.number == nextEp,
                                     downloadItem = downloadItems.firstOrNull {
@@ -2241,6 +2453,16 @@ fun DetailsScreen(
             // live countdown for releasing titles.
             StatsRow(m, isTv)
             CountdownLine(m, nowSec)
+            // The info line (1.17.7): aired dates · source
+            // material · season ranking, when AniList has them.
+            detailsInfoLine(m)?.let { infoLine ->
+                Text(
+                    infoLine,
+                    color = TextSecondary,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
             }
         }
         // Actions
@@ -2336,6 +2558,20 @@ fun DetailsScreen(
                 ) {
                     Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp)
                 }
+                // Trailer (1.17.7): beside the library button,
+                // only when AniList carries a YouTube trailer.
+                if (trailerId != null) {
+                    OutlinedButton(
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
+                        onClick = { trailerOpen = true },
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                    ) {
+                        Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Trailer", fontSize = 16.sp)
+                    }
+                }
             }
         }
         // Tabs: Overview / Episodes / Sources / Related — one
@@ -2390,6 +2626,33 @@ fun DetailsScreen(
                 }
             }
         }
+        // Tags (1.17.7): AniList's community tags with their
+        // agreement rank; spoiler tags hidden. Same sheet
+        // pills as the genres above.
+        if (visibleTags.isNotEmpty()) {
+            item {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleTags) { tag ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(SurfaceVariantDark)
+                                .padding(horizontal = 16.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                if (tag.rank != null) "${tag.name} · ${tag.rank}%" else tag.name.orEmpty(),
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
         // Synopsis
         m.description?.let { desc ->
             val clean = desc.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
@@ -2422,6 +2685,34 @@ fun DetailsScreen(
                                 Text(if (expanded) "Show less" else "Read more", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
+                    }
+                }
+            }
+        }
+        // Recommendations (1.17.7): AniList's per-anime picks
+        // in rating order as poster cards; a tap opens that
+        // anime's Details. Hidden entirely when empty.
+        if (recommendationList.isNotEmpty()) {
+            item {
+                DetailsSectionTitle(
+                    "Recommendations",
+                    isTv,
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                )
+            }
+            item {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(recommendationList) { rec ->
+                        com.xanyme.app.ui.components.PosterCard(
+                            media = rec,
+                            width = 110.dp,
+                            height = 165.dp,
+                            isTv = isTv,
+                            onClick = { onOpenDetails(rec.id) }
+                        )
                     }
                 }
             }
@@ -2590,10 +2881,10 @@ fun DetailsScreen(
                                     stateText = com.xanyme.app.data.coverageText(
                                         match.episodes.count { ep ->
                                             ep.episode_number % 1f == 0f &&
-                                                (m.episodes == null ||
-                                                    ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
+                                                (spineCount == null ||
+                                                    ep.episode_number.toInt() in 1..(spineCount ?: Int.MAX_VALUE))
                                         },
-                                        m.episodes
+                                        spineCount
                                     )
                                     stateColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 }
@@ -2773,10 +3064,10 @@ fun DetailsScreen(
                                     line1 = com.xanyme.app.data.coverageText(
                                         match.episodes.count { ep ->
                                             ep.episode_number % 1f == 0f &&
-                                                (m.episodes == null ||
-                                                    ep.episode_number.toInt() in 1..(m.episodes ?: Int.MAX_VALUE))
+                                                (spineCount == null ||
+                                                    ep.episode_number.toInt() in 1..(spineCount ?: Int.MAX_VALUE))
                                         },
-                                        m.episodes
+                                        spineCount
                                     ),
                                     line2 = when {
                                         // Item 8 (1.2.0): the failed
@@ -2863,13 +3154,24 @@ fun DetailsScreen(
         // Episodes — AniList-anchored (1.1.9), in ranges of 50,
         // each row carrying the real episode title + thumbnail
         // AniList has for it when it has them.
-        if (selected != null) {
+        // 1.17.7: the list renders whenever AniList has aired
+        // episodes — the same rule as the TV pane. With no
+        // effective source the header says so plainly and the
+        // picker state rides above the rows; the section no
+        // longer vanishes behind `selected != null`.
+        if (anchoredEps.isNotEmpty()) {
             item {
                 DetailsSectionTitle(
-                    if (pickChoice == "auto" || pickChoice == null) {
-                        "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  via Auto (${selected.source.name})"
+                    if (selected != null) {
+                        if (pickChoice == "auto" || pickChoice == null) {
+                            "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}  •  via Auto (${selected.source.name})"
+                        } else {
+                            "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}  •  ${selected.source.name}"
+                        }
+                    } else if (LoadedExtensions.all().isEmpty()) {
+                        "Episodes  •  ${anchoredEps.size} from AniList — install a source to watch"
                     } else {
-                        "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, m.episodes)}  •  ${selected.source.name}"
+                        "Episodes  •  ${anchoredEps.size} from AniList — no installed source has this anime"
                     },
                     isTv,
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
@@ -2889,6 +3191,22 @@ fun DetailsScreen(
                             .fillMaxWidth()
                             .detailsSheet()
                             .padding(start = sidePad, end = sidePad, bottom = 8.dp)
+                    )
+                }
+            }
+            if (selected == null) {
+                item {
+                    PhoneEpisodesEmptyState(
+                        displayMatches = displayMatches,
+                        autoResolvedMatch = autoResolvedMatch,
+                        pickChoice = pickChoice,
+                        onPick = { choice ->
+                            pickChoice = choice
+                            scope.launch {
+                                db.source().setPick(AnimeSourcePick(mediaId, choice))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
                     )
                 }
             }
@@ -3106,7 +3424,7 @@ fun DetailsScreen(
                         watchedEp = watchedEp,
                         prog = epProgress[aep.number],
                         showDurationMins = m.duration,
-                        sourceName = selected.source.name,
+                        sourceName = selected?.source?.name,
                         isFiller = aep.number in fillerEpisodes,
                         isJumpTarget = pendingJumpEp == aep.number,
                         onJumpTargetReady = { pendingJumpEp = null },
@@ -3176,24 +3494,35 @@ fun DetailsScreen(
                 }
             }
         } else {
-            // (The isTv sub-branch that used to sit here was
-            // unreachable — TV routes to tvDetailsPane above —
-            // and carried the old dead-end episodes wording;
-            // 1.17.0 removes it so that wording survives
-            // nowhere. The phone state below is unchanged.)
+            // No aired episodes on AniList's spine: the plain
+            // note, and — when no source is effective — the
+            // picker state under it, so picking a source stays
+            // reachable on an unaired show too. (Before 1.17.7
+            // this branch also swallowed every no-source show,
+            // aired or not, hiding its whole episode list.)
             item {
-                PhoneEpisodesEmptyState(
-                    displayMatches = displayMatches,
-                    autoResolvedMatch = autoResolvedMatch,
-                    pickChoice = pickChoice,
-                    onPick = { choice ->
-                        pickChoice = choice
-                        scope.launch {
-                            db.source().setPick(AnimeSourcePick(mediaId, choice))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
+                Text(
+                    "Not aired yet — episodes will show up here once the first one airs.",
+                    color = TextSecondary,
+                    fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
+            }
+            if (selected == null) {
+                item {
+                    PhoneEpisodesEmptyState(
+                        displayMatches = displayMatches,
+                        autoResolvedMatch = autoResolvedMatch,
+                        pickChoice = pickChoice,
+                        onPick = { choice ->
+                            pickChoice = choice
+                            scope.launch {
+                                db.source().setPick(AnimeSourcePick(mediaId, choice))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
+                    )
+                }
             }
         }
         }
@@ -3533,6 +3862,14 @@ fun DetailsScreen(
             }
         )
     }
+    // The trailer (1.17.7): one dialog for both faces at the
+    // page root. See TrailerPlayer.kt for the embed +
+    // system-player fallback contract.
+    if (trailerOpen) {
+        trailerId?.let { tid ->
+            TrailerPlayerDialog(youtubeId = tid, onExit = { trailerOpen = false })
+        }
+    }
     }
 }
 
@@ -3548,6 +3885,65 @@ fun DetailsScreen(
  * the item's cards then inset inside it.
  */
 private fun Modifier.detailsSheet(): Modifier = background(SurfaceDark)
+
+private val MONTH_NAMES = arrayOf(
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+)
+
+/** One AniList fuzzy date as plain text ("3 Oct 2025", "Oct 2025", "2025"). */
+private fun fuzzyDateText(d: com.xanyme.app.data.FuzzyDate?): String? {
+    val year = d?.year ?: return null
+    val month = d.month?.takeIf { it in 1..12 }
+    return if (month != null) {
+        val day = d.day
+        if (day != null) {
+            "$day ${MONTH_NAMES[month - 1]} $year"
+        } else {
+            "${MONTH_NAMES[month - 1]} $year"
+        }
+    } else {
+        "$year"
+    }
+}
+
+/** An AniList enum ("LIGHT_NOVEL") in plain words ("Light novel"). */
+private fun humaniseEnum(raw: String?): String? {
+    val t = raw?.trim().orEmpty()
+    if (t.isEmpty()) return null
+    return t.lowercase().replace('_', ' ')
+        .replaceFirstChar { it.uppercase() }
+}
+
+/**
+ * The Details info line (1.17.7): aired dates, source
+ * material, and the current-season ranking in one plain
+ * line — "Aired 3 Oct 2025 – 28 Mar 2026 · Source: Light
+ * novel · #12 this season". Null when AniList gave none of
+ * the three. The ranking is the entry for THIS show's own
+ * season (RATED preferred over POPULAR); all-time and
+ * other-season rankings are not this line's business.
+ */
+private fun detailsInfoLine(m: com.xanyme.app.data.Media): String? {
+    val parts = mutableListOf<String>()
+    val start = fuzzyDateText(m.startDate)
+    val end = fuzzyDateText(m.endDate)
+    when {
+        start != null && end != null -> parts += "Aired $start – $end"
+        start != null && m.status == "RELEASING" -> parts += "Aired $start –"
+        start != null -> parts += "Aired $start"
+    }
+    humaniseEnum(m.source)?.let { parts += "Source: $it" }
+    val seasonRank = m.rankings.orEmpty()
+        .filter {
+            it.allTime != true && it.season != null &&
+                it.season == m.season && it.year == m.seasonYear
+        }
+        .sortedBy { if (it.type == "RATED") 0 else 1 }
+        .firstOrNull()
+    seasonRank?.rank?.let { parts += "#$it this season" }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
 
 /**
  * A stored failure reason, fit to show on a picker row — or null
@@ -4134,7 +4530,7 @@ internal fun DetailsEpisodeRow(
     watchedEp: Int,
     prog: com.xanyme.app.data.WatchProgress?,
     showDurationMins: Int?,
-    sourceName: String,
+    sourceName: String?,
     isFiller: Boolean = false,
     isJumpTarget: Boolean,
     onJumpTargetReady: () -> Unit,
@@ -4200,7 +4596,7 @@ internal fun DetailsEpisodeRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "Not on $sourceName",
+                    if (sourceName != null) "Not on $sourceName" else "Not on any installed source",
                     color = TextSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 3.dp)
@@ -5364,7 +5760,7 @@ internal fun TvDetailsEpRow(
     prog: com.xanyme.app.data.WatchProgress?,
     showDurationMins: Int?,
     coverUrl: String?,
-    sourceName: String,
+    sourceName: String?,
     isFiller: Boolean,
     isResume: Boolean,
     downloadItem: DownloadItem?,
@@ -5624,7 +6020,7 @@ internal fun TvDetailsEpRow(
                 ) {
                     if (sep == null) {
                         Text(
-                            "Not on $sourceName",
+                            if (sourceName != null) "Not on $sourceName" else "Not on any installed source",
                             color = Color.White.copy(alpha = 0.50f),
                             fontSize = su(9f)
                         )

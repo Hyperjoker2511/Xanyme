@@ -100,6 +100,23 @@ object HomeOpenProbe {
 
     /** True exactly once per process, for the first caller. */
     fun claim(): Boolean = claimed.compareAndSet(false, true)
+
+    /**
+     * The second snapshot (1.17.7): the same four values,
+     * taken ~2.5 s after the first. 1.17.6's box readings
+     * disagreed WITH EACH OTHER across launches (top 0 on
+     * one, top −309 on another) — a single shot cannot say
+     * whether the page moved AFTER settling or never
+     * settled; the pair can. Shown as a second Diagnostics
+     * line under the first.
+     */
+    @Volatile var currentSecond: String? = null
+
+    private val secondClaimed =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True exactly once per process, for the first caller. */
+    fun claimSecond(): Boolean = secondClaimed.compareAndSet(false, true)
 }
 
 /**

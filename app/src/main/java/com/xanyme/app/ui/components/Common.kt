@@ -50,6 +50,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -799,6 +801,88 @@ suspend fun FocusRequester.claimWhenAttached(
         snapshotFlow { gate.attached }.first { it }
         runCatching { requestFocus() }.isSuccess
     } ?: false
+
+/**
+ * 1.17.7 — THE LINK TARGET. 1.17.5 gated every requestFocus()
+ * CALL the app makes, and the owner's box still crashed
+ * (10 Dec 2026, 09:09, browsing Home) with the same
+ * IllegalStateException: FocusRequester is not initialized.
+ * The calls were never the only road to that throw: a
+ * `Modifier.focusProperties { up = …; down = … }` link hands
+ * a FocusRequester to the FRAMEWORK, which evaluates it
+ * inside its own focus search (FocusTraversal's
+ * customFocusSearch → findFocusTargetNode) — outside every
+ * runCatching the app owns. When the linked node has left
+ * composition (a hero scrolled off, a row recycled), the
+ * requester the framework is holding is unattached and the
+ * evaluation itself throws.
+ *
+ * A link may therefore only ever point at a target that is
+ * attached RIGHT NOW. This holder pairs the requester with
+ * a live attachment flag written by a modifier node's
+ * onAttach/onDetach — the pair that truly brackets a node's
+ * life in the layout tree. (onGloballyPositioned cannot do
+ * this job: it reports placement, never departure, which is
+ * why the claim gate above is not reused here — a claim can
+ * wait for a signal; a link is evaluated synchronously,
+ * mid-search, and needs the answer already true or false.)
+ * [linkRequester] is the only thing a focusProperties block
+ * may read: the real requester while attached, else
+ * [FocusRequester.Default] — ordinary geometric search,
+ * which cannot throw.
+ */
+class FocusLinkTarget {
+    val requester: FocusRequester = FocusRequester()
+
+    var attached: Boolean by mutableStateOf(false)
+        internal set
+
+    /** What a focusProperties link may point at right now. */
+    fun linkRequester(): FocusRequester =
+        if (attached) requester else FocusRequester.Default
+}
+
+private class FocusLinkTargetNode(var target: FocusLinkTarget) : Modifier.Node() {
+    override fun onAttach() {
+        target.attached = true
+    }
+
+    override fun onDetach() {
+        target.attached = false
+    }
+}
+
+private class FocusLinkTargetElement(
+    private val target: FocusLinkTarget
+) : ModifierNodeElement<FocusLinkTargetNode>() {
+    override fun create(): FocusLinkTargetNode = FocusLinkTargetNode(target)
+
+    override fun update(node: FocusLinkTargetNode) {
+        if (node.target !== target) {
+            if (node.isAttached) node.target.attached = false
+            node.target = target
+            if (node.isAttached) target.attached = true
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "focusLinkTarget"
+    }
+
+    override fun equals(other: Any?): Boolean =
+        other is FocusLinkTargetElement && other.target === target
+
+    override fun hashCode(): Int = System.identityHashCode(target)
+}
+
+/**
+ * Attach [target]'s requester to this node and track the
+ * node's live attachment on the target (see [FocusLinkTarget]).
+ * Replaces a bare `Modifier.focusRequester(requester)` on
+ * every node another node's focusProperties link points at.
+ */
+fun Modifier.focusLinkTarget(target: FocusLinkTarget): Modifier =
+    this.then(FocusLinkTargetElement(target)).focusRequester(target.requester)
 
 /**
  * Attach to a focusable element identified by [key]; if that key is

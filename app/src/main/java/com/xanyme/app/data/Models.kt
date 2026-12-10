@@ -29,6 +29,55 @@ data class StreamingEpisode(val title: String? = null, val thumbnail: String? = 
 data class RelationEdge(val relationType: String? = null, val node: Media? = null)
 data class Relations(val edges: List<RelationEdge>? = null)
 
+/**
+ * AniList trailer (1.17.7): a video id + the site hosting it.
+ * Only YouTube trailers are playable from the app; any other
+ * site reads as "no trailer" (no button anywhere).
+ */
+data class MediaTrailer(val id: String? = null, val site: String? = null)
+
+/**
+ * AniList tag (Details only, 1.17.7): a community tag with its
+ * relevance rank (0–100). Spoiler tags (general or media) are
+ * fetched but never shown.
+ */
+data class MediaTag(
+    val name: String? = null,
+    val rank: Int? = null,
+    val isGeneralSpoiler: Boolean = false,
+    val isMediaSpoiler: Boolean = false
+)
+
+/** AniList fuzzy date (Details only, 1.17.7): any part may be null. */
+data class FuzzyDate(val year: Int? = null, val month: Int? = null, val day: Int? = null)
+
+/**
+ * One AniList ranking (Details only, 1.17.7): [type] is RATED
+ * or POPULAR; [season]/[year] name the season the rank belongs
+ * to (null season = an all-time rank, with [allTime] true).
+ */
+data class MediaRanking(
+    val rank: Int? = null,
+    val type: String? = null,
+    val season: String? = null,
+    val year: Int? = null,
+    val allTime: Boolean? = null
+)
+
+/**
+ * AniList per-anime recommendations (Details only, 1.17.7).
+ * The connection's shape is `nodes` — live-probed against the
+ * real API: `edges { node { … } }` is REJECTED by AniList for
+ * this connection (HTTP 200 with a 400 error body), while
+ * `nodes { rating mediaRecommendation }` is the shape every
+ * working client uses.
+ */
+data class RecommendationNode(
+    val rating: Int? = null,
+    val mediaRecommendation: Media? = null
+)
+data class MediaRecommendations(val nodes: List<RecommendationNode>? = null)
+
 data class Media(
     val id: Int = 0,
     // MyAnimeList id (1.3.0): AniSkip keys its skip times by MAL
@@ -63,11 +112,33 @@ data class Media(
     // the one AniList displays (a synonym, the native title, the
     // romaji where the display name is English); title matching
     // tries the whole set before concluding anything.
-    val synonyms: List<String>? = null
+    val synonyms: List<String>? = null,
+    // 1.17.7: the trailer rides the SHARED fields (every list
+    // carries it) because the Home hero's Trailer button must
+    // know whether the hero's show has one before any Details
+    // fetch exists. Only a YouTube id is playable.
+    val trailer: MediaTrailer? = null,
+    // Details only (1.17.7): AniList's tags for this show.
+    val tags: List<MediaTag>? = null,
+    // Details only (1.17.7): the aired dates, the source
+    // material (MANGA / LIGHT_NOVEL / ORIGINAL / …) and the
+    // AniList rankings — the Details info line.
+    val startDate: FuzzyDate? = null,
+    val endDate: FuzzyDate? = null,
+    val source: String? = null,
+    val rankings: List<MediaRanking>? = null,
+    // Details only (1.17.7): AniList's recommendations FOR
+    // this anime (the Recommendations row).
+    val recommendations: MediaRecommendations? = null
 ) {
     fun scoreText(): String? = averageScore?.let { "%.1f".format(it / 10.0) }
     fun titleText(): String = title?.display() ?: "Unknown"
     fun coverUrl(): String? = coverImage?.extraLarge ?: coverImage?.large
+
+    /** The playable trailer's YouTube id, or null (1.17.7). */
+    fun trailerYoutubeId(): String? =
+        trailer?.takeIf { it.site.equals("youtube", ignoreCase = true) }
+            ?.id?.takeIf { it.isNotBlank() }
 }
 
 // ---- Source (extension) model ----

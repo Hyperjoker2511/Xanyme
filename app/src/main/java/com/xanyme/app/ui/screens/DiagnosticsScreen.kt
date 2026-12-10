@@ -126,6 +126,22 @@ fun DiagnosticsScreen(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
+                    // The crash's summary line (1.17.7): WHERE
+                    // it was thrown from — the top focus /
+                    // framework frame and the first app frame —
+                    // under the headline. The full stack trace
+                    // stays in the recorder's file; the card
+                    // never dumps it.
+                    com.xanyme.app.data.LastCrash.readSummary(
+                        androidx.compose.ui.platform.LocalContext.current
+                    )?.let { crashSummary ->
+                        Text(
+                            "Crash from: $crashSummary",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
                     // The Home-at-open probe (1.17.4): one
                     // line per launch, recorded by the TV
                     // Home screen after it first settles —
@@ -140,6 +156,18 @@ fun DiagnosticsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    // The probe's second snapshot (1.17.7):
+                    // the same four values ~2.5 s later — the
+                    // pair says whether the page moved after
+                    // settling or never settled at all.
+                    com.xanyme.app.ui.tv.HomeOpenProbe.currentSecond?.let { probeSecond ->
+                        Text(
+                            probeSecond,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 2.dp)
                         )
                     }
                 }

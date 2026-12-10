@@ -59,8 +59,11 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.SourceShowStore
+import com.xanyme.app.ui.components.FocusAttachGate
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
+import com.xanyme.app.ui.components.claimWhenAttached
+import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
@@ -191,14 +194,26 @@ fun LibraryScreen(
     }
     var focusClaimed by remember { mutableStateOf(false) }
     val cardFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
+    // 1.17.7: every registered requester also registers its
+    // attach gate (the card tracks its own placement), so the
+    // claim below can go through the one attach-gated helper
+    // like every other claim in the app — this was the tree's
+    // last direct requestFocus() invocation (registry-gated
+    // and runCatching-wrapped, but still a bare call).
+    val cardFocusGates = remember { mutableStateMapOf<Int, FocusAttachGate>() }
     val claimKey = libraryFocusClaimKey(rememberedFocusKey, cardKeysInOrder, focusClaimed)
-    LaunchedEffect(claimKey, claimKey?.let { cardFocusRequesters[it] }) {
+    LaunchedEffect(
+        claimKey,
+        claimKey?.let { cardFocusRequesters[it] },
+        claimKey?.let { cardFocusGates[it] }
+    ) {
         val key = claimKey ?: return@LaunchedEffect
         if (!isTv || focusClaimed) return@LaunchedEffect
         val requester = cardFocusRequesters[key] ?: return@LaunchedEffect
+        val gate = cardFocusGates[key] ?: return@LaunchedEffect
         focusClaimed = true
         if (key == rememberedFocusKey) TvFocusMemory.lastDetailsId = null
-        runCatching { requester.requestFocus() }
+        requester.claimWhenAttached(gate)
     }
 
     // A library entry that came from a source (it has a stored source
@@ -263,6 +278,7 @@ fun LibraryScreen(
             onSelectStatus = { selectedStatus = it },
             entries = selectedEntries,
             cardFocusRequesters = cardFocusRequesters,
+                    cardFocusGates = cardFocusGates,
             onClick = { e -> openEntry(e) },
             onLongClick = { e -> actionEntry = e }
         )
@@ -326,6 +342,7 @@ fun LibraryScreen(
                     badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null },
                     isTv = isTv,
                     cardFocusRequesters = cardFocusRequesters,
+                    cardFocusGates = cardFocusGates,
                     onPosterFocused = { focusedEntry = it },
                     onPosterLongClick = { actionEntry = it }
                 )
@@ -334,31 +351,36 @@ fun LibraryScreen(
         }
         if (watchlist.isNotEmpty()) {
             item {
-                LibraryRow("Watchlist", watchlist, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Watchlist", watchlist, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
+                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (watching.isNotEmpty()) {
             item {
-                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
+                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (completed.isNotEmpty()) {
             item {
-                LibraryRow("Completed", completed, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Completed", completed, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
+                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (onHold.isNotEmpty()) {
             item {
-                LibraryRow("On hold", onHold, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("On hold", onHold, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
+                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (dropped.isNotEmpty()) {
             item {
-                LibraryRow("Dropped", dropped, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Dropped", dropped, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
+                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
@@ -409,6 +431,7 @@ private fun LibraryRow(
     badgeOf: ((LibraryEntry) -> String?)? = null,
     isTv: Boolean = false,
     cardFocusRequesters: MutableMap<Int, FocusRequester> = mutableMapOf(),
+    cardFocusGates: MutableMap<Int, FocusAttachGate> = mutableMapOf(),
     onPosterFocused: (LibraryEntry) -> Unit = {},
     onPosterLongClick: (LibraryEntry) -> Unit = {}
 ) {
@@ -442,13 +465,16 @@ private fun LibraryRow(
                 // composed occurrence of an id wins) but can never
                 // re-fire a claim and teleport focus.
                 val cardRequester = remember(e.mediaId) { FocusRequester() }
+                val cardGate = remember(e.mediaId) { FocusAttachGate() }
                 DisposableEffect(cardRequester) {
                     if (cardFocusRequesters[e.mediaId] == null) {
                         cardFocusRequesters[e.mediaId] = cardRequester
+                        cardFocusGates[e.mediaId] = cardGate
                     }
                     onDispose {
                         if (cardFocusRequesters[e.mediaId] == cardRequester) {
                             cardFocusRequesters.remove(e.mediaId)
+                            cardFocusGates.remove(e.mediaId)
                         }
                     }
                 }
@@ -462,7 +488,7 @@ private fun LibraryRow(
                     isTv = isTv,
                     onFocused = { onPosterFocused(e) },
                     onLongClick = { onPosterLongClick(e) },
-                    modifier = Modifier.focusRequester(cardRequester)
+                    modifier = Modifier.focusRequester(cardRequester).trackFocusAttach(cardGate)
                 )
             }
         }
@@ -544,6 +570,7 @@ private fun TvLibraryContent(
     onSelectStatus: (String) -> Unit,
     entries: List<LibraryEntry>,
     cardFocusRequesters: MutableMap<Int, FocusRequester>,
+    cardFocusGates: MutableMap<Int, FocusAttachGate>,
     onClick: (LibraryEntry) -> Unit,
     onLongClick: (LibraryEntry) -> Unit
 ) {
@@ -610,13 +637,16 @@ private fun TvLibraryContent(
                     // screen body's map (the LibraryRow discipline):
                     // the latched claim in the body decides focus.
                     val cellRequester = remember(e.mediaId) { FocusRequester() }
+                    val cellGate = remember(e.mediaId) { FocusAttachGate() }
                     DisposableEffect(cellRequester) {
                         if (cardFocusRequesters[e.mediaId] == null) {
                             cardFocusRequesters[e.mediaId] = cellRequester
+                            cardFocusGates[e.mediaId] = cellGate
                         }
                         onDispose {
                             if (cardFocusRequesters[e.mediaId] == cellRequester) {
                                 cardFocusRequesters.remove(e.mediaId)
+                                cardFocusGates.remove(e.mediaId)
                             }
                         }
                     }
@@ -632,7 +662,7 @@ private fun TvLibraryContent(
                         chipText = if (unwatched > 0) "$unwatched new" else null,
                         onClick = { onClick(e) },
                         onLongClick = { onLongClick(e) },
-                        modifier = Modifier.focusRequester(cellRequester)
+                        modifier = Modifier.focusRequester(cellRequester).trackFocusAttach(cellGate)
                     )
                 }
             }

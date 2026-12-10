@@ -30,7 +30,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.PivotBringIntoViewSpec
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -43,6 +48,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
@@ -52,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -102,7 +109,9 @@ import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.FocusAttachGate
+import com.xanyme.app.ui.components.FocusLinkTarget
 import com.xanyme.app.ui.components.claimWhenAttached
+import com.xanyme.app.ui.components.focusLinkTarget
 import com.xanyme.app.ui.components.trackFocusAttach
 import com.xanyme.app.ui.components.LoadingRow
 import com.xanyme.app.ui.components.PosterActionsDialog
@@ -144,28 +153,93 @@ import kotlin.math.roundToInt
 
 
 /**
- * The defensive focus link (1.13.0, kept in 1.14.0): an
- * explicit D-pad target for one direction, applied only
- * when the target exists. The TV Home's bands are
- * separate subtrees of one Box; these links make the
- * crossings between them explicit instead of leaving
- * them to traversal-order luck (the 1.9.0 lesson — see
- * the wiring account in TvHomeScreen). A null target is
- * a no-op, so a link can never point at a node that
- * isn't composed.
+ * The defensive focus link (1.13.0, kept in 1.14.0; target
+ * type changed 1.17.7): an explicit D-pad target for one
+ * direction, applied only when the target exists. The TV
+ * Home's bands are separate subtrees of one Box; these
+ * links make the crossings between them explicit instead
+ * of leaving them to traversal-order luck (the 1.9.0
+ * lesson — see the wiring account in TvHomeScreen). A
+ * null target is a no-op.
+ *
+ * 1.17.7: the target is a [FocusLinkTarget], never a bare
+ * FocusRequester. The old helper's promise — "a link can
+ * never point at a node that isn't composed" — was only
+ * half true: a null target was a no-op, but a NON-null
+ * target whose node had since left composition (the hero
+ * scrolled off, the first row recycled) was handed to the
+ * framework as-is, and the framework's own focus search
+ * threw IllegalStateException on it (the 10 Dec crash,
+ * browsing Home). The block now reads the target's LIVE
+ * attachment: attached → its requester; detached →
+ * FocusRequester.Default, and the press falls back to
+ * ordinary geometric search, which cannot throw.
  */
 private fun Modifier.focusLink(
-    upTarget: FocusRequester? = null,
-    downTarget: FocusRequester? = null
+    upTarget: FocusLinkTarget? = null,
+    downTarget: FocusLinkTarget? = null
 ): Modifier =
     if (upTarget == null && downTarget == null) {
         this
     } else {
         this.focusProperties {
-            if (upTarget != null) up = upTarget
-            if (downTarget != null) down = downTarget
+            if (upTarget != null) up = upTarget.linkRequester()
+            if (downTarget != null) down = downTarget.linkRequester()
         }
     }
+
+/**
+ * Home's bring-into-view spec (1.17.7 — the opening fix).
+ *
+ * The mechanism this replaces was misdiagnosed for three
+ * builds: in foundation 1.7.6 a LocalBringIntoViewSpec DOES
+ * exist — in the gestures package, behind the experimental
+ * opt-in (1.8 only promoted it to the stable package; the
+ * 1.17.4 round's compile failure was the stable-package
+ * import, and its "the API arrives in 1.8" verdict was
+ * wrong). On leanback devices the spec the platform
+ * installs by default is the PIVOT: a child that takes
+ * focus is scrolled until it sits at 30% of the container.
+ * That pivot is the whole 309 / 750 story — Play sits ~633
+ * px down the hero, and 633 − (0.3 × 1080) = 309, the exact
+ * resting scroll the probe kept recording; a first-row
+ * poster at ~1074 gives 1074 − 324 = 750, the other one.
+ * Focus WAS landing on Play; the pivot then slid the page
+ * under it, racing the claim's scroll-back and the 1.17.6
+ * pin, and winning whenever it ran last.
+ *
+ * This spec scopes the cure to the Home column:
+ *  - focus inside the hero: NO pivot. At rest the answer
+ *    is 0; with item 0 partly scrolled, the answer pulls
+ *    the column flush back to its top (−the item's own
+ *    scroll offset), so any hero control's focus lands the
+ *    hero at top = 0, never at 30%.
+ *  - focus anywhere below the hero: the platform pivot
+ *    itself, delegated to unchanged (fractions of the
+ *    container only — every TV size gets the same rule).
+ * The nested LazyRows re-provide the platform spec (see
+ * TvHomeScreen), so horizontal row behaviour is untouched.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private class HomeBringIntoViewSpec(
+    private val listState: LazyListState,
+    private val heroFocusInside: () -> Boolean
+) : BringIntoViewSpec {
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float
+    ): Float {
+        if (heroFocusInside()) {
+            return if (listState.firstVisibleItemIndex == 0) {
+                -listState.firstVisibleItemScrollOffset.toFloat()
+            } else {
+                0f
+            }
+        }
+        return PivotBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize)
+    }
+}
 
 /**
  * Home (1.15.0 — the Zangetsu frame on TV; 1.17.0 — Home
@@ -1017,16 +1091,22 @@ private fun TvHomeScreen(
 
     // Header tabs (C-B12): 0 = Anime, 1 = Source Catalogue.
     var tab by remember { mutableStateOf(0) }
-    val tabRequesters = remember { List(2) { FocusRequester() } }
+    val tabTargets = remember { List(2) { FocusLinkTarget() } }
     // Hero buttons, in the spec's order: Play, My List,
     // More Info, Prev, Next.
-    val heroRequesters = remember { List(5) { FocusRequester() } }
-    val bannerRequester = remember { FocusRequester() }
-    val noticeRequester = remember { FocusRequester() }
+    val heroTargets = remember { List(5) { FocusLinkTarget() } }
+    val bannerTarget = remember { FocusLinkTarget() }
+    val noticeTarget = remember { FocusLinkTarget() }
     // The notice Dismiss pill's own focus, for the pill
     // treatment's caller half (white fill → black content).
     var noticeDismissFocused by remember { mutableStateOf(false) }
-    var firstRowEntryRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var firstRowEntryTarget by remember { mutableStateOf<FocusLinkTarget?>(null) }
+    // The trailer overlay (1.17.7): the YouTube id of the
+    // trailer being watched full-screen, or null. Set by the
+    // hero's Trailer button (which exists only when the hero
+    // show has a YouTube trailer); the player dialog renders
+    // at the root, below.
+    var trailerYoutubeId by remember { mutableStateOf<String?>(null) }
 
     // The local first frame (kept from 1.14.0, spec §5.2's
     // case A): a Room join — recent progress, one entry per
@@ -1117,30 +1197,52 @@ private fun TvHomeScreen(
     // (the scroll-back after listState keys on it).
     val playAttachGate = remember { FocusAttachGate() }
     var playClaimDelivered by remember { mutableStateOf(false) }
-    // The opening pin (1.17.6, the cold-open fix): from
-    // composition until the opening lands, the column is
-    // held at item 0 (the pin effect sits under listState,
-    // below). The owner's box split the two entries cleanly
-    // — a warm Settings → Home return opens on the full
-    // hero; a cold open arrives scrolled — because on the
-    // cold path the opening state was decided by the ORDER
-    // network loads happened to land in: a late piece could
-    // move the page after the claim machinery had finished,
-    // and nothing restored it. The pin makes the resting
-    // state order-proof: it holds until the opening LANDS —
-    // the Play claim delivers, or any focus gain anywhere on
-    // Home (every gain hook funnels through onAnyFocusGain,
-    // just below: a gain IS a landing, the designed
-    // return-to-poster reclaim included) — or the viewer
-    // presses a key (the root's preview handler), or the
-    // tab switches, or a 10 s watchdog expires so a dead
-    // network can never pin the page forever. After release,
-    // focus and scroll behave exactly as before.
-    var openingPinReleased by remember { mutableStateOf(false) }
+    // 1.17.7: the 1.17.6 opening pin is REMOVED. It existed
+    // to undo, after the fact, a scroll whose driver nobody
+    // had named; the driver is now named and disarmed at the
+    // source — the platform's pivot bring-into-view spec,
+    // overridden for this column by HomeBringIntoViewSpec
+    // (see its KDoc and the provider under listState below).
+    // With the pivot unable to move the page for hero focus,
+    // there is nothing left for a pin to undo, and the
+    // pin's own corrections (a snapshotFlow fighting the
+    // column's scroll) leave the opening path entirely.
+    //
+    // Whether focus is inside the hero, RAW — the hero item
+    // container's own hasFocus, written unconditionally (the
+    // rotation logic below keeps its claimed/transient
+    // reading; the spec needs the plain fact). The
+    // bring-into-view spec reads this on every focus-driven
+    // scroll request.
+    var heroFocusForSpec by remember { mutableStateOf(false) }
+    // The fresh-entry row gate (1.17.7): on a FRESH entry
+    // only (no Details return pending — the entry-captured
+    // reading of TvFocusMemory), the rows below the hero
+    // cannot take focus until the hero is ready (the Play
+    // claim delivered, or a flat 6 s fallback so a dead
+    // network can never leave the rows dead). This closes
+    // the ≈750 opening's other door: with the hero not yet
+    // composed, the framework's default focus could land on
+    // a first-row poster and the pivot dragged the page to
+    // it before Play existed. A Details RETURN is never
+    // gated — its remembered poster must be able to reclaim
+    // focus exactly as designed.
+    val freshEntry = remember { TvFocusMemory.lastDetailsId == null }
+    var heroReady by remember { mutableStateOf(false) }
+    LaunchedEffect(playClaimDelivered) {
+        if (playClaimDelivered) heroReady = true
+    }
+    LaunchedEffect(Unit) {
+        delay(6_000)
+        heroReady = true
+    }
+    val rowsFocusGate: Modifier =
+        if (freshEntry && !heroReady) {
+            Modifier.focusProperties { canFocus = false }
+        } else {
+            Modifier
+        }
     fun onAnyFocusGain() {
-        // A focus gain anywhere on Home is a landing: the
-        // opening is over, the pin releases.
-        openingPinReleased = true
         // 1.17.4: the claim stands down only once focus has
         // genuinely been inside the hero (its own delivery,
         // or the viewer moved it there). Before 1.17.4, ANY
@@ -1171,7 +1273,7 @@ private fun TvHomeScreen(
             // state is remembered per Home composition, which
             // Navigation Compose disposes on navigate-away,
             // so every Home entry re-arms and re-fires it.
-            val delivered = heroRequesters[0].claimWhenAttached(playAttachGate)
+            val delivered = heroTargets[0].requester.claimWhenAttached(playAttachGate)
             if (delivered) {
                 playClaimDelivered = true
             } else {
@@ -1279,22 +1381,22 @@ private fun TvHomeScreen(
     // Diagnostics button if composed, else the notice's
     // Dismiss, else the first row's entry card. Up from the
     // first row walks the same chain back to Play.
-    val heroDownTarget: FocusRequester? = when {
-        allSourcesDown -> bannerRequester
-        updateAvailable != null -> noticeRequester
-        else -> firstRowEntryRequester
+    val heroDownTarget: FocusLinkTarget? = when {
+        allSourcesDown -> bannerTarget
+        updateAvailable != null -> noticeTarget
+        else -> firstRowEntryTarget
     }
-    val firstRowUpTarget: FocusRequester = when {
-        updateAvailable != null -> noticeRequester
-        allSourcesDown -> bannerRequester
-        else -> heroRequesters[0]
+    val firstRowUpTarget: FocusLinkTarget = when {
+        updateAvailable != null -> noticeTarget
+        allSourcesDown -> bannerTarget
+        else -> heroTargets[0]
     }
-    val bannerDownTarget: FocusRequester? = when {
-        updateAvailable != null -> noticeRequester
-        else -> firstRowEntryRequester
+    val bannerDownTarget: FocusLinkTarget? = when {
+        updateAvailable != null -> noticeTarget
+        else -> firstRowEntryTarget
     }
-    val noticeUpTarget: FocusRequester =
-        if (allSourcesDown) bannerRequester else heroRequesters[0]
+    val noticeUpTarget: FocusLinkTarget =
+        if (allSourcesDown) bannerTarget else heroTargets[0]
 
     // The loading face (kept behaviour, new geometry): with
     // local content the frame paints immediately; a fresh
@@ -1340,25 +1442,24 @@ private fun TvHomeScreen(
     var probeHeroTopPx by remember { mutableStateOf(0) }
     var probeFocusLabel by remember { mutableStateOf("none yet") }
 
-    // The bring-into-view guard, as far as this Compose
-    // version allows (1.17.4): the intended mechanism — a
-    // LocalBringIntoViewSpec that returns zero scroll for an
-    // already-fully-visible child — does not exist in
-    // foundation 1.7.6 (BringIntoViewSpec arrives in 1.8),
-    // and 1.7.6 offers no interception point between a child
-    // and the column's own bring-into-view parent, so the
-    // spec is NOT provided here (the CI compile of this
-    // round proved the absence). What stands instead: the
-    // focus system's scroll is this column's only driver
-    // (the 1.9.0 one-driver rule), every hero focusable is
-    // fully visible at rest (the default bring-into-view is
-    // a no-op for a fully-visible rect), and the two
-    // mechanisms that could put focus below the hero at
-    // open — the claim's early stand-down and the stale
-    // focus memory — are fixed above. Revisit the spec if
-    // the Compose BOM ever moves to 1.8+.
+    // The bring-into-view spec (1.17.7): the 1.17.4 note
+    // that used to stand here — "the mechanism does not
+    // exist in foundation 1.7.6" — was WRONG: the API is in
+    // 1.7.6's gestures package behind the experimental
+    // opt-in, and that round's compile failure was the
+    // stable-package import. The spec IS provided now (see
+    // HomeBringIntoViewSpec): hero focus scrolls nothing,
+    // everything below the hero keeps the platform pivot.
+    // The platform's own spec is captured here, BEFORE the
+    // override, so the nested LazyRows can re-provide
+    // exactly it and keep the platform's horizontal
+    // behaviour untouched.
 
     val listState = rememberLazyListState()
+    val platformBringIntoViewSpec = LocalBringIntoViewSpec.current
+    val homeBringIntoViewSpec = remember(listState) {
+        HomeBringIntoViewSpec(listState) { heroFocusForSpec }
+    }
     // The claim's scroll-back (1.17.5): when the opening
     // Play claim delivers, the column must be at scroll 0.
     // A framework default-focus landing in the first frames
@@ -1371,33 +1472,6 @@ private fun TvHomeScreen(
             (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
         ) {
             listState.scrollToItem(0)
-        }
-    }
-    // The opening pin's hold (1.17.6): until the pin
-    // releases (the state beside the claim above — delivery,
-    // any focus gain, a key press, the tab switch, or this
-    // watchdog), any scroll of the column that arrives
-    // WITHOUT a landing is undone at once: the column rests
-    // at item 0 no matter what order the loads land in.
-    // Scrolls that arrive WITH a landing never reach this
-    // correction — the gain released the pin first (every
-    // gain hook funnels through onAnyFocusGain). After
-    // release this effect is inert for the rest of the
-    // visit; free scroll is untouched.
-    LaunchedEffect(tab) {
-        if (tab != 0) openingPinReleased = true
-    }
-    LaunchedEffect(Unit) {
-        delay(10_000)
-        openingPinReleased = true
-    }
-    LaunchedEffect(Unit) {
-        snapshotFlow {
-            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
-        }.collect { (index, offset) ->
-            if (!openingPinReleased && (index != 0 || offset != 0)) {
-                listState.scrollToItem(0)
-            }
         }
     }
     // The probe's settle shot (1.17.4; trigger reworked
@@ -1415,17 +1489,35 @@ private fun TvHomeScreen(
     // tab switches and Details returns within the launch
     // never overwrite the launch's own numbers.
     LaunchedEffect(hero != null) {
-        if (hero != null && HomeOpenProbe.current == null) {
-            withTimeoutOrNull(2_500) {
-                snapshotFlow { playClaimDelivered }.first { it }
+        if (hero != null) {
+            if (HomeOpenProbe.current == null) {
+                withTimeoutOrNull(2_500) {
+                    snapshotFlow { playClaimDelivered }.first { it }
+                }
+                delay(300)
+                if (HomeOpenProbe.claim()) {
+                    val idx = listState.firstVisibleItemIndex
+                    val off = listState.firstVisibleItemScrollOffset
+                    val scrollText = if (idx == 0) "$off" else "item $idx + $off px"
+                    HomeOpenProbe.current =
+                        "Home at open: hero $probeHeroHeightPx px · top $probeHeroTopPx · " +
+                            "scroll $scrollText · focus $probeFocusLabel"
+                }
             }
-            delay(300)
-            if (HomeOpenProbe.claim()) {
+            // The second snapshot (1.17.7): the same four
+            // values ~2.5 s after the first shot. One shot
+            // cannot distinguish "never settled" from "moved
+            // after settling" — the pair can, and 1.17.6's
+            // launches disagreed with each other (top 0 on
+            // one, top −309 on another) precisely in the
+            // window this shot watches.
+            delay(2_500)
+            if (HomeOpenProbe.claimSecond()) {
                 val idx = listState.firstVisibleItemIndex
                 val off = listState.firstVisibleItemScrollOffset
                 val scrollText = if (idx == 0) "$off" else "item $idx + $off px"
-                HomeOpenProbe.current =
-                    "Home at open: hero $probeHeroHeightPx px · top $probeHeroTopPx · " +
+                HomeOpenProbe.currentSecond =
+                    "Home +2.5s: hero $probeHeroHeightPx px · top $probeHeroTopPx · " +
                         "scroll $scrollText · focus $probeFocusLabel"
             }
         }
@@ -1433,17 +1525,6 @@ private fun TvHomeScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            // The opening pin's viewer release (1.17.6): any
-            // key press inside Home ends the opening — the
-            // viewer's input always wins over the pin. The
-            // handler never consumes the event; the press
-            // goes on to do exactly what it would have done.
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    openingPinReleased = true
-                }
-                false
-            }
             .background(TvColors.Bg)
     ) {
         // D2 (1.16.0): the hero's height is a fraction of
@@ -1493,7 +1574,11 @@ private fun TvHomeScreen(
         // until the probe's one shot is recorded — after
         // that the hook writes nothing.
         val heroProbeModifier = Modifier.onGloballyPositioned { coords ->
-            if (HomeOpenProbe.current == null) {
+            // 1.17.7: the hook keeps writing until the probe's
+            // SECOND snapshot is recorded — the second shot's
+            // whole point is the hero's top AFTER the opening,
+            // which the first shot's freeze would hide.
+            if (HomeOpenProbe.currentSecond == null) {
                 probeHeroHeightPx = coords.size.height
                 probeHeroTopPx = coords.positionInWindow().y.toInt()
             }
@@ -1512,28 +1597,81 @@ private fun TvHomeScreen(
                     // Home, not a navigation away. A source
                     // tap still opens that source's page. The
                     // top padding keeps the surface clear of
-                    // the floating switch pill above it.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = du(64f) + safeFrame.insetVDp.dp)
-                    ) {
-                        SourcesScreen(
-                            isTv = true,
-                            db = db,
-                            onOpenSourcePage = { sourceId -> onNavigate("source/$sourceId") }
+                    // the switch pill above it — the pill
+                    // itself renders at this surface's top
+                    // (1.17.7: it is the way back to Anime, so
+                    // it stays reachable here even though on
+                    // tab 0 it now lives inside the hero).
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = du(64f) + safeFrame.insetVDp.dp)
+                        ) {
+                            SourcesScreen(
+                                isTv = true,
+                                db = db,
+                                onOpenSourcePage = { sourceId -> onNavigate("source/$sourceId") }
+                            )
+                        }
+                        TvHomeHeader(
+                            selected = tab,
+                            onSelect = { picked ->
+                                tab = picked
+                                onAnyFocusGain()
+                                heroFocusInside = false
+                            },
+                            tabTargets = tabTargets,
+                            downTarget = null,
+                            onFocusGain = {
+                                onAnyFocusGain()
+                                heroFocusInside = false
+                                probeFocusLabel = "Anime / Source switch"
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(
+                                    end = du(TvHomeSpec.SWITCH_END) + safeFrame.insetHDp.dp,
+                                    top = du(TvHomeSpec.SWITCH_TOP) + safeFrame.insetVDp.dp
+                                )
                         )
                     }
                 }
                 error && !hasLocalContent -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ErrorView("Couldn't load anime. Check your connection.") { onRetry() }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ErrorView("Couldn't load anime. Check your connection.") { onRetry() }
+                        }
+                        TvHomeHeader(
+                            selected = tab,
+                            onSelect = { picked ->
+                                tab = picked
+                                onAnyFocusGain()
+                                heroFocusInside = false
+                            },
+                            tabTargets = tabTargets,
+                            downTarget = null,
+                            onFocusGain = {
+                                onAnyFocusGain()
+                                heroFocusInside = false
+                                probeFocusLabel = "Anime / Source switch"
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(
+                                    end = du(TvHomeSpec.SWITCH_END) + safeFrame.insetHDp.dp,
+                                    top = du(TvHomeSpec.SWITCH_TOP) + safeFrame.insetVDp.dp
+                                )
+                        )
                     }
                 }
                 else -> {
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides homeBringIntoViewSpec
+                    ) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -1545,7 +1683,29 @@ private fun TvHomeScreen(
                         // before any show exists its place
                         // holds the flat Surface2 skeleton
                         // at the same height.
-                        item(key = "hero") {
+                        item(key = "home_hero") {
+                            // 1.17.7: the hero item is a
+                            // full-height container from the
+                            // first frame — the skeleton inside
+                            // holds the same 72% height while
+                            // data loads, never zero-height, so
+                            // the column's anchor can never
+                            // shift under it. The item carries
+                            // the switch pill INSIDE itself
+                            // (1.17.7 — see TvHomeHeader's KDoc:
+                            // as a root overlay it never
+                            // scrolled and printed over the
+                            // rows) and reports its raw
+                            // hasFocus to the bring-into-view
+                            // spec.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(heroH)
+                                    .onFocusChanged { state ->
+                                        heroFocusForSpec = state.hasFocus
+                                    }
+                            ) {
                             if (hero != null) {
                                 val h = hero
                                 TvHero(
@@ -1586,11 +1746,14 @@ private fun TvHomeScreen(
                                     } else {
                                         null
                                     },
-                                    requesters = heroRequesters,
+                                    targets = heroTargets,
                                     probeModifier = heroProbeModifier,
                                     playAttachGate = playAttachGate,
-                                    upTarget = tabRequesters[0],
+                                    upTarget = tabTargets[0],
                                     downTarget = heroDownTarget,
+                                    onTrailer = h.trailerYoutubeId()?.let { ytId ->
+                                        { trailerYoutubeId = ytId }
+                                    },
                                     onFocusChanged = { inside ->
                                         if (inside) {
                                             heroFocusClaimed = true
@@ -1622,12 +1785,35 @@ private fun TvHomeScreen(
                                         .then(heroProbeModifier)
                                 )
                             }
+                                TvHomeHeader(
+                                    selected = tab,
+                                    onSelect = { picked ->
+                                        tab = picked
+                                        onAnyFocusGain()
+                                        heroFocusInside = false
+                                    },
+                                    tabTargets = tabTargets,
+                                    downTarget = heroTargets[0],
+                                    onFocusGain = {
+                                        onAnyFocusGain()
+                                        heroFocusInside = false
+                                        probeFocusLabel = "Anime / Source switch"
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(
+                                            end = du(TvHomeSpec.SWITCH_END) + safeFrame.insetHDp.dp,
+                                            top = du(TvHomeSpec.SWITCH_TOP) + safeFrame.insetVDp.dp
+                                        )
+                                )
+                            }
                         }
                         // The all-sources-down banner (kept
                         // wording + Diagnostics door), on the
                         // solid background below the hero.
                         if (allSourcesDown) {
                             item(key = "banner") {
+                                Box(modifier = rowsFocusGate) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1660,9 +1846,9 @@ private fun TvHomeScreen(
                                                 RoundedCornerShape(du(10f))
                                             )
                                             .tvBoxFocus()
-                                            .focusRequester(bannerRequester)
+                                            .focusLinkTarget(bannerTarget)
                                             .focusLink(
-                                                upTarget = heroRequesters[0],
+                                                upTarget = heroTargets[0],
                                                 downTarget = bannerDownTarget
                                             )
                                             .clickable { onOpenDiagnostics() }
@@ -1684,12 +1870,14 @@ private fun TvHomeScreen(
                                         )
                                     }
                                 }
+                                }
                             }
                         }
                         // The new-version notice (kept): one
                         // slim dismissible line.
                         if (updateAvailable != null) {
                             item(key = "notice") {
+                                Box(modifier = rowsFocusGate) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1710,10 +1898,10 @@ private fun TvHomeScreen(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(du(20f)))
                                             .tvPillFocus()
-                                            .focusRequester(noticeRequester)
+                                            .focusLinkTarget(noticeTarget)
                                             .focusLink(
                                                 upTarget = noticeUpTarget,
-                                                downTarget = firstRowEntryRequester
+                                                downTarget = firstRowEntryTarget
                                             )
                                             .clickable { onDismissUpdate() }
                                             .onFocusChanged { state ->
@@ -1734,6 +1922,7 @@ private fun TvHomeScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
+                                }
                                 }
                             }
                         }
@@ -1787,11 +1976,21 @@ private fun TvHomeScreen(
                         }
                         if (cwItems.isNotEmpty()) {
                             item(key = "row-cw") {
+                                // 1.17.7: the fresh-entry gate
+                                // (rowsFocusGate) wraps the row,
+                                // and the row's LazyRow
+                                // re-provides the PLATFORM
+                                // bring-into-view spec — the Home
+                                // override governs the column only.
+                                Box(modifier = rowsFocusGate) {
+                                CompositionLocalProvider(
+                                    LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                ) {
                                 TvContinueWatchingRow(
                                     items = cwItems,
                                     isFirstRow = firstRowKey == "cw",
                                     firstRowUpTarget = firstRowUpTarget,
-                                    onFirstRowEntry = { firstRowEntryRequester = it },
+                                    onFirstRowEntry = { firstRowEntryTarget = it },
                                     onFocusGain = {
                                         onAnyFocusGain()
                                         heroFocusInside = false
@@ -1800,6 +1999,8 @@ private fun TvHomeScreen(
                                     onOpenDetails = onOpenDetails,
                                     onPosterLongClick = { onPosterLongClick(it, true) }
                                 )
+                                }
+                                }
                             }
                         } else if (!cwLoaded || !localLoaded) {
                             item(key = "row-cw-skeleton") {
@@ -1814,13 +2015,17 @@ private fun TvHomeScreen(
                         for ((key, title, items) in orderedRows) {
                             if (items.isNotEmpty()) {
                                 item(key = "row-$key") {
+                                    Box(modifier = rowsFocusGate) {
+                                    CompositionLocalProvider(
+                                        LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                    ) {
                                     TvPosterRow(
                                         title = title,
                                         items = items,
                                         posterScale = posterScale,
                                         isFirstRow = firstRowKey == key,
                                         firstRowUpTarget = firstRowUpTarget,
-                                        onFirstRowEntry = { firstRowEntryRequester = it },
+                                        onFirstRowEntry = { firstRowEntryTarget = it },
                                         onFocusGain = {
                                             onAnyFocusGain()
                                             heroFocusInside = false
@@ -1829,6 +2034,8 @@ private fun TvHomeScreen(
                                         onOpenDetails = onOpenDetails,
                                         onPosterLongClick = { onPosterLongClick(it, false) }
                                     )
+                                    }
+                                    }
                                 }
                             } else if (loading || key in pendingRows) {
                                 item(key = "row-$key-skeleton") {
@@ -1840,33 +2047,9 @@ private fun TvHomeScreen(
                             Spacer(modifier = Modifier.height(du(TvHomeSpec.BOTTOM_SPACER)))
                         }
                     }
+                    }
                 }
             }
-        // The floating switch pill (1.17.0, design v2):
-        // overlaid at the root's top-right, ON the hero art
-        // (or above the Sources surface on tab 1) — no band,
-        // no row of its own.
-        TvHomeHeader(
-            selected = tab,
-            onSelect = { picked ->
-                tab = picked
-                onAnyFocusGain()
-                heroFocusInside = false
-            },
-            tabRequesters = tabRequesters,
-            downTarget = if (tab == 0) heroRequesters[0] else null,
-            onFocusGain = {
-                onAnyFocusGain()
-                heroFocusInside = false
-                probeFocusLabel = "Anime / Source switch"
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(
-                    end = du(TvHomeSpec.SWITCH_END) + safeFrame.insetHDp.dp,
-                    top = du(TvHomeSpec.SWITCH_TOP) + safeFrame.insetVDp.dp
-                )
-        )
         if (showFace) {
             TvHomeLoading(
                 modifier = Modifier
@@ -1891,28 +2074,45 @@ private fun TvHomeScreen(
                 )
             }
         }
+        // The trailer (1.17.7): a full-screen dialog over
+        // Home; Back dismisses it and focus returns to the
+        // hero. It never touches normal playback.
+        trailerYoutubeId?.let { ytId ->
+            TrailerPlayerDialog(
+                youtubeId = ytId,
+                onExit = { trailerYoutubeId = null }
+            )
+        }
     }
 }
 
 /**
- * The floating switch pill (1.17.0, Home design v2 —
- * LOCKED): a glass pill overlaid at the top-right of
- * TvHomeScreen's root Box (the caller applies end du(12) /
- * top du(12), both inside the safe frame) — container black 55% + 1dp white 22% border,
+ * The switch pill (1.17.0, Home design v2 — LOCKED;
+ * placement changed 1.17.7): a glass pill at the top-right
+ * inside the safe frame (the caller applies end du(12) /
+ * top du(12)) — container black 55% + 1dp white 22% border,
  * radius full, holding the existing 2-tab state: "Anime" /
  * "Source Catalogue" (tab 1 still swaps in SourcesScreen in
- * place, and the pill stays visible above that surface).
- * Selected segment = white fill + black text; unselected =
- * white 75% text. The tabRequesters and focus links are the
- * shipped ones (hero Play's up-target is segment 0; a
- * segment's down-target is Play on tab 0).
+ * place, and the pill renders at that surface's top too).
+ *
+ * 1.17.7 placement: on tab 0 the pill lives INSIDE the
+ * hero item, so it scrolls away with the hero. As a fixed
+ * root overlay (its 1.17.0–1.17.6 home) it never scrolled
+ * at all — the owner's photo showed it printed over the
+ * poster rows mid-page. On tab 1 (no hero exists) it stays
+ * at the Sources surface's top, the way back to Anime.
+ * The focus links are the guarded ones (hero Play's
+ * up-target is segment 0; a segment's down-target is Play
+ * on tab 0) — guarded, because inside the hero the pill
+ * now detaches when scrolled off, which is exactly the
+ * case FocusLinkTarget exists for.
  */
 @Composable
 private fun TvHomeHeader(
     selected: Int,
     onSelect: (Int) -> Unit,
-    tabRequesters: List<FocusRequester>,
-    downTarget: FocusRequester?,
+    tabTargets: List<FocusLinkTarget>,
+    downTarget: FocusLinkTarget?,
     onFocusGain: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1932,7 +2132,7 @@ private fun TvHomeHeader(
         TvHeaderTab(
             label = "Anime",
             selected = selected == 0,
-            requester = tabRequesters[0],
+            target = tabTargets[0],
             downTarget = downTarget,
             onFocusGain = onFocusGain,
             onClick = { onSelect(0) }
@@ -1940,7 +2140,7 @@ private fun TvHomeHeader(
         TvHeaderTab(
             label = "Source Catalogue",
             selected = selected == 1,
-            requester = tabRequesters[1],
+            target = tabTargets[1],
             downTarget = downTarget,
             onFocusGain = onFocusGain,
             onClick = { onSelect(1) }
@@ -1952,21 +2152,41 @@ private fun TvHomeHeader(
 private fun TvHeaderTab(
     label: String,
     selected: Boolean,
-    requester: FocusRequester,
-    downTarget: FocusRequester?,
+    target: FocusLinkTarget,
+    downTarget: FocusLinkTarget?,
     onFocusGain: () -> Unit,
     onClick: () -> Unit
 ) {
-    // The pill focus (§3.4) paints the white fill; the
-    // content turning black is the caller's half of that
-    // treatment, so the segment tracks its own focus here.
+    // ONE focus signal (1.17.7): the segment's fill and its
+    // text colour both read THIS `focused` state, written by
+    // the one onFocusChanged on this node. Before, the fill
+    // came from tvPillFocus (its own tracker, reading
+    // isFocused || hasFocus) while the text read a separate
+    // isFocused flag — two trackers for one fact, and on the
+    // owner's box they disagreed: the "Source Catalogue"
+    // segment took the white focused fill while its text
+    // stayed white. White on white, invisible. The
+    // precedence is now a single when, focus first:
+    //   focused             → white fill, black text
+    //   selected, unfocused → translucent white fill, white text
+    //   neither             → transparent, white 75% text
+    // No path can pair a white fill with white text.
     var focused by remember { mutableStateOf(false) }
+    val fill = when {
+        focused -> Color.White
+        selected -> Color.White.copy(alpha = 0.28f)
+        else -> Color.Transparent
+    }
+    val textColor = when {
+        focused -> Color.Black
+        selected -> Color.White
+        else -> Color.White.copy(alpha = 0.75f)
+    }
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
-            .background(if (selected) Color.White else Color.Transparent)
-            .tvPillFocus()
-            .focusRequester(requester)
+            .background(fill)
+            .focusLinkTarget(target)
             .focusLink(downTarget = downTarget)
             .clickable(onClick = onClick)
             .onFocusChanged { state ->
@@ -1981,7 +2201,7 @@ private fun TvHeaderTab(
     ) {
         Text(
             text = label,
-            color = if (selected || focused) Color.Black else Color.White.copy(alpha = 0.75f),
+            color = textColor,
             fontSize = su(TvHomeSpec.TAB_TEXT),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
@@ -2029,9 +2249,12 @@ fun TvHero(
     onToggleList: () -> Unit,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
-    requesters: List<FocusRequester>? = null,
-    upTarget: FocusRequester? = null,
-    downTarget: FocusRequester? = null,
+    targets: List<FocusLinkTarget>? = null,
+    upTarget: FocusLinkTarget? = null,
+    downTarget: FocusLinkTarget? = null,
+    // 1.17.7: the Trailer button's action — non-null only
+    // when this hero show has a playable (YouTube) trailer.
+    onTrailer: (() -> Unit)? = null,
     onFocusChanged: (Boolean) -> Unit = {},
     claimInitialFocus: Boolean = false,
     onInitialFocusClaimed: () -> Unit = {},
@@ -2044,20 +2267,20 @@ fun TvHero(
     // on it instead of racing frames.
     playAttachGate: FocusAttachGate? = null
 ) {
-    val internalPlayRequester = remember { FocusRequester() }
+    val internalPlayTarget = remember { FocusLinkTarget() }
     val internalPlayGate = remember { FocusAttachGate() }
     // The gate Play tracks: the caller's (TV Home's opening
-    // claim) when external requesters ride in, this hero's
+    // claim) when external targets ride in, this hero's
     // own otherwise — either way the button's placement is
     // what every claim on it waits for (1.17.5).
-    val effectivePlayGate = (if (requesters != null) playAttachGate else null) ?: internalPlayGate
+    val effectivePlayGate = (if (targets != null) playAttachGate else null) ?: internalPlayGate
     if (claimInitialFocus) {
         LaunchedEffect(Unit) {
-            internalPlayRequester.claimWhenAttached(effectivePlayGate)
+            internalPlayTarget.requester.claimWhenAttached(effectivePlayGate)
             onInitialFocusClaimed()
         }
     }
-    val playRequester = requesters?.getOrNull(0) ?: internalPlayRequester
+    val playTarget = targets?.getOrNull(0) ?: internalPlayTarget
     // 1.17.1 (Defect 1): the hero's CONTROLS sit inside the
     // safe frame — the copy block and the buttons row start
     // after its left inset, Prev/Next + dots end before its
@@ -2270,7 +2493,7 @@ fun TvHero(
                     icon = Icons.Filled.PlayArrow,
                     label = "Play",
                     primary = true,
-                    requester = playRequester,
+                    target = playTarget,
                     attachGate = effectivePlayGate,
                     upTarget = upTarget,
                     downTarget = downTarget,
@@ -2280,7 +2503,7 @@ fun TvHero(
                     icon = if (inList) Icons.Filled.Check else Icons.Filled.Add,
                     label = "My List",
                     primary = false,
-                    requester = requesters?.getOrNull(1),
+                    target = targets?.getOrNull(1),
                     upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onToggleList
@@ -2289,11 +2512,28 @@ fun TvHero(
                     icon = Icons.Filled.Info,
                     label = "More Info",
                     primary = false,
-                    requester = requesters?.getOrNull(2),
+                    target = targets?.getOrNull(2),
                     upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onMoreInfo
                 )
+                // The Trailer button (1.17.7): glass, beside
+                // More Info, present only when this show has
+                // a YouTube trailer. It carries no requester
+                // of its own (nothing links TO it); its
+                // up/down links are the row's, guarded like
+                // its neighbours'.
+                if (onTrailer != null) {
+                    TvHeroButton(
+                        icon = Icons.Filled.Movie,
+                        label = "Trailer",
+                        primary = false,
+                        target = null,
+                        upTarget = upTarget,
+                        downTarget = downTarget,
+                        onClick = onTrailer
+                    )
+                }
         }
         // Prev/Next + dots (1.17.0, design v2): the hero's
         // bottom-right cluster (end du(12) past the
@@ -2301,7 +2541,7 @@ fun TvHero(
         // the rotation dots first (inactive = du(4.5) circles
         // white 38%; active = an elongated white pill
         // du(15) x du(4.5)), then two round glass step
-        // buttons du(31). They stay heroRequesters[3]/[4]
+        // buttons du(31). They stay heroTargets[3]/[4]
         // with the existing stepHero behaviour and focus
         // links. The active dot's brighten/grow rides
         // tvHeroDot (1.16.0, Part B).
@@ -2351,7 +2591,7 @@ fun TvHero(
                     TvHeroStepButton(
                         icon = Icons.Filled.ChevronLeft,
                         contentDescription = "Prev",
-                        requester = requesters?.getOrNull(3),
+                        target = targets?.getOrNull(3),
                         upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onPrevious
@@ -2361,7 +2601,7 @@ fun TvHero(
                     TvHeroStepButton(
                         icon = Icons.Filled.ChevronRight,
                         contentDescription = "Next",
-                        requester = requesters?.getOrNull(4),
+                        target = targets?.getOrNull(4),
                         upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onNext
@@ -2384,9 +2624,9 @@ fun TvHero(
 private fun TvHeroStepButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
-    requester: FocusRequester?,
-    upTarget: FocusRequester?,
-    downTarget: FocusRequester?,
+    target: FocusLinkTarget?,
+    upTarget: FocusLinkTarget?,
+    downTarget: FocusLinkTarget?,
     onClick: () -> Unit
 ) {
     Box(
@@ -2396,7 +2636,7 @@ private fun TvHeroStepButton(
             .background(Color.Black.copy(alpha = 0.50f))
             .border(1.dp, Color.White.copy(alpha = 0.30f), CircleShape)
             .tvBoxFocus(CircleShape)
-            .then(if (requester != null) Modifier.focusRequester(requester) else Modifier)
+            .then(if (target != null) Modifier.focusLinkTarget(target) else Modifier)
             .focusLink(upTarget = upTarget, downTarget = downTarget)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -2422,10 +2662,10 @@ private fun TvHeroButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     primary: Boolean,
-    requester: FocusRequester?,
+    target: FocusLinkTarget?,
     attachGate: FocusAttachGate? = null,
-    upTarget: FocusRequester?,
-    downTarget: FocusRequester?,
+    upTarget: FocusLinkTarget?,
+    downTarget: FocusLinkTarget?,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(du(TvHomeSpec.HERO_BTN_RADIUS))
@@ -2442,7 +2682,7 @@ private fun TvHeroButton(
                 }
             )
             .tvBoxFocus()
-            .then(if (requester != null) Modifier.focusRequester(requester) else Modifier)
+            .then(if (target != null) Modifier.focusLinkTarget(target) else Modifier)
             .then(if (attachGate != null) Modifier.trackFocusAttach(attachGate) else Modifier)
             .focusLink(upTarget = upTarget, downTarget = downTarget)
             .clickable(onClick = onClick)
@@ -2513,8 +2753,8 @@ internal fun TvPosterRow(
     items: List<Media>,
     posterScale: Float,
     isFirstRow: Boolean,
-    firstRowUpTarget: FocusRequester,
-    onFirstRowEntry: (FocusRequester) -> Unit,
+    firstRowUpTarget: FocusLinkTarget,
+    onFirstRowEntry: (FocusLinkTarget) -> Unit,
     onFocusGain: () -> Unit,
     onOpenDetails: (Int) -> Unit,
     onPosterLongClick: (Media) -> Unit
@@ -2569,20 +2809,20 @@ internal fun TvPosterRow(
         ) {
             items(items, key = { it.id }) { media ->
                 val index = items.indexOf(media)
-                val cardRequester = remember(media.id) { FocusRequester() }
+                val cardTarget = remember(media.id) { FocusLinkTarget() }
                 if (isFirstRow && index == 0) {
-                    LaunchedEffect(Unit) { onFirstRowEntry(cardRequester) }
+                    LaunchedEffect(Unit) { onFirstRowEntry(cardTarget) }
                 }
                 TvPosterCard(
                     media = media,
                     posterScale = posterScale,
                     index = index,
                     replayKey = title,
-                    focusRequester = cardRequester,
+                    focusTarget = cardTarget,
                     upTarget = if (isFirstRow) firstRowUpTarget else null,
                     onFocused = {
                         onFocusGain()
-                        if (isFirstRow) onFirstRowEntry(cardRequester)
+                        if (isFirstRow) onFirstRowEntry(cardTarget)
                         // Centre the focused poster (0.5):
                         // animateScrollToItem's offset is
                         // measured from the viewport start, so
@@ -2625,8 +2865,8 @@ private fun TvPosterCard(
     posterScale: Float,
     index: Int,
     replayKey: Any?,
-    focusRequester: FocusRequester,
-    upTarget: FocusRequester?,
+    focusTarget: FocusLinkTarget,
+    upTarget: FocusLinkTarget?,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -2647,7 +2887,7 @@ private fun TvPosterCard(
                 .size(du(w), du(h))
                 .clip(artShape)
                 .background(TvColors.Surface2)
-                .focusRequester(focusRequester)
+                .focusLinkTarget(focusTarget)
                 .tvFloatFocus(1.06f)
                 .focusLink(upTarget = upTarget)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
@@ -2757,8 +2997,8 @@ private fun TvPosterCard(
 private fun TvContinueWatchingRow(
     items: List<Pair<Media, WatchProgress>>,
     isFirstRow: Boolean,
-    firstRowUpTarget: FocusRequester,
-    onFirstRowEntry: (FocusRequester) -> Unit,
+    firstRowUpTarget: FocusLinkTarget,
+    onFirstRowEntry: (FocusLinkTarget) -> Unit,
     onFocusGain: () -> Unit,
     onOpenDetails: (Int) -> Unit,
     onPosterLongClick: (Media) -> Unit
@@ -2795,20 +3035,20 @@ private fun TvContinueWatchingRow(
         ) {
             items(items, key = { it.first.id }) { (media, progress) ->
                 val index = items.indexOfFirst { it.first.id == media.id }
-                val cardRequester = remember(media.id) { FocusRequester() }
+                val cardTarget = remember(media.id) { FocusLinkTarget() }
                 if (isFirstRow && index == 0) {
-                    LaunchedEffect(Unit) { onFirstRowEntry(cardRequester) }
+                    LaunchedEffect(Unit) { onFirstRowEntry(cardTarget) }
                 }
                 TvContinueWatchingCard(
                     media = media,
                     progress = progress,
                     index = index,
                     replayKey = "Continue Watching",
-                    focusRequester = cardRequester,
+                    focusTarget = cardTarget,
                     upTarget = if (isFirstRow) firstRowUpTarget else null,
                     onFocused = {
                         onFocusGain()
-                        if (isFirstRow) onFirstRowEntry(cardRequester)
+                        if (isFirstRow) onFirstRowEntry(cardTarget)
                         // Centring with the same end clamp
                         // as the poster rows (Part A2 — see
                         // rowFocusScrollOffset).
@@ -2838,8 +3078,8 @@ private fun TvContinueWatchingCard(
     progress: WatchProgress,
     index: Int,
     replayKey: Any?,
-    focusRequester: FocusRequester,
-    upTarget: FocusRequester?,
+    focusTarget: FocusLinkTarget,
+    upTarget: FocusLinkTarget?,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -2862,7 +3102,7 @@ private fun TvContinueWatchingCard(
                 .size(du(TvHomeSpec.CW_W), du(TvHomeSpec.CW_H))
                 .clip(artShape)
                 .background(TvColors.Surface2)
-                .focusRequester(focusRequester)
+                .focusLinkTarget(focusTarget)
                 .tvFloatFocus(1.05f)
                 .focusLink(upTarget = upTarget)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)

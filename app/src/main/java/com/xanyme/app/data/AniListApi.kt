@@ -77,16 +77,28 @@ private const val MEDIA_FIELDS = """
     coverImage { large extraLarge } bannerImage
     averageScore genres episodes duration status format season seasonYear isAdult
     nextAiringEpisode { airingAt episode }
+    trailer { id site }
 """
 
 // Details fetches more than the lists: the relations graph for the
 // Related tab (1.1.5). Relation nodes carry `type` so manga sources
 // can be filtered out of an anime Details screen.
+// 1.17.7 adds: the tags row, the info set (aired dates, source
+// material, rankings) and this anime's own recommendations. The
+// recommendations connection is queried with `nodes` — the
+// `edges { node }` shape is rejected by AniList for this
+// connection (verified against live-probed clients); `sort` is
+// the scalar RATING_DESC, as on the Page-level query below.
 private const val DETAILS_FIELDS = """
     $MEDIA_FIELDS
     relations { edges { relationType node { type $MEDIA_FIELDS } } }
     streamingEpisodes { title thumbnail }
     synonyms
+    tags { name rank isGeneralSpoiler isMediaSpoiler }
+    startDate { year month day } endDate { year month day }
+    source
+    rankings { rank type season year allTime }
+    recommendations(perPage: 25, sort: RATING_DESC) { nodes { rating mediaRecommendation { $MEDIA_FIELDS } } }
 """
 
 object AniListApi {

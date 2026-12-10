@@ -129,11 +129,19 @@ internal object TvRailSpec {
  * mockup's selected state), as before; a focused tile
  * takes the white treatment too (as the pill).
  *
- * Focus totality is wired with explicit focus properties,
- * not left to spatial search: each item's Up/Down is its
- * neighbour; Up from Home and Down from Settings stay
- * put (FocusRequester.Cancel). Right leaves the bar by
- * ordinary spatial focus movement.
+ * Focus movement (1.17.7): the item-to-item Up/Down
+ * focusProperties links this bar used to carry are
+ * DELETED. They handed neighbour FocusRequesters to the
+ * framework, which evaluates them inside its own focus
+ * search — and a requester whose item has left composition
+ * throws IllegalStateException there, outside every guard
+ * (the 10 Dec crash class). The items sit in one vertical
+ * Column, so ordinary geometric search walks them in
+ * order on its own; only the two END stops remain wired:
+ * Up from Home and Down from Settings stay put
+ * (FocusRequester.Cancel — a framework constant, never an
+ * unattached requester). Right leaves the bar by ordinary
+ * spatial focus movement, as before.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -172,15 +180,18 @@ fun TvRail(
                     item = item,
                     selected = currentRoute == item.route,
                     requester = itemRequesters[index],
+                    // 1.17.7: only the end stops are wired
+                    // (Cancel); neighbours are reached by
+                    // geometric search — see this file's KDoc.
                     upRequester = if (index == 0) {
                         FocusRequester.Cancel
                     } else {
-                        itemRequesters[index - 1]
+                        null
                     },
                     downRequester = if (index == TV_RAIL_ITEMS.lastIndex) {
                         FocusRequester.Cancel
                     } else {
-                        itemRequesters[index + 1]
+                        null
                     },
                     onClick = { onNavigate(item.route) }
                 )
@@ -208,8 +219,8 @@ private fun RailItem(
     item: TvRailItem,
     selected: Boolean,
     requester: FocusRequester,
-    upRequester: FocusRequester,
-    downRequester: FocusRequester,
+    upRequester: FocusRequester?,
+    downRequester: FocusRequester?,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -222,10 +233,16 @@ private fun RailItem(
             .onFocusChanged { state ->
                 focused = state.isFocused || state.hasFocus
             }
-            .focusProperties {
-                up = upRequester
-                down = downRequester
-            }
+            .then(
+                if (upRequester != null || downRequester != null) {
+                    Modifier.focusProperties {
+                        if (upRequester != null) up = upRequester
+                        if (downRequester != null) down = downRequester
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
