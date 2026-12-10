@@ -1653,7 +1653,7 @@ private fun TvHomeScreen(
     // here, once, at resolution — the sweep that used to
     // race it is deleted with the rest of the arbitration.
     val onHomeClaimOutcome: (TvClaimOutcome) -> Unit = { outcome ->
-        if (outcome.delivered &&
+        if (outcome.kind == TvClaimOutcomeKind.DELIVERED &&
             outcome.target == TvClaimTargetKind.PREFERRED &&
             outcome.targetGate === heroTargets[0]
         ) {
@@ -1665,7 +1665,7 @@ private fun TvHomeScreen(
             val posterGate = returnPosterGate
             scope.launch {
                 when {
-                    outcome.delivered &&
+                    outcome.kind == TvClaimOutcomeKind.DELIVERED &&
                         outcome.target == TvClaimTargetKind.PREFERRED &&
                         posterGate != null &&
                         outcome.targetGate === posterGate ->
@@ -1675,7 +1675,7 @@ private fun TvHomeScreen(
                             "Observed: the page host's entry claim delivered focus to " +
                                 "the remembered poster's gate on the return to Home."
                         )
-                    outcome.delivered &&
+                    outcome.kind == TvClaimOutcomeKind.DELIVERED &&
                         outcome.target == TvClaimTargetKind.PREFERRED ->
                         com.xanyme.app.data.Diagnostics.record(
                             db, "Home return", "home", "Return",
@@ -1684,7 +1684,7 @@ private fun TvHomeScreen(
                                 "claim's preferred target; the claim delivered focus " +
                                 "to the hero Play button instead."
                         )
-                    outcome.delivered ->
+                    outcome.kind == TvClaimOutcomeKind.DELIVERED ->
                         com.xanyme.app.data.Diagnostics.record(
                             db, "Home return", "home", "Return",
                             "Return: focus landed in the page, not on the poster",
@@ -2937,7 +2937,7 @@ fun TvHero(
                     TvHeroStepButton(
                         icon = Icons.Filled.ChevronLeft,
                         contentDescription = "Prev",
-                        gate = targets?.getOrNull(3),
+                        target = targets?.getOrNull(3),
                         upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onPrevious
@@ -2947,7 +2947,7 @@ fun TvHero(
                     TvHeroStepButton(
                         icon = Icons.Filled.ChevronRight,
                         contentDescription = "Next",
-                        gate = targets?.getOrNull(4),
+                        target = targets?.getOrNull(4),
                         upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onNext

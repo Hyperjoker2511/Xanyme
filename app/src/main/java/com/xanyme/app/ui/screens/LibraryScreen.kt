@@ -686,7 +686,6 @@ private fun TvLibraryContent(
     }
 }
 
-    }
     // 1.17.10: the page host owns entry focus — the body's
     // preferred card (the return claim's gate, else the
     // first entry's) with the first chip as the anchor.
