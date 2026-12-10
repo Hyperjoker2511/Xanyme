@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>Android TV &amp; phone</strong> · Android 8.0 or newer · No sources built in
+  <strong>Android TV &amp; phone</strong> · Android 8.0 or newer · Bring your own sources
 </p>
 
 ## Screenshots
@@ -33,15 +33,15 @@
 - Rows for Continue Watching, Upcoming, Popular, Trending,
   recommendations and genres
 - An Anime / Source Catalogue switch pill on the hero
-- A History page on the nav bar, separate from Continue Watching
+- A History page on the nav bar, alongside Continue Watching
 
 **Anime pages**
 
 - Overview, Episodes and Sources tabs, with your progress, status and
   score on the page
-- An episode list with thumbnails, titles, summaries, durations and
-  watched state — skipped episodes stay visible, never renumbered
-- Related shows list every season of a series, with a separate
+- A complete episode list with thumbnails, titles, summaries,
+  durations and watched state
+- Related shows covering every season of a series, with a separate
   Recommendations row beside it
 - A trailer button when AniList has one, plus tags and airing
   information
@@ -50,28 +50,25 @@
 
 - Pause and play from the centre button, media keys, and skip
   forward/back by the amount you choose
-- Skip intro / skip song prompts that never steal your button press
-- Switch source mid-episode without losing your place — the switch
-  carries to the next episode too
+- Skip intro and skip song prompts
+- Switch source mid-episode and continue from the same place, with
+  your chosen source carried into the next episode
 - An episode list inside the player, grouped playback settings, and
-  volume that stays where you left it
+  volume remembered between episodes
 
 **Navigation**
 
-- The TV nav bar and every page hand focus to each other reliably:
-  moving between the bar and any section works both ways, every time,
-  including after returning from an anime page
+- A floating nav rail built for the remote — every section is one
+  move away
 
 **Sources, downloads and sync**
 
-- Add your own sources; turning a source off truly disables it
-  everywhere
-- Auto source picking, with failover that tells you when it switched
-- Download episodes for offline watching (plain, unprotected streams
-  only — protected streams are refused in plain words)
+- Add your own sources, and enable or disable any source
+- Auto source picking with failover and an on-screen note when the
+  source changes
+- Download episodes from plain, unprotected streams for offline
+  watching
 - Two-way AniList sync, including On hold and Dropped lists
-- Honest error messages: a failed search or update check says it
-  failed instead of pretending
 
 ## Install
 
@@ -84,8 +81,7 @@
 
 ## About sources
 
-Xanyme ships with **no sources built in** and hosts no video itself.
-AniList provides the catalogue information (titles, artwork, episode
-lists); the episodes themselves come from sources you add. A source
-you switch off is fully disabled — it stops matching, resolving and
-playing until you switch it back on.
+Xanyme is a player and library for sources you choose. AniList
+provides the catalogue information (titles, artwork, episode lists);
+the episodes themselves come from sources you add. Each source can be
+enabled or disabled whenever you like.
