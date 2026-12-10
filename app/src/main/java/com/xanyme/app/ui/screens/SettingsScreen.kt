@@ -200,6 +200,25 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // happened, in plain words.
     val settingsScope = rememberCoroutineScope()
     var backupStatus by remember { mutableStateOf<String?>(null) }
+    // Phone parity (1.17.11, audit D8): five controls that
+    // existed only inside the TV hub — buffer preset, playback
+    // cache, poster size, install self-test, manual update
+    // check — get phone rows below, in the phone list's own
+    // cycle-on-tap idiom, over the SAME stores the hub reads
+    // (PlaybackSettings / PlaybackCache / PosterSizeSetting /
+    // SourceHealth / UpdateNotice). Nothing here is a second
+    // implementation; only the presentation is the phone's.
+    var phoneBufferPreset by remember {
+        mutableStateOf(PlaybackSettings.preset(context).name)
+    }
+    var phoneCacheBytes by remember {
+        mutableStateOf(PlaybackCache.sizeBytes(context))
+    }
+    var phonePosterSize by remember {
+        mutableStateOf(PosterSizeSetting.current(context))
+    }
+    var phoneSelfTestStatus by remember { mutableStateOf<String?>(null) }
+    var phoneUpdateStatus by remember { mutableStateOf<String?>(null) }
 
     // Initial focus, LATCHED (1.5.0 Part B sweep — the same
     // rider DetailsScreen got): the first row's claim used to
@@ -351,6 +370,37 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         item {
             SettingRow(
+                "Buffer",
+                "How much video is kept ready ahead of the picture",
+                tvBufferLabel(phoneBufferPreset),
+                isTv = isTv
+            ) {
+                val order = listOf(
+                    PlaybackSettings.BufferPreset.LIGHT,
+                    PlaybackSettings.BufferPreset.STANDARD,
+                    PlaybackSettings.BufferPreset.GENEROUS
+                )
+                val current = PlaybackSettings.BufferPreset.valueOf(phoneBufferPreset)
+                val next = order[(order.indexOf(current) + 1) % order.size]
+                phoneBufferPreset = next.name
+                PlaybackSettings.setPreset(context, next)
+            }
+        }
+        item {
+            SettingRow(
+                "Playback cache",
+                "Video kept on this device for smoother replay — tap to clear it",
+                tvFormatBytes(phoneCacheBytes),
+                isTv = isTv
+            ) {
+                settingsScope.launch {
+                    withContext(Dispatchers.IO) { PlaybackCache.clear(context) }
+                    phoneCacheBytes = PlaybackCache.sizeBytes(context)
+                }
+            }
+        }
+        item {
+            SettingRow(
                 "Audio language",
                 "The dub language new episodes try first, when the source offers it",
                 audioLang.ifBlank { "Any" },
@@ -414,6 +464,19 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 edgesOpen = true
             }
         }
+        item {
+            SettingRow(
+                "Poster size",
+                "How big posters are on Home and in your library",
+                PosterSizeSetting.label(phonePosterSize),
+                isTv = isTv
+            ) {
+                val values = PosterSizeSetting.values
+                val next = values[(values.indexOf(phonePosterSize) + 1) % values.size]
+                phonePosterSize = next
+                PosterSizeSetting.select(context, next)
+            }
+        }
         item { SettingGroup("Theme") }
         item {
             SettingRow(
@@ -431,6 +494,38 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "View",
                 isTv = isTv
             ) { onOpenDiagnostics() }
+        }
+        item {
+            SettingRow(
+                "Install self-test",
+                "Runs the four-leg check — search, episodes, video links, play link — on every switched-on source",
+                phoneSelfTestStatus ?: "Run",
+                isTv = isTv
+            ) {
+                if (phoneSelfTestStatus != "Checking…") {
+                    phoneSelfTestStatus = "Checking…"
+                    settingsScope.launch {
+                        // The real db from the start (audit D9):
+                        // the verdict and its Diagnostics records
+                        // are stored, like every other road.
+                        val db = AppDatabase.get(context)
+                        val sources = LoadedExtensions.enabled()
+                        for (source in sources) {
+                            withContext(Dispatchers.IO) {
+                                runCatching { SourceHealth.selfTest(source, db) }
+                            }
+                        }
+                        val working = sources.count { source ->
+                            SourceHealth.statusOf(source.id) is SourceStatus.Working
+                        }
+                        phoneSelfTestStatus = if (sources.isEmpty()) {
+                            "No sources installed"
+                        } else {
+                            "Done — $working of ${sources.size} working"
+                        }
+                    }
+                }
+            }
         }
         item { SettingGroup("Your data") }
         item {
@@ -510,6 +605,29 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             )
         }
         item { SettingGroup("About") }
+        item {
+            SettingRow(
+                "Update",
+                "Xanyme checks GitHub for a newer version, at most once a day — tap to check now",
+                phoneUpdateStatus ?: "Check",
+                isTv = isTv
+            ) {
+                settingsScope.launch {
+                    // checkDetailed (audit D5): a failed check
+                    // reads as failed here too, and retries for
+                    // real because failures earn no throttle stamp.
+                    phoneUpdateStatus = when (
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { UpdateNotice.checkDetailed(context) }.getOrNull()
+                        }
+                    ) {
+                        is UpdateNotice.CheckResult.Available -> "${result.version} available"
+                        UpdateNotice.CheckResult.UpToDate -> "Up to date"
+                        else -> "Couldn't check — tap to try again"
+                    }
+                }
+            }
+        }
         item {
             // Display-only: the version is information, not an
             // action, so it is NOT a SettingRow — no dead click
@@ -1261,6 +1379,9 @@ private fun TvSettingsHub(
     var selfTestStatus by remember { mutableStateOf<String?>(null) }
     var updateAvailable by remember { mutableStateOf<String?>(null) }
     var updateChecked by remember { mutableStateOf(false) }
+    // A failed check must READ as failed (1.17.11, audit D5),
+    // never as "Up to date".
+    var updateFailed by remember { mutableStateOf(false) }
     val health by SourceHealth.statuses.collectAsState()
 
     val hubGate = remember { FocusGate() }
@@ -1274,9 +1395,12 @@ private fun TvSettingsHub(
         }
         if (page == TvSettingsPage.ABOUT && !updateChecked) {
             updateChecked = true
-            updateAvailable = withContext(Dispatchers.IO) {
-                runCatching { UpdateNotice.check(context) }.getOrNull()
+            val result = withContext(Dispatchers.IO) {
+                runCatching { UpdateNotice.checkDetailed(context) }.getOrNull()
             }
+            updateAvailable =
+                (result as? UpdateNotice.CheckResult.Available)?.version
+            updateFailed = result is UpdateNotice.CheckResult.Failed
         }
     }
 
@@ -1460,7 +1584,14 @@ private fun TvSettingsHub(
                                                 hubScope.launch {
                                                     withContext(Dispatchers.IO) {
                                                         runCatching {
-                                                            SourceHealth.selfTest(source, null)
+                                                            // The real db (1.17.11, audit D9):
+                                                            // with null the test's verdict and
+                                                            // its Diagnostics records were
+                                                            // written nowhere.
+                                                            SourceHealth.selfTest(
+                                                                source,
+                                                                AppDatabase.get(context)
+                                                            )
                                                         }
                                                     }
                                                 }
@@ -1672,18 +1803,27 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.FactCheck,
                                         title = "Install self-test",
-                                        subtitle = "Runs the four-leg check — search, episodes, video links, play link — on every installed source",
+                                        subtitle = "Runs the four-leg check — search, episodes, video links, play link — on every switched-on source",
                                         value = selfTestStatus ?: "Run",
                                         showChevron = false
                                     ) {
                                         if (selfTestStatus != "Checking…") {
                                             selfTestStatus = "Checking…"
                                             hubScope.launch {
-                                                val sources = LoadedExtensions.all()
+                                                // Switched-on sources only (1.17.11,
+                                                // audit B1) and the real db (audit
+                                                // D9): a disabled source is not
+                                                // tested, and a failure here leaves
+                                                // its Diagnostics entry + stored
+                                                // verdict like every other road.
+                                                val sources = LoadedExtensions.enabled()
                                                 for (source in sources) {
                                                     withContext(Dispatchers.IO) {
                                                         runCatching {
-                                                            SourceHealth.selfTest(source, null)
+                                                            SourceHealth.selfTest(
+                                                                source,
+                                                                AppDatabase.get(context)
+                                                            )
                                                         }
                                                     }
                                                 }
@@ -1709,8 +1849,11 @@ private fun TvSettingsHub(
                                         icon = Icons.Filled.SystemUpdate,
                                         title = "Update",
                                         subtitle = "Xanyme checks GitHub for a newer version, at most once a day",
-                                        value = updateAvailable?.let { version -> "$version available" }
-                                            ?: "Up to date",
+                                        value = when {
+                                            updateFailed -> "Couldn't check — tap to try again"
+                                            else -> updateAvailable?.let { version -> "$version available" }
+                                                ?: "Up to date"
+                                        },
                                         showChevron = false,
                                         modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
                                     if (state.isFocused) focusReporter?.invoke(pageGate)
@@ -1718,9 +1861,19 @@ private fun TvSettingsHub(
                                     ) {
                                         updateChecked = false
                                         hubScope.launch {
-                                            updateAvailable = withContext(Dispatchers.IO) {
-                                                runCatching { UpdateNotice.check(context) }.getOrNull()
+                                            // checkDetailed (1.17.11, audit D5): a
+                                            // failed check says so, and because the
+                                            // throttle stamps successes only, this
+                                            // tap really re-fetches after a failure.
+                                            val result = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    UpdateNotice.checkDetailed(context)
+                                                }.getOrNull()
                                             }
+                                            updateAvailable =
+                                                (result as? UpdateNotice.CheckResult.Available)?.version
+                                            updateFailed =
+                                                result is UpdateNotice.CheckResult.Failed
                                             updateChecked = true
                                         }
                                     }

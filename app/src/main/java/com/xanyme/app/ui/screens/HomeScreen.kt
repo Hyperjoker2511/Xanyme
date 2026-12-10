@@ -71,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -626,7 +627,10 @@ fun HomeScreen(
     val healthStatuses by com.xanyme.app.data.SourceHealth.statuses
         .collectAsState()
     val allSourcesDown = run {
-        val loaded = com.xanyme.app.data.LoadedExtensions.all()
+        // Enabled sources only (1.17.11, audit B1): a source the
+        // viewer switched off is not "down" and must not feed the
+        // banner — nor hide it when every live source failed.
+        val loaded = com.xanyme.app.data.LoadedExtensions.enabled()
         loaded.isNotEmpty() && loaded.all {
             healthStatuses[it.id] is com.xanyme.app.data.SourceStatus.Failed
         }
@@ -2504,8 +2508,16 @@ private fun TvHeaderTab(
     // TvHomeHeader) so bright art cannot wash either state
     // out. The single-`focused`-state rule above stands —
     // every channel reads the same state.
+    // 1.17.11 (owner, on 1.17.10: the source pill's focus is
+    // "non existent - I'm very near the TV and it's hard to
+    // see what I'm selecting"): 1.08 was still too quiet.
+    // The focused segment now grows to 1.25, its label goes
+    // Bold, and a white HALO ring is drawn OUTSIDE the pill
+    // (see drawBehind below) - four channels against the
+    // selected state (fill strength, scale, weight, halo),
+    // where the brief asks for at least two.
     val focusScale by animateFloatAsState(
-        targetValue = if (focused) 1.08f else 1f,
+        targetValue = if (focused) 1.25f else 1f,
         animationSpec = TvMotion.FocusIn,
         label = "headerTabFocusScale"
     )
@@ -2520,6 +2532,32 @@ private fun TvHeaderTab(
             .graphicsLayer {
                 scaleX = focusScale
                 scaleY = focusScale
+            }
+            .drawBehind {
+                if (focused) {
+                    // The halo: a 3.5dp white ring floating
+                    // 5dp OUTSIDE the pill's edge. It sits
+                    // before the clip in the chain, inside
+                    // the scaling layer, so it grows with
+                    // the pill and is never clipped by the
+                    // pill's own shape.
+                    val gap = 5.dp.toPx()
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = androidx.compose.ui.geometry.Offset(-gap, -gap),
+                        size = androidx.compose.ui.geometry.Size(
+                            size.width + 2 * gap,
+                            size.height + 2 * gap
+                        ),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                            size.height / 2f + gap,
+                            size.height / 2f + gap
+                        ),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 3.5.dp.toPx()
+                        )
+                    )
+                }
             }
             .clip(RoundedCornerShape(percent = 50))
             .background(shownFill)
@@ -2554,7 +2592,7 @@ private fun TvHeaderTab(
             text = label,
             color = textColor,
             fontSize = su(TvHomeSpec.TAB_TEXT),
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1
         )
     }

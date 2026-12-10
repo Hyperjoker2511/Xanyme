@@ -361,6 +361,7 @@ object LoadedExtensions {
             sources += s
             byId[s.id] = s
             byName[s.name.lowercase()] = s
+            if (s.name.lowercase() in disabledNames) disabledIds += s.id
         }
     }
 
@@ -371,8 +372,44 @@ object LoadedExtensions {
             byId.remove(s.id)
             byName.remove(s.name.lowercase())
             pkgById.remove(s.id)
+            disabledIds.remove(s.id)
         }
     }
+
+    // The viewer's Enabled/Disabled switch (1.17.11, audit B1).
+    // Before this round the switch wrote the DB flag and NOTHING
+    // read it: a "disabled" source still matched, resolved, played
+    // and self-tested. The registry now carries the disabled set —
+    // applied from the installed_sources rows by name, the same
+    // row↔source mapping the Sources screen itself uses — and
+    // every consumption path reads [enabled] instead of [all].
+    // [all] stays the full registry: the management screens (Sources,
+    // Installed) must still see a disabled source to show it, test
+    // it by hand and switch it back on.
+    private val disabledIds = mutableSetOf<Long>()
+    private var disabledNames: Set<String> = emptySet()
+
+    /** Recompute the disabled set from the DB rows. Called at
+     *  startup after registration and whenever the rows change. */
+    @Synchronized
+    fun applyEnabledStates(rows: List<InstalledSource>) {
+        disabledNames = rows.filter { !it.enabled }
+            .map { it.name.lowercase() }.toSet()
+        disabledIds.clear()
+        for (s in sources) {
+            if (s.name.lowercase() in disabledNames) disabledIds += s.id
+        }
+    }
+
+    @Synchronized
+    fun isEnabled(source: AnimeCatalogueSource): Boolean = source.id !in disabledIds
+
+    /** Loaded sources the viewer has NOT switched off — the list
+     *  matching, resolution, playback, the search fan-out and the
+     *  self-test sweeps consume. */
+    @Synchronized
+    fun enabled(): List<AnimeCatalogueSource> =
+        sources.filter { it.id !in disabledIds }
 
     /** The extension package a loaded source came from, when the
      *  register call knew it (startup and install both do). */
@@ -399,6 +436,8 @@ object LoadedExtensions {
         byId.clear()
         byName.clear()
         pkgById.clear()
+        disabledIds.clear()
+        disabledNames = emptySet()
         _loadErrors.value = emptyMap()
         _loadErrorDetails.value = emptyMap()
     }

@@ -24,8 +24,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 45
-        versionName = "1.17.10"
+        versionCode = 46
+        versionName = "1.17.11"
         // Universal APK for the owner's two devices: the Jio box runs the
         // 32-bit (armeabi-v7a) code; the phone runs arm64-v8a. A 32-bit-only
         // APK is refused by 64-bit-only Android 16 ROMs. x86/x86_64 stay

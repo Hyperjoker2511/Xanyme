@@ -66,7 +66,22 @@ private val SORTS = listOf(
 )
 
 @Composable
-fun BrowseScreen(isTv: Boolean, initialGenre: String? = null, onOpenDetails: (Int) -> Unit) {
+fun BrowseScreen(
+    isTv: Boolean,
+    initialGenre: String? = null,
+    onOpenDetails: (Int) -> Unit,
+    onBack: (() -> Unit)? = null
+) {
+    // Own Back handling (1.17.11, audit B3): see
+    // DiagnosticsScreen. Browse is not a TV tab route, so the
+    // shell's handler never covered it — Back here rested on
+    // the NavController's dispatcher callback alone. The
+    // filter panel's own dismiss handler registers after this
+    // one (it composes later), so an open panel still gets
+    // Back first.
+    if (onBack != null) {
+        androidx.activity.compose.BackHandler { onBack() }
+    }
     // Arriving from a Home hero genre chip (1.1.5) starts Browse
     // filtered to that genre; the plain tab starts unfiltered.
     var genre by remember(initialGenre) { mutableStateOf(initialGenre) }

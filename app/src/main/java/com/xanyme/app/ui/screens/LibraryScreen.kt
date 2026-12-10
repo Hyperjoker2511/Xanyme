@@ -214,6 +214,36 @@ fun LibraryScreen(
         gate.claim()
     }
 
+    // Neighbour focus (1.17.11, audit D7): removing the show
+    // that holds focus — the long-press dialog's Remove — used
+    // to strand focus (the deleted card's gate unregistered on
+    // dispose and nothing claimed its neighbour). The shared
+    // NeighbourFocus mechanism (Common.kt) now watches the
+    // visible order: the cards' own gates are mirrored into it
+    // (mediaId keys as strings) so its claim lands on the gate
+    // the surviving card actually carries, and focus reports
+    // (below, and the TV grid's cells) keep its focusedKey
+    // current. Two stand-downs, by the Sources pattern: on the
+    // phone the key list is empty (touch has no focus to
+    // strand), and switching the TV status group clears the
+    // key (a filter change is not a removal — the claim must
+    // never steal focus from the chip the viewer just tapped).
+    val neighbourFocus = remember { com.xanyme.app.ui.components.NeighbourFocus() }
+    val cardGateMirror = cardFocusGates.mapKeys { it.key.toString() }
+    LaunchedEffect(cardGateMirror) {
+        neighbourFocus.gates.clear()
+        neighbourFocus.gates.putAll(cardGateMirror)
+    }
+    LaunchedEffect(focusedEntry) {
+        focusedEntry?.let {
+            neighbourFocus.focusedKey = it.mediaId.toString()
+        }
+    }
+    com.xanyme.app.ui.components.rememberNeighbourFocusClaim(
+        neighbourFocus,
+        if (isTv) cardKeysInOrder.map { it.toString() } else emptyList()
+    )
+
     // A library entry that came from a source (it has a stored source
     // ref) opens on the source road; anything else opens AniList Details.
     val scope = rememberCoroutineScope()
@@ -291,7 +321,13 @@ fun LibraryScreen(
         TvLibraryContent(
             statusGroups = statusGroups,
             selectedStatus = selectedStatus,
-            onSelectStatus = { selectedStatus = it },
+            onSelectStatus = {
+                selectedStatus = it
+                neighbourFocus.focusedKey = null
+            },
+            onCardFocused = { e ->
+                neighbourFocus.focusedKey = e.mediaId.toString()
+            },
             entries = selectedEntries,
                     cardFocusGates = cardFocusGates,
             hostPreferredGate = claimKey?.let { cardFocusGates[it] }
@@ -579,7 +615,11 @@ private fun TvLibraryContent(
     cardFocusGates: MutableMap<Int, FocusGate>,
     hostPreferredGate: FocusGate? = null,
     onClick: (LibraryEntry) -> Unit,
-    onLongClick: (LibraryEntry) -> Unit
+    onLongClick: (LibraryEntry) -> Unit,
+    // Neighbour focus (1.17.11, audit D7): a cell's focus gain
+    // names it as the page's focused card, so a removal can
+    // hand focus to its neighbour.
+    onCardFocused: (LibraryEntry) -> Unit = {}
 ) {
     val context = LocalContext.current
     val accent = AccentStore.current.color
@@ -678,7 +718,11 @@ private fun TvLibraryContent(
                         chipText = if (unwatched > 0) "$unwatched new" else null,
                         onClick = { onClick(e) },
                         onLongClick = { onLongClick(e) },
-                        modifier = Modifier.focusGate(cellGate)
+                        modifier = Modifier
+                            .focusGate(cellGate)
+                            .onFocusChanged { state ->
+                                if (state.isFocused) onCardFocused(e)
+                            }
                     )
                 }
             }

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
@@ -271,12 +272,16 @@ object VideoResolver {
                 "Finding the show",
                 "Couldn't load this anime's details. Check the connection and try again."
             )
-        val all = LoadedExtensions.all().filter { it.id !in exclude }
+        val all = LoadedExtensions.enabled().filter { it.id !in exclude }
         if (all.isEmpty()) {
             return@withContext ResolveOutcome.Failure(
                 "Finding the show",
                 if (exclude.isEmpty()) {
-                    "No source is installed yet. Install one from the Sources tab, then try again."
+                    if (LoadedExtensions.all().isEmpty()) {
+                        "No source is installed yet. Install one from the Sources tab, then try again."
+                    } else {
+                        "Every installed source is switched off. Turn one on from the Sources tab, then try again."
+                    }
                 } else {
                     "No other source is installed to try."
                 }
@@ -416,6 +421,11 @@ internal object PlayerPrefs {
     const val KEY_SUB_POSITION = "player_sub_position" // 0 Low, 1 Raised, 2 High
     const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
     const val KEY_SPEED = "player_speed" // float
+    // The viewer's volume level (1.17.11, audit D10): written
+    // by every volume change, read at player build and at the
+    // control's first composition - the level used to reset
+    // to 100% on every episode change.
+    const val KEY_VOLUME = "player_volume" // float
     const val KEY_AUTOPLAY_NEXT = "player_autoplay_next" // Boolean; absent = true (autoplay on)
     // Skip amount (1.17.1, Defect 5 corrected): how far the
     // player's seek controls jump, chosen by the viewer in
@@ -812,7 +822,7 @@ fun PlayerScreen(
                 available = true
             )
         )
-        for (source in LoadedExtensions.all()) {
+        for (source in LoadedExtensions.enabled()) {
             when (val out = com.xanyme.app.data.TitleMatcher.match(source, m, db)) {
                 is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
                     built += PlayerSourceOption(
@@ -968,9 +978,33 @@ fun SessionPlayerScreen(
         return
     }
     val ep = req.episodes[epIndex]
-    val nextEpObj = nextEpisodeInList(req.episodes, episodeNumber)
+    // Source-switch carry (1.17.11, audit D11): [activeReq]
+    // starts as this session's request; a successful
+    // in-player source switch replaces it - and [navToken] -
+    // with a request against the NEW source (see the switch
+    // loader below), so Next / Prev / episode picks /
+    // prefetch resolve there too. The PLAYING episode never
+    // moves: its own loader and identity keep [req] / [ep].
+    // When the new source's list does not carry this episode
+    // number, the neighbours fall back to the session's own
+    // list, exactly the pre-1.17.11 behaviour.
+    var activeReq by remember { mutableStateOf(req) }
+    var navToken by remember { mutableStateOf(token) }
+    val navEpIndex = activeReq.episodes
+        .indexOfFirst { it.episode_number.toInt() == episodeNumber }
+    val nextEpObj = if (navEpIndex >= 0) {
+        nextEpisodeInList(activeReq.episodes, episodeNumber)
+    } else {
+        nextEpisodeInList(req.episodes, episodeNumber)
+    }
     val nextEp = nextEpObj?.episode_number?.toInt()
-    val prevEp = req.episodes.getOrNull(epIndex - 1)?.episode_number?.toInt()
+    val prevEp = if (navEpIndex >= 0) {
+        activeReq.episodes.getOrNull(navEpIndex - 1)
+            ?.episode_number?.toInt()
+    } else {
+        req.episodes.getOrNull(epIndex - 1)?.episode_number?.toInt()
+    }
+    val navSource = if (navEpIndex >= 0) activeReq.source else req.source
     // AniSkip identity (1.5.0): the request's own mediaId wins;
     // when it carries none (a direct Play from SourceBrowse), the
     // manual pairing for this source+show is the next identity —
@@ -990,10 +1024,10 @@ fun SessionPlayerScreen(
     // number and persists the pick the same way PlayerScreen
     // does. With no identity there is nothing to switch
     // through, so no switchLoader is passed and no Source pill
-    // renders. NOTE (the session seam): this screen's own
-    // loader / Next / Prev keep riding THIS session's source —
-    // a pick made here applies from Details / Play onwards,
-    // because Next/Prev re-enter through the session token.
+    // renders. (The old session seam - Next/Prev kept riding
+    // the ORIGINAL source after a switch - is closed as of
+    // 1.17.11: the switch loader re-points the navigation
+    // token at the new source; see [activeReq] above.)
     val sessionMediaId = req.mediaId ?: pairingMediaId
     var sessionSourceOptions by remember { mutableStateOf<List<PlayerSourceOption>>(emptyList()) }
     var sessionActiveKey by remember { mutableStateOf<String?>(null) }
@@ -1012,7 +1046,7 @@ fun SessionPlayerScreen(
                 available = true
             )
         )
-        for (source in LoadedExtensions.all()) {
+        for (source in LoadedExtensions.enabled()) {
             when (val out = com.xanyme.app.data.TitleMatcher.match(source, m, db)) {
                 is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
                     built += PlayerSourceOption(
@@ -1038,6 +1072,36 @@ fun SessionPlayerScreen(
                             db.source().setPick(AnimeSourcePick(mid, key))
                         }
                         sessionActiveKey = key
+                        // Carry (1.17.11, audit D11): match
+                        // the serving source's own entry for
+                        // this anime and re-point the
+                        // navigation token at it, so Next /
+                        // Prev / episode picks from here on
+                        // resolve on the NEW source. A failed
+                        // match leaves the token untouched -
+                        // no worse than the old seam.
+                        val pickedSource = LoadedExtensions.byId(out.sourceId)
+                        val carried = pickedSource?.let { src ->
+                            AniListApi.mediaById(mid)?.let { m ->
+                                com.xanyme.app.data.TitleMatcher
+                                    .match(src, m, db)
+                            }
+                        }
+                        if (carried is com.xanyme.app.data.TitleMatcher
+                                .Outcome.Found
+                        ) {
+                            val newReq = com.xanyme.app.data.PlaybackRequest(
+                                source = pickedSource,
+                                anime = carried.anime,
+                                episodes = carried.episodes,
+                                mediaId = mid,
+                                title = req.title,
+                                coverUrl = req.coverUrl
+                            )
+                            navToken = com.xanyme.app.data.PlaybackStore
+                                .put(newReq)
+                            activeReq = newReq
+                        }
                         SourceSwitchOutcome.Success(out.videos, out.sourceName)
                     }
                     is ResolveOutcome.Failure -> SourceSwitchOutcome.Failure(out.reason)
@@ -1073,8 +1137,8 @@ fun SessionPlayerScreen(
         totalEpisodes = req.episodes.maxOfOrNull { it.episode_number.toInt() },
         db = db,
         onBack = onBack,
-        onNext = nextEp?.let { n -> { onPlayEpisode(token, n) } },
-        onPrev = prevEp?.let { p -> { onPlayEpisode(token, p) } },
+        onNext = nextEp?.let { n -> { onPlayEpisode(navToken, n) } },
+        onPrev = prevEp?.let { p -> { onPlayEpisode(navToken, p) } },
         onOpenSources = onOpenSources,
         onOpenDiagnostics = onOpenDiagnostics,
         sourceOptions = sessionSourceOptions,
@@ -1082,13 +1146,15 @@ fun SessionPlayerScreen(
         switchLoader = sessionSwitchLoader,
         // Prefetch (1.15.0, C-B8): the next episode resolves
         // through the extension bridge, parameterised by the
-        // EPISODE OBJECT, on this session's picked source only.
+        // EPISODE OBJECT, on the navigation source (the
+        // session's own, or the switched-to source after a
+        // 1.17.11 carry).
         nextLoader = nextEpObj?.let { nObj ->
             {
                 try {
-                    val videos = ExtensionBridge.videos(req.source, nObj)
+                    val videos = ExtensionBridge.videos(navSource, nObj)
                     videos.toLinks(
-                        (req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+                        (navSource as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -1098,9 +1164,9 @@ fun SessionPlayerScreen(
             }
         },
         currentPrefetchKey = "ext:${req.source.id}:${ep.url}",
-        nextPrefetchKey = nextEpObj?.let { "ext:${req.source.id}:${it.url}" },
+        nextPrefetchKey = nextEpObj?.let { "ext:${navSource.id}:${it.url}" },
         episodeNumbers = req.episodes.map { it.episode_number.toInt() },
-        onSelectEpisode = { onPlayEpisode(token, it) }
+        onSelectEpisode = { onPlayEpisode(navToken, it) }
     )
 }
 
@@ -1566,7 +1632,9 @@ private fun PlayerCore(
     // (1.17.1: MegaSkip's replacement — see PlayerPrefs).
     var episodesOpen by remember { mutableStateOf(false) }
     var episodeRange by remember { mutableStateOf(0) }
-    var volumeLevel by remember { mutableStateOf(1f) }
+    var volumeLevel by remember {
+        mutableStateOf(prefs.getFloat(PlayerPrefs.KEY_VOLUME, 1f))
+    }
     var skipAmountSec by remember {
         mutableStateOf(PlayerPrefs.skipAmountSec(prefs))
     }
@@ -1762,7 +1830,7 @@ private fun PlayerCore(
         return ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(PlaybackSettings.loadControl(context))
             .build().apply {
-                volume = 1f
+                volume = prefs.getFloat(PlayerPrefs.KEY_VOLUME, 1f)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
@@ -2769,8 +2837,10 @@ private fun PlayerCore(
 
     // Controls auto-hide while playing (DESIGN-V1 Player: 5s);
     // they stay while paused, buffering or choosing in a menu.
-    LaunchedEffect(controlsVisible, isPlaying, settingsOpen, sourcesOpen) {
-        if (controlsVisible && isPlaying && !settingsOpen && !sourcesOpen) {
+    LaunchedEffect(controlsVisible, isPlaying, settingsOpen, sourcesOpen, episodesOpen) {
+        if (controlsVisible && isPlaying && !settingsOpen && !sourcesOpen &&
+            !episodesOpen
+        ) {
             delay(5000)
             controlsVisible = false
         }
@@ -3120,7 +3190,8 @@ private fun PlayerCore(
         // Park focus on the anchor whenever nothing else should
         // hold it: the controls are hidden (the 5 s auto-hide has
         // disposed the focused seek bar) and no overlay is up.
-        anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !nextCardVisible &&
+        anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !episodesOpen &&
+            !nextCardVisible &&
             resumePrompt == null && activeSkip == null && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
         // anchor's click IS the pause gesture — the TV chrome
@@ -3629,6 +3700,9 @@ private fun PlayerCore(
                             onVolume = {
                                 volumeLevel = it
                                 exoPlayer.volume = it
+                                prefs.edit()
+                                    .putFloat(PlayerPrefs.KEY_VOLUME, it)
+                                    .apply()
                             },
                             skipAmountSec = skipAmountSec,
                             onSkipAmount = {
@@ -4048,6 +4122,9 @@ private fun PlayerCore(
                     onVolume = {
                         volumeLevel = it
                         exoPlayer.volume = it
+                        prefs.edit()
+                            .putFloat(PlayerPrefs.KEY_VOLUME, it)
+                            .apply()
                     },
                     skipAmountSec = skipAmountSec,
                     onSkipAmount = {
@@ -4233,7 +4310,7 @@ private fun PlayerCore(
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                 )
                 Text(
-                    "Episode ${episodeNumber + 1}",
+                    "Episode ${episodeNumbers.firstOrNull { it > episodeNumber } ?: (episodeNumber + 1)}",
                     color = Color.White,
                     fontSize = if (isTv) su(16f) else 20.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
@@ -4386,6 +4463,14 @@ private fun PlayerSettingsPanel(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
+            // 1.17.11 (focus visibility): the scrim and the
+            // panel's click-blocker below are touch targets,
+            // not D-pad stops - a focus landing on either was
+            // invisible (nothing draws a focused scrim) and
+            // its OK dismissed the panel. canFocus=false keeps
+            // their clicks exactly as they are while the
+            // remote travels only between visible rows.
+            .focusProperties { canFocus = false }
             // Scrim dismiss is a plain clickable, as in 1.1.9
             // (restored 1.2.1): the 1.2.0 pointerInput swap made
             // the scrim inert for a remote and rested on the same
@@ -4401,6 +4486,7 @@ private fun PlayerSettingsPanel(
                 .fillMaxHeight()
                 .width(if (isTv) du(380f) else 340.dp)
                 .background(if (isTv) Color.Black.copy(alpha = 0.92f) else com.xanyme.app.ui.theme.SurfaceDark)
+                .focusProperties { canFocus = false }
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null
@@ -4979,7 +5065,7 @@ private fun PlayerSettingsSummaryRow(
             .onFocusChanged { state ->
                 if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
             }
-            .tvFocus(isTv, shape, focusedScale = 1.02f)
+            .tvFocus(isTv, shape, focusedScale = 1.05f)
             .clip(shape)
             .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
             .clickable { onClick() }
@@ -5119,6 +5205,17 @@ private fun PlayerSettingsRow(
                         tvFocused -> accent
                         selected -> Color.White.copy(alpha = 0.10f)
                         else -> Color.Transparent
+                    }
+                )
+                .then(
+                    if (tvFocused) {
+                        // 1.17.11 (focus visibility): the
+                        // accent fill gains a white ring, so
+                        // focused vs selected differ on the
+                        // ring as well as the fill strength.
+                        Modifier.border(du(2.5f), Color.White, tvShape)
+                    } else {
+                        Modifier
                     }
                 )
                 .clickable { onClick() }
@@ -5422,10 +5519,10 @@ private fun TvSeekBar(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val trackH = if (focused) du(10f) else du(6f)
-    val thumbR = if (focused) du(10f) else du(8f)
-    val overlayR = if (focused) du(16f) else du(14f)
-    val ringW = if (focused) du(3f) else du(2f)
+    val trackH = if (focused) du(12f) else du(6f)
+    val thumbR = if (focused) du(12f) else du(8f)
+    val overlayR = if (focused) du(20f) else du(14f)
+    val ringW = if (focused) du(4.5f) else du(2f)
     Box(
         modifier = modifier
             .height(du(28f))
@@ -5499,6 +5596,15 @@ private fun TvSeekBar(
             // while focused (see the KDoc).
             val thumbX = playedFrac * w
             if (focused) {
+                // 1.17.11 (focus visibility): a soft white
+                // glow disc behind the ring, so the focused
+                // playhead reads as a lit spot at TV
+                // distance, not a hairline circle.
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.22f),
+                    radius = (overlayR * 1.6f).toPx(),
+                    center = androidx.compose.ui.geometry.Offset(thumbX, cy)
+                )
                 drawCircle(
                     color = Color.White,
                     radius = overlayR.toPx(),
@@ -5537,7 +5643,7 @@ private fun TvControlPill(
     val accent = AccentStore.current.color
     val content = if (focused) Color(0xFF0B0B10) else Color.White
     val focusScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
+        targetValue = if (focused) 1.15f else 1f,
         animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
         label = "controlPillFocusScale"
     )
@@ -5553,7 +5659,13 @@ private fun TvControlPill(
             .background(if (focused) accent else Color.White.copy(alpha = 0.14f))
             .then(
                 if (focused) {
-                    Modifier.border(du(2f), Color.White, pillShape)
+                    // 1.17.11 (focus visibility): a 3u
+                    // NEAR-BLACK ring, not white - on the
+                    // default white accent the white ring
+                    // vanished into the pill's own fill.
+                    // Dark ring + 1.15 scale + bold label
+                    // are three separate channels.
+                    Modifier.border(du(3f), Color(0xFF0B0B10), pillShape)
                 } else {
                     Modifier
                 }
@@ -5569,7 +5681,11 @@ private fun TvControlPill(
             label,
             color = content,
             fontSize = su(15f),
-            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+            fontWeight = if (focused) {
+                androidx.compose.ui.text.font.FontWeight.Bold
+            } else {
+                androidx.compose.ui.text.font.FontWeight.SemiBold
+            }
         )
     }
 }
@@ -5634,6 +5750,17 @@ private fun TvEpisodesPanel(
                                         else -> Color.White.copy(alpha = 0.14f)
                                     }
                                 )
+                                .then(
+                                    if (chipFocused) {
+                                        // 1.17.11 (focus visibility).
+                                        Modifier.border(
+                                            du(2.5f), Color.White,
+                                            androidx.compose.foundation.shape.RoundedCornerShape(du(24f))
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .onFocusChanged { chipFocused = it.isFocused }
                                 .clickable { onRange(i) }
                                 .padding(horizontal = du(14f), vertical = du(7f))
@@ -5663,19 +5790,28 @@ private fun TvEpisodesPanel(
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(10f)))
                             .background(
                                 when {
+                                    // 1.17.11 (focus visibility): a
+                                    // focused row is a solid white
+                                    // bar with dark text - the 14%
+                                    // wash was invisible in
+                                    // practice, same complaint as
+                                    // the hero source pill.
+                                    rowFocused -> Color.White
                                     current -> accent.copy(alpha = 0.22f)
-                                    rowFocused -> Color.White.copy(alpha = 0.14f)
                                     else -> Color.Transparent
                                 }
                             )
                             .then(
-                                if (current) {
-                                    Modifier.border(
+                                when {
+                                    rowFocused -> Modifier.border(
+                                        du(2.5f), Color(0xFF0B0B10),
+                                        androidx.compose.foundation.shape.RoundedCornerShape(du(10f))
+                                    )
+                                    current -> Modifier.border(
                                         du(1.5f), accent,
                                         androidx.compose.foundation.shape.RoundedCornerShape(du(10f))
                                     )
-                                } else {
-                                    Modifier
+                                    else -> Modifier
                                 }
                             )
                             .onFocusChanged { rowFocused = it.isFocused }
@@ -5700,16 +5836,16 @@ private fun TvEpisodesPanel(
                             Icon(
                                 Icons.Filled.PlayArrow,
                                 contentDescription = "Playing",
-                                tint = accent,
+                                tint = if (rowFocused) Color(0xFF0B0B10) else accent,
                                 modifier = Modifier.size(du(20f))
                             )
                             Spacer(modifier = Modifier.width(du(10f)))
                         }
                         Text(
                             "Episode $n",
-                            color = Color.White,
+                            color = if (rowFocused) Color(0xFF0B0B10) else Color.White,
                             fontSize = su(16f),
-                            fontWeight = if (current) {
+                            fontWeight = if (current || rowFocused) {
                                 androidx.compose.ui.text.font.FontWeight.Bold
                             } else {
                                 androidx.compose.ui.text.font.FontWeight.Medium
@@ -5779,19 +5915,25 @@ private fun TvSourcesPanel(
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(10f)))
                             .background(
                                 when {
+                                    // 1.17.11 (focus visibility):
+                                    // same full inversion as the
+                                    // Episodes panel rows.
+                                    rowFocused -> Color.White
                                     active -> accent.copy(alpha = 0.22f)
-                                    rowFocused -> Color.White.copy(alpha = 0.14f)
                                     else -> Color.Transparent
                                 }
                             )
                             .then(
-                                if (active) {
-                                    Modifier.border(
+                                when {
+                                    rowFocused -> Modifier.border(
+                                        du(2.5f), Color(0xFF0B0B10),
+                                        androidx.compose.foundation.shape.RoundedCornerShape(du(10f))
+                                    )
+                                    active -> Modifier.border(
                                         du(1.5f), accent,
                                         androidx.compose.foundation.shape.RoundedCornerShape(du(10f))
                                     )
-                                } else {
-                                    Modifier
+                                    else -> Modifier
                                 }
                             )
                             .onFocusChanged { rowFocused = it.isFocused }
@@ -5819,7 +5961,7 @@ private fun TvSourcesPanel(
                             Icon(
                                 Icons.Filled.PlayArrow,
                                 contentDescription = "Playing",
-                                tint = accent,
+                                tint = if (rowFocused) Color(0xFF0B0B10) else accent,
                                 modifier = Modifier.size(du(20f))
                             )
                             Spacer(modifier = Modifier.width(du(10f)))
@@ -5827,10 +5969,10 @@ private fun TvSourcesPanel(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 option.name,
-                                color = if (option.available) {
-                                    Color.White
-                                } else {
-                                    Color.White.copy(alpha = 0.45f)
+                                color = when {
+                                    rowFocused && option.available -> Color(0xFF0B0B10)
+                                    option.available -> Color.White
+                                    else -> Color.White.copy(alpha = 0.45f)
                                 },
                                 fontSize = su(16f),
                                 fontWeight = if (active) {
@@ -5842,7 +5984,11 @@ private fun TvSourcesPanel(
                             if (option.note != null) {
                                 Text(
                                     option.note,
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    color = if (rowFocused) {
+                                        Color(0xFF0B0B10).copy(alpha = 0.7f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.6f)
+                                    },
                                     fontSize = su(13f),
                                     modifier = Modifier.padding(top = du(2f))
                                 )
@@ -5851,7 +5997,7 @@ private fun TvSourcesPanel(
                         if (active) {
                             Text(
                                 "Playing",
-                                color = accent,
+                                color = if (rowFocused) Color(0xFF0B0B10) else accent,
                                 fontSize = su(14f),
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                             )
@@ -5996,7 +6142,7 @@ private fun TvSkipPill(
     val accent = AccentStore.current.color
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(du(24f))
     val focusScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (focused) 1.05f else 1f,
+        targetValue = if (focused) 1.12f else 1f,
         animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
         label = "skipPillFocusScale"
     )
@@ -6009,8 +6155,8 @@ private fun TvSkipPill(
             .clip(shape)
             .background(Color.Black.copy(alpha = 0.70f))
             .border(
-                if (focused) du(3f) else du(2f),
-                if (focused) accent else Color.White.copy(alpha = 0.38f),
+                if (focused) du(3.5f) else du(2f),
+                if (focused) Color.White else Color.White.copy(alpha = 0.38f),
                 shape
             )
             .onFocusChanged {
@@ -6024,7 +6170,11 @@ private fun TvSkipPill(
             label,
             color = Color.White,
             fontSize = su(15f),
-            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+            fontWeight = if (focused) {
+                androidx.compose.ui.text.font.FontWeight.Bold
+            } else {
+                androidx.compose.ui.text.font.FontWeight.SemiBold
+            }
         )
     }
 }

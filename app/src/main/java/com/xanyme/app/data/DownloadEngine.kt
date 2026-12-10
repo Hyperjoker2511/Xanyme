@@ -360,7 +360,7 @@ object DownloadEngine {
     private suspend fun performTransfer(row: StoredDownload, allowReResolve: Boolean) {
         val ctx = appContext ?: throw IllegalStateException("DownloadEngine not initialised")
         val dir = DownloadStore.itemDir(ctx, row.item.id).apply { mkdirs() }
-        val isHls = row.videoUrl.contains(".m3u8", ignoreCase = true)
+        val isHls = sniffIsHls(row)
         try {
             if (isHls) {
                 performHls(row, dir)
@@ -389,6 +389,47 @@ object DownloadEngine {
                 }
             }
             throw java.io.IOException("HTTP ${e.code} downloading ${row.videoUrl}")
+        }
+    }
+
+    /**
+     * HLS by CONTENT (1.17.11, audit D12): the road used to be
+     * chosen by a ".m3u8" substring test on the URL, so an
+     * extension-less playlist URL went down the direct road
+     * and landed as a DONE text file no player can open. A
+     * ".m3u8" in the URL still short-circuits to HLS (no
+     * extra request); otherwise the first bytes decide — an
+     * mpegurl Content-Type or an "#EXTM3U" prefix means HLS.
+     * Any sniff failure answers false, so the direct road
+     * runs and its own error / re-resolve path reports
+     * honestly, exactly as before.
+     */
+    private fun sniffIsHls(row: StoredDownload): Boolean {
+        if (row.videoUrl.contains(".m3u8", ignoreCase = true)) return true
+        return try {
+            val client = NetworkHelper.get().client
+            val request = buildRequest(row.videoUrl, row.headers)
+                .newBuilder()
+                .header("Range", "bytes=0-2047")
+                .build()
+            client.newCall(request).execute().use { res ->
+                if (!res.isSuccessful) return false
+                val type = res.body?.contentType()?.toString().orEmpty()
+                if (type.contains("mpegurl", ignoreCase = true) ||
+                    type.contains("m3u8", ignoreCase = true)
+                ) {
+                    return true
+                }
+                val head = res.peekBody(4096).bytes()
+                    .take(16).toByteArray()
+                    .toString(Charsets.UTF_8)
+                    .trimStart()
+                head.startsWith("#EXTM3U")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            false
         }
     }
 

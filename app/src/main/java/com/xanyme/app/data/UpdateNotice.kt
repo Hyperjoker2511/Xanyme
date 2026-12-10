@@ -13,8 +13,9 @@ import org.json.JSONObject
  * newer than the installed version, Home shows a dismissible
  * plain-words notice. INFORMATION ONLY — the box grants no
  * installer, so there is no install action. Dismissing silences
- * THAT version, never future ones. A failed check is silent:
- * no error surface, ever.
+ * THAT version, never future ones. On Home a failed check stays
+ * silent (no notice); in Settings the same check reports its
+ * failure as a failure (1.17.11, audit D5 — see [checkDetailed]).
  */
 object UpdateNotice {
 
@@ -53,33 +54,63 @@ object UpdateNotice {
         return false
     }
 
+    /** The outcome of an update check, stated honestly
+     *  (1.17.11, audit D5): before this round every failure
+     *  collapsed into the same null as "no update", so the
+     *  Settings row read "Up to date" after a check that never
+     *  reached GitHub. */
+    sealed interface CheckResult {
+        data class Available(val version: String) : CheckResult
+        data object UpToDate : CheckResult
+        data object Failed : CheckResult
+    }
+
     /**
      * The version to announce, or null. A previously found
      * update is re-read from prefs (no network); the network is
      * touched at most once a day; every failure returns null.
+     * (Home's notice keeps this silent shape; Settings uses
+     * [checkDetailed] so a failure can SAY it failed.)
      */
-    fun check(context: Context): String? {
+    fun check(context: Context): String? =
+        (checkDetailed(context) as? CheckResult.Available)?.version
+
+    /**
+     * The full check. The daily throttle stamps SUCCESSFUL
+     * checks only (1.17.11, audit D5): a failed attempt leaves
+     * no stamp, so tapping "check again" after a failure makes
+     * a real network call instead of returning the throttled
+     * null. A throttled read (a successful check ran within
+     * the day and found nothing newer) reports [CheckResult.UpToDate] —
+     * that IS what the last successful check established.
+     */
+    fun checkDetailed(context: Context): CheckResult {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val current = currentVersion(context)
-        if (current.isEmpty()) return null
+        if (current.isEmpty()) return CheckResult.Failed
         val dismissed = prefs.getString(KEY_DISMISSED, null)
         val cached = prefs.getString(KEY_AVAILABLE, null)
         if (cached != null && cached != dismissed && isNewerVersion(cached, current)) {
-            return cached
+            return CheckResult.Available(cached)
         }
         val now = System.currentTimeMillis()
-        if (now - prefs.getLong(KEY_LAST_CHECK, 0L) < DAY_MS) return null
+        if (now - prefs.getLong(KEY_LAST_CHECK, 0L) < DAY_MS) {
+            return CheckResult.UpToDate
+        }
         val latest = try {
             fetchLatestTag()
         } catch (e: Exception) {
             null
-        }
-        // The attempt itself is what the throttle counts, success
-        // or not — a dead network must not be retried all day.
+        } ?: return CheckResult.Failed
+        // Only a check that actually reached GitHub earns the
+        // day's stamp.
         prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
-        if (latest == null) return null
         prefs.edit().putString(KEY_AVAILABLE, latest).apply()
-        return if (latest != dismissed && isNewerVersion(latest, current)) latest else null
+        return if (latest != dismissed && isNewerVersion(latest, current)) {
+            CheckResult.Available(latest)
+        } else {
+            CheckResult.UpToDate
+        }
     }
 
     /** Silence [version] — and only that version. */

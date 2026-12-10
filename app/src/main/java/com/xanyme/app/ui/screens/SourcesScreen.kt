@@ -120,10 +120,28 @@ fun SourcesScreen(
     isTv: Boolean,
     db: AppDatabase,
     onOpenSourcePage: (Long) -> Unit,
-    highlightGuidance: Boolean = false
+    highlightGuidance: Boolean = false,
+    onBack: (() -> Unit)? = null
 ) {
+    // Own Back handling (1.17.11, audit B3): see
+    // DiagnosticsScreen. Registered ONLY when a caller passes
+    // onBack: this screen is also embedded in place as Home's
+    // Source Catalogue tab, where Home's own handler governs
+    // Back — a handler here would pop the Home destination
+    // itself. The route caller (MainActivity) passes the pop;
+    // the Home embedding passes nothing.
+    if (onBack != null) {
+        androidx.activity.compose.BackHandler { onBack() }
+    }
     val context = LocalContext.current
     val installed by db.source().all().collectAsState(initial = emptyList())
+    // The Enabled/Disabled switches take effect immediately
+    // (1.17.11, audit B1): every row change re-applies the flags
+    // to the live registry, so a source switched off here stops
+    // matching / resolving / playing without an app restart.
+    LaunchedEffect(installed) {
+        LoadedExtensions.applyEnabledStates(installed)
+    }
     val healthStatuses by SourceHealth.statuses.collectAsState()
     var available by remember { mutableStateOf<List<SourceInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }

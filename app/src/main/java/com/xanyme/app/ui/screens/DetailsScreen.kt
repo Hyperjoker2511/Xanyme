@@ -308,7 +308,7 @@ fun DetailsScreen(
     // pairing changes (a pair / re-pair / unpair re-runs ONLY this,
     // not the whole page load).
     suspend fun runMatching(mm: Media) {
-        val sources = LoadedExtensions.all()
+        val sources = LoadedExtensions.enabled()
         // Every source starts as Checking — including one whose
         // self-test failed (1.2.0, hygiene item 8): the check is
         // advisory, so a failed source is matched live like any
@@ -436,9 +436,54 @@ fun DetailsScreen(
 
     // Related titles from AniList's relations graph (ANIME nodes
     // only — manga sources are filtered by the fetched `type`).
-    val related = m.relations?.edges.orEmpty().mapNotNull { e ->
+    val directRelated = m.relations?.edges.orEmpty().mapNotNull { e ->
         val n = e.node ?: return@mapNotNull null
         if (n.id == 0 || n.id == mediaId || n.type != "ANIME") null else e to n
+    }
+    // The full season chain (1.17.11, audit B2): the direct edges
+    // alone show only the immediate neighbour season — season 1's
+    // page never saw season 3. The walk fetches each season's own
+    // relations and returns EVERY season of the franchise in air
+    // order; until it lands (and if it finds nothing beyond the
+    // direct edges) the direct list below stands as-is.
+    var walkedSeasons by remember(mediaId) {
+        mutableStateOf<List<com.xanyme.app.data.Media>?>(null)
+    }
+    LaunchedEffect(mediaId) {
+        walkedSeasons =
+            com.xanyme.app.data.AniListApi.franchiseSeasonChain(m)
+    }
+    val related = remember(directRelated, walkedSeasons, m.id) {
+        val chain = walkedSeasons
+        if (chain.isNullOrEmpty()) {
+            directRelated
+        } else {
+            val chainIds = chain.map { it.id }.toSet()
+            // Season captions by air order relative to THIS title:
+            // earlier = Prequel, later = Sequel (the caption is
+            // the only use the rows make of the edge).
+            val openKey = com.xanyme.app.data.AniListApi.airDateKey(m)
+            val seasonPairs = chain.map { node ->
+                val nodeKey =
+                    com.xanyme.app.data.AniListApi.airDateKey(node)
+                val type = when {
+                    nodeKey == Long.MAX_VALUE || openKey == Long.MAX_VALUE ->
+                        directRelated.firstOrNull { it.second.id == node.id }
+                            ?.first?.relationType ?: "SEQUEL"
+                    nodeKey < openKey -> "PREQUEL"
+                    else -> "SEQUEL"
+                }
+                com.xanyme.app.data.RelationEdge(type) to node
+            }
+            // Non-season relations (side stories, spin-offs, …)
+            // keep their direct edges, minus anything the chain
+            // already covers.
+            val rest = directRelated.filter { (e, n) ->
+                n.id !in chainIds &&
+                    e.relationType != "SEQUEL" && e.relationType != "PREQUEL"
+            }
+            seasonPairs + rest
+        }
     }
     val hasRelated = related.isNotEmpty()
 

@@ -174,8 +174,24 @@ private fun DownloadsTv(
     // button (the old focusable-page-itself trick is
     // deleted: an empty page now has a REAL focusable,
     // in plain words, like every other page).
-    val firstActionGate = remember { FocusGate() }
     val emptyGate = remember { FocusGate() }
+    // Neighbour focus (1.17.11, audit D6): cancelling or
+    // deleting the row that holds focus lands focus on the
+    // row that slid into its place — the shared NeighbourFocus
+    // mechanism the sources pages got in 1.17.9. Every row's
+    // first action carries the row's neighbour gate (the host
+    // below targets the first row's), and each row reports
+    // its focus by item id.
+    val neighbourFocus = remember { com.xanyme.app.ui.components.NeighbourFocus() }
+    com.xanyme.app.ui.components.rememberNeighbourFocusClaim(
+        neighbourFocus,
+        items.map { it.id }
+    )
+    // Deleting the LAST row: the neighbour claim has nowhere
+    // to land, so the empty state's button claims instead.
+    LaunchedEffect(items.isEmpty()) {
+        if (items.isEmpty()) emptyGate.claim()
+    }
     val shellFocus = LocalTvShellFocus.current
     val downloadsBody: @Composable () -> Unit = {
     Column(
@@ -205,15 +221,21 @@ private fun DownloadsTv(
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                    TvDownloadRow(
-                        item = item,
-                        first = index == 0,
-                        actionGate = if (index == 0) firstActionGate else null,
-                        onPlay = { onPlay(item) },
-                        onCancel = { DownloadEngine.cancel(item.id) },
-                        onRetry = { DownloadEngine.retry(item.id) },
-                        onDelete = { DownloadEngine.deleteItem(context, item.id) }
-                    )
+                    Box(
+                        modifier = Modifier.onFocusChanged { state ->
+                            if (state.hasFocus) neighbourFocus.focusedKey = item.id
+                        }
+                    ) {
+                        TvDownloadRow(
+                            item = item,
+                            first = index == 0,
+                            actionGate = neighbourFocus.gateFor(item.id),
+                            onPlay = { onPlay(item) },
+                            onCancel = { DownloadEngine.cancel(item.id) },
+                            onRetry = { DownloadEngine.retry(item.id) },
+                            onDelete = { DownloadEngine.deleteItem(context, item.id) }
+                        )
+                    }
                     Spacer(modifier = Modifier.height(du(10f)))
                 }
             }
@@ -225,8 +247,10 @@ private fun DownloadsTv(
         TvPageFocusHost(
             route = "downloads",
             coordinator = shellFocus,
-            preferredTargetGate = if (items.isEmpty()) emptyGate else firstActionGate,
-            fallbackAnchorGate = if (items.isEmpty()) emptyGate else firstActionGate,
+            preferredTargetGate = if (items.isEmpty()) emptyGate
+                else neighbourFocus.gateFor(items.first().id),
+            fallbackAnchorGate = if (items.isEmpty()) emptyGate
+                else neighbourFocus.gateFor(items.first().id),
             modifier = Modifier.fillMaxSize()
         ) { _ ->
             downloadsBody()

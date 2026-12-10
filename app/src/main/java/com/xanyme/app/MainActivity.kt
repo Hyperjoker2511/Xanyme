@@ -232,7 +232,16 @@ class MainActivity : ComponentActivity() {
                 val rows = db.sourceTests().all().firstOrNull()
                 if (rows != null) com.xanyme.app.data.SourceTestStore.loadAll(rows)
             }
-            for (source in com.xanyme.app.data.LoadedExtensions.all()) {
+            // The viewer's Enabled/Disabled switches (1.17.11,
+            // audit B1): applied to the registry BEFORE the
+            // self-test sweep, so a switched-off source is not
+            // matched, resolved, played or tested anywhere.
+            runCatching {
+                val rows = db.source().all()
+                    .firstOrNull() ?: emptyList()
+                com.xanyme.app.data.LoadedExtensions.applyEnabledStates(rows)
+            }
+            for (source in com.xanyme.app.data.LoadedExtensions.enabled()) {
                 runCatching { com.xanyme.app.data.SourceHealth.selfTest(source, db) }
             }
         }
@@ -511,6 +520,7 @@ fun XanymeApp(db: AppDatabase) {
                 ) { entry ->
                     BrowseScreen(
                         isTv = isTv,
+                        onBack = { navController.popBackStack() },
                         initialGenre = entry.arguments?.getString("genre"),
                         onOpenDetails = { id ->
                             com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
@@ -648,7 +658,8 @@ fun XanymeApp(db: AppDatabase) {
                         isTv = isTv,
                         db = db,
                         onOpenSourcePage = { sourceId -> navController.navigate("source/$sourceId") },
-                        onManageSources = { navController.navigate("sources") }
+                        onManageSources = { navController.navigate("sources") },
+                        onBack = { navController.popBackStack() }
                     )
                 }
                 composable(
@@ -664,7 +675,8 @@ fun XanymeApp(db: AppDatabase) {
                         isTv = isTv,
                         db = db,
                         onOpenSourcePage = { sourceId -> navController.navigate("source/$sourceId") },
-                        highlightGuidance = entry.arguments?.getBoolean("highlight") ?: false
+                        highlightGuidance = entry.arguments?.getBoolean("highlight") ?: false,
+                        onBack = { navController.popBackStack() }
                     )
                 }
                 composable(

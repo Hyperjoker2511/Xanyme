@@ -229,6 +229,10 @@ fun SearchScreen(
     var sourceErrors by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
+    // Search honesty (1.17.11, audit D6): true when the
+    // AniList search itself FAILED, as opposed to succeeding
+    // with no matches - the empty state below says which.
+    var searchFailed by remember { mutableStateOf(false) }
     // Result kind (Crunchyroll study A9, 1.1.9): Series (posters,
     // as before) or Episodes (episode-title matches with their
     // S# E# context). Swapping kinds is instant — no animation.
@@ -279,17 +283,20 @@ fun SearchScreen(
             sourceErrors = emptyList()
             searching = false
             error = false
+            searchFailed = false
             return@LaunchedEffect
         }
         delay(300)
-        searching = true; error = false
+        searching = true; error = false; searchFailed = false
         val q = query.trim()
-        val (list, _) = AniListApi.search(q, 1, 24)
+        val detailed = AniListApi.searchDetailed(q, 1, 24)
+        searchFailed = detailed == null
+        val (list, _) = detailed ?: (emptyList<Media>() to false)
         results = list
 
         val hits = mutableListOf<Pair<AnimeCatalogueSource, List<SAnime>>>()
         val failures = mutableListOf<Pair<String, String>>()
-        for (source in LoadedExtensions.all()) {
+        for (source in LoadedExtensions.enabled()) {
             if (SourceHealth.statusOf(source.id) is SourceStatus.Failed) continue
             runCatching { ExtensionBridge.search(source, q) }
                 .onSuccess { found -> if (found.isNotEmpty()) hits += source to found }
@@ -331,6 +338,7 @@ fun SearchScreen(
                 onQueryChange = { query = it },
                 searching = searching,
                 error = error,
+                searchFailed = searchFailed,
                 kind = kind,
                 onKindChange = { kind = it },
                 results = results,
@@ -497,8 +505,13 @@ fun SearchScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text("No results for '$query'", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
-                Text("Check the spelling or try a different title", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+                if (searchFailed) {
+                    Text("Couldn't reach AniList", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
+                    Text("Check the connection, then try again", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+                } else {
+                    Text("No results for '$query'", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
+                    Text("Check the spelling or try a different title", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+                }
                 if (sourceErrors.isNotEmpty()) {
                     Text(
                         "Some sources couldn't be searched: " +
@@ -779,6 +792,7 @@ private fun TvSearchContent(
     onQueryChange: (String) -> Unit,
     searching: Boolean,
     error: Boolean,
+    searchFailed: Boolean = false,
     kind: Int,
     onKindChange: (Int) -> Unit,
     results: List<Media>,
@@ -954,13 +968,23 @@ private fun TvSearchContent(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Text("No results for '$query'", color = TvColors.Text, fontSize = su(18f))
-                            Text(
-                                "Check the spelling or try a different title",
-                                color = TvColors.Secondary,
-                                fontSize = su(15f),
-                                modifier = Modifier.padding(top = du(8f))
-                            )
+                            if (searchFailed) {
+                                Text("Couldn't reach AniList", color = TvColors.Text, fontSize = su(18f))
+                                Text(
+                                    "Check the connection, then try again",
+                                    color = TvColors.Secondary,
+                                    fontSize = su(15f),
+                                    modifier = Modifier.padding(top = du(8f))
+                                )
+                            } else {
+                                Text("No results for '$query'", color = TvColors.Text, fontSize = su(18f))
+                                Text(
+                                    "Check the spelling or try a different title",
+                                    color = TvColors.Secondary,
+                                    fontSize = su(15f),
+                                    modifier = Modifier.padding(top = du(8f))
+                                )
+                            }
                             if (sourceErrors.isNotEmpty()) {
                                 Text(
                                     "Some sources couldn't be searched: " +

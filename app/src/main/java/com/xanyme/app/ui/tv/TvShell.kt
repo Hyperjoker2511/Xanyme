@@ -1,6 +1,5 @@
 package com.xanyme.app.ui.tv
 
-import android.app.Activity
 import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
@@ -10,17 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Diagnostics
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -97,9 +90,13 @@ import kotlinx.coroutines.launch
  *    the focused item's pill follows focus alone and
  *    retracts the moment focus leaves the rail.)
  *  - a non-Home tab route → Back goes Home;
- *  - Home → the first Back shows a plain "Press Back again to
- *    exit" line (bottom-centre, composed here); a second Back
- *    within 2 s exits the activity.
+ *  - Home → TvHomeScreen's OWN handler (press-twice-to-exit
+ *    with its own hint). The shell carried a duplicate of
+ *    that logic until 1.17.11 (audit C2): Home's handler
+ *    registers after the shell's and always won, so the
+ *    shell's home branch and hint could never run — the
+ *    duplicate is deleted; the shell handles only the
+ *    non-Home tab routes now.
  */
 @Composable
 fun TvShell(
@@ -109,9 +106,6 @@ fun TvShell(
 ) {
     val context = LocalContext.current
     val isTabRoute = currentRoute in TV_TAB_ROUTES
-
-    var exitHintVisible by remember { mutableStateOf(false) }
-    var exitHintAtMs by remember { mutableStateOf(0L) }
 
     // The focus coordinator (1.17.10 — the nav-trap round):
     // one counted gate per rail item, the active page's host
@@ -150,29 +144,11 @@ fun TvShell(
     // see TvRail); the account lives in Settings, which runs
     // its own sign-in panel and viewer reads.
 
-    BackHandler(enabled = isTabRoute) {
-        when {
-            currentRoute != "home" -> onNavigate("home")
-            else -> {
-                val now = System.currentTimeMillis()
-                if (exitHintVisible && now - exitHintAtMs < 2_000L) {
-                    (context as? Activity)?.finish()
-                } else {
-                    exitHintVisible = true
-                    exitHintAtMs = now
-                }
-            }
-        }
-    }
-    LaunchedEffect(exitHintVisible) {
-        if (exitHintVisible) {
-            delay(2_000L)
-            exitHintVisible = false
-        }
-    }
-    // Any route change stands the exit hint down.
-    LaunchedEffect(currentRoute) {
-        exitHintVisible = false
+    // Non-Home tab routes only (1.17.11, audit C2): Home's
+    // exit is TvHomeScreen's own press-twice handler — the
+    // shell's duplicate of it is deleted (see the KDoc).
+    BackHandler(enabled = isTabRoute && currentRoute != "home") {
+        onNavigate("home")
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
@@ -324,22 +300,6 @@ fun TvShell(
                             onNavigate = onNavigate
                         )
                     }
-                }
-            }
-            if (exitHintVisible && currentRoute == "home") {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = du(32f) + safeFrame.insetVDp.dp)
-                        .background(TvColors.Surface, RoundedCornerShape(du(8f)))
-                        .padding(horizontal = du(18f), vertical = du(10f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Press Back again to exit",
-                        color = TvColors.Text,
-                        fontSize = su(14f)
-                    )
                 }
             }
         }

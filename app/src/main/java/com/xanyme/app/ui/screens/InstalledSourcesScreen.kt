@@ -107,8 +107,20 @@ fun InstalledSourcesScreen(
     isTv: Boolean,
     db: AppDatabase,
     onOpenSourcePage: (Long) -> Unit,
-    onManageSources: () -> Unit
+    onManageSources: () -> Unit,
+    onBack: (() -> Unit)? = null
 ) {
+    // Own Back handling (1.17.11, audit B3): see
+    // DiagnosticsScreen — full-screen routes carry their own
+    // handler instead of relying on the NavController's
+    // dispatcher callback alone (the single point of failure
+    // that exited the app from Diagnostics in 1.17.8). This
+    // screen was one of the three the 1.17.9 round missed.
+    // The uninstall dialog's own callback registers after
+    // this one, so it still gets Back first while it is up.
+    if (onBack != null) {
+        androidx.activity.compose.BackHandler { onBack() }
+    }
     val context = LocalContext.current
     val installed by db.source().all().collectAsState(initial = emptyList())
     val healthStatuses by SourceHealth.statuses.collectAsState()

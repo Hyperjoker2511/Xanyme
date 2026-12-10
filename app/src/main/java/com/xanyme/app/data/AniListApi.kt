@@ -233,7 +233,16 @@ object AniListApi {
         }.getOrDefault(emptyList<Media>() to false)
     }
 
-    suspend fun search(query: String, page: Int = 1, perPage: Int = 24): Pair<List<Media>, Boolean> {
+    /**
+     * The outcome-honest search (1.17.11, audit D6): null
+     * means the search FAILED (AniList unreachable) - the
+     * plain [search] below folds that into an empty list,
+     * which the Search screen then rendered as "No results -
+     * check your spelling" for what was really a connection
+     * failure. Callers that render an empty state use this
+     * variant and say which of the two it was.
+     */
+    suspend fun searchDetailed(query: String, page: Int = 1, perPage: Int = 24): Pair<List<Media>, Boolean>? {
         val q = """query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}search: String) {
             Page(page: ${'$'}page, perPage: ${'$'}perPage) {
                 pageInfo { total currentPage hasNextPage }
@@ -247,8 +256,11 @@ object AniListApi {
             )
             val data = res.data?.Page
             (data?.media.orEmpty()) to (data?.pageInfo?.hasNextPage == true)
-        }.getOrDefault(emptyList<Media>() to false)
+        }.getOrNull()
     }
+
+    suspend fun search(query: String, page: Int = 1, perPage: Int = 24): Pair<List<Media>, Boolean> =
+        searchDetailed(query, page, perPage) ?: (emptyList<Media>() to false)
 
     /**
      * Latest AIRED episode count per show, for the Library's
@@ -359,6 +371,66 @@ object AniListApi {
             AniListRateGate.shared.acquire()
             service.media(GraphQlRequest(q, mapOf("id" to id))).data?.Media
         }.getOrNull()
+    }
+
+    // The most neighbours one chain walk will fetch (1.17.11).
+    // Season chains are short; the cap only bites on pathological
+    // graphs, and a capped walk still returns everything it found.
+    private const val SEASON_CHAIN_MAX = 24
+
+    /**
+     * The full season chain of a franchise (1.17.11, audit B2):
+     * a breadth-first walk over SEQUEL / PREQUEL relation edges
+     * starting at [media], fetching each neighbour's own relations
+     * through [mediaById] — so season 1's page reaches season 3
+     * and season 3's page reaches season 1, which the direct-edges
+     * Related list never could. Returns every season found (never
+     * [media] itself), ordered by air date — startDate first,
+     * seasonYear as fallback, undated entries last, id the final
+     * tie-break. A failed fetch just ends that branch: the result
+     * is never worse than the direct neighbours [media] carries.
+     */
+    suspend fun franchiseSeasonChain(media: Media): List<Media> {
+        val visited = mutableSetOf(media.id)
+        val found = LinkedHashMap<Int, Media>()
+        var frontier = seasonNeighbours(media)
+        var fetches = 0
+        while (frontier.isNotEmpty()) {
+            val next = mutableListOf<Media>()
+            for (node in frontier) {
+                if (!visited.add(node.id)) continue
+                found[node.id] = node
+                if (fetches >= SEASON_CHAIN_MAX) continue
+                fetches++
+                val full = mediaById(node.id) ?: continue
+                // The fetched node replaces its stub: it carries
+                // the startDate the ordering sorts by.
+                found[node.id] = full
+                next += seasonNeighbours(full)
+            }
+            frontier = next
+        }
+        return found.values.sortedWith(
+            compareBy<Media> { airDateKey(it) }.thenBy { it.id }
+        )
+    }
+
+    private fun seasonNeighbours(media: Media): List<Media> =
+        media.relations?.edges.orEmpty().mapNotNull { e ->
+            val n = e.node
+            if (n == null || n.id == 0 || n.type != "ANIME") null
+            else if (e.relationType == "SEQUEL" || e.relationType == "PREQUEL") n
+            else null
+        }
+
+    /** Air-date sort key (see [franchiseSeasonChain]);
+     *  Long.MAX_VALUE when the title carries no date at all. */
+    fun airDateKey(media: Media): Long {
+        val y = media.startDate?.year ?: media.seasonYear
+            ?: return Long.MAX_VALUE
+        val mo = media.startDate?.month ?: 1
+        val d = media.startDate?.day ?: 1
+        return y * 10_000L + mo * 100L + d
     }
 
     /** Current anime season + year, from the calendar. */
