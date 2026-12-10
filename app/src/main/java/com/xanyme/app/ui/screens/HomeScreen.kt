@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.gestures.PivotBringIntoViewSpec
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -214,9 +213,10 @@ private fun Modifier.focusLink(
  *    the column flush back to its top (−the item's own
  *    scroll offset), so any hero control's focus lands the
  *    hero at top = 0, never at 30%.
- *  - focus anywhere below the hero: the platform pivot
- *    itself, delegated to unchanged (fractions of the
- *    container only — every TV size gets the same rule).
+ *  - focus anywhere below the hero: the platform pivot's
+ *    own arithmetic, reproduced in [pivotScrollDistance]
+ *    (fractions of the container only — every TV size gets
+ *    the same rule).
  * The nested LazyRows re-provide the platform spec (see
  * TvHomeScreen), so horizontal row behaviour is untouched.
  */
@@ -237,8 +237,42 @@ private class HomeBringIntoViewSpec(
                 0f
             }
         }
-        return PivotBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize)
+        return pivotScrollDistance(offset, size, containerSize)
     }
+}
+
+/**
+ * The platform pivot's distance arithmetic, reproduced
+ * exactly (parentFraction 0.3, childFraction 0, with the
+ * trailing-edge clamp for a child too tall to pivot). The
+ * pivot singleton itself is `internal` in foundation 1.7.6's
+ * Kotlin metadata — bytecode-public but not referenceable
+ * from app code (CI, run 48472715328: "Cannot access
+ * PivotBringIntoViewSpec: it is internal in file") — so the
+ * formula is transcribed here from the 1.7.6 AAR's own
+ * bytecode and checked against the box's numbers: a child
+ * at 633 px in a 1080 px container returns 633 − 324 = 309,
+ * the exact scroll the probe kept recording. The scroll
+ * ANIMATION spec is the interface's default, not the
+ * pivot's own tween — the distances are identical; only the
+ * easing of a below-hero focus scroll can differ.
+ */
+private fun pivotScrollDistance(
+    offset: Float,
+    size: Float,
+    containerSize: Float
+): Float {
+    val start = offset
+    val end = offset + size
+    val sizeDiff = kotlin.math.abs(end - start)
+    val pivotOffset = 0.3f * containerSize
+    val trailingOffset = containerSize - pivotOffset
+    val targetOffset = if (sizeDiff <= containerSize && trailingOffset < sizeDiff) {
+        containerSize - sizeDiff
+    } else {
+        pivotOffset
+    }
+    return start - targetOffset
 }
 
 /**

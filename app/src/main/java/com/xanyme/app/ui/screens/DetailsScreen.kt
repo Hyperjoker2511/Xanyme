@@ -1404,9 +1404,9 @@ fun DetailsScreen(
                                                 .tvBoxFocus(RoundedCornerShape(du(8f)))
                                                 .clickable { onOpenDetails(rec.id) }
                                         ) {
-                                            if (!rec.coverImageLarge.isNullOrBlank()) {
+                                            if (!rec.coverUrl().isNullOrBlank()) {
                                                 AsyncImage(
-                                                    model = rec.coverImageLarge,
+                                                    model = rec.coverUrl(),
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -1414,7 +1414,7 @@ fun DetailsScreen(
                                             }
                                         }
                                         Text(
-                                            rec.displayTitle(),
+                                            rec.titleText(),
                                             color = TvColors.Text,
                                             fontSize = su(10f),
                                             fontWeight = FontWeight.Medium,
