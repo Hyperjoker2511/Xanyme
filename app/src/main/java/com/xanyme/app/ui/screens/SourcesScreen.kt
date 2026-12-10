@@ -63,7 +63,7 @@ import com.xanyme.app.data.V1_SHORTLIST
 import com.xanyme.app.data.catalogueAvailable
 import com.xanyme.app.data.sourceIdentityKey
 import com.xanyme.app.data.userReason
-import com.xanyme.app.ui.components.trackFocusAttach
+import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -650,7 +650,6 @@ fun SourcesScreen(
                     updateError = updateErrors[src.pkg],
                     enabled = src.enabled,
                     isTv = isTv,
-                    claimRequester = neighbourFocus.requesterFor(src.id),
                     claimGate = neighbourFocus.gateFor(src.id),
                     onOpen = loadedSource?.let { ls -> { onOpenSourcePage(ls.id) } },
                     onUpdate = { doUpdate(src.pkg) },
@@ -1242,8 +1241,7 @@ fun InstalledSourceRow(
     // Neighbour focus (1.17.9): the claim target for this
     // row's primary stop (the name column) — see
     // InstalledSourcesScreen's copy of the same wiring.
-    claimRequester: androidx.compose.ui.focus.FocusRequester? = null,
-    claimGate: com.xanyme.app.ui.components.FocusAttachGate? = null,
+    claimGate: com.xanyme.app.ui.components.FocusGate? = null,
     onOpen: (() -> Unit)?,
     onUpdate: () -> Unit,
     onTest: () -> Unit,
@@ -1269,10 +1267,8 @@ fun InstalledSourceRow(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .then(
-                                if (claimRequester != null && claimGate != null) {
-                                    Modifier
-                                        .focusRequester(claimRequester)
-                                        .trackFocusAttach(claimGate)
+                                if (claimGate != null) {
+                                    Modifier.focusGate(claimGate)
                                 } else {
                                     Modifier
                                 }

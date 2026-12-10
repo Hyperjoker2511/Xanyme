@@ -19,10 +19,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -30,6 +30,7 @@ import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Diagnostics
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The TV shell (spec §3.1 + corrections C-B3 / C-B10 / C-B14,
@@ -112,7 +113,36 @@ fun TvShell(
     var exitHintVisible by remember { mutableStateOf(false) }
     var exitHintAtMs by remember { mutableStateOf(0L) }
 
-    val itemRequesters = remember { TV_RAIL_ITEMS.map { FocusRequester() } }
+    // The focus coordinator (1.17.10 — the nav-trap round):
+    // one counted gate per rail item, the active page's host
+    // gate, the entry-token discipline and the deduped
+    // Diagnostics probes. The probe sink records through the
+    // app's own Diagnostics store under the "Focus" source,
+    // so the box's own evidence reads beside the window and
+    // crash lines. Provided to the tab pages through
+    // LocalTvShellFocus (see TvFocusHost.kt).
+    val probeDb = remember(context) { AppDatabase.get(context.applicationContext) }
+    val probeScope = rememberCoroutineScope()
+    val coordinator = remember {
+        TvShellFocusCoordinator().also { coord ->
+            coord.probeSink = { stage, summary, detail ->
+                probeScope.launch {
+                    Diagnostics.record(probeDb, "Focus", "focus", stage, summary, detail)
+                }
+            }
+        }
+    }
+    // Every route change mints a fresh entry token (the
+    // showing page's claim runs under it) and leaves a
+    // deduped destination witness in Diagnostics.
+    LaunchedEffect(currentRoute) {
+        coordinator.onRouteChanged()
+        coordinator.probeDeduped(
+            "dest:$currentRoute", "Destination",
+            "Destination changed: $currentRoute",
+            "The NavHost destination changed to $currentRoute."
+        )
+    }
 
     // 1.17.4: the shell no longer reads the AniList identity
     // at all. Its only consumer was the rail's avatar tile,
@@ -237,7 +267,8 @@ fun TvShell(
         CompositionLocalProvider(
             LocalTvScale provides scale,
             LocalTvWindow provides window,
-            LocalTvSafeFrame provides safeFrame
+            LocalTvSafeFrame provides safeFrame,
+            LocalTvShellFocus provides coordinator
         ) {
             Box(
                 modifier = Modifier
@@ -289,7 +320,7 @@ fun TvShell(
                     ) {
                         TvRail(
                             currentRoute = currentRoute,
-                            itemRequesters = itemRequesters,
+                            coordinator = coordinator,
                             onNavigate = onNavigate
                         )
                     }

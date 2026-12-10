@@ -136,9 +136,9 @@ import com.xanyme.app.ui.tv.TvPlayerChrome
 import com.xanyme.app.ui.tv.TvSwap
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
-import com.xanyme.app.ui.components.FocusAttachGate
-import com.xanyme.app.ui.components.claimWhenAttached
-import com.xanyme.app.ui.components.trackFocusAttach
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
+import com.xanyme.app.ui.components.trackFocusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvClaimFocusUntilDelivered
@@ -1505,8 +1505,7 @@ private fun PlayerCore(
     // keeps rendering it after the play head leaves the
     // interval (the live value is already null by then).
     var lastSkip by remember { mutableStateOf<com.xanyme.app.data.SkipInterval?>(null) }
-    val seekFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    val seekGate = remember { FocusAttachGate() }
+    val seekGate = remember { FocusGate() }
     // Stream failover (1.1.7): when a merged separate-audio playback
     // dies, it gets ONE automatic retry as the plain video before
     // anything is shown as an error; when a video link itself dies,
@@ -1641,17 +1640,16 @@ private fun PlayerCore(
     }
     // Settings-panel focus discipline (1.2.0, hygiene item 1):
     // closing the panel returns focus to the gear that opened it.
-    val gearFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    val gearGate = remember { FocusAttachGate() }
+    val gearGate = remember { FocusGate() }
     // The root anchor's requester (1.2.1 player-focus fix): the
     // player root is always composed and focusable, and focus is
     // parked on it whenever the controls hide, so the remote
     // always has a live node to start from. See PlayerRootBox.
-    val controlsAnchorRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val controlsAnchorGate = remember { FocusGate() }
     var settingsWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(settingsOpen) {
         if (!settingsOpen && settingsWasOpen && isTv) {
-            gearFocusRequester.claimWhenAttached(gearGate)
+            gearGate.claim()
         }
         settingsWasOpen = settingsOpen
     }
@@ -3035,7 +3033,7 @@ private fun PlayerCore(
         if (activeSkip != null) lastSkip = activeSkip
         if (activeSkip == null && skipPillFocused) {
             skipPillFocused = false
-            seekFocusRequester.claimWhenAttached(seekGate)
+            seekGate.claim()
         }
     }
 
@@ -3118,7 +3116,7 @@ private fun PlayerCore(
     }
 
     PlayerRootBox(
-        anchorRequester = controlsAnchorRequester,
+        anchorGate = controlsAnchorGate,
         // Park focus on the anchor whenever nothing else should
         // hold it: the controls are hidden (the 5 s auto-hide has
         // disposed the focused seek bar) and no overlay is up.
@@ -3492,7 +3490,7 @@ private fun PlayerCore(
                         positionMs = positionMs,
                         durationMs = durationMs,
                         bufferedMs = bufferedMs,
-                        seekFocusRequester = seekFocusRequester,
+                        seekGate = seekGate,
                         // 1.17.9: transport wiring — the
                         // Pause/Play pill and the seek bar's
                         // setting-driven step.
@@ -3682,8 +3680,7 @@ private fun PlayerCore(
                 IconButton(
                     onClick = { settingsSection = null; settingsOpen = true },
                     modifier = Modifier
-                        .focusRequester(gearFocusRequester)
-                        .trackFocusAttach(gearGate)
+                        .focusGate(gearGate)
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(Icons.Filled.Settings, contentDescription = "Playback settings", tint = Color.White)
@@ -3735,8 +3732,7 @@ private fun PlayerCore(
                             // now that the bottom play button is gone:
                             // when the chrome appears over a playing
                             // episode, focus lands here.
-                            .focusRequester(seekFocusRequester)
-                            .trackFocusAttach(seekGate)
+                            .focusGate(seekGate)
                             .tvClaimFocusUntilDelivered(isTv)
                     )
                     // Seek-bar markers (1.3.0, C3): the episode's
@@ -4375,9 +4371,9 @@ private fun PlayerSettingsPanel(
     // after a rebuild window, the row is gone — fall back to the
     // panel's home row instead of letting focus die.
     val focusRestore = remember { PanelFocusRestore() }
-    val rowRequesters = remember { mutableMapOf<String, androidx.compose.ui.focus.FocusRequester>() }
-    fun requesterFor(key: String): androidx.compose.ui.focus.FocusRequester =
-        rowRequesters.getOrPut(key) { androidx.compose.ui.focus.FocusRequester() }
+    val rowGates = remember { mutableMapOf<String, FocusGate>() }
+    fun gateFor(key: String): FocusGate =
+        rowGates.getOrPut(key) { FocusGate() }
     val pendingKey = focusRestore.pendingKey
     LaunchedEffect(pendingKey) {
         val pending = pendingKey ?: return@LaunchedEffect
@@ -4503,7 +4499,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "door:episode",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("door:episode")
+                            focusGate = gateFor("door:episode")
                         )
                     }
                 } else if (page == "episode") {
@@ -4519,7 +4515,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "back:settings",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("back:settings")
+                            focusGate = gateFor("back:settings")
                         )
                     }
                     item {
@@ -4559,7 +4555,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "src:open",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("src:open")
+                            focusGate = gateFor("src:open")
                         )
                     }
                 }
@@ -4578,7 +4574,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = PanelFocusRestore.HOME_KEY,
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor(PanelFocusRestore.HOME_KEY)
+                            focusGate = gateFor(PanelFocusRestore.HOME_KEY)
                         )
                     }
                 }
@@ -4623,7 +4619,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "audio:$i",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("audio:$i")
+                            focusGate = gateFor("audio:$i")
                         )
                     }
                 }
@@ -4642,7 +4638,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "sum:subs",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("sum:subs")
+                            focusGate = gateFor("sum:subs")
                         )
                     }
                 }
@@ -4659,7 +4655,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "submode:off",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("submode:off")
+                            focusGate = gateFor("submode:off")
                         )
                     }
                     item {
@@ -4674,7 +4670,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "submode:auto",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("submode:auto")
+                            focusGate = gateFor("submode:auto")
                         )
                     }
                     items(subtitleOptions.size) { i ->
@@ -4690,7 +4686,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "sub:$i",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("sub:$i")
+                            focusGate = gateFor("sub:$i")
                         )
                     }
                     item { PlayerSettingsHeader("Subtitle size", isTv = isTv) }
@@ -4706,7 +4702,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "size:$i",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("size:$i")
+                            focusGate = gateFor("size:$i")
                         )
                     }
                     item { PlayerSettingsHeader("Subtitle position", isTv = isTv) }
@@ -4722,7 +4718,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "pos:$i",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("pos:$i")
+                            focusGate = gateFor("pos:$i")
                         )
                     }
                 }
@@ -4740,7 +4736,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "q:$idx",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("q:$idx")
+                            focusGate = gateFor("q:$idx")
                         )
                     }
                 }
@@ -4762,7 +4758,7 @@ private fun PlayerSettingsPanel(
                                 },
                                 focusKey = "ep:prev",
                                 focusRestore = focusRestore,
-                                focusRequester = requesterFor("ep:prev")
+                                focusGate = gateFor("ep:prev")
                             )
                         }
                     }
@@ -4779,7 +4775,7 @@ private fun PlayerSettingsPanel(
                                 },
                                 focusKey = "ep:next",
                                 focusRestore = focusRestore,
-                                focusRequester = requesterFor("ep:next")
+                                focusGate = gateFor("ep:next")
                             )
                         }
                     }
@@ -4808,7 +4804,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "door:playback",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("door:playback")
+                            focusGate = gateFor("door:playback")
                         )
                     }
                 } else if (page == "playback") {
@@ -4824,7 +4820,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "back:settings",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("back:settings")
+                            focusGate = gateFor("back:settings")
                         )
                     }
                     item {
@@ -4852,7 +4848,7 @@ private fun PlayerSettingsPanel(
                         },
                         focusKey = "speed:$i",
                         focusRestore = focusRestore,
-                        focusRequester = requesterFor("speed:$i")
+                        focusGate = gateFor("speed:$i")
                     )
                 }
                 item { PlayerSettingsHeader("Screen fit", isTv = isTv) }
@@ -4868,7 +4864,7 @@ private fun PlayerSettingsPanel(
                         },
                         focusKey = "resize:$i",
                         focusRestore = focusRestore,
-                        focusRequester = requesterFor("resize:$i")
+                        focusGate = gateFor("resize:$i")
                     )
                 }
                 if (isTv) {
@@ -4886,7 +4882,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "vol:$i",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("vol:$i")
+                            focusGate = gateFor("vol:$i")
                         )
                     }
                     item { PlayerSettingsHeader("Sleep timer", isTv = true) }
@@ -4905,7 +4901,7 @@ private fun PlayerSettingsPanel(
                             },
                             focusKey = "sleep:$i",
                             focusRestore = focusRestore,
-                            focusRequester = requesterFor("sleep:$i")
+                            focusGate = gateFor("sleep:$i")
                         )
                     }
                 }
@@ -4929,7 +4925,7 @@ private fun PlayerSettingsPanel(
                         },
                         focusKey = "skip:$i",
                         focusRestore = focusRestore,
-                        focusRequester = requesterFor("skip:$i")
+                        focusGate = gateFor("skip:$i")
                     )
                 }
                 }
@@ -4954,17 +4950,17 @@ private fun PlayerSettingsSummaryRow(
     onClick: () -> Unit,
     focusKey: String? = null,
     focusRestore: PanelFocusRestore? = null,
-    focusRequester: androidx.compose.ui.focus.FocusRequester? = null
+    focusGate: FocusGate? = null
 ) {
     // Focus restoration (1.2.0): if this row's key is the pending
     // one, claim focus back and clear the key. (1.17.5: the
-    // claim is attach-gated — FocusAttachGate in Common.kt.)
-    val focusGate = remember { FocusAttachGate() }
-    if (focusKey != null && focusRestore != null && focusRequester != null) {
+    // claim is attach-gated; 1.17.10: through the panel's
+    // per-key counted FocusGate, tracked on this very node.)
+    if (focusKey != null && focusRestore != null && focusGate != null) {
         val pending = focusRestore.pendingKey
         LaunchedEffect(pending) {
             if (pending == focusKey) {
-                focusRequester.claimWhenAttached(focusGate)
+                focusGate.claim()
                 focusRestore.onRowFocused(focusKey)
             }
         }
@@ -4979,7 +4975,7 @@ private fun PlayerSettingsSummaryRow(
             // single-shot race left focus on the scrim,
             // whose OK dismisses the panel.
             .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester).trackFocusAttach(focusGate) else Modifier)
+            .then(if (focusGate != null) Modifier.focusGate(focusGate) else Modifier)
             .onFocusChanged { state ->
                 if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
             }
@@ -5084,17 +5080,17 @@ private fun PlayerSettingsRow(
     onClick: () -> Unit,
     focusKey: String? = null,
     focusRestore: PanelFocusRestore? = null,
-    focusRequester: androidx.compose.ui.focus.FocusRequester? = null
+    focusGate: FocusGate? = null
 ) {
     // Focus restoration (1.2.0): if this row's key is the pending
     // one, claim focus back and clear the key. (1.17.5: the
-    // claim is attach-gated — FocusAttachGate in Common.kt.)
-    val focusGate = remember { FocusAttachGate() }
-    if (focusKey != null && focusRestore != null && focusRequester != null) {
+    // claim is attach-gated; 1.17.10: through the panel's
+    // per-key counted FocusGate, tracked on this very node.)
+    if (focusKey != null && focusRestore != null && focusGate != null) {
         val pending = focusRestore.pendingKey
         LaunchedEffect(pending) {
             if (pending == focusKey) {
-                focusRequester.claimWhenAttached(focusGate)
+                focusGate.claim()
                 focusRestore.onRowFocused(focusKey)
             }
         }
@@ -5107,7 +5103,7 @@ private fun PlayerSettingsRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
-                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester).trackFocusAttach(focusGate) else Modifier)
+                .then(if (focusGate != null) Modifier.focusGate(focusGate) else Modifier)
                 .onFocusChanged { state ->
                     tvFocused = state.isFocused
                     if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
@@ -5155,7 +5151,7 @@ private fun PlayerSettingsRow(
             .fillMaxWidth()
             .height(54.dp)
             .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .then(if (focusGate != null) Modifier.focusGate(focusGate) else Modifier)
             .onFocusChanged { state ->
                 if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
             }
@@ -5294,7 +5290,7 @@ private fun TvChromeBottomBar(
     positionMs: Long,
     durationMs: Long,
     bufferedMs: Long,
-    seekFocusRequester: androidx.compose.ui.focus.FocusRequester,
+    seekGate: FocusGate,
     onSeekBy: (Long) -> Unit,
     onEpisodes: () -> Unit,
     onAudioSubs: () -> Unit,
@@ -5352,7 +5348,7 @@ private fun TvChromeBottomBar(
                     durationMs = durationMs,
                     bufferedMs = bufferedMs,
                     accent = accent,
-                    focusRequester = seekFocusRequester,
+                    focusGate = seekGate,
                     onSeekBy = onSeekBy,
                     skipAmountSec = skipAmountSec,
                     onTogglePlayPause = onTogglePlayPause,
@@ -5419,7 +5415,7 @@ private fun TvSeekBar(
     durationMs: Long,
     bufferedMs: Long,
     accent: Color,
-    focusRequester: androidx.compose.ui.focus.FocusRequester,
+    focusGate: FocusGate,
     onSeekBy: (Long) -> Unit,
     skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
     onTogglePlayPause: () -> Unit = {},
@@ -5433,7 +5429,7 @@ private fun TvSeekBar(
     Box(
         modifier = modifier
             .height(du(28f))
-            .focusRequester(focusRequester)
+            .focusGate(focusGate)
             .tvClaimFocusUntilDelivered(true)
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
@@ -6069,7 +6065,7 @@ private fun TvSkipPill(
  */
 @Composable
 internal fun PlayerRootBox(
-    anchorRequester: androidx.compose.ui.focus.FocusRequester,
+    anchorGate: FocusGate,
     anchorParked: Boolean,
     onToggleControls: () -> Unit,
     onAnyKeyDown: () -> Unit,
@@ -6083,10 +6079,9 @@ internal fun PlayerRootBox(
     onMediaPause: (() -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
-    val anchorGate = remember { FocusAttachGate() }
     LaunchedEffect(anchorParked) {
         if (anchorParked) {
-            anchorRequester.claimWhenAttached(anchorGate)
+            anchorGate.claim()
         }
     }
     Box(
@@ -6119,8 +6114,7 @@ internal fun PlayerRootBox(
                     false
                 }
             }
-            .focusRequester(anchorRequester)
-            .trackFocusAttach(anchorGate)
+            .focusGate(anchorGate)
             .clickable { onToggleControls() },
         content = content
     )

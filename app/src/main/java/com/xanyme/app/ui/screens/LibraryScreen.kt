@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -59,11 +60,13 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.SourceShowStore
-import com.xanyme.app.ui.components.FocusAttachGate
+import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.PosterActionsDialog
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.PosterCard
-import com.xanyme.app.ui.components.claimWhenAttached
-import com.xanyme.app.ui.components.trackFocusAttach
+import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
@@ -163,13 +166,13 @@ fun LibraryScreen(
     //    the card the viewer came from; it is cleared below at
     //    the moment this screen reclaims it, as tvRestoreFocus
     //    cleared it before.
-    //  - Cards register their FocusRequester by mediaId in
-    //    [cardFocusRequesters] (first composed occurrence wins —
+    //  - Cards register their counted FocusGate by mediaId in
+    //    [cardFocusGates] (first composed occurrence wins —
     //    a show can sit in two rows, e.g. Continue Watching and
     //    Watching); the pure [libraryFocusClaimKey] decides which
     //    key claims, and the effect fires only when that key's
-    //    card is actually composed (its requester is an effect
-    //    key, so registration re-runs the effect).
+    //    card is actually composed (its gate is an effect key,
+    //    so registration re-runs the effect).
     // TV My List (1.15.0, spec §3.6): the five status families
     // become filter chips over ONE poster grid, and the screen
     // opens on Watching. The selection lives in the body so the
@@ -193,27 +196,22 @@ fun LibraryScreen(
             .map { it.mediaId }
     }
     var focusClaimed by remember { mutableStateOf(false) }
-    val cardFocusRequesters = remember { mutableStateMapOf<Int, FocusRequester>() }
-    // 1.17.7: every registered requester also registers its
-    // attach gate (the card tracks its own placement), so the
-    // claim below can go through the one attach-gated helper
-    // like every other claim in the app — this was the tree's
-    // last direct requestFocus() invocation (registry-gated
-    // and runCatching-wrapped, but still a bare call).
-    val cardFocusGates = remember { mutableStateMapOf<Int, FocusAttachGate>() }
+    // 1.17.10: cards register ONE counted FocusGate each
+    // (the card tracks its own attachment through it), and
+    // the latched claim below goes through that gate like
+    // every other claim in the app.
+    val cardFocusGates = remember { mutableStateMapOf<Int, FocusGate>() }
     val claimKey = libraryFocusClaimKey(rememberedFocusKey, cardKeysInOrder, focusClaimed)
     LaunchedEffect(
         claimKey,
-        claimKey?.let { cardFocusRequesters[it] },
         claimKey?.let { cardFocusGates[it] }
     ) {
         val key = claimKey ?: return@LaunchedEffect
         if (!isTv || focusClaimed) return@LaunchedEffect
-        val requester = cardFocusRequesters[key] ?: return@LaunchedEffect
         val gate = cardFocusGates[key] ?: return@LaunchedEffect
         focusClaimed = true
         if (key == rememberedFocusKey) TvFocusMemory.lastDetailsId = null
-        requester.claimWhenAttached(gate)
+        gate.claim()
     }
 
     // A library entry that came from a source (it has a stored source
@@ -239,6 +237,12 @@ fun LibraryScreen(
     }
 
     if (library.isEmpty() && history.isEmpty()) {
+        // 1.17.10: on TV the page host owns this state's
+        // entry focus — the Browse button is its preferred
+        // AND fallback target (always composed, visible).
+        val browseGate = remember { FocusGate() }
+        val shellFocus = LocalTvShellFocus.current
+        val emptyBody: @Composable () -> Unit = {
         Column(
             modifier = Modifier.fillMaxSize().padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -250,9 +254,7 @@ fun LibraryScreen(
             Button(
                 onClick = { onBrowse() },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                // The empty state's one action is the screen's
-                // primary action — it takes first focus on TV.
-                modifier = if (isTv) Modifier.tvInitialFocus() else Modifier
+                modifier = if (isTv) Modifier.focusGate(browseGate) else Modifier
             ) { Text("Browse anime") }
             Spacer(modifier = Modifier.height(12.dp))
             // The schedule door stands even with an empty
@@ -263,6 +265,20 @@ fun LibraryScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onBackground),
                 modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
             ) { Text("Airing this week") }
+        }
+        }
+        if (isTv && shellFocus != null) {
+            TvPageFocusHost(
+                route = "library",
+                coordinator = shellFocus,
+                preferredTargetGate = browseGate,
+                fallbackAnchorGate = browseGate,
+                modifier = Modifier.fillMaxSize()
+            ) { _ ->
+                emptyBody()
+            }
+        } else {
+            emptyBody()
         }
         return
     }
@@ -277,8 +293,9 @@ fun LibraryScreen(
             selectedStatus = selectedStatus,
             onSelectStatus = { selectedStatus = it },
             entries = selectedEntries,
-            cardFocusRequesters = cardFocusRequesters,
                     cardFocusGates = cardFocusGates,
+            hostPreferredGate = claimKey?.let { cardFocusGates[it] }
+                ?: selectedEntries.firstOrNull()?.let { cardFocusGates[it.mediaId] },
             onClick = { e -> openEntry(e) },
             onLongClick = { e -> actionEntry = e }
         )
@@ -341,7 +358,6 @@ fun LibraryScreen(
                     subtitleOf = { e -> "Ep ${e.watchedEpisode} of ${e.totalEpisodes ?: "?"}" },
                     badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null },
                     isTv = isTv,
-                    cardFocusRequesters = cardFocusRequesters,
                     cardFocusGates = cardFocusGates,
                     onPosterFocused = { focusedEntry = it },
                     onPosterLongClick = { actionEntry = it }
@@ -351,36 +367,31 @@ fun LibraryScreen(
         }
         if (watchlist.isNotEmpty()) {
             item {
-                LibraryRow("Watchlist", watchlist, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
-                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Watchlist", watchlist, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (watching.isNotEmpty()) {
             item {
-                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
-                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (completed.isNotEmpty()) {
             item {
-                LibraryRow("Completed", completed, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
-                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Completed", completed, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (onHold.isNotEmpty()) {
             item {
-                LibraryRow("On hold", onHold, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
-                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("On hold", onHold, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
         if (dropped.isNotEmpty()) {
             item {
-                LibraryRow("Dropped", dropped, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusRequesters = cardFocusRequesters,
-                    cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
+                LibraryRow("Dropped", dropped, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
@@ -430,8 +441,7 @@ private fun LibraryRow(
     subtitleOf: ((LibraryEntry) -> String?)? = null,
     badgeOf: ((LibraryEntry) -> String?)? = null,
     isTv: Boolean = false,
-    cardFocusRequesters: MutableMap<Int, FocusRequester> = mutableMapOf(),
-    cardFocusGates: MutableMap<Int, FocusAttachGate> = mutableMapOf(),
+    cardFocusGates: MutableMap<Int, FocusGate> = mutableMapOf(),
     onPosterFocused: (LibraryEntry) -> Unit = {},
     onPosterLongClick: (LibraryEntry) -> Unit = {}
 ) {
@@ -464,16 +474,13 @@ private fun LibraryRow(
                 // viewer scrolls therefore re-registers (first
                 // composed occurrence of an id wins) but can never
                 // re-fire a claim and teleport focus.
-                val cardRequester = remember(e.mediaId) { FocusRequester() }
-                val cardGate = remember(e.mediaId) { FocusAttachGate() }
-                DisposableEffect(cardRequester) {
-                    if (cardFocusRequesters[e.mediaId] == null) {
-                        cardFocusRequesters[e.mediaId] = cardRequester
+                val cardGate = remember(e.mediaId) { FocusGate() }
+                DisposableEffect(cardGate) {
+                    if (cardFocusGates[e.mediaId] == null) {
                         cardFocusGates[e.mediaId] = cardGate
                     }
                     onDispose {
-                        if (cardFocusRequesters[e.mediaId] == cardRequester) {
-                            cardFocusRequesters.remove(e.mediaId)
+                        if (cardFocusGates[e.mediaId] == cardGate) {
                             cardFocusGates.remove(e.mediaId)
                         }
                     }
@@ -488,7 +495,7 @@ private fun LibraryRow(
                     isTv = isTv,
                     onFocused = { onPosterFocused(e) },
                     onLongClick = { onPosterLongClick(e) },
-                    modifier = Modifier.focusRequester(cardRequester).trackFocusAttach(cardGate)
+                    modifier = Modifier.focusGate(cardGate)
                 )
             }
         }
@@ -569,13 +576,19 @@ private fun TvLibraryContent(
     selectedStatus: String,
     onSelectStatus: (String) -> Unit,
     entries: List<LibraryEntry>,
-    cardFocusRequesters: MutableMap<Int, FocusRequester>,
-    cardFocusGates: MutableMap<Int, FocusAttachGate>,
+    cardFocusGates: MutableMap<Int, FocusGate>,
+    hostPreferredGate: FocusGate? = null,
     onClick: (LibraryEntry) -> Unit,
     onLongClick: (LibraryEntry) -> Unit
 ) {
     val context = LocalContext.current
     val accent = AccentStore.current.color
+    // 1.17.10: the first status chip's counted gate — the
+    // page host's always-composed fallback anchor.
+    val firstChipGate = remember { FocusGate() }
+    val focusReporter = LocalTvFocusReporter.current
+    val shellFocus = LocalTvShellFocus.current
+    val libraryBody: @Composable () -> Unit = {
     Column(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
         // Header: status filter chips, spec §3.6 metrics —
         // padding L48 T24 R48 B16 (inside the shell inset).
@@ -585,7 +598,7 @@ private fun TvLibraryContent(
                 .padding(start = du(48f), top = du(24f), end = du(48f), bottom = du(16f)),
             horizontalArrangement = Arrangement.spacedBy(du(12f))
         ) {
-            itemsIndexed(statusGroups, key = { _, g -> g.first }) { _, (status, label, group) ->
+            itemsIndexed(statusGroups, key = { _, g -> g.first }) { index, (status, label, group) ->
                 val selected = status == selectedStatus
                 val chipShape = RoundedCornerShape(du(20f))
                 Box(
@@ -593,6 +606,12 @@ private fun TvLibraryContent(
                         .clip(chipShape)
                         .background(if (selected) accent else TvColors.Surface2)
                         .tvFloatFocus(1.0f)
+                        .then(if (index == 0) Modifier.focusGate(firstChipGate) else Modifier)
+                        .onFocusChanged { state ->
+                            if (index == 0 && state.isFocused) {
+                                focusReporter?.invoke(firstChipGate)
+                            }
+                        }
                         .clickable { onSelectStatus(status) }
                         .padding(horizontal = du(20f), vertical = du(10f)),
                     contentAlignment = Alignment.Center
@@ -636,16 +655,13 @@ private fun TvLibraryContent(
                     // Cells only REGISTER their requester in the
                     // screen body's map (the LibraryRow discipline):
                     // the latched claim in the body decides focus.
-                    val cellRequester = remember(e.mediaId) { FocusRequester() }
-                    val cellGate = remember(e.mediaId) { FocusAttachGate() }
-                    DisposableEffect(cellRequester) {
-                        if (cardFocusRequesters[e.mediaId] == null) {
-                            cardFocusRequesters[e.mediaId] = cellRequester
+                    val cellGate = remember(e.mediaId) { FocusGate() }
+                    DisposableEffect(cellGate) {
+                        if (cardFocusGates[e.mediaId] == null) {
                             cardFocusGates[e.mediaId] = cellGate
                         }
                         onDispose {
-                            if (cardFocusRequesters[e.mediaId] == cellRequester) {
-                                cardFocusRequesters.remove(e.mediaId)
+                            if (cardFocusGates[e.mediaId] == cellGate) {
                                 cardFocusGates.remove(e.mediaId)
                             }
                         }
@@ -662,11 +678,30 @@ private fun TvLibraryContent(
                         chipText = if (unwatched > 0) "$unwatched new" else null,
                         onClick = { onClick(e) },
                         onLongClick = { onLongClick(e) },
-                        modifier = Modifier.focusRequester(cellRequester).trackFocusAttach(cellGate)
+                        modifier = Modifier.focusGate(cellGate)
                     )
                 }
             }
         }
+    }
+}
+
+    }
+    // 1.17.10: the page host owns entry focus — the body's
+    // preferred card (the return claim's gate, else the
+    // first entry's) with the first chip as the anchor.
+    if (shellFocus != null) {
+        TvPageFocusHost(
+            route = "library",
+            coordinator = shellFocus,
+            preferredTargetGate = hostPreferredGate,
+            fallbackAnchorGate = firstChipGate,
+            modifier = Modifier.fillMaxSize()
+        ) { _ ->
+            libraryBody()
+        }
+    } else {
+        libraryBody()
     }
 }
 

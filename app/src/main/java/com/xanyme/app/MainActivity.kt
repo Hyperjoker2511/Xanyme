@@ -136,6 +136,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Fresh-launch reset (1.17.10 — the nav-trap round):
+        // a genuinely fresh Activity (no saved state) starts
+        // with no return memory and Home at its top — a stale
+        // TvFocusMemory id from a previous process could
+        // otherwise suppress the opening claim and strand the
+        // landing, and a cached mid-list scroll could open
+        // Home already scrolled. In-session returns keep
+        // their state: they never pass through onCreate, and
+        // a configuration recreation carries saved state.
+        if (savedInstanceState == null) {
+            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = null
+            com.xanyme.app.ui.components.TvFocusMemory.lastFocusKey = null
+            com.xanyme.app.ui.screens.HomeStateCache.scrollIndex = 0
+            com.xanyme.app.ui.screens.HomeStateCache.scrollOffset = 0
+        }
         // Host API for runtime-loaded extensions: gives every extension
         // APK a shared OkHttp client through NetworkHelper.
         eu.kanade.tachiyomi.network.NetworkHelper.init(this)
@@ -263,28 +278,35 @@ fun XanymeApp(db: AppDatabase) {
     val isPlayer = currentRoute.startsWith("player")
     val isDetails = currentRoute.startsWith("details") || currentRoute.startsWith("sdetails")
 
-    // Part B nav transitions (1.16.0), TV ONLY: tab routes move
-    // on TvMotion's fade-through tab specs, drill routes
-    // (details, the source-details page, the players) on its
-    // drill specs, and pops take the mirrors. The phone keeps
+    // Nav transitions. 1.16.0 gave TV TvMotion's fade-through
+    // tab specs and drill specs; 1.17.10 (the nav-trap round)
+    // turns TV transitions OFF entirely: for the length of
+    // any animated transition both destinations stay composed
+    // (a dual tree), and the exiting tree's disposal is one
+    // of the focus trap's convicted-adjacent mechanisms —
+    // entry claims raced it, attach signals overlapped
+    // inside it, and focus could snap back to the rail when
+    // the old tree finally left. With no transition there is
+    // exactly one tree at a time, and the removal also drops
+    // the animation load from a 2 GB box. The phone keeps
     // the NavHost defaults untouched — off TV every spec is
     // null, and a null transition parameter IS the default.
     val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { tabEnter() } }) else null
+        if (isTv) ({ EnterTransition.None }) else null
     val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { tabExit() } }) else null
+        if (isTv) ({ ExitTransition.None }) else null
     val tabPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { tabPopEnter() } }) else null
+        if (isTv) ({ EnterTransition.None }) else null
     val tabPopExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { tabPopExit() } }) else null
+        if (isTv) ({ ExitTransition.None }) else null
     val drillEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { drillEnter() } }) else null
+        if (isTv) ({ EnterTransition.None }) else null
     val drillExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { drillExit() } }) else null
+        if (isTv) ({ ExitTransition.None }) else null
     val drillPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { drillPopEnter() } }) else null
+        if (isTv) ({ EnterTransition.None }) else null
     val drillPopExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ with(com.xanyme.app.ui.tv.TvMotion) { drillPopExit() } }) else null
+        if (isTv) ({ ExitTransition.None }) else null
 
     // No-source routing (1.1.1): any play attempt with no WORKING
     // source lands on Sources with its start-here guidance visible,
@@ -565,6 +587,14 @@ fun XanymeApp(db: AppDatabase) {
                         onOpenDetails = { id ->
                             com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
                             navController.navigate("details/$id")
+                        },
+                        // The empty page's way out (1.17.10):
+                        // its anchor button goes to Search.
+                        onBrowse = {
+                            navController.navigate("search") {
+                                popUpTo("home") { inclusive = false }
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }
@@ -598,6 +628,14 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onPlayLocal = { token ->
                             navController.navigate("playerlocal/$token")
+                        },
+                        // The empty page's way out (1.17.10):
+                        // its anchor button goes Home.
+                        onBrowseHome = {
+                            navController.navigate("home") {
+                                popUpTo("home") { inclusive = false }
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }

@@ -68,9 +68,8 @@ import com.xanyme.app.data.SourceShowRef
 import com.xanyme.app.data.SourceShowStore
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.ErrorView
-import com.xanyme.app.ui.components.FocusAttachGate
-import com.xanyme.app.ui.components.claimWhenAttached
-import com.xanyme.app.ui.components.trackFocusAttach
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
@@ -457,12 +456,11 @@ fun SourceDetailsScreen(
     // hero carries the same latch idea (initialFocusClaimed);
     // this is that discipline applied to this page.
     var initialFocusClaimed by remember { mutableStateOf(false) }
-    val playFocusRequester = remember { FocusRequester() }
-    val playGate = remember { FocusAttachGate() }
+    val playGate = remember { FocusGate() }
     LaunchedEffect(playTarget) {
         if (isTv && !initialFocusClaimed && playTarget != null) {
             initialFocusClaimed = true
-            playFocusRequester.claimWhenAttached(playGate)
+            playGate.claim()
         }
     }
 
@@ -509,8 +507,7 @@ fun SourceDetailsScreen(
                         modifier = Modifier
                             .height(56.dp)
                             .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
-                            .focusRequester(playFocusRequester)
-                            .trackFocusAttach(playGate)
+                            .focusGate(playGate)
                     ) {
                         Text(
                             if (watchedEp > 0) {

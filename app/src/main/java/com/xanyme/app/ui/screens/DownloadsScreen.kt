@@ -3,6 +3,7 @@ package com.xanyme.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -43,9 +44,11 @@ import com.xanyme.app.data.DownloadStore
 import com.xanyme.app.data.LocalEpisode
 import com.xanyme.app.data.LocalPlaybackRequest
 import com.xanyme.app.data.LocalPlaybackStore
-import com.xanyme.app.ui.components.FocusAttachGate
-import com.xanyme.app.ui.components.claimWhenAttached
-import com.xanyme.app.ui.components.trackFocusAttach
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.du
@@ -76,7 +79,10 @@ import java.io.File
 fun DownloadsScreen(
     isTv: Boolean,
     db: AppDatabase,
-    onPlayLocal: (String) -> Unit
+    onPlayLocal: (String) -> Unit,
+    // 1.17.10: the TV empty state's door — wired by
+    // MainActivity to the Home tab.
+    onBrowseHome: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val items by DownloadEngine.items.collectAsState()
@@ -121,7 +127,7 @@ fun DownloadsScreen(
         "${humanBytes(usedBytes)} used · ${humanBytes(freeBytes)} free on this box"
 
     if (isTv) {
-        DownloadsTv(items, storageLine, onPlay = { play(it) })
+        DownloadsTv(items, storageLine, onPlay = { play(it) }, onBrowseHome = onBrowseHome)
     } else {
         DownloadsPhone(items, storageLine, onPlay = { play(it) })
     }
@@ -159,28 +165,21 @@ private fun humanBytes(bytes: Long): String = when {
 private fun DownloadsTv(
     items: List<DownloadItem>,
     storageLine: String,
-    onPlay: (DownloadItem) -> Unit
+    onPlay: (DownloadItem) -> Unit,
+    onBrowseHome: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val pageFocus = remember { FocusRequester() }
-    val pageGate = remember { FocusAttachGate() }
-    // With no rows there is no action to land on: the page
-    // itself takes focus (the placeholder's discipline), so
-    // Back — handled by the shell — always has somewhere to be
-    // pressed from.
-    LaunchedEffect(items.isEmpty()) {
-        if (items.isEmpty()) pageFocus.claimWhenAttached(pageGate)
-    }
+    // 1.17.10: the page host's targets — the first row's
+    // first action button, or the empty state's Go to Home
+    // button (the old focusable-page-itself trick is
+    // deleted: an empty page now has a REAL focusable,
+    // in plain words, like every other page).
+    val firstActionGate = remember { FocusGate() }
+    val emptyGate = remember { FocusGate() }
+    val shellFocus = LocalTvShellFocus.current
+    val downloadsBody: @Composable () -> Unit = {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(
-                if (items.isEmpty()) {
-                    Modifier.focusRequester(pageFocus).trackFocusAttach(pageGate).focusable()
-                } else {
-                    Modifier
-                }
-            )
+        modifier = Modifier.fillMaxSize()
     ) {
         Text(
             text = "Downloads",
@@ -201,12 +200,15 @@ private fun DownloadsTv(
                 color = TvColors.Secondary,
                 fontSize = su(15f)
             )
+            Spacer(modifier = Modifier.height(du(16f)))
+            TvActionButton("Go to Home", gate = emptyGate, onClick = onBrowseHome)
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
                     TvDownloadRow(
                         item = item,
                         first = index == 0,
+                        actionGate = if (index == 0) firstActionGate else null,
                         onPlay = { onPlay(item) },
                         onCancel = { DownloadEngine.cancel(item.id) },
                         onRetry = { DownloadEngine.retry(item.id) },
@@ -217,12 +219,28 @@ private fun DownloadsTv(
             }
         }
     }
+    }
+    // 1.17.10: the page host owns entry focus.
+    if (shellFocus != null) {
+        TvPageFocusHost(
+            route = "downloads",
+            coordinator = shellFocus,
+            preferredTargetGate = if (items.isEmpty()) emptyGate else firstActionGate,
+            fallbackAnchorGate = if (items.isEmpty()) emptyGate else firstActionGate,
+            modifier = Modifier.fillMaxSize()
+        ) { _ ->
+            downloadsBody()
+        }
+    } else {
+        downloadsBody()
+    }
 }
 
 @Composable
 private fun TvDownloadRow(
     item: DownloadItem,
     first: Boolean,
+    actionGate: FocusGate? = null,
     onPlay: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
@@ -268,15 +286,15 @@ private fun TvDownloadRow(
         // the D-pad lands somewhere real on entry.
         when (item.state) {
             DownloadState.DONE -> {
-                TvActionButton("Play", claimFocus = first, onClick = onPlay)
+                TvActionButton("Play", claimFocus = first && actionGate == null, gate = actionGate, onClick = onPlay)
                 Spacer(modifier = Modifier.width(du(8f)))
                 TvActionButton("Delete", onClick = onDelete)
             }
             DownloadState.DOWNLOADING, DownloadState.QUEUED -> {
-                TvActionButton("Cancel", claimFocus = first, onClick = onCancel)
+                TvActionButton("Cancel", claimFocus = first && actionGate == null, gate = actionGate, onClick = onCancel)
             }
             DownloadState.FAILED -> {
-                TvActionButton("Retry", claimFocus = first, onClick = onRetry)
+                TvActionButton("Retry", claimFocus = first && actionGate == null, gate = actionGate, onClick = onRetry)
                 Spacer(modifier = Modifier.width(du(8f)))
                 TvActionButton("Delete", onClick = onDelete)
             }
@@ -288,11 +306,17 @@ private fun TvDownloadRow(
 private fun TvActionButton(
     text: String,
     claimFocus: Boolean = false,
+    gate: FocusGate? = null,
     onClick: () -> Unit
 ) {
+    val focusReporter = LocalTvFocusReporter.current
     Box(
         modifier = Modifier
             .then(if (claimFocus) Modifier.tvInitialFocusIf(true) else Modifier)
+            .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
+            .onFocusChanged { state ->
+                if (state.isFocused && gate != null) focusReporter?.invoke(gate)
+            }
             .clip(RoundedCornerShape(du(10f)))
             .background(TvColors.Surface2)
             .tvBoxFocus()

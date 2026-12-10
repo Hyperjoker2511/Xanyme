@@ -53,7 +53,7 @@ import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SourceTestStore
 import com.xanyme.app.ui.components.SectionTitle
-import com.xanyme.app.ui.components.trackFocusAttach
+import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
@@ -361,7 +361,6 @@ fun InstalledSourcesScreen(
                     iconBitmap = iconBitmap,
                     browseLabel = if (single != null) "Browse ›" else null,
                     isTv = isTv,
-                    claimRequester = neighbourFocus.requesterFor(group.key),
                     claimGate = neighbourFocus.gateFor(group.key),
                     onContentClick = {
                         if (single != null) {
@@ -608,8 +607,7 @@ internal fun InstalledEntryRow(
     // is removed, the surviving neighbour's content stop is
     // claimed through these. Null = no memory wired (previews
     // and contract compositions).
-    claimRequester: FocusRequester? = null,
-    claimGate: com.xanyme.app.ui.components.FocusAttachGate? = null
+    claimGate: com.xanyme.app.ui.components.FocusGate? = null
 ) {
     Row(
         modifier = Modifier
@@ -626,10 +624,8 @@ internal fun InstalledEntryRow(
                 .weight(1f)
                 .clip(RoundedCornerShape(8.dp))
                 .then(
-                    if (claimRequester != null && claimGate != null) {
-                        Modifier
-                            .focusRequester(claimRequester)
-                            .trackFocusAttach(claimGate)
+                    if (claimGate != null) {
+                        Modifier.focusGate(claimGate)
                     } else {
                         Modifier
                     }

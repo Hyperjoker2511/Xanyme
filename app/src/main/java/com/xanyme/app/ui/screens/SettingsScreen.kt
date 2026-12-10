@@ -77,6 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -99,10 +100,13 @@ import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvRowFocus as tvFrameRowFocus
-import com.xanyme.app.ui.components.FocusAttachGate
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.SafeMargins
-import com.xanyme.app.ui.components.claimWhenAttached
-import com.xanyme.app.ui.components.trackFocusAttach
+import com.xanyme.app.ui.components.focusGate
+import com.xanyme.app.ui.components.trackFocusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRowFocus
@@ -206,12 +210,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // in the screen body: the claim fires exactly once per
     // screen entry.
     var initialFocusClaimed by remember { mutableStateOf(false) }
-    val firstRowFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    val firstRowGate = remember { FocusAttachGate() }
+    val firstRowGate = remember { FocusGate() }
     LaunchedEffect(Unit) {
         if (isTv && !initialFocusClaimed) {
             initialFocusClaimed = true
-            firstRowFocusRequester.claimWhenAttached(firstRowGate)
+            firstRowGate.claim()
         }
     }
 
@@ -340,7 +343,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             SettingSwitch(
                 "Autoplay next episode", "Start the next episode automatically", autoplay,
                 isTv = isTv,
-                modifier = if (isTv) Modifier.focusRequester(firstRowFocusRequester).trackFocusAttach(firstRowGate) else Modifier
+                modifier = if (isTv) Modifier.focusGate(firstRowGate) else Modifier
             ) {
                 autoplay = it
                 playerPrefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
@@ -1260,16 +1263,14 @@ private fun TvSettingsHub(
     var updateChecked by remember { mutableStateOf(false) }
     val health by SourceHealth.statuses.collectAsState()
 
-    val hubFocusRequester = remember { FocusRequester() }
-    val pageFocusRequester = remember { FocusRequester() }
-    val hubGate = remember { FocusAttachGate() }
-    val pageGate = remember { FocusAttachGate() }
+    val hubGate = remember { FocusGate() }
+    val pageGate = remember { FocusGate() }
     LaunchedEffect(Unit) {
-        hubFocusRequester.claimWhenAttached(hubGate)
+        hubGate.claim()
     }
     LaunchedEffect(page) {
         if (page != null) {
-            pageFocusRequester.claimWhenAttached(pageGate)
+            pageGate.claim()
         }
         if (page == TvSettingsPage.ABOUT && !updateChecked) {
             updateChecked = true
@@ -1283,6 +1284,12 @@ private fun TvSettingsHub(
         picker = request
     }
 
+    // 1.17.10: the page host wraps the hub — its first
+    // row's gate (hubGate) is the preferred AND fallback
+    // target; sub-pages keep their own first-row claims.
+    val focusReporter = LocalTvFocusReporter.current
+    val shellFocus = LocalTvShellFocus.current
+    val settingsBody: @Composable () -> Unit = {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1320,7 +1327,10 @@ private fun TvSettingsHub(
                             icon = Icons.Filled.Sync,
                             title = "Account & sync",
                             subtitle = "AniList sign-in, sync and your backup",
-                            modifier = Modifier.focusRequester(hubFocusRequester).trackFocusAttach(hubGate)
+                            modifier = Modifier.focusGate(hubGate)
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) focusReporter?.invoke(hubGate)
+                                }
                         ) { page = TvSettingsPage.ACCOUNT }
                         TvSettingDivider()
                         TvSettingRow(
@@ -1371,7 +1381,9 @@ private fun TvSettingsHub(
                                 TvSettingsCard {
                                     TvAniListRows(
                                         authTick = aniListAuthTick,
-                                        firstRowModifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate),
+                                        firstRowModifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                    if (state.isFocused) focusReporter?.invoke(pageGate)
+                                },
                                         onOpenSignIn = onOpenAniListPanel,
                                         onAuthChanged = onAniListAuthChanged
                                     )
@@ -1434,7 +1446,9 @@ private fun TvSettingsHub(
                                                 value = words.first,
                                                 showChevron = false,
                                                 modifier = if (index == 0) {
-                                                    Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
+                                                    Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                    if (state.isFocused) focusReporter?.invoke(pageGate)
+                                }
                                                 } else {
                                                     Modifier
                                                 }
@@ -1475,7 +1489,9 @@ private fun TvSettingsHub(
                                         title = "Autoplay next episode",
                                         subtitle = "Start the next episode automatically",
                                         checked = autoplay,
-                                        modifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
+                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                    if (state.isFocused) focusReporter?.invoke(pageGate)
+                                }
                                     ) { onAutoplayChange(it) }
                                     TvSettingDivider()
                                     TvSettingRow(
@@ -1577,7 +1593,9 @@ private fun TvSettingsHub(
                                         title = "Accent colour",
                                         subtitle = "The colour used for buttons, focus and progress",
                                         value = AccentStore.current.name,
-                                        modifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
+                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                    if (state.isFocused) focusReporter?.invoke(pageGate)
+                                }
                                     ) { onOpenAccent() }
                                     TvSettingDivider()
                                     TvSettingRow(
@@ -1619,7 +1637,9 @@ private fun TvSettingsHub(
                                         title = "DNS-over-HTTPS",
                                         subtitle = "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites",
                                         value = tvDnsLabel(dnsMode),
-                                        modifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
+                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                    if (state.isFocused) focusReporter?.invoke(pageGate)
+                                }
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
@@ -1692,7 +1712,9 @@ private fun TvSettingsHub(
                                         value = updateAvailable?.let { version -> "$version available" }
                                             ?: "Up to date",
                                         showChevron = false,
-                                        modifier = Modifier.focusRequester(pageFocusRequester).trackFocusAttach(pageGate)
+                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                    if (state.isFocused) focusReporter?.invoke(pageGate)
+                                }
                                     ) {
                                         updateChecked = false
                                         hubScope.launch {
@@ -1741,6 +1763,21 @@ private fun TvSettingsHub(
             },
             onDismiss = { picker = null }
         )
+    }
+    }
+    // 1.17.10: the page host owns entry focus.
+    if (shellFocus != null) {
+        TvPageFocusHost(
+            route = "settings",
+            coordinator = shellFocus,
+            preferredTargetGate = hubGate,
+            fallbackAnchorGate = hubGate,
+            modifier = Modifier.fillMaxSize()
+        ) { _ ->
+            settingsBody()
+        }
+    } else {
+        settingsBody()
     }
 }
 
@@ -2203,10 +2240,9 @@ private fun TvOptionPicker(
     onDismiss: () -> Unit
 ) {
     val accent = AccentStore.current.color
-    val currentRequester = remember { FocusRequester() }
-    val currentGate = remember { FocusAttachGate() }
+    val currentGate = remember { FocusGate() }
     LaunchedEffect(Unit) {
-        currentRequester.claimWhenAttached(currentGate)
+        currentGate.claim()
     }
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -2234,7 +2270,7 @@ private fun TvOptionPicker(
                         .fillMaxWidth()
                         .tvFrameRowFocus(accent)
                         .then(
-                            if (selected) Modifier.focusRequester(currentRequester).trackFocusAttach(currentGate)
+                            if (selected) Modifier.focusGate(currentGate)
                             else Modifier
                         )
                         .clickable { onPick(value) }

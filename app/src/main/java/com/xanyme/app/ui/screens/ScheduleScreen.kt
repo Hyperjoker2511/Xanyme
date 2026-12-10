@@ -49,7 +49,13 @@ import com.xanyme.app.data.AiringScheduleEntry
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Media
+import androidx.compose.ui.focus.onFocusChanged
+import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.SafeMargins
+import com.xanyme.app.ui.components.focusGate
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
@@ -442,6 +448,16 @@ private fun TvScheduleContent(
     var selectedDate by remember { mutableStateOf(today) }
     val nowSec = remember { Instant.now().epochSecond }
 
+    // 1.17.10: the "Anime" tab chip's counted gate — the
+    // page host's preferred AND fallback target. (The
+    // brief named the day-selector chip; the day strip
+    // only composes in the loaded state, so the anchor
+    // that is ALWAYS composed is the tab chip — named
+    // deviation, see BUILD-1.17.10.)
+    val chipGate = remember { FocusGate() }
+    val focusReporter = LocalTvFocusReporter.current
+    val shellFocus = LocalTvShellFocus.current
+    val scheduleBody: @Composable () -> Unit = {
     Column(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
         // Title: 22u/600 in an H48u row, top gap 16u.
         Row(
@@ -475,6 +491,10 @@ private fun TvScheduleContent(
                         .background(if (selected) accent.copy(alpha = 0.18f) else TvColors.Surface2)
                         .border(du(2f), if (selected) accent else TvColors.Surface2, chipShape)
                         .tvFloatFocus(1.0f)
+                        .then(if (!mine) Modifier.focusGate(chipGate) else Modifier)
+                        .onFocusChanged { state ->
+                            if (!mine && state.isFocused) focusReporter?.invoke(chipGate)
+                        }
                         .clickable { myListTab = mine }
                         .padding(horizontal = du(20f), vertical = du(10f)),
                     contentAlignment = Alignment.Center
@@ -643,6 +663,21 @@ private fun TvScheduleContent(
                 }
             }
         }
+    }
+    }
+    // 1.17.10: the page host owns entry focus.
+    if (shellFocus != null) {
+        TvPageFocusHost(
+            route = "schedule",
+            coordinator = shellFocus,
+            preferredTargetGate = chipGate,
+            fallbackAnchorGate = chipGate,
+            modifier = Modifier.fillMaxSize()
+        ) { _ ->
+            scheduleBody()
+        }
+    } else {
+        scheduleBody()
     }
 }
 

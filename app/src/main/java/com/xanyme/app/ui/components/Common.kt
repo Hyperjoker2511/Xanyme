@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.xanyme.app.data.Media
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -754,135 +755,147 @@ object TvFocusMemory {
 }
 
 /**
- * 1.17.5 — THE FOCUS FIX. The owner's box convicted the old
- * claims in 1.17.4's own Diagnostics: "Last crash: 9 Dec
- * 2026, 22:13 — IllegalStateException: FocusRequester is
- * not initialized", beside the hero claim's failure note
- * ("The Play button's focus requester was still not
- * attached after 90 frames"). [FocusRequester.requestFocus]
- * THROWS when the requester is not attached to a composed
- * node, and a claim that races composition against a frame
- * counter loses that race on a slow box. Every focus claim
- * in the app now goes through this gate instead: the TARGET
- * records its own attachment (placed in the layout, cleared
- * on dispose) and a claim may only invoke requestFocus once
- * the target has actually attached — event-driven, never a
- * frame race. A claim whose target never attaches expires
- * silently; the belt-and-braces runCatching inside
- * [claimWhenAttached] means no IllegalStateException can
- * escape any focus path even if a node detaches mid-claim.
- */
-class FocusAttachGate {
-    var attached by mutableStateOf(false)
-}
-
-/** Records [gate] as attached while this node is placed. */
-@Composable
-fun Modifier.trackFocusAttach(gate: FocusAttachGate): Modifier {
-    DisposableEffect(gate) {
-        onDispose { gate.attached = false }
-    }
-    return this.onGloballyPositioned { gate.attached = true }
-}
-
-/**
- * The one legal way to claim focus (1.17.5): wait until
- * [gate] reports the target attached, then request. Returns
- * true when the request was issued without throwing; false
- * when the target never attached within [timeoutMs] — the
- * caller decides whether that deserves a Diagnostics note.
- * Never throws.
- */
-suspend fun FocusRequester.claimWhenAttached(
-    gate: FocusAttachGate,
-    timeoutMs: Long = 10_000L
-): Boolean =
-    withTimeoutOrNull(timeoutMs) {
-        snapshotFlow { gate.attached }.first { it }
-        runCatching { requestFocus() }.isSuccess
-    } ?: false
-
-/**
- * 1.17.7 — THE LINK TARGET. 1.17.5 gated every requestFocus()
- * CALL the app makes, and the owner's box still crashed
- * (10 Dec 2026, 09:09, browsing Home) with the same
- * IllegalStateException: FocusRequester is not initialized.
- * The calls were never the only road to that throw: a
- * `Modifier.focusProperties { up = …; down = … }` link hands
- * a FocusRequester to the FRAMEWORK, which evaluates it
- * inside its own focus search (FocusTraversal's
- * customFocusSearch → findFocusTargetNode) — outside every
- * runCatching the app owns. When the linked node has left
- * composition (a hero scrolled off, a row recycled), the
- * requester the framework is holding is unattached and the
- * evaluation itself throws.
+ * 1.17.10 — THE COUNTED GATE. One holder for everything a
+ * focus target needs: its [FocusRequester], a REF-COUNTED
+ * record of its node's attachment, and the only two legal
+ * ways focus is ever requested in this app ([claim] from a
+ * coroutine, [tryRequestFocus] synchronously).
  *
- * A link may therefore only ever point at a target that is
- * attached RIGHT NOW. This holder pairs the requester with
- * a live attachment flag written by a modifier node's
- * onAttach/onDetach — the pair that truly brackets a node's
- * life in the layout tree. (onGloballyPositioned cannot do
- * this job: it reports placement, never departure, which is
- * why the claim gate above is not reused here — a claim can
- * wait for a signal; a link is evaluated synchronously,
- * mid-search, and needs the answer already true or false.)
- * [linkRequester] is the only thing a focusProperties block
- * may read: the real requester while attached, else
- * [FocusRequester.Default] — ordinary geometric search,
- * which cannot throw.
+ * The history it closes: [FocusRequester.requestFocus]
+ * THROWS when the requester is not attached to a composed
+ * node ("FocusRequester is not initialized" — the crash
+ * the owner's box recorded on 9 Dec 2026, 22:13). The
+ * 1.17.5 fix gated every claim on a Boolean attachment
+ * flag (placed by onGloballyPositioned, cleared by a
+ * DisposableEffect); the 1.17.7 fix added a second Boolean
+ * holder for focusProperties links, because a link hands
+ * its requester to the FRAMEWORK, which evaluates it inside
+ * its own focus search — outside every guard the app owns —
+ * and an unattached requester throws there too.
+ *
+ * The nav-trap sift (SIFT-GEMINI-NAVTRAP-2026-12-10)
+ * convicted the Boolean itself: when two placements of one
+ * target overlap — a NavHost transition's dual tree, a
+ * lazy item's reuse — the dying placement's detach flips
+ * the flag false for the LIVE node, and claims wait out
+ * their timeouts against a button sitting on screen. This
+ * gate therefore counts attachments from a modifier NODE's
+ * onAttach/onDetach (the pair that truly brackets a node's
+ * life): the count reaches zero only when the last
+ * placement detaches, and [requesterOrDefault] gives links
+ * the 1.17.7 answer on the counted signal — the real
+ * requester while attached, else [FocusRequester.Default],
+ * ordinary geometric search, which cannot throw.
+ *
+ * ORDERING LAW: the tracking node ([trackFocusGate] /
+ * [focusGate]) sits AFTER the focusRequester in the
+ * modifier chain. Nodes attach in chain order and detach
+ * in reverse, so the count rises only after the
+ * FocusRequesterNode has attached and falls before it
+ * detaches — a positive count is proof the requester is
+ * initialized, and [tryRequestFocus]'s runCatching is the
+ * belt over those braces. No code outside this class calls
+ * requestFocus() at all.
  */
-class FocusLinkTarget {
+class FocusGate {
     val requester: FocusRequester = FocusRequester()
 
-    var attached: Boolean by mutableStateOf(false)
-        internal set
+    private val attachCount = MutableStateFlow(0)
+
+    /** True while at least one placement of the target node is attached. */
+    val isAttached: Boolean get() = attachCount.value > 0
 
     /** What a focusProperties link may point at right now. */
-    fun linkRequester(): FocusRequester =
-        if (attached) requester else FocusRequester.Default
+    fun requesterOrDefault(): FocusRequester =
+        if (isAttached) requester else FocusRequester.Default
+
+    internal fun nodeAttached() {
+        attachCount.value += 1
+    }
+
+    internal fun nodeDetached() {
+        attachCount.value = (attachCount.value - 1).coerceAtLeast(0)
+    }
+
+    /** Wait until the target attaches; false on timeout. */
+    suspend fun awaitAttached(timeoutMs: Long = 10_000L): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            attachCount.first { it > 0 }
+            true
+        } ?: false
+
+    /**
+     * The one synchronous focus request: false (never a
+     * throw) while unattached; otherwise the request is
+     * issued and any framework refusal is swallowed into
+     * the return value.
+     */
+    fun tryRequestFocus(): Boolean {
+        if (!isAttached) return false
+        return runCatching { requester.requestFocus() }.isSuccess
+    }
+
+    /**
+     * The one legal claim (the 1.17.5 discipline, on the
+     * counted gate): wait for the target's own attachment,
+     * then request. Returns true when the request was
+     * issued; false when the target never attached within
+     * [timeoutMs] — the caller decides whether that
+     * deserves a Diagnostics note.
+     */
+    suspend fun claim(timeoutMs: Long = 10_000L): Boolean =
+        awaitAttached(timeoutMs) && tryRequestFocus()
 }
 
-private class FocusLinkTargetNode(var target: FocusLinkTarget) : Modifier.Node() {
+private class FocusGateNode(var gate: FocusGate) : Modifier.Node() {
     override fun onAttach() {
-        target.attached = true
+        gate.nodeAttached()
     }
 
     override fun onDetach() {
-        target.attached = false
+        gate.nodeDetached()
     }
 }
 
-private class FocusLinkTargetElement(
-    private val target: FocusLinkTarget
-) : ModifierNodeElement<FocusLinkTargetNode>() {
-    override fun create(): FocusLinkTargetNode = FocusLinkTargetNode(target)
+private class FocusGateElement(
+    private val gate: FocusGate
+) : ModifierNodeElement<FocusGateNode>() {
+    override fun create(): FocusGateNode = FocusGateNode(gate)
 
-    override fun update(node: FocusLinkTargetNode) {
-        if (node.target !== target) {
-            if (node.isAttached) node.target.attached = false
-            node.target = target
-            if (node.isAttached) target.attached = true
+    override fun update(node: FocusGateNode) {
+        if (node.gate !== gate) {
+            if (node.isAttached) node.gate.nodeDetached()
+            node.gate = gate
+            if (node.isAttached) gate.nodeAttached()
         }
     }
 
     override fun InspectorInfo.inspectableProperties() {
-        name = "focusLinkTarget"
+        name = "focusGate"
     }
 
     override fun equals(other: Any?): Boolean =
-        other is FocusLinkTargetElement && other.target === target
+        other is FocusGateElement && other.gate === gate
 
-    override fun hashCode(): Int = System.identityHashCode(target)
+    override fun hashCode(): Int = System.identityHashCode(gate)
 }
 
 /**
- * Attach [target]'s requester to this node and track the
- * node's live attachment on the target (see [FocusLinkTarget]).
- * Replaces a bare `Modifier.focusRequester(requester)` on
- * every node another node's focusProperties link points at.
+ * Track [gate]'s attachment on this node. Append AFTER the
+ * chain's focusRequester(gate.requester) — see the ordering
+ * law on [FocusGate].
  */
-fun Modifier.focusLinkTarget(target: FocusLinkTarget): Modifier =
-    this.then(FocusLinkTargetElement(target)).focusRequester(target.requester)
+fun Modifier.trackFocusGate(gate: FocusGate): Modifier =
+    this.then(FocusGateElement(gate))
+
+/**
+ * Attach [gate] to this node: its requester plus the
+ * attachment tracker, in the ordering law's order. The one
+ * modifier a focus target (or a focusProperties link
+ * target) carries.
+ */
+fun Modifier.focusGate(gate: FocusGate): Modifier =
+    this.focusRequester(gate.requester).trackFocusGate(gate)
 
 /**
  * Attach to a focusable element identified by [key]; if that key is
@@ -892,15 +905,14 @@ fun Modifier.focusLinkTarget(target: FocusLinkTarget): Modifier =
  */
 @Composable
 fun Modifier.tvRestoreFocusKey(key: String): Modifier {
-    val requester = remember { FocusRequester() }
-    val gate = remember { FocusAttachGate() }
+    val gate = remember { FocusGate() }
     LaunchedEffect(key) {
         if (TvFocusMemory.lastFocusKey == key) {
             TvFocusMemory.lastFocusKey = null
-            requester.claimWhenAttached(gate)
+            gate.claim()
         }
     }
-    return this.focusRequester(requester).trackFocusAttach(gate)
+    return this.focusGate(gate)
 }
 
 /**
@@ -914,12 +926,11 @@ fun Modifier.tvInitialFocusIf(condition: Boolean): Modifier {
     // effect) so a condition that flips as state changes — e.g. the
     // first start-here row changing after an install — can never
     // break composition.
-    val requester = remember { FocusRequester() }
-    val gate = remember { FocusAttachGate() }
+    val gate = remember { FocusGate() }
     LaunchedEffect(condition) {
-        if (condition) requester.claimWhenAttached(gate)
+        if (condition) gate.claim()
     }
-    return this.focusRequester(requester).trackFocusAttach(gate)
+    return this.focusGate(gate)
 }
 
 /**
@@ -938,18 +949,18 @@ fun Modifier.tvInitialFocusIf(condition: Boolean): Modifier {
  */
 @Composable
 fun Modifier.tvClaimFocusUntilDelivered(condition: Boolean): Modifier {
-    val requester = remember { FocusRequester() }
-    val gate = remember { FocusAttachGate() }
+    val gate = remember { FocusGate() }
     var delivered by remember { mutableStateOf(false) }
     LaunchedEffect(condition, delivered) {
         if (condition && !delivered) {
-            // 1.17.5: attach-gated attempts instead of the
-            // 90-frame blind retry — each attempt first waits
-            // for the node's own attach signal, then the loop
+            // Attach-gated attempts instead of the 90-frame
+            // blind retry (1.17.5, on the counted gate since
+            // 1.17.10) — each attempt first waits for the
+            // node's own attach signal, then the loop
             // re-checks the node's own focus report.
             var attempts = 0
             while (!delivered && attempts < 5) {
-                requester.claimWhenAttached(gate, timeoutMs = 5_000L)
+                gate.claim(timeoutMs = 5_000L)
                 if (!delivered) {
                     attempts++
                     withFrameNanos { }
@@ -958,8 +969,7 @@ fun Modifier.tvClaimFocusUntilDelivered(condition: Boolean): Modifier {
         }
     }
     return this
-        .focusRequester(requester)
-        .trackFocusAttach(gate)
+        .focusGate(gate)
         .onFocusChanged { if (it.isFocused || it.hasFocus) delivered = true }
 }
 
@@ -969,10 +979,9 @@ fun Modifier.tvClaimFocusUntilDelivered(condition: Boolean): Modifier {
  */
 @Composable
 fun Modifier.tvInitialFocus(): Modifier {
-    val requester = remember { FocusRequester() }
-    val gate = remember { FocusAttachGate() }
-    LaunchedEffect(Unit) { requester.claimWhenAttached(gate) }
-    return this.focusRequester(requester).trackFocusAttach(gate)
+    val gate = remember { FocusGate() }
+    LaunchedEffect(Unit) { gate.claim() }
+    return this.focusGate(gate)
 }
 
 /**
@@ -990,21 +999,17 @@ fun Modifier.tvInitialFocus(): Modifier {
  * it was last. Rows report their focus by key (an
  * onFocusChanged with hasFocus on the row's wrapper is
  * enough — the tree's standing idiom) and register a
- * requester + attach gate for their primary stop;
+ * counted [FocusGate] for their primary stop;
  * [rememberNeighbourFocusClaim] watches the key order and
- * issues the claim through the one legal road
- * ([claimWhenAttached]) when the focused key vanishes.
+ * issues the claim through the gate when the focused key
+ * vanishes.
  */
 class NeighbourFocus {
-    val requesters = mutableMapOf<String, FocusRequester>()
-    val gates = mutableMapOf<String, FocusAttachGate>()
+    val gates = mutableMapOf<String, FocusGate>()
     var focusedKey: String? by mutableStateOf(null)
 
-    fun requesterFor(key: String): FocusRequester =
-        requesters.getOrPut(key) { FocusRequester() }
-
-    fun gateFor(key: String): FocusAttachGate =
-        gates.getOrPut(key) { FocusAttachGate() }
+    fun gateFor(key: String): FocusGate =
+        gates.getOrPut(key) { FocusGate() }
 }
 
 /**
@@ -1028,8 +1033,7 @@ fun rememberNeighbourFocusClaim(neighbour: NeighbourFocus, keysInOrder: List<Str
                 else -> keysInOrder.last()
             }
             if (target != null) {
-                neighbour.requesterFor(target)
-                    .claimWhenAttached(neighbour.gateFor(target))
+                neighbour.gateFor(target).claim()
                 neighbour.focusedKey = target
             }
         }
@@ -1044,15 +1048,14 @@ fun rememberNeighbourFocusClaim(neighbour: NeighbourFocus, keysInOrder: List<Str
  */
 @Composable
 fun Modifier.tvRestoreFocus(id: Int): Modifier {
-    val requester = remember { FocusRequester() }
-    val gate = remember { FocusAttachGate() }
+    val gate = remember { FocusGate() }
     LaunchedEffect(id) {
         if (TvFocusMemory.lastDetailsId == id) {
             TvFocusMemory.lastDetailsId = null
-            requester.claimWhenAttached(gate)
+            gate.claim()
         }
     }
-    return this.focusRequester(requester).trackFocusAttach(gate)
+    return this.focusGate(gate)
 }
 
 /**

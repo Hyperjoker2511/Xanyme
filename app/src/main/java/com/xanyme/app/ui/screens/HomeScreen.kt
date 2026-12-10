@@ -112,18 +112,20 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.ErrorView
-import com.xanyme.app.ui.components.FocusAttachGate
-import com.xanyme.app.ui.components.FocusLinkTarget
-import com.xanyme.app.ui.components.claimWhenAttached
-import com.xanyme.app.ui.components.focusLinkTarget
-import com.xanyme.app.ui.components.trackFocusAttach
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.LoadingRow
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
-import com.xanyme.app.ui.components.tvRestoreFocus
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvClaimOutcome
+import com.xanyme.app.ui.tv.TvClaimOutcomeKind
+import com.xanyme.app.ui.tv.TvClaimTargetKind
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
@@ -167,7 +169,8 @@ import kotlin.math.roundToInt
  * lesson — see the wiring account in TvHomeScreen). A
  * null target is a no-op.
  *
- * 1.17.7: the target is a [FocusLinkTarget], never a bare
+ * 1.17.7: the target is a gate (a [FocusGate] since
+ * 1.17.10), never a bare
  * FocusRequester. The old helper's promise — "a link can
  * never point at a node that isn't composed" — was only
  * half true: a null target was a no-op, but a NON-null
@@ -181,15 +184,15 @@ import kotlin.math.roundToInt
  * ordinary geometric search, which cannot throw.
  */
 private fun Modifier.focusLink(
-    upTarget: FocusLinkTarget? = null,
-    downTarget: FocusLinkTarget? = null
+    upTarget: FocusGate? = null,
+    downTarget: FocusGate? = null
 ): Modifier =
     if (upTarget == null && downTarget == null) {
         this
     } else {
         this.focusProperties {
-            if (upTarget != null) up = upTarget.linkRequester()
-            if (downTarget != null) down = downTarget.linkRequester()
+            if (upTarget != null) up = upTarget.requesterOrDefault()
+            if (downTarget != null) down = downTarget.requesterOrDefault()
         }
     }
 
@@ -1255,16 +1258,16 @@ private fun TvHomeScreen(
     // 1.17.9: initialised from HomeStateCache (see its tab
     // note) so returns restore the tab the viewer left.
     var tab by remember { mutableStateOf(HomeStateCache.tab) }
-    val tabTargets = remember { List(2) { FocusLinkTarget() } }
+    val tabTargets = remember { List(2) { FocusGate() } }
     // Hero buttons, in the spec's order: Play, My List,
     // More Info, Prev, Next.
-    val heroTargets = remember { List(5) { FocusLinkTarget() } }
-    val bannerTarget = remember { FocusLinkTarget() }
-    val noticeTarget = remember { FocusLinkTarget() }
+    val heroTargets = remember { List(5) { FocusGate() } }
+    val bannerTarget = remember { FocusGate() }
+    val noticeTarget = remember { FocusGate() }
     // The notice Dismiss pill's own focus, for the pill
     // treatment's caller half (white fill → black content).
     var noticeDismissFocused by remember { mutableStateOf(false) }
-    var firstRowEntryTarget by remember { mutableStateOf<FocusLinkTarget?>(null) }
+    var firstRowEntryTarget by remember { mutableStateOf<FocusGate?>(null) }
     // The trailer overlay (1.17.7): the YouTube id of the
     // trailer being watched full-screen, or null. Set by the
     // hero's Trailer button (which exists only when the hero
@@ -1352,50 +1355,29 @@ private fun TvHomeScreen(
     // row hooks keep writing false on their own real focus
     // gains, untouched.
     var heroFocusClaimed by remember { mutableStateOf(false) }
-    // 1.17.8: a pending Details return is a STATE sampled
-    // once at entry — not a race between the remembered
-    // poster's recomposition and the sweep timers below.
-    // The box convicted the race: the sweep (local settle,
-    // hero + 2.5 s) erased the id before the poster's row
-    // had republished through the staged pipeline, the
-    // return was forgotten, and focus parked on the rail
-    // with nothing composed to its right. While
-    // [returnPending] stands, the remembered poster owns
-    // this visit's landing: the sweep must not clear its
-    // id, the Play claim must not arm, and the fresh-entry
-    // row gate must not apply. It resolves exactly one of
-    // two ways — the poster recomposes and reclaims
-    // (tvRestoreFocus clears the id itself; the resolution
-    // effect below observes that), or the effect's ~4 s
-    // fallback clears the id and arms the Play claim so
-    // focus lands INSIDE the page, never on the rail.
-    // Either resolution is recorded to Diagnostics, so the
-    // owner's next test reads its own verdict.
-    val returnPendingAtEntry = remember { TvFocusMemory.lastDetailsId != null }
-    var returnPending by remember { mutableStateOf(returnPendingAtEntry) }
-    // 1.17.9: OBSERVED return landings — the only writers
-    // of the Diagnostics Return line now (see the
-    // resolution effect below). returnLandedPoster is set
-    // by a poster row's focus-gain hook while a return is
-    // pending; returnLandedPlay by the Play claim's own
-    // delivery, or by a hero focus gain after the fallback
-    // armed. The 1.17.8 line was written at ARM time and
-    // flatly contradicted the claim-failure card beside it
-    // on the owner's box ("Play took focus" next to "Play
-    // could not take focus"); nothing is recorded until
-    // focus is actually seen somewhere.
-    var returnLandedPoster by remember { mutableStateOf(false) }
-    var returnLandedPlay by remember { mutableStateOf(false) }
-    var returnFallbackArmed by remember { mutableStateOf(false) }
-    // The opening Play claim (kept shape): armed once per
-    // visit, never on a Details return; stood down by the
-    // first focus gain anywhere on Home.
-    var playClaimArmed by remember { mutableStateOf(!returnPendingAtEntry) }
-    // 1.17.5: Play's attach gate (fed by the button's own
-    // placement, via TvHero) and the claim's delivery flag
-    // (the scroll-back after listState keys on it).
-    val playAttachGate = remember { FocusAttachGate() }
+    // 1.17.10: the pending Details return is a STATE
+    // sampled once at entry (the 1.17.8 lesson stands —
+    // never a race). Everything the old arbitration did
+    // with timers — the sweep, the two-phase resolution,
+    // the Play-claim stand-down — is deleted: the page
+    // host owns this visit's entry claim now. While the
+    // return is unresolved, the remembered poster's row
+    // scroll machinery below runs and the poster's gate
+    // (reported up by its row as it composes) is the
+    // host's preferred target; the host's OBSERVED
+    // outcome resolves the return and writes the
+    // Diagnostics Return line — never an intention.
+    val returnIdAtEntry = remember { TvFocusMemory.lastDetailsId }
+    var returnResolved by remember { mutableStateOf(false) }
+    var returnPosterGate by remember { mutableStateOf<FocusGate?>(null) }
+    // Set only by the host's observed outcome (Play was
+    // the delivered preferred target) — the scroll-back
+    // and the open probe below key on it, as before.
     var playClaimDelivered by remember { mutableStateOf(false) }
+    // Any focus gain anywhere on the page (the hooks
+    // below funnel through onAnyFocusGain).
+    var pageFocusSeen by remember { mutableStateOf(false) }
+
     // 1.17.7: the 1.17.6 opening pin is REMOVED. It existed
     // to undo, after the fact, a scroll whose driver nobody
     // had named; the driver is now named and disarmed at the
@@ -1414,148 +1396,16 @@ private fun TvHomeScreen(
     // bring-into-view spec reads this on every focus-driven
     // scroll request.
     var heroFocusForSpec by remember { mutableStateOf(false) }
-    // The fresh-entry row gate (1.17.7): on a FRESH entry
-    // only (no Details return pending — structurally the
-    // negation of the 1.17.8 entry-sampled return state,
-    // so the gate cannot misfire on a return), the rows
-    // below the hero cannot take focus until the hero is
-    // ready (the Play claim delivered, or a flat 6 s
-    // fallback so a dead network can never leave the rows
-    // dead). This closes the ≈750 opening's other door:
-    // with the hero not yet composed, the framework's
-    // default focus could land on a first-row poster and
-    // the pivot dragged the page to it before Play
-    // existed. A Details RETURN is never gated — its
-    // remembered poster must be able to reclaim focus
-    // exactly as designed.
-    val freshEntry = !returnPendingAtEntry
-    var heroReady by remember { mutableStateOf(false) }
-    LaunchedEffect(playClaimDelivered) {
-        if (playClaimDelivered) heroReady = true
-    }
-    LaunchedEffect(Unit) {
-        delay(6_000)
-        heroReady = true
-    }
-    val rowsFocusGate: Modifier =
-        if (freshEntry && !heroReady) {
-            Modifier.focusProperties { canFocus = false }
-        } else {
-            Modifier
-        }
+
     fun onAnyFocusGain() {
-        // 1.17.4: the claim stands down only once focus has
-        // genuinely been inside the hero (its own delivery,
-        // or the viewer moved it there). Before 1.17.4, ANY
-        // focus gain anywhere on Home — including a framework
-        // default-focus landing on a row card in the first
-        // frames, before the hero even existed — cancelled
-        // the claim for the whole visit, leaving focus (and
-        // the bring-into-view scroll that answers it)
-        // wherever that default landing put it: Home could
-        // open already scrolled with no press from the
-        // viewer at all.
-        if (heroFocusClaimed) playClaimArmed = false
+        // 1.17.10: the claim stand-down this used to do is
+        // the page host's job now (its claim observes the
+        // page's focus itself). The hooks keep reporting
+        // through here so the page's focus life stays in
+        // one funnel.
+        pageFocusSeen = true
     }
 
-    LaunchedEffect(playClaimArmed, hero != null, tab) {
-        if (playClaimArmed && hero != null && tab == 0) {
-            // 1.17.5: event-driven and attach-gated — the
-            // claim waits for the Play button's OWN attach
-            // signal (playAttachGate, fed by the button's
-            // placement in TvHero) instead of racing a
-            // 90-frame counter. On the owner's box the hero
-            // composes later than that race lasted, so the
-            // old claim lost it on every open — and calling
-            // requestFocus on the unattached requester is
-            // what threw the 22:13 IllegalStateException
-            // ("FocusRequester is not initialized") that
-            // crashed the app on Settings → Home. The claim
-            // state is remembered per Home composition, which
-            // Navigation Compose disposes on navigate-away,
-            // so every Home entry re-arms and re-fires it.
-            val delivered = heroTargets[0].requester.claimWhenAttached(playAttachGate)
-            if (delivered) {
-                playClaimDelivered = true
-                // 1.17.9: a delivered claim IS an observed
-                // landing — the honest Return line's Play
-                // witness (see the resolution effect).
-                if (returnPending) returnLandedPlay = true
-            } else {
-                com.xanyme.app.data.Diagnostics.record(
-                    db, "Home hero", "home", "Focus claim",
-                    "Play could not take focus when the hero appeared.",
-                    "The Play button never attached while the opening claim was armed (10 s)."
-                )
-            }
-        }
-    }
-
-    // The stale focus-memory sweep (1.17.4): TvFocusMemory
-    // is a process-lifetime value, set on every poster →
-    // Details hop and cleared only when the same poster
-    // recomposes on Home and reclaims focus. If that poster
-    // is not on this Home (the lists moved on) or sits in a
-    // row the column never composes at rest, the memory is
-    // never cleared — and because playClaimArmed reads it at
-    // entry, every later Home entry starts with the Play
-    // claim suppressed and no reclaim coming: the framework's
-    // default focus decides the landing, and its
-    // bring-into-view can open Home already scrolled, on
-    // every open, with zero viewer input. Once this visit's
-    // data has settled, a memory STILL standing was never
-    // reclaimed: clear it and give Play its claim for this
-    // visit. A poster that did reclaim cleared the memory
-    // itself at composition, long before this runs, so the
-    // designed return-to-poster path is untouched.
-    //
-    // 1.17.6 (the cold-open fix): the sweep no longer waits
-    // for this visit's DATA. It used to key on cwLoaded &&
-    // !loading — cwLoaded being the end of up to ten
-    // sequential network lookups — so on a cold open with a
-    // slow or failing network it could lag past the whole
-    // opening, leaving the claim suppressed while the
-    // framework's default focus decided the landing. The
-    // sweep's question is LOCAL — "did the remembered
-    // poster recompose on this Home?" — so it now runs on
-    // local settle only: a beat after the hero first exists
-    // (the hero itself may be the local one, from Room),
-    // with a flat fallback timer for the no-hero entry
-    // (dead network, no local history).
-    //
-    // 1.17.8: the closing assumption of the 1.17.6 text —
-    // that a reclaiming poster always clears the memory
-    // "before either timer fires" — is what the box
-    // disproved: a poster in a late-republishing staged
-    // row composes AFTER hero + 2.5 s, so the sweep won
-    // the race and the return was forgotten. The sweep
-    // therefore no longer runs at all while a return is
-    // pending (see the guard in the function and the
-    // resolution effect after it); its stale-id job is
-    // kept for entries with no return pending.
-    fun sweepStaleFocusMemory() {
-        // 1.17.8: while a return is pending the sweep
-        // stands down entirely — the pending-return
-        // resolution effect below owns the id for this
-        // visit. The sweep keeps its original job only on
-        // entries with no return pending, timings
-        // unchanged.
-        if (returnPending) return
-        if (TvFocusMemory.lastDetailsId != null && !heroFocusClaimed) {
-            TvFocusMemory.lastDetailsId = null
-            playClaimArmed = true
-        }
-    }
-    LaunchedEffect(hero != null) {
-        if (hero != null) {
-            delay(2_500)
-            sweepStaleFocusMemory()
-        }
-    }
-    LaunchedEffect(Unit) {
-        delay(6_000)
-        sweepStaleFocusMemory()
-    }
 
     // Rotation (C-B9 — the only rule): every 9 s, only while
     // focus is inside the hero. Manual Prev/Next bumps
@@ -1601,21 +1451,21 @@ private fun TvHomeScreen(
     // Diagnostics button if composed, else the notice's
     // Dismiss, else the first row's entry card. Up from the
     // first row walks the same chain back to Play.
-    val heroDownTarget: FocusLinkTarget? = when {
+    val heroDownTarget: FocusGate? = when {
         allSourcesDown -> bannerTarget
         updateAvailable != null -> noticeTarget
         else -> firstRowEntryTarget
     }
-    val firstRowUpTarget: FocusLinkTarget = when {
+    val firstRowUpTarget: FocusGate = when {
         updateAvailable != null -> noticeTarget
         allSourcesDown -> bannerTarget
         else -> heroTargets[0]
     }
-    val bannerDownTarget: FocusLinkTarget? = when {
+    val bannerDownTarget: FocusGate? = when {
         updateAvailable != null -> noticeTarget
         else -> firstRowEntryTarget
     }
-    val noticeUpTarget: FocusLinkTarget =
+    val noticeUpTarget: FocusGate =
         if (allSourcesDown) bannerTarget else heroTargets[0]
 
     // The loading face (kept behaviour, new geometry): with
@@ -1732,7 +1582,7 @@ private fun TvHomeScreen(
         topAiring, trending, genreRows, loading, pendingRows,
         cwLoaded, localLoaded, allSourcesDown, updateAvailable
     ) {
-        val id = TvFocusMemory.lastDetailsId
+        val id = returnIdAtEntry
         var found: Pair<Int, Int>? = null
         if (id != null) {
             var idx = 1 // the hero item
@@ -1785,97 +1635,76 @@ private fun TvHomeScreen(
     // that row into the column's view so the poster
     // composes (its own claim then does the rest). Re-runs
     // as the published rows change under the pending return.
-    LaunchedEffect(returnPending, returnTarget) {
+    LaunchedEffect(returnResolved, returnTarget) {
         val target = returnTarget
-        if (returnPending && target != null) {
+        if (!returnResolved && target != null) {
             runCatching { listState.scrollToItem(target.first) }
         }
     }
 
-    // 1.17.9: the pending return's resolution — honest
-    // edition. FOUND on the owner's 1.17.8 box test: the
-    // 1.17.8 version of this effect wrote the Diagnostics
-    // Return line at the moment the fallback ARMED the Play
-    // claim ("poster never appeared — Play took focus"),
-    // while the claim itself had already failed and written
-    // its own card beside it ("Play could not take focus
-    // when the hero appeared") — two adjacent cards
-    // contradicting each other, because the line recorded
-    // an intention, not an observation. The line is now
-    // written ONLY from an observed focus gain:
-    // returnLandedPoster (a poster row's focus hook saw
-    // focus while the return was pending — the remembered
-    // poster clears the id itself in tvRestoreFocus, so
-    // flag and clear agree) or returnLandedPlay (the Play
-    // claim's own delivery, or a hero focus gain after the
-    // fallback armed). A third outcome — neither observed
-    // inside the window — is recorded as what it is.
-    //
-    // The fallback's order also changed (the round brief):
-    // the column scrolls to the TOP first and the Play
-    // claim arms only once the hero is back in view —
-    // arming against an off-screen hero is how the claim
-    // failed silently before.
-    LaunchedEffect(Unit) {
-        if (!returnPendingAtEntry) return@LaunchedEffect
-        // Phase 1: wait for the poster (its own clear of
-        // the id, or its row's observed focus gain).
-        var waitedMs = 0L
-        while (waitedMs <= 4_000L) {
-            if (TvFocusMemory.lastDetailsId == null || returnLandedPoster) break
-            delay(250)
-            waitedMs += 250
+    // 1.17.10: the pending return's resolution — the page
+    // host's OBSERVED entry-claim outcome, nothing else.
+    // The 1.17.9 edition of this code ran a two-phase
+    // timer effect and wrote the Diagnostics Return line
+    // from focus-hook flags; the host now observes the
+    // landing itself (delivered + which target kind, or
+    // timeout / cancelled) and this handler is the only
+    // writer of the line. The remembered id is cleared
+    // here, once, at resolution — the sweep that used to
+    // race it is deleted with the rest of the arbitration.
+    val onHomeClaimOutcome: (TvClaimOutcome) -> Unit = { outcome ->
+        if (outcome.delivered &&
+            outcome.target == TvClaimTargetKind.PREFERRED &&
+            outcome.targetGate === heroTargets[0]
+        ) {
+            playClaimDelivered = true
         }
-        if (TvFocusMemory.lastDetailsId == null || returnLandedPoster) {
-            returnPending = false
-            com.xanyme.app.data.Diagnostics.record(
-                db, "Home return", "home", "Return",
-                "Return: poster took focus",
-                "Observed: the remembered poster gained focus on the return to Home " +
-                    "(its row's focus hook reported the gain; the poster cleared its " +
-                    "return memory in tvRestoreFocus)."
-            )
-            return@LaunchedEffect
-        }
-        // Fallback: hero first, THEN arm the claim.
-        runCatching { listState.scrollToItem(0) }
-        TvFocusMemory.lastDetailsId = null
-        returnFallbackArmed = true
-        playClaimArmed = true
-        // Phase 2: wait for an observed landing — Play's
-        // delivery, or the poster arriving late after all.
-        waitedMs = 0L
-        while (waitedMs <= 4_000L) {
-            if (returnLandedPlay || returnLandedPoster) break
-            delay(250)
-            waitedMs += 250
-        }
-        returnPending = false
-        when {
-            returnLandedPoster -> com.xanyme.app.data.Diagnostics.record(
-                db, "Home return", "home", "Return",
-                "Return: poster took focus",
-                "Observed: the remembered poster gained focus during the fallback " +
-                    "window, after the column scrolled to its row."
-            )
-            returnLandedPlay -> com.xanyme.app.data.Diagnostics.record(
-                db, "Home return", "home", "Return",
-                "Return: poster never appeared — Play took focus",
-                "Observed: the remembered poster never gained focus; the column was " +
-                    "scrolled to the hero first and the Play claim then delivered " +
-                    "focus to Play."
-            )
-            else -> com.xanyme.app.data.Diagnostics.record(
-                db, "Home return", "home", "Return",
-                "Return: focus did not land in the page",
-                "Neither the remembered poster nor Play was observed gaining focus " +
-                    "within the return window; the Play claim was armed after " +
-                    "scrolling to the hero."
-            )
+        if (returnIdAtEntry != null && !returnResolved) {
+            returnResolved = true
+            TvFocusMemory.lastDetailsId = null
+            val posterGate = returnPosterGate
+            scope.launch {
+                when {
+                    outcome.delivered &&
+                        outcome.target == TvClaimTargetKind.PREFERRED &&
+                        posterGate != null &&
+                        outcome.targetGate === posterGate ->
+                        com.xanyme.app.data.Diagnostics.record(
+                            db, "Home return", "home", "Return",
+                            "Return: poster took focus",
+                            "Observed: the page host's entry claim delivered focus to " +
+                                "the remembered poster's gate on the return to Home."
+                        )
+                    outcome.delivered &&
+                        outcome.target == TvClaimTargetKind.PREFERRED ->
+                        com.xanyme.app.data.Diagnostics.record(
+                            db, "Home return", "home", "Return",
+                            "Return: poster never appeared — Play took focus",
+                            "Observed: the remembered poster never composed as the " +
+                                "claim's preferred target; the claim delivered focus " +
+                                "to the hero Play button instead."
+                        )
+                    outcome.delivered ->
+                        com.xanyme.app.data.Diagnostics.record(
+                            db, "Home return", "home", "Return",
+                            "Return: focus landed in the page, not on the poster",
+                            "Observed: the entry claim delivered focus inside Home " +
+                                "(target kind ${outcome.target}), but not to the " +
+                                "remembered poster."
+                        )
+                    else ->
+                        com.xanyme.app.data.Diagnostics.record(
+                            db, "Home return", "home", "Return",
+                            "Return: focus did not land in the page",
+                            "Observed: the entry claim ended ${outcome.kind} without " +
+                                "focus landing inside Home."
+                        )
+                }
+            }
         }
     }
 
-    // The probe's settle shot (1.17.4; trigger reworked
+
     // 1.17.6): once the hero exists, wait for the opening
     // Play claim to deliver — or a bounded beat, on a visit
     // where no claim runs (a Details return) — then give
@@ -1984,6 +1813,17 @@ private fun TvHomeScreen(
                 probeHeroTopPx = coords.positionInWindow().y.toInt()
             }
         }
+        // 1.17.10: the whole tab body lives inside the
+        // page focus host (see TvPageFocusHost): the host
+        // owns this visit's entry claim — the remembered
+        // poster's gate on a Details return, Play
+        // otherwise — with the Anime tab chip as the
+        // always-composed fallback anchor. The body's own
+        // arbitration (sweep, two-phase resolution,
+        // fresh-entry row gate) is deleted; nothing in
+        // here claims entry focus any more.
+        val shellFocus = LocalTvShellFocus.current
+        val homeBody: @Composable () -> Unit = {
         // 1.17.0 (Home design v2): no header row — the switch
         // pill floats over the content at the top-right (see
         // the TvHomeHeader call after the when), and the hero
@@ -2184,7 +2024,6 @@ private fun TvHomeScreen(
                                     },
                                     targets = heroTargets,
                                     probeModifier = heroProbeModifier,
-                                    playAttachGate = playAttachGate,
                                     upTarget = tabTargets[0],
                                     downTarget = heroDownTarget,
                                     onTrailer = h.trailerYoutubeId()?.let { ytId ->
@@ -2195,14 +2034,6 @@ private fun TvHomeScreen(
                                             heroFocusClaimed = true
                                             heroFocusInside = true
                                             probeFocusLabel = "Play"
-                                            // 1.17.9: a hero focus
-                                            // gain after the return
-                                            // fallback armed is the
-                                            // honest Return line's
-                                            // Play witness.
-                                            if (returnPending && returnFallbackArmed) {
-                                                returnLandedPlay = true
-                                            }
                                             onAnyFocusGain()
                                         } else if (heroFocusClaimed) {
                                             heroFocusInside = false
@@ -2258,7 +2089,7 @@ private fun TvHomeScreen(
                         // solid background below the hero.
                         if (allSourcesDown) {
                             item(key = "banner") {
-                                Box(modifier = rowsFocusGate) {
+                                Box {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2291,7 +2122,7 @@ private fun TvHomeScreen(
                                                 RoundedCornerShape(du(10f))
                                             )
                                             .tvBoxFocus()
-                                            .focusLinkTarget(bannerTarget)
+                                            .focusGate(bannerTarget)
                                             .focusLink(
                                                 upTarget = heroTargets[0],
                                                 downTarget = bannerDownTarget
@@ -2322,7 +2153,7 @@ private fun TvHomeScreen(
                         // slim dismissible line.
                         if (updateAvailable != null) {
                             item(key = "notice") {
-                                Box(modifier = rowsFocusGate) {
+                                Box {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2343,7 +2174,7 @@ private fun TvHomeScreen(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(du(20f)))
                                             .tvPillFocus()
-                                            .focusLinkTarget(noticeTarget)
+                                            .focusGate(noticeTarget)
                                             .focusLink(
                                                 upTarget = noticeUpTarget,
                                                 downTarget = firstRowEntryTarget
@@ -2421,13 +2252,11 @@ private fun TvHomeScreen(
                         }
                         if (cwItems.isNotEmpty()) {
                             item(key = "row-cw") {
-                                // 1.17.7: the fresh-entry gate
-                                // (rowsFocusGate) wraps the row,
-                                // and the row's LazyRow
+                                // 1.17.7: the row's LazyRow
                                 // re-provides the PLATFORM
                                 // bring-into-view spec — the Home
                                 // override governs the column only.
-                                Box(modifier = rowsFocusGate) {
+                                Box {
                                 CompositionLocalProvider(
                                     LocalBringIntoViewSpec provides platformBringIntoViewSpec
                                 ) {
@@ -2436,17 +2265,18 @@ private fun TvHomeScreen(
                                     isFirstRow = firstRowKey == "cw",
                                     firstRowUpTarget = firstRowUpTarget,
                                     onFirstRowEntry = { firstRowEntryTarget = it },
-                                    restoreFocusIndex = cwItems.indexOfFirst {
-                                        it.first.id == TvFocusMemory.lastDetailsId
+                                    restoreFocusIndex = if (returnResolved) {
+                                        -1
+                                    } else {
+                                        cwItems.indexOfFirst { it.first.id == returnIdAtEntry }
+                                    },
+                                    onPosterGate = { id, gate ->
+                                        if (id == returnIdAtEntry) returnPosterGate = gate
                                     },
                                     onFocusGain = {
                                         onAnyFocusGain()
                                         heroFocusInside = false
                                         probeFocusLabel = "Poster"
-                                        // 1.17.9: an observed
-                                        // poster landing on a
-                                        // pending return.
-                                        if (returnPending) returnLandedPoster = true
                                     },
                                     onOpenDetails = onOpenDetails,
                                     onPosterLongClick = { onPosterLongClick(it, true) }
@@ -2467,7 +2297,7 @@ private fun TvHomeScreen(
                         for ((key, title, items) in orderedRows) {
                             if (items.isNotEmpty()) {
                                 item(key = "row-$key") {
-                                    Box(modifier = rowsFocusGate) {
+                                    Box {
                                     CompositionLocalProvider(
                                         LocalBringIntoViewSpec provides platformBringIntoViewSpec
                                     ) {
@@ -2478,17 +2308,18 @@ private fun TvHomeScreen(
                                         isFirstRow = firstRowKey == key,
                                         firstRowUpTarget = firstRowUpTarget,
                                         onFirstRowEntry = { firstRowEntryTarget = it },
-                                        restoreFocusIndex = items.indexOfFirst {
-                                            it.id == TvFocusMemory.lastDetailsId
+                                        restoreFocusIndex = if (returnResolved) {
+                                            -1
+                                        } else {
+                                            items.indexOfFirst { it.id == returnIdAtEntry }
+                                        },
+                                        onPosterGate = { id, gate ->
+                                            if (id == returnIdAtEntry) returnPosterGate = gate
                                         },
                                         onFocusGain = {
                                             onAnyFocusGain()
                                             heroFocusInside = false
                                             probeFocusLabel = "Poster"
-                                            // 1.17.9: an observed
-                                            // poster landing on a
-                                            // pending return.
-                                            if (returnPending) returnLandedPoster = true
                                         },
                                         onOpenDetails = onOpenDetails,
                                         onPosterLongClick = { onPosterLongClick(it, false) }
@@ -2509,6 +2340,25 @@ private fun TvHomeScreen(
                     }
                 }
             }
+        }
+        if (shellFocus != null) {
+            TvPageFocusHost(
+                route = "home",
+                coordinator = shellFocus,
+                preferredTargetGate = if (tab == 0) {
+                    returnPosterGate ?: heroTargets[0]
+                } else {
+                    null
+                },
+                fallbackAnchorGate = tabTargets[0],
+                onClaimOutcome = onHomeClaimOutcome,
+                modifier = Modifier.fillMaxSize()
+            ) { _ ->
+                homeBody()
+            }
+        } else {
+            homeBody()
+        }
         if (showFace) {
             TvHomeLoading(
                 modifier = Modifier
@@ -2564,14 +2414,15 @@ private fun TvHomeScreen(
  * up-target is segment 0; a segment's down-target is Play
  * on tab 0) — guarded, because inside the hero the pill
  * now detaches when scrolled off, which is exactly the
- * case FocusLinkTarget exists for.
+ * case the counted FocusGate's attach-aware link
+ * exists for.
  */
 @Composable
 private fun TvHomeHeader(
     selected: Int,
     onSelect: (Int) -> Unit,
-    tabTargets: List<FocusLinkTarget>,
-    downTarget: FocusLinkTarget?,
+    tabTargets: List<FocusGate>,
+    downTarget: FocusGate?,
     onFocusGain: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2613,11 +2464,12 @@ private fun TvHomeHeader(
 private fun TvHeaderTab(
     label: String,
     selected: Boolean,
-    target: FocusLinkTarget,
-    downTarget: FocusLinkTarget?,
+    target: FocusGate,
+    downTarget: FocusGate?,
     onFocusGain: () -> Unit,
     onClick: () -> Unit
 ) {
+    val focusReporter = LocalTvFocusReporter.current
     // ONE focus signal (1.17.7): the segment's fill and its
     // text colour both read THIS `focused` state, written by
     // the one onFocusChanged on this node. Before, the fill
@@ -2682,12 +2534,15 @@ private fun TvHeaderTab(
                     Modifier
                 }
             )
-            .focusLinkTarget(target)
+            .focusGate(target)
             .focusLink(downTarget = downTarget)
             .clickable(onClick = onClick)
             .onFocusChanged { state ->
                 focused = state.isFocused
-                if (state.isFocused) onFocusGain()
+                if (state.isFocused) {
+                    focusReporter?.invoke(target)
+                    onFocusGain()
+                }
             }
             .padding(
                 horizontal = du(TvHomeSpec.TAB_PAD_H),
@@ -2745,9 +2600,9 @@ fun TvHero(
     onToggleList: () -> Unit,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
-    targets: List<FocusLinkTarget>? = null,
-    upTarget: FocusLinkTarget? = null,
-    downTarget: FocusLinkTarget? = null,
+    targets: List<FocusGate>? = null,
+    upTarget: FocusGate? = null,
+    downTarget: FocusGate? = null,
     // 1.17.7: the Trailer button's action — non-null only
     // when this hero show has a playable (YouTube) trailer.
     onTrailer: (() -> Unit)? = null,
@@ -2757,26 +2612,21 @@ fun TvHero(
     // 1.17.4: the Home-at-open probe's layout hook, applied
     // to the hero's root so Diagnostics can read the hero's
     // measured height and window position off the box.
-    probeModifier: Modifier = Modifier,
-    // 1.17.5: the opening claim's attach gate — Play records
-    // its own attachment here, and TvHomeScreen's claim waits
-    // on it instead of racing frames.
-    playAttachGate: FocusAttachGate? = null
+    probeModifier: Modifier = Modifier
 ) {
-    val internalPlayTarget = remember { FocusLinkTarget() }
-    val internalPlayGate = remember { FocusAttachGate() }
-    // The gate Play tracks: the caller's (TV Home's opening
-    // claim) when external targets ride in, this hero's
-    // own otherwise — either way the button's placement is
-    // what every claim on it waits for (1.17.5).
-    val effectivePlayGate = (if (targets != null) playAttachGate else null) ?: internalPlayGate
+    // 1.17.10: Play's counted gate — the caller's first
+    // hero target on TV Home (the page host's preferred
+    // target), this hero's own in direct compositions.
+    val internalPlayGate = remember { FocusGate() }
+    val playGate = targets?.getOrNull(0) ?: internalPlayGate
+    val focusReporter = LocalTvFocusReporter.current
     if (claimInitialFocus) {
         LaunchedEffect(Unit) {
-            internalPlayTarget.requester.claimWhenAttached(effectivePlayGate)
+            playGate.claim()
             onInitialFocusClaimed()
         }
     }
-    val playTarget = targets?.getOrNull(0) ?: internalPlayTarget
+    val playTarget = playGate
     // 1.17.1 (Defect 1): the hero's CONTROLS sit inside the
     // safe frame — the copy block and the buttons row start
     // after its left inset, Prev/Next + dots end before its
@@ -2989,8 +2839,8 @@ fun TvHero(
                     icon = Icons.Filled.PlayArrow,
                     label = "Play",
                     primary = true,
-                    target = playTarget,
-                    attachGate = effectivePlayGate,
+                    gate = playTarget,
+                    onFocused = { focusReporter?.invoke(playTarget) },
                     upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onPlay
@@ -2999,7 +2849,7 @@ fun TvHero(
                     icon = if (inList) Icons.Filled.Check else Icons.Filled.Add,
                     label = "My List",
                     primary = false,
-                    target = targets?.getOrNull(1),
+                    gate = targets?.getOrNull(1),
                     upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onToggleList
@@ -3008,7 +2858,7 @@ fun TvHero(
                     icon = Icons.Filled.Info,
                     label = "More Info",
                     primary = false,
-                    target = targets?.getOrNull(2),
+                    gate = targets?.getOrNull(2),
                     upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onMoreInfo
@@ -3024,7 +2874,7 @@ fun TvHero(
                         icon = Icons.Filled.Movie,
                         label = "Trailer",
                         primary = false,
-                        target = null,
+                        gate = null,
                         upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onTrailer
@@ -3087,7 +2937,7 @@ fun TvHero(
                     TvHeroStepButton(
                         icon = Icons.Filled.ChevronLeft,
                         contentDescription = "Prev",
-                        target = targets?.getOrNull(3),
+                        gate = targets?.getOrNull(3),
                         upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onPrevious
@@ -3097,7 +2947,7 @@ fun TvHero(
                     TvHeroStepButton(
                         icon = Icons.Filled.ChevronRight,
                         contentDescription = "Next",
-                        target = targets?.getOrNull(4),
+                        gate = targets?.getOrNull(4),
                         upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onNext
@@ -3120,9 +2970,9 @@ fun TvHero(
 private fun TvHeroStepButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
-    target: FocusLinkTarget?,
-    upTarget: FocusLinkTarget?,
-    downTarget: FocusLinkTarget?,
+    target: FocusGate?,
+    upTarget: FocusGate?,
+    downTarget: FocusGate?,
     onClick: () -> Unit
 ) {
     Box(
@@ -3132,7 +2982,7 @@ private fun TvHeroStepButton(
             .background(Color.Black.copy(alpha = 0.50f))
             .border(1.dp, Color.White.copy(alpha = 0.30f), CircleShape)
             .tvBoxFocus(CircleShape)
-            .then(if (target != null) Modifier.focusLinkTarget(target) else Modifier)
+            .then(if (target != null) Modifier.focusGate(target) else Modifier)
             .focusLink(upTarget = upTarget, downTarget = downTarget)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -3158,10 +3008,10 @@ private fun TvHeroButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     primary: Boolean,
-    target: FocusLinkTarget?,
-    attachGate: FocusAttachGate? = null,
-    upTarget: FocusLinkTarget?,
-    downTarget: FocusLinkTarget?,
+    gate: FocusGate? = null,
+    upTarget: FocusGate?,
+    downTarget: FocusGate?,
+    onFocused: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(du(TvHomeSpec.HERO_BTN_RADIUS))
@@ -3178,9 +3028,9 @@ private fun TvHeroButton(
                 }
             )
             .tvBoxFocus()
-            .then(if (target != null) Modifier.focusLinkTarget(target) else Modifier)
-            .then(if (attachGate != null) Modifier.trackFocusAttach(attachGate) else Modifier)
+            .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
             .focusLink(upTarget = upTarget, downTarget = downTarget)
+            .onFocusChanged { state -> if (state.isFocused) onFocused() }
             .clickable(onClick = onClick)
             .padding(
                 horizontal = du(
@@ -3249,15 +3099,20 @@ internal fun TvPosterRow(
     items: List<Media>,
     posterScale: Float,
     isFirstRow: Boolean,
-    firstRowUpTarget: FocusLinkTarget,
-    onFirstRowEntry: (FocusLinkTarget) -> Unit,
+    firstRowUpTarget: FocusGate,
+    onFirstRowEntry: (FocusGate) -> Unit,
     onFocusGain: () -> Unit,
     onOpenDetails: (Int) -> Unit,
     onPosterLongClick: (Media) -> Unit,
+    // 1.17.10: every composed card reports its counted
+    // gate up, so the screen can name the remembered
+    // poster's gate as the page host's preferred target.
+    onPosterGate: (Int, FocusGate) -> Unit = { _, _ -> },
     // 1.17.9: the index of the remembered (return) poster
     // in this row, or -1 — the row scrolls it into its own
-    // view so it composes and its tvRestoreFocus claim can
-    // fire (a poster off the row's right edge never
+    // view so it composes and its gate can be the page
+    // host's preferred target (a poster off the row's
+    // right edge never
     // composed, the horizontal twin of the column problem).
     restoreFocusIndex: Int = -1
 ) {
@@ -3316,7 +3171,8 @@ internal fun TvPosterRow(
         ) {
             items(items, key = { it.id }) { media ->
                 val index = items.indexOf(media)
-                val cardTarget = remember(media.id) { FocusLinkTarget() }
+                val cardTarget = remember(media.id) { FocusGate() }
+                LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
                 if (isFirstRow && index == 0) {
                     LaunchedEffect(Unit) { onFirstRowEntry(cardTarget) }
                 }
@@ -3372,12 +3228,13 @@ private fun TvPosterCard(
     posterScale: Float,
     index: Int,
     replayKey: Any?,
-    focusTarget: FocusLinkTarget,
-    upTarget: FocusLinkTarget?,
+    focusTarget: FocusGate,
+    upTarget: FocusGate?,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val focusReporter = LocalTvFocusReporter.current
     val w = TvHomeSpec.POSTER_W * posterScale
     val h = TvHomeSpec.POSTER_H * posterScale
     val artShape = RoundedCornerShape(du(TvHomeSpec.POSTER_RADIUS))
@@ -3394,12 +3251,16 @@ private fun TvPosterCard(
                 .size(du(w), du(h))
                 .clip(artShape)
                 .background(TvColors.Surface2)
-                .focusLinkTarget(focusTarget)
+                .focusGate(focusTarget)
                 .tvFloatFocus(1.06f)
                 .focusLink(upTarget = upTarget)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .onFocusChanged { state -> if (state.isFocused) onFocused() }
-                .then(Modifier.tvRestoreFocus(media.id))
+                .onFocusChanged { state ->
+                    if (state.isFocused) {
+                        focusReporter?.invoke(focusTarget)
+                        onFocused()
+                    }
+                }
         ) {
             val artUrl = media.coverUrl()
             if (artUrl != null) {
@@ -3549,11 +3410,15 @@ private fun TvPosterCard(
 private fun TvContinueWatchingRow(
     items: List<Pair<Media, WatchProgress>>,
     isFirstRow: Boolean,
-    firstRowUpTarget: FocusLinkTarget,
-    onFirstRowEntry: (FocusLinkTarget) -> Unit,
+    firstRowUpTarget: FocusGate,
+    onFirstRowEntry: (FocusGate) -> Unit,
     onFocusGain: () -> Unit,
     onOpenDetails: (Int) -> Unit,
     onPosterLongClick: (Media) -> Unit,
+    // 1.17.10: every composed card reports its counted
+    // gate up, so the screen can name the remembered
+    // poster's gate as the page host's preferred target.
+    onPosterGate: (Int, FocusGate) -> Unit = { _, _ -> },
     // 1.17.9: the remembered (return) poster's index in
     // this row, or -1 — see TvPosterRow's copy.
     restoreFocusIndex: Int = -1
@@ -3595,7 +3460,8 @@ private fun TvContinueWatchingRow(
         ) {
             items(items, key = { it.first.id }) { (media, progress) ->
                 val index = items.indexOfFirst { it.first.id == media.id }
-                val cardTarget = remember(media.id) { FocusLinkTarget() }
+                val cardTarget = remember(media.id) { FocusGate() }
+                LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
                 if (isFirstRow && index == 0) {
                     LaunchedEffect(Unit) { onFirstRowEntry(cardTarget) }
                 }
@@ -3638,12 +3504,13 @@ private fun TvContinueWatchingCard(
     progress: WatchProgress,
     index: Int,
     replayKey: Any?,
-    focusTarget: FocusLinkTarget,
-    upTarget: FocusLinkTarget?,
+    focusTarget: FocusGate,
+    upTarget: FocusGate?,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val focusReporter = LocalTvFocusReporter.current
     val artShape = RoundedCornerShape(du(TvHomeSpec.CW_RADIUS))
     val fraction = if (progress.durationMs > 0) {
         (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -3662,12 +3529,16 @@ private fun TvContinueWatchingCard(
                 .size(du(TvHomeSpec.CW_W), du(TvHomeSpec.CW_H))
                 .clip(artShape)
                 .background(TvColors.Surface2)
-                .focusLinkTarget(focusTarget)
+                .focusGate(focusTarget)
                 .tvFloatFocus(1.05f)
                 .focusLink(upTarget = upTarget)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .onFocusChanged { state -> if (state.isFocused) onFocused() }
-                .then(Modifier.tvRestoreFocus(media.id))
+                .onFocusChanged { state ->
+                    if (state.isFocused) {
+                        focusReporter?.invoke(focusTarget)
+                        onFocused()
+                    }
+                }
         ) {
             val artUrl = media.bannerImage ?: media.coverUrl()
             if (artUrl != null) {

@@ -37,8 +37,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -145,14 +153,31 @@ internal object TvRailSpec {
  * order on its own; only the two END stops remain wired:
  * Up from Home and Down from Settings stay put
  * (FocusRequester.Cancel — a framework constant, never an
- * unattached requester). Right leaves the bar by ordinary
- * spatial focus movement, as before.
+ * unattached requester).
+ *
+ * 1.17.10 (the nav-trap round): Right no longer leaves the
+ * bar by ordinary spatial movement. Geometric Right was
+ * the trap's second failure: the focused item, expanded
+ * into its labelled pill, could stand wider than the page
+ * control to its right, and the framework's beam search
+ * then found NO legal candidate — focus stayed on the
+ * rail with every press. Right is now WIRED to the active
+ * page's focus host (the coordinator's attach-aware
+ * answer), the items carry counted [FocusGate]s owned by
+ * the coordinator, and any D-pad press on the bar marks
+ * the current entry token user-cancelled, so a page's
+ * pending entry claim stands down instead of fighting the
+ * viewer. Pressing the item of the page already showing
+ * ENTERS the page (the coordinator mints a fresh token and
+ * the page's claim re-runs) — before this round that press
+ * was a genuine no-op (same-route navigate +
+ * launchSingleTop), the trap's third failure.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvRail(
     currentRoute: String,
-    itemRequesters: List<FocusRequester>,
+    coordinator: TvShellFocusCoordinator,
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -173,6 +198,25 @@ fun TvRail(
     ) {
         Column(
             modifier = Modifier
+                .onPreviewKeyEvent { event ->
+                    // The viewer's own rail input (1.17.10):
+                    // any D-pad press on the bar stands the
+                    // current token's pending entry claim
+                    // down — the claim never fights the
+                    // viewer for focus. Observed only, never
+                    // consumed: the press still does its own
+                    // work (move, or click on KeyUp).
+                    if (event.type == KeyEventType.KeyDown) {
+                        when (event.key) {
+                            Key.DirectionUp, Key.DirectionDown,
+                            Key.DirectionLeft, Key.DirectionRight,
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter ->
+                                coordinator.markUserRailInput()
+                            else -> Unit
+                        }
+                    }
+                    false
+                }
                 .padding(
                     horizontal = du(TvRailSpec.BAR_PAD_H),
                     vertical = du(TvRailSpec.BAR_PAD_V)
@@ -184,7 +228,7 @@ fun TvRail(
                 RailItem(
                     item = item,
                     selected = currentRoute == item.route,
-                    requester = itemRequesters[index],
+                    gate = coordinator.railGateAt(index),
                     // 1.17.7: only the end stops are wired
                     // (Cancel); neighbours are reached by
                     // geometric search — see this file's KDoc.
@@ -198,7 +242,41 @@ fun TvRail(
                     } else {
                         null
                     },
-                    onClick = { onNavigate(item.route) }
+                    // 1.17.10: Right is wired to the active
+                    // page's focus host — never geometry
+                    // (see this file's KDoc).
+                    rightRequester = { coordinator.activePageHostGateOrDefault() },
+                    onBounds = { bounds -> coordinator.noteRailItemFocused(bounds) },
+                    onClick = {
+                        if (item.route == currentRoute) {
+                            // Re-selecting the showing page
+                            // ENTERS it (1.17.10): a fresh
+                            // token re-runs the page's entry
+                            // claim. Before this round the
+                            // press navigated to the same
+                            // route with launchSingleTop —
+                            // a genuine no-op.
+                            coordinator.probeDeduped(
+                                "rail:reselect:${item.route}", "Rail",
+                                "Rail: ${item.label} pressed again — entering the page",
+                                "The viewer pressed the rail item of the page " +
+                                    "already showing (${item.route}); the shell " +
+                                    "minted a fresh entry token so the page's " +
+                                    "focus claim re-runs."
+                            )
+                            coordinator.requestEnterCurrentPage()
+                        } else {
+                            coordinator.probeDeduped(
+                                "rail:click:${item.route}", "Rail",
+                                "Rail: ${item.label} pressed",
+                                "The viewer pressed the ${item.label} rail item " +
+                                    "on the $currentRoute page; navigating to " +
+                                    "${item.route}."
+                            )
+                            coordinator.beginTabNavigation()
+                            onNavigate(item.route)
+                        }
+                    }
                 )
                 if (index < TV_RAIL_ITEMS.lastIndex) {
                     Spacer(modifier = Modifier.height(du(TvRailSpec.TILE_GAP)))
@@ -223,9 +301,11 @@ fun TvRail(
 private fun RailItem(
     item: TvRailItem,
     selected: Boolean,
-    requester: FocusRequester,
+    gate: FocusGate,
     upRequester: FocusRequester?,
     downRequester: FocusRequester?,
+    rightRequester: () -> FocusRequester,
+    onBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -234,20 +314,22 @@ private fun RailItem(
     Row(
         modifier = Modifier
             .height(du(TvRailSpec.TILE))
-            .focusRequester(requester)
+            .focusGate(gate)
             .onFocusChanged { state ->
                 focused = state.isFocused || state.hasFocus
             }
-            .then(
-                if (upRequester != null || downRequester != null) {
-                    Modifier.focusProperties {
-                        if (upRequester != null) up = upRequester
-                        if (downRequester != null) down = downRequester
-                    }
-                } else {
-                    Modifier
-                }
-            )
+            .onGloballyPositioned { coords ->
+                // The Rank-1 witness (1.17.10): while this
+                // item holds focus, its bounds are the
+                // coordinator's record — a claim timeout's
+                // Diagnostics line reads them back.
+                if (focused) onBounds(coords.boundsInWindow())
+            }
+            .focusProperties {
+                if (upRequester != null) up = upRequester
+                if (downRequester != null) down = downRequester
+                right = rightRequester()
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null

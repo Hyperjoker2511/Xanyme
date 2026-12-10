@@ -35,9 +35,17 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.HistoryEntry
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.focus.onFocusChanged
+import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.SafeMargins
+import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvClaimFocusUntilDelivered
 import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.SurfaceFill
 import com.xanyme.app.ui.tv.TvColors
@@ -73,7 +81,10 @@ import java.util.Locale
 fun HistoryScreen(
     isTv: Boolean,
     db: AppDatabase,
-    onOpenDetails: (Int) -> Unit
+    onOpenDetails: (Int) -> Unit,
+    // 1.17.10: the empty state's door (TV) — wired by
+    // MainActivity to the Search tab.
+    onBrowse: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val history by db.history().all().collectAsState(initial = emptyList())
@@ -94,6 +105,14 @@ fun HistoryScreen(
         progressRows.groupBy { it.mediaId }
     }
 
+    // 1.17.10: the page host's targets — the first row's
+    // gate when rows exist, the empty state's button gate
+    // when they don't (both always composed in their case).
+    val firstRowGate = remember { FocusGate() }
+    val emptyGate = remember { FocusGate() }
+    val shellFocus = LocalTvShellFocus.current
+
+    val historyList: @Composable () -> Unit = {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -117,12 +136,30 @@ fun HistoryScreen(
         }
         if (animeRows.isEmpty()) {
             item {
-                Text(
-                    "Nothing here yet. Anime you watch will appear in this list.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = if (isTv) su(15f) else 15.sp,
-                    modifier = Modifier.padding(top = 24.dp)
-                )
+                Column {
+                    Text(
+                        "Nothing here yet. Anime you watch will appear in this list.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = if (isTv) su(15f) else 15.sp,
+                        modifier = Modifier.padding(top = 24.dp)
+                    )
+                    // 1.17.10 (audit: an empty TV History
+                    // had NO focusable element at all): a
+                    // real button, in plain words — it is
+                    // also the page host's fallback anchor.
+                    if (isTv) {
+                        Button(
+                            onClick = onBrowse,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .padding(top = 16.dp)
+                                .focusGate(emptyGate)
+                        ) { Text("Find something to watch") }
+                    }
+                }
             }
         }
         itemsIndexed(animeRows, key = { _, e -> e.mediaId }) { index, entry ->
@@ -135,6 +172,7 @@ fun HistoryScreen(
                 watchedLabel = timeFormat.format(Date(entry.watchedAt)),
                 isTv = isTv,
                 claimFocus = isTv && index == 0,
+                gate = if (isTv && index == 0) firstRowGate else null,
                 onClick = if (entry.mediaId > 0) {
                     { onOpenDetails(entry.mediaId) }
                 } else {
@@ -143,6 +181,21 @@ fun HistoryScreen(
             )
         }
         item { Spacer(modifier = Modifier.height(48.dp)) }
+    }
+    }
+    // 1.17.10: the page host owns entry focus on TV.
+    if (isTv && shellFocus != null) {
+        TvPageFocusHost(
+            route = "history",
+            coordinator = shellFocus,
+            preferredTargetGate = if (animeRows.isEmpty()) emptyGate else firstRowGate,
+            fallbackAnchorGate = if (animeRows.isEmpty()) emptyGate else firstRowGate,
+            modifier = Modifier.fillMaxSize()
+        ) { _ ->
+            historyList()
+        }
+    } else {
+        historyList()
     }
 }
 
@@ -153,8 +206,12 @@ private fun HistoryRow(
     watchedLabel: String,
     isTv: Boolean,
     claimFocus: Boolean,
-    onClick: (() -> Unit)?
+    onClick: (() -> Unit)?,
+    // 1.17.10: the first row's counted gate (the page
+    // host's target); null on every other row.
+    gate: FocusGate? = null
 ) {
+    val focusReporter = LocalTvFocusReporter.current
     val posterW = if (isTv) du(54f) else 54.dp
     val posterH = if (isTv) du(81f) else 81.dp
     val shape = RoundedCornerShape(if (isTv) du(10f) else 10.dp)
@@ -169,6 +226,10 @@ private fun HistoryRow(
                     Modifier
                 }
             )
+            .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
+            .onFocusChanged { state ->
+                if (state.isFocused && gate != null) focusReporter?.invoke(gate)
+            }
             .tvRowFocus(isTv, shape)
             .clip(shape)
             .background(SurfaceFill)

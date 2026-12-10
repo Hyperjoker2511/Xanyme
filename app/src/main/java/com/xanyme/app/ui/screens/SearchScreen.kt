@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
@@ -90,6 +91,11 @@ import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.components.tvRestoreFocusKey
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.trackFocusGate
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.tv.LocalTvScale
 import com.xanyme.app.ui.tv.TvColors
@@ -795,7 +801,14 @@ private fun TvSearchContent(
     val accent = AccentStore.current.color
     var keyboardVisible by remember { mutableStateOf(true) }
     var fieldFocused by remember { mutableStateOf(false) }
+    // 1.17.10: the search field's counted gate — the page
+    // host's preferred AND fallback target (the field is
+    // always composed on this page).
+    val fieldGate = remember { FocusGate() }
+    val focusReporter = LocalTvFocusReporter.current
+    val shellFocus = LocalTvShellFocus.current
 
+    val searchBody: @Composable () -> Unit = {
     Box(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
         Row(
             modifier = Modifier
@@ -847,11 +860,16 @@ private fun TvSearchContent(
                                 if (fieldFocused) accent else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f),
                                 fieldShape
                             )
+                            .focusRequester(fieldGate.requester)
+                            .trackFocusGate(fieldGate)
                             .onFocusChanged { state ->
                                 fieldFocused = state.isFocused
                                 // Steering back to the field reopens
                                 // the keyboard zone.
-                                if (state.isFocused) keyboardVisible = true
+                                if (state.isFocused) {
+                                    keyboardVisible = true
+                                    focusReporter?.invoke(fieldGate)
+                                }
                             }
                             .padding(horizontal = du(18f), vertical = du(12f)),
                         decorationBox = { inner ->
@@ -1149,5 +1167,20 @@ private fun TvSearchContent(
                 detailsLabel = "Open"
             )
         }
+    }
+    }
+    // 1.17.10: the page host owns entry focus (the field).
+    if (shellFocus != null) {
+        TvPageFocusHost(
+            route = "search",
+            coordinator = shellFocus,
+            preferredTargetGate = fieldGate,
+            fallbackAnchorGate = fieldGate,
+            modifier = Modifier.fillMaxSize()
+        ) { _ ->
+            searchBody()
+        }
+    } else {
+        searchBody()
     }
 }
