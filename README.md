@@ -24,6 +24,10 @@
   <img src="docs/screenshots/details.jpg" alt="Xanyme anime page on TV">
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/phone-home.jpg" alt="Xanyme Home on phone" width="360">
+</p>
+
 ## Features
 
 **Home**
