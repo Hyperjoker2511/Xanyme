@@ -95,7 +95,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.Coil
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.xanyme.app.R
 import com.xanyme.app.data.AniListApi
@@ -1222,10 +1226,31 @@ private fun TvHomeScreen(
     // row hooks keep writing false on their own real focus
     // gains, untouched.
     var heroFocusClaimed by remember { mutableStateOf(false) }
+    // 1.17.8: a pending Details return is a STATE sampled
+    // once at entry — not a race between the remembered
+    // poster's recomposition and the sweep timers below.
+    // The box convicted the race: the sweep (local settle,
+    // hero + 2.5 s) erased the id before the poster's row
+    // had republished through the staged pipeline, the
+    // return was forgotten, and focus parked on the rail
+    // with nothing composed to its right. While
+    // [returnPending] stands, the remembered poster owns
+    // this visit's landing: the sweep must not clear its
+    // id, the Play claim must not arm, and the fresh-entry
+    // row gate must not apply. It resolves exactly one of
+    // two ways — the poster recomposes and reclaims
+    // (tvRestoreFocus clears the id itself; the resolution
+    // effect below observes that), or the effect's ~4 s
+    // fallback clears the id and arms the Play claim so
+    // focus lands INSIDE the page, never on the rail.
+    // Either resolution is recorded to Diagnostics, so the
+    // owner's next test reads its own verdict.
+    val returnPendingAtEntry = remember { TvFocusMemory.lastDetailsId != null }
+    var returnPending by remember { mutableStateOf(returnPendingAtEntry) }
     // The opening Play claim (kept shape): armed once per
     // visit, never on a Details return; stood down by the
     // first focus gain anywhere on Home.
-    var playClaimArmed by remember { mutableStateOf(TvFocusMemory.lastDetailsId == null) }
+    var playClaimArmed by remember { mutableStateOf(!returnPendingAtEntry) }
     // 1.17.5: Play's attach gate (fed by the button's own
     // placement, via TvHero) and the claim's delivery flag
     // (the scroll-back after listState keys on it).
@@ -1250,18 +1275,20 @@ private fun TvHomeScreen(
     // scroll request.
     var heroFocusForSpec by remember { mutableStateOf(false) }
     // The fresh-entry row gate (1.17.7): on a FRESH entry
-    // only (no Details return pending — the entry-captured
-    // reading of TvFocusMemory), the rows below the hero
-    // cannot take focus until the hero is ready (the Play
-    // claim delivered, or a flat 6 s fallback so a dead
-    // network can never leave the rows dead). This closes
-    // the ≈750 opening's other door: with the hero not yet
-    // composed, the framework's default focus could land on
-    // a first-row poster and the pivot dragged the page to
-    // it before Play existed. A Details RETURN is never
-    // gated — its remembered poster must be able to reclaim
-    // focus exactly as designed.
-    val freshEntry = remember { TvFocusMemory.lastDetailsId == null }
+    // only (no Details return pending — structurally the
+    // negation of the 1.17.8 entry-sampled return state,
+    // so the gate cannot misfire on a return), the rows
+    // below the hero cannot take focus until the hero is
+    // ready (the Play claim delivered, or a flat 6 s
+    // fallback so a dead network can never leave the rows
+    // dead). This closes the ≈750 opening's other door:
+    // with the hero not yet composed, the framework's
+    // default focus could land on a first-row poster and
+    // the pivot dragged the page to it before Play
+    // existed. A Details RETURN is never gated — its
+    // remembered poster must be able to reclaim focus
+    // exactly as designed.
+    val freshEntry = !returnPendingAtEntry
     var heroReady by remember { mutableStateOf(false) }
     LaunchedEffect(playClaimDelivered) {
         if (playClaimDelivered) heroReady = true
@@ -1350,11 +1377,26 @@ private fun TvHomeScreen(
     // local settle only: a beat after the hero first exists
     // (the hero itself may be the local one, from Room),
     // with a flat fallback timer for the no-hero entry
-    // (dead network, no local history). A poster that does
-    // reclaim clears the memory itself at composition,
-    // before either timer fires, so the designed
-    // return-to-poster path is untouched.
+    // (dead network, no local history).
+    //
+    // 1.17.8: the closing assumption of the 1.17.6 text —
+    // that a reclaiming poster always clears the memory
+    // "before either timer fires" — is what the box
+    // disproved: a poster in a late-republishing staged
+    // row composes AFTER hero + 2.5 s, so the sweep won
+    // the race and the return was forgotten. The sweep
+    // therefore no longer runs at all while a return is
+    // pending (see the guard in the function and the
+    // resolution effect after it); its stale-id job is
+    // kept for entries with no return pending.
     fun sweepStaleFocusMemory() {
+        // 1.17.8: while a return is pending the sweep
+        // stands down entirely — the pending-return
+        // resolution effect below owns the id for this
+        // visit. The sweep keeps its original job only on
+        // entries with no return pending, timings
+        // unchanged.
+        if (returnPending) return
         if (TvFocusMemory.lastDetailsId != null && !heroFocusClaimed) {
             TvFocusMemory.lastDetailsId = null
             playClaimArmed = true
@@ -1369,6 +1411,49 @@ private fun TvHomeScreen(
     LaunchedEffect(Unit) {
         delay(6_000)
         sweepStaleFocusMemory()
+    }
+
+    // 1.17.8: the pending return's resolution. The poster
+    // clears the id itself at the moment it recomposes and
+    // reclaims (tvRestoreFocus), however late its row
+    // republishes — this effect simply watches for that
+    // clear and writes the verdict to Diagnostics. If ~4 s
+    // pass with the id still standing, the poster is not
+    // coming (its row never composes at rest, or the lists
+    // moved on): the id is cleared HERE and the Play claim
+    // arms, so the landing is inside the page. The poll is
+    // the only reader of the id on this path and the
+    // poster the only writer; 250 ms is far inside any
+    // human timescale at work here.
+    LaunchedEffect(Unit) {
+        if (!returnPendingAtEntry) return@LaunchedEffect
+        var waitedMs = 0L
+        var claimed = false
+        while (waitedMs <= 4_000L) {
+            if (TvFocusMemory.lastDetailsId == null) {
+                claimed = true
+                break
+            }
+            delay(250)
+            waitedMs += 250
+        }
+        returnPending = false
+        if (claimed) {
+            com.xanyme.app.data.Diagnostics.record(
+                db, "Home return", "home", "Return",
+                "Return: poster took focus",
+                "The remembered poster recomposed on the return to Home and reclaimed focus."
+            )
+        } else {
+            TvFocusMemory.lastDetailsId = null
+            playClaimArmed = true
+            com.xanyme.app.data.Diagnostics.record(
+                db, "Home return", "home", "Return",
+                "Return: poster never appeared — Play took focus",
+                "The remembered poster did not recompose within 4 s of the return to Home, " +
+                    "so the memory was cleared and the Play claim armed; focus lands inside the page."
+            )
+        }
     }
 
     // Rotation (C-B9 — the only rule): every 9 s, only while
@@ -2932,9 +3017,9 @@ private fun TvPosterCard(
             if (artUrl != null) {
                 // Image arrival (1.16.0, Part B): the pack's
                 // reveal drives the fade/settle; Coil's own
-                // crossfade stays OFF and `loaded` comes from
-                // onSuccess, so a memory-cached image starts
-                // at the target and skips the animation.
+                // crossfade stays OFF, so a memory-cached
+                // image starts at the target and skips the
+                // animation.
                 // 1.17.1 (Defect 3): the request is SIZE-BOUND
                 // at 2× the slot — 1.17.0 sent the bare URL
                 // and Coil decoded AniList's full-size cover
@@ -2942,20 +3027,65 @@ private fun TvPosterCard(
                 // shape the Details investigation convicted;
                 // a screenful of those at once is the memory
                 // peak that killed the box after loading.
-                var artLoaded by remember { mutableStateOf(false) }
+                // 1.17.8: the reveal is driven by the
+                // painter's ACTUAL state, not the one-shot
+                // onSuccess callback alone — on the box, a
+                // staged-row poster whose image was already
+                // in the memory cache held its placeholder
+                // look until the viewer landed on it, because
+                // the callback was missed in the request
+                // lifecycle while the card sat off the focus
+                // path. Three changes: the request is
+                // REMEMBERED (a fresh instance per
+                // recomposition restarted the painter); the
+                // reveal reads the painter's state in
+                // composition (a state flip recomposes and
+                // drives the fade — it cannot be missed); and
+                // `artLoaded` is SEEDED synchronously from
+                // the memory cache, so a cached poster is
+                // visible from the first frame. The seed's
+                // key is exact: the request carries an
+                // explicit memoryCacheKey (the URL — the same
+                // base key Coil's own keyer computes for a
+                // string, verified against coil-base 2.7.0),
+                // and with no transformations or parameters
+                // on these requests the stored key is
+                // MemoryCache.Key(url) with empty extras.
+                val context = LocalContext.current
                 val density = androidx.compose.ui.platform.LocalDensity.current
                 val artWpx = with(density) { du(w).roundToPx() }
                 val artHpx = with(density) { du(h).roundToPx() }
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                val artRequest = remember(artUrl, artWpx, artHpx) {
+                    ImageRequest.Builder(context)
                         .data(artUrl)
                         .size(artWpx * 2, artHpx * 2)
                         .crossfade(false)
-                        .build(),
+                        .memoryCacheKey(artUrl)
+                        .build()
+                }
+                var artLoaded by remember(artRequest) {
+                    mutableStateOf(
+                        runCatching {
+                            Coil.imageLoader(context).memoryCache
+                                ?.get(MemoryCache.Key(artUrl)) != null
+                        }.getOrDefault(false)
+                    )
+                }
+                val artPainter = rememberAsyncImagePainter(
+                    model = artRequest,
+                    onState = { state ->
+                        if (state is AsyncImagePainter.State.Success) {
+                            artLoaded = true
+                        }
+                    }
+                )
+                Image(
+                    painter = artPainter,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    onSuccess = { artLoaded = true },
-                    modifier = Modifier.fillMaxSize().tvImageReveal(artLoaded)
+                    modifier = Modifier.fillMaxSize().tvImageReveal(
+                        artLoaded || artPainter.state is AsyncImagePainter.State.Success
+                    )
                 )
             }
             val score = media.scoreText()
@@ -3146,24 +3276,49 @@ private fun TvContinueWatchingCard(
             val artUrl = media.bannerImage ?: media.coverUrl()
             if (artUrl != null) {
                 // Image arrival (1.16.0, Part B): the pack's
-                // reveal, Coil crossfade OFF, `loaded` from
-                // onSuccess — as on the poster cards.
+                // reveal, Coil crossfade OFF — as on the
+                // poster cards.
                 // 1.17.1 (Defect 3): size-bound at 2× the
                 // slot, as on the poster cards.
-                var artLoaded by remember { mutableStateOf(false) }
+                // 1.17.8: the state-driven reveal, exactly as
+                // on the poster cards — remembered request,
+                // painter-state-driven reveal, and the
+                // memory-cache seed (see TvPosterCard).
+                val context = LocalContext.current
                 val density = androidx.compose.ui.platform.LocalDensity.current
                 val artWpx = with(density) { du(TvHomeSpec.CW_W).roundToPx() }
                 val artHpx = with(density) { du(TvHomeSpec.CW_H).roundToPx() }
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                val artRequest = remember(artUrl, artWpx, artHpx) {
+                    ImageRequest.Builder(context)
                         .data(artUrl)
                         .size(artWpx * 2, artHpx * 2)
                         .crossfade(false)
-                        .build(),
+                        .memoryCacheKey(artUrl)
+                        .build()
+                }
+                var artLoaded by remember(artRequest) {
+                    mutableStateOf(
+                        runCatching {
+                            Coil.imageLoader(context).memoryCache
+                                ?.get(MemoryCache.Key(artUrl)) != null
+                        }.getOrDefault(false)
+                    )
+                }
+                val artPainter = rememberAsyncImagePainter(
+                    model = artRequest,
+                    onState = { state ->
+                        if (state is AsyncImagePainter.State.Success) {
+                            artLoaded = true
+                        }
+                    }
+                )
+                Image(
+                    painter = artPainter,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    onSuccess = { artLoaded = true },
-                    modifier = Modifier.fillMaxSize().tvImageReveal(artLoaded)
+                    modifier = Modifier.fillMaxSize().tvImageReveal(
+                        artLoaded || artPainter.state is AsyncImagePainter.State.Success
+                    )
                 )
             }
             // The progress bar (§3.3): 5u high, pinned to

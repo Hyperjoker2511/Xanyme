@@ -261,6 +261,21 @@ fun DetailsScreen(
         val m = media ?: return@LaunchedEffect
         fillerEpisodes = FillerGuide.load(fillerContext, m)
     }
+    // AniZip episode enrichment (1.17.8): real episode
+    // titles, synopses and air dates merged onto the
+    // AniList spine (see data/AniZip). Empty until — and
+    // unless — AniZip answers for this show; the rows
+    // render exactly as before while it is empty, and the
+    // fetch never blocks the page. One load per show open;
+    // AniZip itself caches per AniList id in memory, so
+    // tab switches and range switches never refetch.
+    var zipEpisodes by remember {
+        mutableStateOf<Map<Int, com.xanyme.app.data.AniZipEpisode>>(emptyMap())
+    }
+    LaunchedEffect(media?.id) {
+        val id = media?.id ?: return@LaunchedEffect
+        zipEpisodes = com.xanyme.app.data.AniZip.load(id)
+    }
     // Minute-granularity clock for the next-episode countdown.
     var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(media?.nextAiringEpisode?.airingAt) {
@@ -1751,6 +1766,11 @@ fun DetailsScreen(
                                     coverUrl = m.coverUrl(),
                                     sourceName = sel?.source?.name,
                                     isFiller = aep.number in fillerEpisodes,
+                                    zipTitle = zipEpisodes[aep.number]?.title,
+                                    zipSynopsis = zipEpisodes[aep.number]?.synopsis,
+                                    zipAirDate = com.xanyme.app.data.aniZipAirDateText(
+                                        zipEpisodes[aep.number]?.airDate
+                                    ),
                                     isResume = aep.number == nextEp,
                                     downloadItem = downloadItems.firstOrNull {
                                         it.mediaId == mediaId &&
@@ -3426,6 +3446,8 @@ fun DetailsScreen(
                         showDurationMins = m.duration,
                         sourceName = selected?.source?.name,
                         isFiller = aep.number in fillerEpisodes,
+                        zipTitle = zipEpisodes[aep.number]?.title,
+                        zipSynopsis = zipEpisodes[aep.number]?.synopsis,
                         isJumpTarget = pendingJumpEp == aep.number,
                         onJumpTargetReady = { pendingJumpEp = null },
                         onPlay = { playEpisode(it) },
@@ -4532,6 +4554,8 @@ internal fun DetailsEpisodeRow(
     showDurationMins: Int?,
     sourceName: String?,
     isFiller: Boolean = false,
+    zipTitle: String? = null,
+    zipSynopsis: String? = null,
     isJumpTarget: Boolean,
     onJumpTargetReady: () -> Unit,
     onPlay: (Int) -> Unit,
@@ -4586,9 +4610,18 @@ internal fun DetailsEpisodeRow(
             }
             Spacer(modifier = Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f)) {
+                // Title (1.17.8): AniList's real title, else
+                // AniZip's — a bare "Episode N" from either
+                // never shadows a real title (the TV row's
+                // precedence, mirrored).
                 val aniTitle = aep.anilistTitle?.trim()
+                val realTitle = aniTitle?.takeIf {
+                    it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+                } ?: zipTitle?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+                } ?: aniTitle?.takeIf { it.isNotBlank() }
                 Text(
-                    if (!aniTitle.isNullOrBlank()) "E$epNum - $aniTitle" else "Episode $epNum",
+                    if (realTitle != null) "E$epNum - $realTitle" else "Episode $epNum",
                     color = TextSecondary,
                     fontSize = if (isTv) 17.sp else 16.sp,
                     fontWeight = FontWeight.Bold,
@@ -4601,6 +4634,20 @@ internal fun DetailsEpisodeRow(
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 3.dp)
                 )
+                // AniZip synopsis (1.17.8): the unavailable
+                // row carries it too — enrichment is a fact
+                // about the episode, not about any source.
+                val zipSyn = zipSynopsis?.trim()
+                if (!zipSyn.isNullOrBlank()) {
+                    Text(
+                        zipSyn,
+                        color = TextSecondary,
+                        fontSize = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
             }
             // Filler is a fact about the EPISODE, not about this
             // source's coverage of it — the label shows on the
@@ -4782,12 +4829,21 @@ internal fun DetailsEpisodeRow(
                 }
             }
             // Bold "E# - Title" (study spec): the real title is
-            // AniList's first, then the source's own episode
-            // name; a title-less episode reads "Episode n".
+            // AniList's first, then AniZip's (1.17.8), then the
+            // source's own episode name; a title-less episode
+            // reads "Episode n". A bare "Episode N" from
+            // AniList or AniZip never shadows a real title —
+            // it remains only as the last-resort fallback.
             val aniTitle = aep.anilistTitle?.trim()
             val srcName = sep.name.trim()
-            val epTitle = aniTitle?.takeIf { it.isNotBlank() }
+            val epTitle = aniTitle?.takeIf {
+                it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+            }
+                ?: zipTitle?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+                }
                 ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
+                ?: aniTitle?.takeIf { it.isNotBlank() }
             Text(
                 if (epTitle != null) "E$epNum - $epTitle" else "Episode $epNum",
                 color = Color.White,
@@ -4799,11 +4855,14 @@ internal fun DetailsEpisodeRow(
                 maxLines = if (isTv) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
-            // Two-line grey synopsis — only when the SOURCE
-            // provides one for this episode (AniList has no
-            // per-episode synopsis field; an invented one would
-            // be a fabrication).
-            val epSummary = sep.summary?.trim()
+            // Two-line grey synopsis — AniZip's first
+            // (1.17.8: the canonical episode guide; AniList
+            // has no per-episode synopsis field), then the
+            // SOURCE's own summary for this episode, as
+            // before. Neither → no line; an invented one
+            // would be a fabrication.
+            val epSummary = zipSynopsis?.trim()?.takeIf { it.isNotBlank() }
+                ?: sep.summary?.trim()
             if (!epSummary.isNullOrBlank()) {
                 Text(
                     epSummary,
@@ -5767,6 +5826,9 @@ internal fun TvDetailsEpRow(
     selectMode: Boolean,
     checked: Boolean,
     isJumpTarget: Boolean,
+    zipTitle: String? = null,
+    zipSynopsis: String? = null,
+    zipAirDate: String? = null,
     onJumpTargetReady: () -> Unit,
     rowFocusRequester: androidx.compose.ui.focus.FocusRequester? = null,
     rowFocusGate: FocusAttachGate? = null,
@@ -5792,8 +5854,22 @@ internal fun TvDetailsEpRow(
     }
     val aniTitle = aep.anilistTitle?.trim()
     val srcName = sep?.name?.trim()
-    val epTitle = aniTitle?.takeIf { it.isNotBlank() }
+    // Title precedence (1.17.8): a REAL title only — a bare
+    // "Episode N" from any source of titles never shadows a
+    // real one. AniList's real title stands first (it is
+    // the spine); AniZip's fills the bare/missing case (the
+    // owner's 1.17.7 rows: "Episode 174" and nothing else);
+    // then the source's own name; a bare AniList title
+    // remains the last resort before the "Episode N"
+    // fallback at the Text below, exactly as before.
+    val epTitle = aniTitle?.takeIf {
+        it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+    }
+        ?: zipTitle?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+        }
         ?: srcName?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
+        ?: aniTitle?.takeIf { it.isNotBlank() }
     val chipMins = prog?.durationMs?.takeIf { it > 0 }?.let { maxOf(1L, it / 60000) }
         ?: showDurationMins?.takeIf { it > 0 }?.toLong()
     Row(
@@ -6013,6 +6089,26 @@ internal fun TvDetailsEpRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = du(2f))
                 )
+                // AniZip synopsis (1.17.8): one line under
+                // the title, on the column's single text
+                // line — the layout was designed and
+                // Gridlines-audited before it was built
+                // (xanyme-design/episode-row-v1: synopsis
+                // su(10.5), white 55%, du(2) above it, the
+                // audit's text column clean in all three
+                // row states). Absent AniZip data → no line,
+                // the row keeps its previous height.
+                val synopsis = zipSynopsis?.trim()
+                if (!synopsis.isNullOrBlank()) {
+                    Text(
+                        synopsis,
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = su(10.5f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = du(2f))
+                    )
+                }
                 Row(
                     modifier = Modifier.padding(top = du(2f)),
                     horizontalArrangement = Arrangement.spacedBy(du(8f)),
@@ -6077,6 +6173,17 @@ internal fun TvDetailsEpRow(
                                 )
                             }
                         }
+                    }
+                    // AniZip air date (1.17.8): a fact about
+                    // the episode, so it trails the meta row
+                    // on BOTH branches (on a source or not),
+                    // as the audited mockup has it.
+                    if (zipAirDate != null) {
+                        Text(
+                            zipAirDate,
+                            color = Color.White.copy(alpha = 0.50f),
+                            fontSize = su(9f)
+                        )
                     }
                 }
             }
