@@ -14,6 +14,8 @@
   <strong>Android TV &amp; phone</strong> · Android 8.0 or newer · Bring your own sources
 </p>
 
+💬 Join the Telegram group for updates, help and suggestions: https://t.me/xreader_xanyme
+
 ## Screenshots
 
 <p align="center">
