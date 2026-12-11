@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
 import java.lang.reflect.Modifier
@@ -110,7 +111,7 @@ object ExtensionLoader {
         withContext(Dispatchers.IO) {
             val file = apkFileFor(context, pkg)
                 ?: throw java.io.IOException("Invalid extension package name: $pkg")
-            val url = runCatching { okhttp3.HttpUrl.get(apkUrl) }.getOrNull()
+            val url = apkUrl.toHttpUrlOrNull()
                 ?: throw java.io.IOException("Invalid extension download URL")
             if (!url.isHttps) {
                 throw java.io.IOException("Refusing non-HTTPS extension download")
