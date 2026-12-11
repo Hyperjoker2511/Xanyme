@@ -63,8 +63,12 @@ object RepoIndex {
             .build()
     }
 
-    /** Fetch one repo index. Returns the raw extension list (empty on failure). */
-    fun fetch(url: String): List<RepoExtension> = runCatching {
+    /** Fetch one repo index. Returns the raw extension list (empty on failure).
+     *  HTTPS only — a repo index is executable-code metadata and
+     *  must never arrive over cleartext (2026-12-11 review). */
+    fun fetch(url: String): List<RepoExtension> {
+        if (!url.startsWith("https://", ignoreCase = true)) return emptyList()
+        return runCatching {
         val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
         client.newCall(req).execute().use { res ->
             // A non-2xx response is deliberately an empty index, not a
@@ -76,7 +80,8 @@ object RepoIndex {
                 runCatching { gson.fromJson(el, RepoExtension::class.java) }.getOrNull()
             }
         }
-    }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList())
+    }
 
     /** All sources from both repos, as SourceInfo rows for the Sources screen. */
     fun fetchAll(): List<SourceInfo> {
@@ -89,9 +94,17 @@ object RepoIndex {
                 // No APK filename means this extension can never be
                 // installed — don't emit dead rows for it.
                 if (ext.apk.isBlank()) continue
-                // Usually `apk` is just a filename under <repo-base>/apk/;
-                // if a repo ever ships a full URL, honour it as-is.
-                val apkUrl = if (ext.apk.startsWith("http")) ext.apk else apkBase + ext.apk
+                // Usually `apk` is just a filename under <repo-base>/apk/.
+                // A full URL is honoured only over HTTPS — an http://
+                // APK URL from an index is refused outright, and the
+                // package name must be syntactically valid (it becomes
+                // a filename in private storage). 2026-12-11 review.
+                if (!ExtensionLoader.isValidPackageName(ext.pkg)) continue
+                val apkUrl = when {
+                    ext.apk.startsWith("https://", ignoreCase = true) -> ext.apk
+                    ext.apk.contains("://") -> continue
+                    else -> apkBase + ext.apk
+                }
                 for (src in ext.sources) {
                     if (src.name.isBlank()) continue
                     out += SourceInfo(

@@ -97,7 +97,7 @@ object DownloadStore {
         synchronized(lock) {
             val idx = rows.indexOfFirst { it.item.id == item.id }
             if (idx >= 0) {
-                rows[idx] = rows[idx].copy(item = item)
+                rows[idx] = scrubbed(rows[idx].copy(item = item))
             } else {
                 rows += StoredDownload(item, "", "", emptyList(), emptyList(), null)
             }
@@ -108,11 +108,30 @@ object DownloadStore {
     /** Whole-row upsert: the engine's write path. */
     fun upsertStored(row: StoredDownload) {
         synchronized(lock) {
-            val idx = rows.indexOfFirst { it.item.id == row.item.id }
-            if (idx >= 0) rows[idx] = row else rows += row
+            val clean = scrubbed(row)
+            val idx = rows.indexOfFirst { it.item.id == clean.item.id }
+            if (idx >= 0) rows[idx] = clean else rows += clean
             persistLocked()
         }
     }
+
+    /**
+     * Once a download is DONE its resolved stream facts are dead
+     * weight with live credentials in them (signed URLs, cookie /
+     * authorization headers) — drop them from memory and from the
+     * manifest (2026-12-11 review). QUEUED / DOWNLOADING / FAILED
+     * rows keep theirs: the engine restarts transfers from them.
+     * Local subtitle file paths stay — the player needs those.
+     */
+    private fun scrubbed(row: StoredDownload): StoredDownload =
+        if (row.item.state == DownloadState.DONE &&
+            (row.videoUrl.isNotEmpty() || row.headers.isNotEmpty() ||
+                row.subtitleTracks.isNotEmpty())
+        ) {
+            row.copy(videoUrl = "", headers = emptyList(), subtitleTracks = emptyList())
+        } else {
+            row
+        }
 
     fun remove(id: String) {
         synchronized(lock) {
@@ -266,7 +285,7 @@ object DownloadStore {
                     resolution = if (o.has("resolution")) o.optInt("resolution") else null
                 )
             }
-            out.filter { it.item.id.isNotBlank() }
+            out.filter { it.item.id.isNotBlank() }.map { scrubbed(it) }
         } catch (t: Throwable) {
             // A manifest that can't be read starts the store empty
             // rather than crashing the app; the files on disk stay

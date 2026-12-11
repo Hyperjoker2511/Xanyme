@@ -26,18 +26,26 @@ android {
         targetSdk = 35
         versionCode = 46
         versionName = "1.17.11"
-        // Universal APK for the owner's two devices: the Jio box runs the
-        // 32-bit (armeabi-v7a) code; the phone runs arm64-v8a. A 32-bit-only
-        // APK is refused by 64-bit-only Android 16 ROMs. x86/x86_64 stay
-        // excluded — no device he uses runs them.
+        // Universal APK, all devices (owner's ruling 2026-12-11:
+        // "app should be available to all device"): ARM for the
+        // Jio box (armeabi-v7a) and phones (arm64-v8a), plus
+        // x86/x86_64 for Intel devices and emulators. Native
+        // libraries that ship no x86 build simply have no .so
+        // for those ABIs; the app itself installs and runs.
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
         }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Minification ON (owner's ruling 2026-12-11, the old
+            // unminified rule dropped: "minify fine if app works
+            // super good"). proguard-rules.pro keeps the whole
+            // extension host API unrenamed — extensions link
+            // against it by name.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

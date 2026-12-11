@@ -63,22 +63,114 @@ object ExtensionLoader {
     private fun optimizedDir(context: Context): File =
         File(context.filesDir, "extensions-opt").apply { mkdirs() }
 
+    // ---- Supply-chain hardening (2026-12-11 review) ----
+    // Extension APKs are executable code loaded into this process,
+    // so everything a repo index hands us is treated as untrusted:
+    // the package name must be a syntactically valid Android
+    // package name (it becomes a filename — no path separators,
+    // no ".."), the download must be HTTPS end to end (no http://
+    // URL, no redirect down to http), the file is size-capped, and
+    // the downloaded APK's own manifest package must match the
+    // index's pkg BEFORE it replaces any installed APK or is
+    // loaded. (Signature pinning is not possible: repo indexes
+    // publish no checksums or signing certificates.)
+
+    /** Android package-name syntax: dot-separated segments, each
+     *  starting with a letter. */
+    private val PACKAGE_NAME_REGEX =
+        Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+
+    /** Generous cap — real extensions are a few MB. */
+    private const val MAX_APK_BYTES = 50L * 1024 * 1024
+
+    fun isValidPackageName(pkg: String): Boolean =
+        pkg.length in 3..255 && PACKAGE_NAME_REGEX.matches(pkg)
+
+    /** The APK file for [pkg], or null when [pkg] is not a valid
+     *  package name or the resolved path would escape the
+     *  extensions directory. */
+    private fun apkFileFor(context: Context, pkg: String): File? {
+        if (!isValidPackageName(pkg)) return null
+        val dir = extensionsDir(context)
+        val file = File(dir, "$pkg.apk")
+        val dirPath = dir.canonicalPath + File.separator
+        return if (file.canonicalPath.startsWith(dirPath)) file else null
+    }
+
+    /** The manifest package name of an APK file, null if unreadable. */
+    private fun apkPackageName(context: Context, apkFile: File): String? =
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager
+                .getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName
+        }.getOrNull()
+
     /** Download an extension APK from [apkUrl] into private storage. */
     suspend fun downloadApk(context: Context, pkg: String, apkUrl: String): File =
         withContext(Dispatchers.IO) {
-            val dir = extensionsDir(context)
-            val file = File(dir, "$pkg.apk")
-            // A previously loaded APK is read-only (see loadApk); make it
-            // writable again before overwriting it with the new download.
-            if (file.exists()) file.setWritable(true)
-            val req = Request.Builder().url(apkUrl).build()
-            http.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) throw java.io.IOException("HTTP ${res.code} downloading $apkUrl")
-                val body = res.body ?: throw java.io.IOException("Empty body for $apkUrl")
-                file.outputStream().use { out -> body.byteStream().copyTo(out) }
+            val file = apkFileFor(context, pkg)
+                ?: throw java.io.IOException("Invalid extension package name: $pkg")
+            val url = runCatching { okhttp3.HttpUrl.get(apkUrl) }.getOrNull()
+                ?: throw java.io.IOException("Invalid extension download URL")
+            if (!url.isHttps) {
+                throw java.io.IOException("Refusing non-HTTPS extension download")
             }
-            file.setReadOnly()
-            file
+            // Download to a temp file first: the installed APK is
+            // only replaced after the new file passes the size cap
+            // and its manifest package matches the index.
+            val tmp = File(file.parentFile, "$pkg.apk.tmp")
+            try {
+                val req = Request.Builder().url(url).build()
+                http.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) {
+                        throw java.io.IOException("HTTP ${res.code} downloading extension")
+                    }
+                    // OkHttp follows redirects; the final hop must
+                    // still be HTTPS (no downgrade to http).
+                    if (!res.request.url.isHttps) {
+                        throw java.io.IOException("Refusing non-HTTPS extension download")
+                    }
+                    val body = res.body
+                        ?: throw java.io.IOException("Empty body downloading extension")
+                    if (body.contentLength() > MAX_APK_BYTES) {
+                        throw java.io.IOException("Extension APK too large")
+                    }
+                    tmp.outputStream().use { out ->
+                        val input = body.byteStream()
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_APK_BYTES) {
+                                throw java.io.IOException("Extension APK too large")
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        out.flush()
+                    }
+                }
+                val manifestPkg = apkPackageName(context, tmp)
+                if (manifestPkg != pkg) {
+                    throw java.io.IOException(
+                        "Extension package mismatch (index says $pkg, APK says ${manifestPkg ?: "unreadable"})"
+                    )
+                }
+                // Verified — now replace. A previously loaded APK is
+                // read-only (see loadApk); make it writable again
+                // before overwriting it.
+                if (file.exists()) file.setWritable(true)
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+                file.setReadOnly()
+                file
+            } catch (t: Throwable) {
+                runCatching { tmp.setWritable(true); tmp.delete() }
+                throw t
+            }
         }
 
     /**
@@ -211,6 +303,7 @@ object ExtensionLoader {
         if (!dir.exists()) return emptyList()
         return dir.listFiles { f -> f.name.endsWith(".apk") }.orEmpty().mapNotNull { apk ->
             val pkg = apk.nameWithoutExtension
+            if (!isValidPackageName(pkg)) return@mapNotNull null
             val sources = try {
                 loadApk(context, apk)
             } catch (t: Throwable) {
@@ -242,7 +335,7 @@ object ExtensionLoader {
 
     /** Delete an installed extension APK (and its optimized dex). */
     fun uninstall(context: Context, pkg: String): Boolean {
-        val apk = File(extensionsDir(context), "$pkg.apk")
+        val apk = apkFileFor(context, pkg) ?: return false
         // A loaded APK is read-only (see loadApk); make it writable
         // again so the delete cannot be refused on that account.
         if (apk.exists()) runCatching { apk.setWritable(true) }
@@ -278,10 +371,10 @@ object ExtensionLoader {
     /** The versionCode of the APK currently installed for [pkg]
      *  (0 when nothing is installed or it can't be read). */
     fun installedApkVersionCode(context: Context, pkg: String): Int =
-        apkVersionCode(context, File(extensionsDir(context), "$pkg.apk"))
+        apkFileFor(context, pkg)?.let { apkVersionCode(context, it) } ?: 0
 
     fun isInstalled(context: Context, pkg: String): Boolean =
-        File(extensionsDir(context), "$pkg.apk").exists()
+        apkFileFor(context, pkg)?.exists() == true
 
     /**
      * The extension APK's own icon (1.1.9) — what Aniyomi shows
@@ -291,7 +384,7 @@ object ExtensionLoader {
      * tile, never a broken image).
      */
     fun sourceIcon(context: Context, pkg: String): android.graphics.drawable.Drawable? = runCatching {
-        val apk = File(extensionsDir(context), "$pkg.apk")
+        val apk = apkFileFor(context, pkg) ?: return null
         if (!apk.exists()) return null
         val pm = context.packageManager
         @Suppress("DEPRECATION")

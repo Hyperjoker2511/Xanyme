@@ -32,6 +32,32 @@ object BackupStore {
     const val SCHEMA_VERSION = 1
     const val FILE_NAME = "xanyme-backup.json"
 
+    /**
+     * The only default-preference keys a backup may carry or
+     * restore (2026-12-11 review): the viewer's own settings.
+     * Internal state (update-notice bookkeeping) and unknown
+     * keys — including anything a hostile backup file invents —
+     * never cross. Extension settings live outside this list and
+     * are not restored.
+     */
+    val RESTORABLE_PREF_KEYS = setOf(
+        "accent_color",
+        "buffer_preset",
+        "dns_mode",
+        "player_audio_lang",
+        "player_autoplay_next",
+        "player_resize",
+        "player_skip_amount_sec",
+        "player_speed",
+        "player_sub_lang",
+        "player_sub_position",
+        "player_sub_pref",
+        "player_sub_size",
+        "player_volume",
+        "poster_size",
+        "sources_last_repo"
+    )
+
     data class ParsedBackup(
         val library: List<LibraryEntry>,
         val progress: List<WatchProgress>,
@@ -248,13 +274,29 @@ object BackupStore {
             progress = db.progress().allRows(),
             picks = db.source().allPicks(),
             refs = db.sourceShow().allRefs(),
-            prefs = prefs.all.toMap(),
+            prefs = prefs.all.filterKeys { it in RESTORABLE_PREF_KEYS },
             installedSources = installed,
             appVersion = UpdateNotice.currentVersion(context),
             now = System.currentTimeMillis()
         )
         val file = backupFile(context)
-        file.writeText(json)
+        // Atomic export (2026-12-11 review): write a temp file,
+        // flush it to disk, then rename over the destination —
+        // process death mid-write leaves the old backup whole,
+        // never a torn file the importer rejects as corrupt.
+        val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+        tmp.outputStream().use { out ->
+            out.write(json.toByteArray(Charsets.UTF_8))
+            out.flush()
+            runCatching { out.fd.sync() }
+        }
+        if (!tmp.renameTo(file)) {
+            file.delete()
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }
         return file
     }
 
@@ -298,6 +340,9 @@ object BackupStore {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val edit = prefs.edit()
         for ((k, v) in parsed.prefs) {
+            // Allowlist (2026-12-11 review): unknown or internal
+            // keys in the file are rejected, never restored.
+            if (k !in RESTORABLE_PREF_KEYS) continue
             when (v) {
                 is String -> edit.putString(k, v)
                 is Boolean -> edit.putBoolean(k, v)

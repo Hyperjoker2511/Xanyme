@@ -11,4 +11,11 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="anilist_auth.xml" />
+    <!-- Source-session cookies (2026-12-11 review): plaintext
+         session material for user-installed sources must never
+         ride a cloud backup or device transfer. -->
+    <exclude domain="sharedpref" path="network_cookies.xml" />
+    <!-- Caches / device-specific state, not user data. -->
+    <exclude domain="sharedpref" path="filler_guide_cache.xml" />
+    <exclude domain="file" path="datastore/xanyme_search.preferences_pb" />
 </full-backup-content>

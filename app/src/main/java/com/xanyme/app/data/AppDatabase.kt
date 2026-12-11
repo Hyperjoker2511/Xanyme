@@ -436,6 +436,87 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun sourceTests(): SourceTestDao
 
     companion object {
+
+        /** 1 → 2 (2026-12-11 review): the destructive fallback is
+         *  gone, so every reachable version needs a real road.
+         *  Whether a v1 database ever shipped is unrecorded (the
+         *  first public release already carried v5); this migration
+         *  is defensive — it creates any missing v2 table and adds
+         *  any missing v2 column, preserving whatever rows exist,
+         *  and is a no-op on a database already in v2 shape. */
+        private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // v2 tables (later migrations add the rest).
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS library (" +
+                        "mediaId INTEGER NOT NULL, title TEXT NOT NULL, coverUrl TEXT, " +
+                        "status TEXT NOT NULL, watchedEpisode INTEGER NOT NULL, " +
+                        "totalEpisodes INTEGER, score INTEGER, " +
+                        "lastWatched INTEGER NOT NULL, PRIMARY KEY(mediaId))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS progress (" +
+                        "key TEXT NOT NULL, mediaId INTEGER NOT NULL, " +
+                        "episode INTEGER NOT NULL, positionMs INTEGER NOT NULL, " +
+                        "durationMs INTEGER NOT NULL, updatedAt INTEGER NOT NULL, " +
+                        "PRIMARY KEY(key))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS history (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "mediaId INTEGER NOT NULL, title TEXT NOT NULL, coverUrl TEXT, " +
+                        "episode INTEGER NOT NULL, watchedAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS recent_searches (" +
+                        "query TEXT NOT NULL, searchedAt INTEGER NOT NULL, " +
+                        "PRIMARY KEY(query))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS installed_sources (" +
+                        "id TEXT NOT NULL, name TEXT NOT NULL, language TEXT NOT NULL, " +
+                        "version TEXT NOT NULL, repoUrl TEXT NOT NULL, " +
+                        "enabled INTEGER NOT NULL, pkg TEXT NOT NULL, apkUrl TEXT NOT NULL, " +
+                        "PRIMARY KEY(id))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS anime_source_pick (" +
+                        "mediaId INTEGER NOT NULL, sourceId TEXT NOT NULL, " +
+                        "PRIMARY KEY(mediaId))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS source_show_ref (" +
+                        "mediaId INTEGER NOT NULL, sourceId INTEGER NOT NULL, " +
+                        "animeUrl TEXT NOT NULL, PRIMARY KEY(mediaId))"
+                )
+                // Columns a v1 table might predate.
+                ensureColumn(db, "library", "coverUrl", "TEXT")
+                ensureColumn(db, "library", "watchedEpisode", "INTEGER NOT NULL DEFAULT 0")
+                ensureColumn(db, "library", "totalEpisodes", "INTEGER")
+                ensureColumn(db, "library", "score", "INTEGER")
+                ensureColumn(db, "library", "lastWatched", "INTEGER NOT NULL DEFAULT 0")
+                ensureColumn(db, "installed_sources", "enabled", "INTEGER NOT NULL DEFAULT 1")
+                ensureColumn(db, "installed_sources", "pkg", "TEXT NOT NULL DEFAULT ''")
+                ensureColumn(db, "installed_sources", "apkUrl", "TEXT NOT NULL DEFAULT ''")
+                ensureColumn(db, "source_show_ref", "sourceId", "INTEGER NOT NULL DEFAULT 0")
+                ensureColumn(db, "source_show_ref", "animeUrl", "TEXT NOT NULL DEFAULT ''")
+            }
+
+            private fun ensureColumn(
+                db: androidx.sqlite.db.SupportSQLiteDatabase,
+                table: String, column: String, definition: String
+            ) {
+                val existing = mutableSetOf<String>()
+                db.query("PRAGMA table_info($table)").use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) existing += c.getString(nameIdx)
+                }
+                if (column !in existing) {
+                    db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+                }
+            }
+        }
+
         /** 2 → 3 (1.1.4): installed_sources gains the recorded
          *  numeric versionCode used for source update detection.
          *  A real migration — the destructive fallback must never
@@ -526,8 +607,11 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java, "xanyme.db"
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
-                    .fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    // No destructive fallback (2026-12-11 review):
+                    // a migration gap must fail loudly in testing,
+                    // never silently erase the viewer's library.
+                    .build().also { INSTANCE = it }
             }
     }
 }
