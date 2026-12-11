@@ -1,13 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  HTTPS-only (2026-12-11 security review, owner's ruling).
-  Cleartext HTTP is refused app-wide: repo indexes, extension
-  APK downloads, AniList and source/media traffic all ride TLS.
-  No domain exceptions — extension sources are arbitrary
-  user-installed hosts and cannot be enumerated here, so a
-  source that only serves http:// will fail honestly instead
-  of silently downgrading.
+  Split ruling (owner, 2026-12-11): cleartext HTTP is allowed for
+  source/media traffic (some sources only serve http://; low risk).
+  Extension APK downloads and repo indexes stay HTTPS-only, enforced
+  in code (ExtensionLoader / Sources) because that is executable code.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
