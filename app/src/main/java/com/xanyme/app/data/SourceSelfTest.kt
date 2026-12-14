@@ -5,7 +5,11 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,6 +80,29 @@ object SourceSelfTest {
     private val consecutiveFailures =
         java.util.concurrent.ConcurrentHashMap<Long, Int>()
 
+    /**
+     * Hard per-source timeout (Round 1): one check may take at
+     * most this long before it is declared timed out and the
+     * "Checking…" state ends with that honest verdict. The legs
+     * run on [checkScope], NOT as a child of the caller, because
+     * an extension call can block its IO thread inside a
+     * synchronous execute() that coroutine cancellation cannot
+     * interrupt — awaiting it under a plain withTimeout would
+     * still wait for the stuck call. Here the timeout ends the
+     * WAIT; the stuck leg is cancelled best-effort and, if it
+     * ever returns, its verdict is discarded by the generation
+     * guard below instead of overwriting the timeout verdict.
+     */
+    internal const val CHECK_TIMEOUT_MS = 60_000L
+    private val checkScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val runGenerations =
+        java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val generationCounter =
+        java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun isCurrentRun(sourceId: Long, generation: Long): Boolean =
+        runGenerations[sourceId] == generation
+
     /** Test-visible read of one source's current failure streak. */
     internal fun consecutiveFailureCount(sourceId: Long): Int =
         consecutiveFailures[sourceId] ?: 0
@@ -135,8 +162,75 @@ object SourceSelfTest {
         return emptyList<SAnime>() to ""
     }
 
+    /**
+     * One check, bounded (Round 1): parallel-safe (each source's
+     * check is its own coroutine on [checkScope]; callers may run
+     * every source at once), hard-timed-out at [CHECK_TIMEOUT_MS],
+     * and guaranteed to leave [SourceStatus.Testing] behind — a
+     * pass earns Working, a second consecutive failure earns
+     * Failed, a first failure restores the status the source held
+     * before the check (the slow-source grace), and a timeout
+     * publishes its own honest failed verdict. Before this, a
+     * first failed check left the status at Testing FOREVER (the
+     * grace branch wrote nothing), which is the owner's
+     * "source checking never stops".
+     */
     suspend fun run(source: AnimeCatalogueSource, db: AppDatabase?): SourceTestResult {
+        val generation = generationCounter.incrementAndGet()
+        runGenerations[source.id] = generation
+        val previous = SourceHealth.statusOf(source.id)
+            .takeUnless { it is SourceStatus.Testing }
+            ?: SourceStatus.Unknown
         SourceHealth.set(source.id, SourceStatus.Testing)
+        val deferred = checkScope.async {
+            runLegs(source, db, generation, previous)
+        }
+        val result = try {
+            withTimeoutOrNull(CHECK_TIMEOUT_MS) { deferred.await() }
+        } catch (e: CancellationException) {
+            deferred.cancel()
+            if (isCurrentRun(source.id, generation) &&
+                SourceHealth.statusOf(source.id) is SourceStatus.Testing
+            ) {
+                SourceHealth.set(source.id, previous)
+            }
+            throw e
+        }
+        if (result != null) return result
+        // Timed out: end the visible check NOW with an honest
+        // verdict; the stuck legs are cancelled best-effort and
+        // generation-guarded if they ever land.
+        deferred.cancel()
+        val timeoutNote =
+            "The check timed out after ${CHECK_TIMEOUT_MS / 1000} seconds — " +
+                "the source didn't finish answering"
+        val timeoutResult = SourceTestResult(
+            sourceId = source.id,
+            sourceName = source.name,
+            testedAt = System.currentTimeMillis(),
+            searchOk = false,
+            episodesOk = false,
+            videosOk = false,
+            playableOk = false,
+            searchNote = timeoutNote,
+            episodesNote = "Not reached — the check timed out",
+            videosNote = "Not reached — the check timed out",
+            playableNote = "Not reached — the check timed out"
+        )
+        publishResult(
+            timeoutResult,
+            listOf("Search" to Leg(false, timeoutNote, timeoutNote)),
+            db, generation, previous
+        )
+        return timeoutResult
+    }
+
+    private suspend fun runLegs(
+        source: AnimeCatalogueSource,
+        db: AppDatabase?,
+        generation: Long,
+        previous: SourceStatus
+    ): SourceTestResult {
 
         // Leg 1 — search.
         var probeShow: SAnime? = null
@@ -289,6 +383,38 @@ object SourceSelfTest {
             videosNote = videosLeg.note,
             playableNote = playableLeg.note
         )
+        publishResult(
+            result,
+            listOf(
+                "Search" to searchLeg, "Episodes" to episodesLeg,
+                "Video links" to videosLeg, "Playable link" to playableLeg
+            ),
+            db, generation, previous
+        )
+        return result
+    }
+
+    /**
+     * Publish one verdict (Round 1): the live store, the durable
+     * row, Diagnostics for failed legs, and the health status —
+     * generation-guarded, so a superseded or timed-out run that
+     * lands late can never overwrite a newer verdict. The health
+     * write-off rule (1.15.0, C-B8) is applied HERE, the tree's
+     * single SourceHealth.set(..., Failed(...)) choke point: a
+     * pass resets the streak and earns Working at once; a failure
+     * only increments the streak and writes Failed when it reaches
+     * [DOWN_AFTER_FAILURES] — before that the source returns to
+     * the status it held before the check ([previous]), so
+     * "Checking…" always ends while the grace still holds.
+     */
+    private suspend fun publishResult(
+        result: SourceTestResult,
+        legs: List<Pair<String, Leg>>,
+        db: AppDatabase?,
+        generation: Long,
+        previous: SourceStatus
+    ) {
+        if (!isCurrentRun(result.sourceId, generation)) return
         SourceTestStore.set(result)
         if (db != null) {
             try {
@@ -298,49 +424,37 @@ object SourceSelfTest {
             } catch (t: Throwable) {
                 // The in-memory verdict stands even if the write fails.
             }
-            // Failed legs keep their full evidence in Diagnostics.
-            val legs = listOf(
-                "Search" to searchLeg, "Episodes" to episodesLeg,
-                "Video links" to videosLeg, "Playable link" to playableLeg
-            )
             for ((legName, leg) in legs) {
                 if (!leg.ok) {
                     Diagnostics.record(
-                        db, source.name, source.id.toString(),
+                        db, result.sourceName, result.sourceId.toString(),
                         "Source check — $legName", leg.note,
                         leg.detail.ifBlank { leg.note }
                     )
                 }
             }
         }
-        // The health write-off (1.15.0, C-B8): this is the tree's
-        // single SourceHealth.set(..., Failed(...)) choke point,
-        // and the 2-consecutive-failures rule is applied HERE. A
-        // passed outcome resets the streak and earns Working at
-        // once. A failed outcome only increments the streak: the
-        // Failed status is written when the streak reaches
-        // DOWN_AFTER_FAILURES; before that the source keeps
-        // whatever status it already held (a proven Working source
-        // stays Working, an unproven one stays unproven) — the
-        // per-leg verdicts above are still stored and still land
-        // in Diagnostics, only the write-off waits for the second
-        // consecutive failure.
+        if (!isCurrentRun(result.sourceId, generation)) return
         if (result.allOk) {
-            consecutiveFailures.remove(source.id)
+            consecutiveFailures.remove(result.sourceId)
             SourceHealth.set(
-                source.id,
+                result.sourceId,
                 SourceStatus.Working("Passed its check — search, episodes, videos and the play link all answered")
             )
         } else {
-            val streak = consecutiveFailures.merge(source.id, 1, Int::plus) ?: 1
+            val streak = consecutiveFailures.merge(result.sourceId, 1, Int::plus) ?: 1
             if (streak >= DOWN_AFTER_FAILURES) {
                 SourceHealth.set(
-                    source.id,
+                    result.sourceId,
                     SourceStatus.Failed(result.summaryLine())
                 )
+            } else {
+                // Grace: not written off yet — but the check is
+                // OVER, so the status returns to what it was
+                // instead of sitting at Testing forever.
+                SourceHealth.set(result.sourceId, previous)
             }
         }
-        return result
     }
 
     /** One bounded GET of the link's first bytes. Pass = the server

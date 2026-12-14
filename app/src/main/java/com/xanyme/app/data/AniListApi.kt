@@ -363,6 +363,68 @@ object AniListApi {
         return out
     }
 
+    /**
+     * AniList id → MyAnimeList id for the MAL sync (Round 1):
+     * MAL's API keys everything by MAL id, the library keys by
+     * AniList id, and AniList's own `idMal` field is the bridge
+     * (already in [MEDIA_FIELDS]). One batched query per chunk
+     * of 50, like [latestAiredByIds]. A show AniList does not
+     * cross-list maps to null — it simply cannot sync to MAL —
+     * while a show missing from the result entirely is UNKNOWN
+     * (AniList unreachable) and absent from the map, so callers
+     * never cache a failure as "no MAL id".
+     */
+    suspend fun malIdsByAniListIds(ids: List<Int>): Map<Int, Int?> {
+        val wanted = ids.filter { it > 0 }.distinct()
+        if (wanted.isEmpty()) return emptyMap()
+        val out = mutableMapOf<Int, Int?>()
+        for (chunk in wanted.chunked(50)) {
+            val q = """query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}ids: [Int]) {
+                Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                    media(id_in: ${'$'}ids, type: ANIME) { id idMal }
+                }
+            }"""
+            val res = runCatching {
+                AniListRateGate.shared.acquire()
+                service.query(
+                    GraphQlRequest(q, mapOf("page" to 1, "perPage" to 50, "ids" to chunk))
+                )
+            }.getOrNull() ?: continue
+            for (m in res.data?.Page?.media.orEmpty()) {
+                out[m.id] = m.idMal?.takeIf { it > 0 }
+            }
+        }
+        return out
+    }
+
+    /**
+     * The reverse bridge for the MAL pull (Round 1): full
+     * [Media] for MAL ids, via AniList's `idMal_in` filter, so
+     * a show that is only on the viewer's MAL list can join the
+     * local library with its real title/cover. Shows AniList
+     * does not cross-list are simply absent.
+     */
+    suspend fun mediaByMalIds(malIds: List<Int>): List<Media> {
+        val wanted = malIds.filter { it > 0 }.distinct()
+        if (wanted.isEmpty()) return emptyList()
+        val out = mutableListOf<Media>()
+        for (chunk in wanted.chunked(50)) {
+            val q = """query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}ids: [Int]) {
+                Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                    media(idMal_in: ${'$'}ids, type: ANIME) { $MEDIA_FIELDS }
+                }
+            }"""
+            val res = runCatching {
+                AniListRateGate.shared.acquire()
+                service.query(
+                    GraphQlRequest(q, mapOf("page" to 1, "perPage" to 50, "ids" to chunk))
+                )
+            }.getOrNull() ?: continue
+            out += res.data?.Page?.media.orEmpty()
+        }
+        return out
+    }
+
     suspend fun mediaById(id: Int): Media? {
         val q = """query(${'$'}id: Int) {
             Media(id: ${'$'}id, type: ANIME) { $DETAILS_FIELDS }

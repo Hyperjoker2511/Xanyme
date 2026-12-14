@@ -6,6 +6,8 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -72,6 +74,9 @@ import com.xanyme.app.ui.theme.DividerDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -115,6 +120,7 @@ private val START_HERE_NAMES = setOf("123Anime", "1MinDrama")
 private fun isStartHere(src: SourceInfo): Boolean =
     START_HERE_NAMES.any { it.equals(src.name, ignoreCase = true) }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SourcesScreen(
     isTv: Boolean,
@@ -146,13 +152,17 @@ fun SourcesScreen(
     var available by remember { mutableStateOf<List<SourceInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var lastChecked by remember { mutableStateOf("Not checked yet") }
-    var installing by remember { mutableStateOf<String?>(null) }
+    // Round 1: installs/updates in flight are SETS, not single
+    // slots — one source installing or checking never disables
+    // another row's buttons (selection is never blocked by
+    // another source's work).
+    var installingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var installErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     // Source updates (1.1.4): the package currently being updated,
     // per-package update failures, and the versionCodes read from
     // the APK files on disk (for installs whose DB record predates
     // versionCode recording — detection reads the file itself).
-    var updatingPkg by remember { mutableStateOf<String?>(null) }
+    var updatingPkgs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var updateErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var diskCodes by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     // The installed row whose Uninstall is being confirmed.
@@ -231,7 +241,7 @@ fun SourcesScreen(
             // catalogue: it just waits for the next refresh (the
             // Sources tab's door works from the registry either
             // way).
-            if (installing == null) {
+            if (installingIds.isEmpty()) {
                 runCatching {
                     val recordedPkgs = installed.map { it.pkg }.toSet()
                     val loadedPkgs = LoadedExtensions.all()
@@ -285,7 +295,7 @@ fun SourcesScreen(
         val rows = installed.filter { it.pkg == pkg }
         if (rows.isEmpty()) return
         run {
-            updatingPkg = pkg
+            updatingPkgs = updatingPkgs + pkg
             updateErrors = updateErrors - pkg
             try {
                 val apk = withContext(Dispatchers.IO) {
@@ -304,8 +314,13 @@ fun SourcesScreen(
                     val oldSources = rows.mapNotNull { LoadedExtensions.byName(it.name) }
                     LoadedExtensions.unregister(oldSources)
                     LoadedExtensions.register(loaded, pkg)
-                    for (s in loaded) {
-                        withContext(Dispatchers.IO) { SourceHealth.selfTest(s, db) }
+                    // Round 1: sections check in parallel — one
+                    // slow section never holds the others (or
+                    // this row's update) behind it.
+                    coroutineScope {
+                        loaded.map { s ->
+                            async(Dispatchers.IO) { SourceHealth.selfTest(s, db) }
+                        }.awaitAll()
                     }
                     for (row in rows) {
                         val match = loaded.firstOrNull { it.name.equals(row.name, ignoreCase = true) }
@@ -323,7 +338,7 @@ fun SourcesScreen(
                 com.xanyme.app.data.Diagnostics.record(db, pkg, pkg, "Source update", e)
                 updateErrors = updateErrors + (pkg to e.userReason())
             } finally {
-                updatingPkg = null
+                updatingPkgs = updatingPkgs - pkg
             }
         }
     }
@@ -585,7 +600,7 @@ fun SourcesScreen(
                                     for (pkg in updatePkgs) doUpdateNow(pkg)
                                 }
                             },
-                            enabled = updatingPkg == null && installing == null,
+                            enabled = updatingPkgs.isEmpty(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -653,18 +668,22 @@ fun SourcesScreen(
                     name = src.name,
                     metaLine = "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${repoDisplayName(src.repoUrl)}  \u2022  ${if (src.enabled) "Enabled" else "Disabled"}",
                     health = health,
-                    healthSummary = if (health is SourceStatus.Working) {
-                        com.xanyme.app.data.SourceTestStore.of(loadedSource?.id ?: -1)?.summaryLine()
-                    } else {
-                        null
-                    },
+                    // The stored verdict speaks whenever one
+                    // exists (Round 1): after a FIRST failed
+                    // check the health status returns to Unknown
+                    // (slow-source grace), and the row must still
+                    // show that check's honest result instead of
+                    // "Not checked yet".
+                    healthSummary =
+                        com.xanyme.app.data.SourceTestStore
+                            .of(loadedSource?.id ?: -1)?.summaryLine(),
                     loaded = loadedSource != null,
                     updateLine = updateRepo?.let { repo ->
                         "Update available — v${src.version} → v${repo.version}"
                     },
-                    updating = updatingPkg == src.pkg,
-                    anyBusy = updatingPkg != null || installing != null,
-                    uninstallEnabled = updatingPkg != src.pkg,
+                    updating = src.pkg in updatingPkgs,
+                    anyBusy = src.pkg in updatingPkgs || src.id in installingIds,
+                    uninstallEnabled = src.pkg !in updatingPkgs,
                     updateError = updateErrors[src.pkg],
                     enabled = src.enabled,
                     isTv = isTv,
@@ -681,8 +700,12 @@ fun SourcesScreen(
                         }
                         if (toTest.isNotEmpty()) {
                             scope.launch {
-                                for (s in toTest) {
-                                    withContext(Dispatchers.IO) { SourceHealth.selfTest(s, db) }
+                                coroutineScope {
+                                    toTest.map { s ->
+                                        async(Dispatchers.IO) {
+                                            SourceHealth.selfTest(s, db)
+                                        }
+                                    }.awaitAll()
                                 }
                             }
                         }
@@ -709,10 +732,48 @@ fun SourcesScreen(
                                 com.xanyme.app.data.SourceTestStore.of(section.id)?.summaryLine() ?: "Working"
                             is SourceStatus.Failed -> sHealth.reason
                             is SourceStatus.Testing -> "Checking…"
-                            SourceStatus.Unknown -> "Not checked yet"
+                            // Stored verdict speaks (Round 1):
+                            // a first failed check returns the
+                            // status to Unknown (grace) but its
+                            // result still shows.
+                            SourceStatus.Unknown ->
+                                com.xanyme.app.data.SourceTestStore
+                                    .of(section.id)?.summaryLine()
+                                    ?: "Not checked yet"
                         }
                         val sFailed = sHealth is SourceStatus.Failed ||
                             (com.xanyme.app.data.SourceTestStore.of(section.id)?.allOk == false)
+                        val sectionText: @Composable (Modifier) -> Unit = { blockModifier ->
+                            Column(modifier = blockModifier) {
+                                Text(
+                                    "${src.name}  •  ${languageName(section.lang)}",
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    sLine,
+                                    color = if (sFailed) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                        }
+                        val browseLabel: @Composable () -> Unit = {
+                            Text(
+                                "Browse ›",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (isTv) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -732,30 +793,30 @@ fun SourcesScreen(
                                 .padding(16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "${src.name}  •  ${languageName(section.lang)}",
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    sLine,
-                                    color = if (sFailed) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
+                            sectionText(Modifier.weight(1f))
+                            browseLabel()
+                        }
+                        } else {
+                            // Phone (Round 1): text full width,
+                            // "Browse ›" below it at the end —
+                            // never crowding the text lines.
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(SurfaceFill)
+                                    .clickable { onOpenSourcePage(section.id) }
+                                    .padding(16.dp)
+                            ) {
+                                sectionText(Modifier.fillMaxWidth())
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) { browseLabel() }
                             }
-                            Text(
-                                "Browse ›",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
                         }
                     }
                 }
@@ -872,7 +933,7 @@ fun SourcesScreen(
                     items(langSources, key = { it.id }) { src ->
                         val doInstall: () -> Unit = {
                             scope.launch {
-                                installing = src.id
+                                installingIds = installingIds + src.id
                                 installErrors = installErrors - src.id
                                 try {
                                     val apk = withContext(Dispatchers.IO) {
@@ -888,8 +949,12 @@ fun SourcesScreen(
                                         // Step 1b: "Installed" must mean PROVEN
                                         // working — the new source has to pass
                                         // its self-test before the row counts.
-                                        val results = loaded.associateWith { s ->
-                                            withContext(Dispatchers.IO) { SourceHealth.selfTest(s, db) }
+                                        val results = coroutineScope {
+                                            loaded.map { s ->
+                                                async(Dispatchers.IO) {
+                                                    s to SourceHealth.selfTest(s, db)
+                                                }
+                                            }.awaitAll().toMap()
                                         }
                                         val matched = loaded.firstOrNull { it.name.equals(src.name, ignoreCase = true) }
                                         val working = if (matched != null) {
@@ -966,28 +1031,14 @@ fun SourcesScreen(
                                     )
                                     installErrors = installErrors + (src.id to e.userReason())
                                 } finally {
-                                    installing = null
+                                    installingIds = installingIds - src.id
                                 }
                             }
                         }
-                        val rowInstalling = installing == src.id
+                        val rowInstalling = src.id in installingIds
                         val rowError = installErrors[src.id]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                // Row focus (1.1.6): ring + fill
-                                // lift while the row's Install pill
-                                // holds focus — pre-1.1.6 the row
-                                // gave no sign at all, only the pill
-                                // at the far right changed.
-                                .tvRowFocus(isTv, RoundedCornerShape(18.dp))
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(SurfaceFill)
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                        val cardText: @Composable (Modifier) -> Unit = { blockModifier ->
+                            Column(modifier = blockModifier) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(src.name, color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                                     if (isStartHere(src)) {
@@ -1039,12 +1090,14 @@ fun SourcesScreen(
                                     )
                                 }
                             }
+                        }
+                        val installButton: @Composable () -> Unit = {
                             // Install is the row's ONE focus stop and
                             // its big primary action: a solid violet
                             // pill on TV and phone alike. A failed
                             // install leaves its Retry right here.
                             Button(
-                                enabled = installing == null && src.apkUrl.isNotBlank(),
+                                enabled = !rowInstalling && src.apkUrl.isNotBlank(),
                                 onClick = doInstall,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
@@ -1078,9 +1131,46 @@ fun SourcesScreen(
                                             else -> "Install"
                                         },
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 16.sp
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
+                            }
+                        }
+                        if (isTv) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .tvRowFocus(isTv, RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(SurfaceFill)
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                cardText(Modifier.weight(1f))
+                                installButton()
+                            }
+                        } else {
+                            // Phone (Round 1): card text full
+                            // width, Install below it at the
+                            // end, sized to its label.
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(SurfaceFill)
+                                    .padding(16.dp)
+                            ) {
+                                cardText(Modifier.fillMaxWidth())
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) { installButton() }
                             }
                         }
                     }
@@ -1242,6 +1332,7 @@ internal suspend fun uninstallExtensionEverywhere(
  * still rings the whole row whenever any stop inside it holds
  * focus, so the viewer always sees where they are.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InstalledSourceRow(
     name: String,
@@ -1267,19 +1358,14 @@ fun InstalledSourceRow(
     onUninstall: () -> Unit
 ) {
     val testing = health is SourceStatus.Testing
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-            .clip(RoundedCornerShape(12.dp))
-            .background(SurfaceFill)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    // Round 1 phone shape: text full width, actions in a
+    // wrapping row BELOW it — in the old single Row the buttons
+    // + switch crushed the name/meta/health lines to a sliver.
+    // TV keeps the shipped side-by-side row (focus order and
+    // stops unchanged); both faces share these two blocks.
+    val textBlock: @Composable (Modifier) -> Unit = { blockModifier ->
         Column(
-            modifier = Modifier
-                .weight(1f)
+            modifier = blockModifier
                 .then(
                     if (onOpen != null) {
                         Modifier
@@ -1338,12 +1424,17 @@ fun InstalledSourceRow(
                     modifier = Modifier.padding(top = 4.dp)
                 )
                 SourceStatus.Unknown -> Text(
-                    if (!loaded) {
-                        "Not loaded right now — reopen the app, or reinstall it below."
-                    } else {
-                        "Not checked yet"
+                    when {
+                        !loaded ->
+                            "Not loaded right now — reopen the app, or reinstall it below."
+                        healthSummary != null -> healthSummary
+                        else -> "Not checked yet"
                     },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (loaded && healthSummary != null) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 4.dp)
                 )
@@ -1386,6 +1477,8 @@ fun InstalledSourceRow(
                 )
             }
         }
+    }
+    val actions: @Composable () -> Unit = {
         // Update (1.1.4): while a newer repo version exists, it is
         // the row's big primary action — the same solid violet
         // pill as Install.
@@ -1418,7 +1511,7 @@ fun InstalledSourceRow(
                         modifier = Modifier.padding(start = 8.dp)
                     )
                 } else {
-                    Text("Update", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Update", fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1432,13 +1525,36 @@ fun InstalledSourceRow(
             modifier = Modifier
                 .padding(end = 12.dp)
                 .tvFocus(isTv, RoundedCornerShape(24.dp))
-        ) { Text(if (testing) "Testing…" else "Test again") }
-        Switch(
-            checked = enabled,
-            onCheckedChange = onToggleEnabled,
-            colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary),
-            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
-        )
+        ) { Text(if (testing) "Testing…" else "Test again", maxLines = 1, softWrap = false) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggleEnabled,
+                // Round 1: readable in BOTH states — before, only
+                // the checked thumb was coloured and the off
+                // state all but vanished on the dark card.
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = Color.White,
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    uncheckedBorderColor = Color.White.copy(alpha = 0.55f)
+                ),
+                modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+            )
+            if (!isTv) {
+                Text(
+                    if (enabled) "Enabled" else "Disabled",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+        }
         // Uninstall (1.1.4): asks first — the confirmation's focus
         // starts on Cancel, never on the destructive choice.
         OutlinedButton(
@@ -1448,6 +1564,41 @@ fun InstalledSourceRow(
             modifier = Modifier
                 .padding(start = 12.dp)
                 .tvFocus(isTv, RoundedCornerShape(24.dp))
-        ) { Text("Uninstall") }
+        ) { Text("Uninstall", maxLines = 1, softWrap = false) }
+    }
+    if (isTv) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceFill)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            textBlock(Modifier.weight(1f))
+            actions()
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceFill)
+                .padding(16.dp)
+        ) {
+            textBlock(Modifier.fillMaxWidth())
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                actions()
+            }
+        }
     }
 }

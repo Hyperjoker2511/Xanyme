@@ -287,6 +287,43 @@ object DownloadEngine {
         publish()
     }
 
+    /** Settings switch (Round 1): delete an episode's download
+     *  once it has been watched. Default OFF. */
+    const val KEY_DELETE_WATCHED = "delete_watched_downloads"
+
+    /**
+     * Delete-watched-downloads (Round 1): when the Settings
+     * switch is on, remove every DONE download of exactly this
+     * episode (files + row, through [deleteItem]). Callers own
+     * the TIMING, which is the trap this feature carries:
+     * watched-marking fires at 92% of playback, and deleting
+     * then would break the last 8% of a downloaded file still
+     * playing — so the player calls this only at episode END,
+     * on leaving the player, or when advancing, never from the
+     * 92% mark. A manual mark-watched outside the player is
+     * safe to call immediately. Returns true when a download
+     * was actually removed.
+     */
+    fun deleteWatchedIfEnabled(
+        context: Context,
+        mediaId: Int,
+        episodeNumber: Int
+    ): Boolean {
+        @Suppress("DEPRECATION")
+        val enabled = android.preference.PreferenceManager
+            .getDefaultSharedPreferences(context)
+            .getBoolean(KEY_DELETE_WATCHED, false)
+        if (!enabled) return false
+        DownloadStore.init(context.applicationContext)
+        val matches = DownloadStore.all().filter {
+            it.mediaId == mediaId &&
+                it.episodeNumber == episodeNumber &&
+                it.state == DownloadState.DONE
+        }
+        for (item in matches) deleteItem(context, item.id)
+        return matches.isNotEmpty()
+    }
+
     // ── Queue ─────────────────────────────────────────────────
 
     private fun kick() {

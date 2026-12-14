@@ -167,6 +167,11 @@ object AniListSync {
 
     fun onAppOpen(context: Context) {
         val appContext = context.applicationContext
+        // Round 1: MAL is an optional second tracker with its
+        // own watcher/sync (MalSync); it starts here so a
+        // MAL-only viewer syncs too, and no-ops when MAL is
+        // signed out. AniList behaviour below is unchanged.
+        MalSync.onAppOpen(appContext)
         if (!AniListAuth.isSignedIn(appContext)) return
         if (!supervisorStarted.compareAndSet(false, true)) return
         appScope.launch {
@@ -593,6 +598,10 @@ object AniListSync {
                     }
                 }
                 pushed++
+                // Round 1: the same change goes to MAL too when
+                // it is connected (debounced + snapshot-diffed
+                // inside MalSync; a no-op when signed out).
+                MalSync.requestPush(context)
             }
             done++
             if (total > 0) {

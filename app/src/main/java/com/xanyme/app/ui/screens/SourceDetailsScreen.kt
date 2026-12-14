@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,6 +70,7 @@ import com.xanyme.app.data.SourceShowRef
 import com.xanyme.app.data.SourceShowStore
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.ErrorView
+import com.xanyme.app.ui.components.cleanSynopsisText
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvFocus
@@ -94,6 +97,7 @@ private fun syntheticMediaId(sourceId: Long, animeUrl: String): Int =
  * Library resolves the AniList id when it can and links the library
  * entry back to this exact source show ([SourceShowRef]).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SourceDetailsScreen(
     token: String,
@@ -384,6 +388,13 @@ fun SourceDetailsScreen(
                 )
                 if (entry == null) inLibrary = true
                 watchedEp = newWatched
+                // Delete watched downloads (Round 1): manual
+                // mark outside the player — safe to delete this
+                // episode's download now when the switch is on.
+                // (Downloads key on the AniList id; a synthetic
+                // source-only id simply matches nothing.)
+                com.xanyme.app.data.DownloadEngine
+                    .deleteWatchedIfEnabled(fillerContext, id, epNum)
             } else {
                 if (epNum <= watchedEp) {
                     val newWatched = epNum - 1
@@ -491,10 +502,15 @@ fun SourceDetailsScreen(
         }
         // Actions: Play + Add to Library
         item {
-            Row(
+            // Round 1: a FlowRow — Play + Add to Library + Full
+            // details + Back cannot fit one phone line, and in a
+            // Row the Back button was crushed to a sliver at the
+            // end. Buttons keep natural width and wrap whole;
+            // Back is a full-height target like its neighbours.
+            FlowRow(
                 modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (playTarget != null) {
                     Button(
@@ -516,7 +532,9 @@ fun SourceDetailsScreen(
                                 "Play Episode ${episodeLabel(playTarget.episode_number)}"
                             },
                             fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -528,7 +546,7 @@ fun SourceDetailsScreen(
                         .height(56.dp)
                         .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
-                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp)
+                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp, maxLines = 1, softWrap = false)
                 }
                 // When this title resolved to a real AniList
                 // entry, its full Details page is one tap away
@@ -543,10 +561,23 @@ fun SourceDetailsScreen(
                             .height(56.dp)
                             .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                     ) {
-                        Text("Full details", fontSize = 16.sp)
+                        Text("Full details", fontSize = 16.sp, maxLines = 1, softWrap = false)
                     }
                 }
-                TextButton(onClick = onBack) { Text("Back", color = Color.White) }
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .height(56.dp)
+                        .tvFocus(isTv, RoundedCornerShape(28.dp))
+                ) {
+                    Text(
+                        "Back",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
         // Episodes
@@ -800,7 +831,7 @@ internal fun SourceDetailsHeader(
                 )
             }
             description?.let { raw ->
-                val clean = raw.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
+                val clean = cleanSynopsisText(raw)
                 if (clean.isNotBlank()) {
                     Text(
                         text = clean,
@@ -868,18 +899,15 @@ internal fun SourceEpisodeRow(
     onToggleWatched: () -> Unit
 ) {
     val epNum = ep.episode_number.toInt()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = sidePad, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    // The content stop (thumbnail + titles + markers), shared by
+    // both faces. Round 1 phone shape: the Mark watched pill
+    // moves BELOW this row (see the layout below), so the title
+    // column gets the full remaining width instead of being
+    // crushed beside the pill; the title may take two lines on
+    // the phone rather than truncating to a few letters.
+    val content: @Composable (Modifier) -> Unit = { contentModifier ->
       Row(
-        modifier = Modifier
-            .weight(1f)
+        modifier = contentModifier
             .clip(RoundedCornerShape(8.dp))
             .onPreviewKeyEvent { event ->
                 val isMenu = event.key == Key.Menu &&
@@ -945,11 +973,11 @@ internal fun SourceEpisodeRow(
                 color = Color.White,
                 fontSize = if (isTv) 17.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                maxLines = if (isTv) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
             ep.summary?.let { raw ->
-                val clean = raw.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
+                val clean = cleanSynopsisText(raw)
                 if (clean.isNotBlank()) {
                     Text(
                         clean,
@@ -985,11 +1013,52 @@ internal fun SourceEpisodeRow(
             Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
         }
       }
-      SourceWatchedToggle(
-          isWatched = epNum in 1..watchedEp,
-          isTv = isTv,
-          onToggle = onToggleWatched
-      )
+    }
+    if (isTv) {
+        // TV: the shipped two-stop row, unchanged — content stop
+        // and toggle stop side by side, spatial focus between
+        // them (see the KDoc above).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = sidePad, vertical = 4.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            content(Modifier.weight(1f))
+            SourceWatchedToggle(
+                isWatched = epNum in 1..watchedEp,
+                isTv = isTv,
+                onToggle = onToggleWatched
+            )
+        }
+    } else {
+        // Phone (Round 1): content full width on top, the Mark
+        // watched pill sized to its content below it, aligned
+        // to the end — the title is never crushed beside it.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = sidePad, vertical = 4.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            content(Modifier.fillMaxWidth())
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                SourceWatchedToggle(
+                    isWatched = epNum in 1..watchedEp,
+                    isTv = isTv,
+                    onToggle = onToggleWatched
+                )
+            }
+        }
     }
 }
 
@@ -1032,7 +1101,7 @@ internal fun SourceWatchedToggle(
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Mark unwatched", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("Mark unwatched", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
         }
     } else {
         OutlinedButton(
@@ -1053,7 +1122,7 @@ internal fun SourceWatchedToggle(
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Mark watched", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("Mark watched", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
         }
     }
 }

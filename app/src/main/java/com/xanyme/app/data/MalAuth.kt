@@ -1,0 +1,408 @@
+package com.xanyme.app.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.preference.PreferenceManager
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * MyAnimeList sign-in store (Round 1, owner ruling 2026-12-13).
+ *
+ * MAL is an OPTIONAL second tracker: AniList stays the default
+ * primary (see [primaryTracker]); signing in to MAL never
+ * changes that by itself.
+ *
+ * Flow: OAuth authorization-code with PKCE `plain` ONLY — MAL
+ * does not support S256, so `code_challenge` must equal
+ * `code_verifier` exactly (the known trap: a standard OAuth
+ * library's S256 default fails MAL's token exchange). The app
+ * is registered as type "android" (owner, 2026-12-13): there is
+ * NO client secret, only the public [CLIENT_ID] below, and the
+ * registered redirect is `xanyme://oauth`. The registration is
+ * load-bearing for every user — never delete it.
+ *
+ * Storage discipline mirrors AniListAuth (§3.4):
+ *  - A dedicated store named [STORE_NAME], used for nothing
+ *    else, never the default preferences store (the backup
+ *    export round-trips allowlisted keys from that store; MAL
+ *    tokens must never ride a backup).
+ *  - Access AND refresh tokens are encrypted AES-256-GCM under
+ *    a non-exportable Android Keystore key (its own alias,
+ *    separate from AniList's); only Base64(IV + ciphertext) is
+ *    persisted. Access tokens live ~31 days; the refresh token
+ *    is stored so renewal is silent (see MalApi).
+ *  - The non-secret compartment holds ONLY: username, user id,
+ *    token expiry, last-sync summary/time, the pending PKCE
+ *    verifier/state of an in-flight sign-in, the AniList→MAL
+ *    id map and the last-pushed snapshot MalSync diffs against.
+ *  - Tokens and the verifier are never written to logs or
+ *    Diagnostics detail.
+ *
+ * NOTE for the coordinator: [STORE_NAME] should also be excluded
+ * from Android auto-backup in res/xml (backup_rules /
+ * data_extraction_rules), exactly like anilist_auth.xml — that
+ * folder is outside this builder's file list.
+ */
+object MalAuth {
+
+    const val STORE_NAME = "mal_auth"
+
+    /** The registered MAL client id — public, not a secret (it
+     *  appears in the authorize URL). No secret exists. */
+    const val CLIENT_ID = "39c371736b67ce8de48de93f3643011c"
+
+    const val REDIRECT_URI = "xanyme://oauth"
+
+    /** Primary-tracker choice, in the DEFAULT preferences (it is
+     *  a viewer setting, backup-restorable like the toggles —
+     *  unlike the tokens above). AniList is the default. */
+    const val KEY_PRIMARY_TRACKER = "primary_tracker"
+    const val TRACKER_ANILIST = "anilist"
+    const val TRACKER_MAL = "mal"
+
+    private const val KEY_ACCESS_CIPHER = "access_token_cipher"
+    private const val KEY_REFRESH_CIPHER = "refresh_token_cipher"
+    private const val KEY_USER_ID = "user_id"
+    private const val KEY_USERNAME = "username"
+    private const val KEY_EXPIRES_AT = "token_expires_at"
+    private const val KEY_SIGN_IN_EXPIRED = "sign_in_expired"
+    private const val KEY_LAST_SYNC_AT = "last_sync_at"
+    private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"
+    private const val KEY_PENDING_VERIFIER = "pending_verifier"
+    private const val KEY_PENDING_STATE = "pending_state"
+    private const val KEY_ID_MAP = "anilist_to_mal_ids"
+    private const val KEY_PUSHED_SNAPSHOT = "pushed_snapshot"
+
+    private const val KEY_ALIAS = "xanyme_mal_auth_key"
+    private const val GCM_IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
+
+    // ---- Primary tracker (default prefs; AniList by default) ----
+
+    fun primaryTracker(context: Context): String {
+        val stored = PreferenceManager.getDefaultSharedPreferences(context)
+            .getString(KEY_PRIMARY_TRACKER, null)
+        return if (stored == TRACKER_MAL) TRACKER_MAL else TRACKER_ANILIST
+    }
+
+    fun setPrimaryTracker(context: Context, tracker: String) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .putString(
+                KEY_PRIMARY_TRACKER,
+                if (tracker == TRACKER_MAL) TRACKER_MAL else TRACKER_ANILIST
+            )
+            .apply()
+    }
+
+    // ---- PKCE pending sign-in ----
+
+    /** One in-flight sign-in attempt: the verifier the token
+     *  exchange must present, and the state the redirect must
+     *  echo back. Held in the dedicated store (not just panel
+     *  memory) so the manual-code road survives the panel — or
+     *  the whole app on a 2 GB TV — being recreated between
+     *  generating the link and pasting the code. */
+    data class PendingAuth(val verifier: String, val state: String)
+
+    /** Start a fresh attempt: new verifier + state, replacing
+     *  any older pending attempt (its codes stop working here,
+     *  which is the point — one live attempt at a time). */
+    fun beginPendingAuth(context: Context): PendingAuth {
+        val pending = PendingAuth(
+            verifier = randomToken(64),
+            state = randomToken(32)
+        )
+        prefs(context).edit()
+            .putString(KEY_PENDING_VERIFIER, pending.verifier)
+            .putString(KEY_PENDING_STATE, pending.state)
+            .apply()
+        return pending
+    }
+
+    fun pendingAuth(context: Context): PendingAuth? {
+        val prefs = prefs(context)
+        val verifier = prefs.getString(KEY_PENDING_VERIFIER, null)
+        val state = prefs.getString(KEY_PENDING_STATE, null)
+        return if (!verifier.isNullOrBlank() && !state.isNullOrBlank()) {
+            PendingAuth(verifier, state)
+        } else {
+            null
+        }
+    }
+
+    fun clearPendingAuth(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_PENDING_VERIFIER)
+            .remove(KEY_PENDING_STATE)
+            .apply()
+    }
+
+    /** The authorize URL for [pending]. PKCE `plain` ONLY:
+     *  challenge == verifier, method spelled out. No
+     *  redirect_uri parameter — MAL lands on the registered
+     *  `xanyme://oauth` (build sheet, checked 2026-12-13). */
+    fun authorizeUrl(pending: PendingAuth): String =
+        "https://myanimelist.net/v1/oauth2/authorize" +
+            "?response_type=code" +
+            "&client_id=$CLIENT_ID" +
+            "&code_challenge=${pending.verifier}" +
+            "&code_challenge_method=plain" +
+            "&state=${pending.state}"
+
+    private fun randomToken(length: Int): String {
+        // RFC 7636 unreserved set; MAL's plain challenge must be
+        // 43–128 of these characters.
+        val alphabet =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+        val random = SecureRandom()
+        return buildString(length) {
+            repeat(length) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
+    }
+
+    // ---- Session ----
+
+    /** Store a proven session. A DIFFERENT MAL account signing
+     *  in discards the previous account's sync bookkeeping (id
+     *  map + pushed snapshot — identity binding, like the
+     *  AniList panel); library rows are never touched. */
+    fun saveSession(
+        context: Context,
+        accessToken: String,
+        refreshToken: String?,
+        expiresInSeconds: Long,
+        userId: Int,
+        username: String
+    ) {
+        val previousUsername = username(context)
+        val edit = prefs(context).edit()
+            .putString(KEY_ACCESS_CIPHER, encrypt(accessToken))
+            .putInt(KEY_USER_ID, userId)
+            .putString(KEY_USERNAME, username)
+            .putLong(
+                KEY_EXPIRES_AT,
+                if (expiresInSeconds > 0L) {
+                    System.currentTimeMillis() + expiresInSeconds * 1000L
+                } else {
+                    0L
+                }
+            )
+            .putBoolean(KEY_SIGN_IN_EXPIRED, false)
+            .remove(KEY_PENDING_VERIFIER)
+            .remove(KEY_PENDING_STATE)
+        if (!refreshToken.isNullOrBlank()) {
+            edit.putString(KEY_REFRESH_CIPHER, encrypt(refreshToken))
+        }
+        if (previousUsername != null && previousUsername != username) {
+            edit.remove(KEY_ID_MAP)
+                .remove(KEY_PUSHED_SNAPSHOT)
+                .remove(KEY_LAST_SYNC_AT)
+                .remove(KEY_LAST_SYNC_SUMMARY)
+        }
+        edit.apply()
+    }
+
+    /** Silent renewal landed: swap the token pair in place.
+     *  MAL may rotate the refresh token; a response without one
+     *  keeps the stored refresh token. */
+    fun saveRefreshedTokens(
+        context: Context,
+        accessToken: String,
+        refreshToken: String?,
+        expiresInSeconds: Long
+    ) {
+        val edit = prefs(context).edit()
+            .putString(KEY_ACCESS_CIPHER, encrypt(accessToken))
+            .putLong(
+                KEY_EXPIRES_AT,
+                if (expiresInSeconds > 0L) {
+                    System.currentTimeMillis() + expiresInSeconds * 1000L
+                } else {
+                    0L
+                }
+            )
+            .putBoolean(KEY_SIGN_IN_EXPIRED, false)
+        if (!refreshToken.isNullOrBlank()) {
+            edit.putString(KEY_REFRESH_CIPHER, encrypt(refreshToken))
+        }
+        edit.apply()
+    }
+
+    fun accessToken(context: Context): String? =
+        prefs(context).getString(KEY_ACCESS_CIPHER, null)
+            ?.let { runCatching { decrypt(it) }.getOrNull() }
+
+    fun refreshToken(context: Context): String? =
+        prefs(context).getString(KEY_REFRESH_CIPHER, null)
+            ?.let { runCatching { decrypt(it) }.getOrNull() }
+
+    fun userId(context: Context): Int? {
+        val prefs = prefs(context)
+        return if (prefs.contains(KEY_USER_ID)) prefs.getInt(KEY_USER_ID, 0) else null
+    }
+
+    fun username(context: Context): String? =
+        prefs(context).getString(KEY_USERNAME, null)
+
+    /** Access-token expiry, epoch ms; 0 = unknown. */
+    fun expiresAt(context: Context): Long =
+        prefs(context).getLong(KEY_EXPIRES_AT, 0L)
+
+    fun isSignedIn(context: Context): Boolean = accessToken(context) != null
+
+    /** The access token is past (or near) its expiry and should
+     *  be refreshed before use. Unknown expiry (0) is NOT due —
+     *  the 401 path in MalApi is the backstop. */
+    fun refreshDue(context: Context, withinMs: Long = 5L * 60L * 1000L): Boolean {
+        val exp = expiresAt(context)
+        return exp > 0L && exp <= System.currentTimeMillis() + withinMs
+    }
+
+    /** Signed in, but renewal failed / MAL rejected the token:
+     *  the Settings door renders "sign in again" for this state
+     *  (mirrors AniListAuth.isExpired's door contract). */
+    fun isExpired(context: Context): Boolean =
+        isSignedIn(context) &&
+            prefs(context).getBoolean(KEY_SIGN_IN_EXPIRED, false)
+
+    fun markExpired(context: Context) {
+        if (!isSignedIn(context)) return
+        prefs(context).edit().putBoolean(KEY_SIGN_IN_EXPIRED, true).apply()
+    }
+
+    /** Wipe the whole store: tokens, identity, pending attempt
+     *  and sync bookkeeping all go. The local library and the
+     *  primary-tracker choice are not this store. */
+    fun signOut(context: Context) {
+        prefs(context).edit().clear().apply()
+    }
+
+    // ---- Last-sync compartment (non-secret) ----
+
+    fun recordSync(context: Context, summary: String, atMs: Long) {
+        prefs(context).edit()
+            .putString(KEY_LAST_SYNC_SUMMARY, summary)
+            .putLong(KEY_LAST_SYNC_AT, atMs)
+            .apply()
+    }
+
+    fun lastSyncSummary(context: Context): String? =
+        prefs(context).getString(KEY_LAST_SYNC_SUMMARY, null)
+
+    fun lastSyncAt(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_SYNC_AT, 0L)
+
+    // ---- Sync bookkeeping (non-secret; MalSync owns the shape) ----
+
+    /** AniList id → MAL id map as JSON (0 = AniList lists no
+     *  MAL id for that show). */
+    fun idMapJson(context: Context): String? =
+        prefs(context).getString(KEY_ID_MAP, null)
+
+    fun saveIdMapJson(context: Context, json: String) {
+        prefs(context).edit().putString(KEY_ID_MAP, json).apply()
+    }
+
+    /** Last state known to agree with MAL, per AniList id, as
+     *  JSON — the diff base that keeps push-flushes from
+     *  re-sending the whole library. */
+    fun pushedSnapshotJson(context: Context): String? =
+        prefs(context).getString(KEY_PUSHED_SNAPSHOT, null)
+
+    fun savePushedSnapshotJson(context: Context, json: String) {
+        prefs(context).edit().putString(KEY_PUSHED_SNAPSHOT, json).apply()
+    }
+
+    // ---- Crypto (AniListAuth's shape, MAL's own key) ----
+
+    private fun key(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)
+            ?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore"
+        )
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    private fun encrypt(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = cipher.iv
+        val body = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(iv + body, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(stored: String): String {
+        val all = Base64.decode(stored, Base64.NO_WRAP)
+        require(all.size > GCM_IV_BYTES) { "stored token too short" }
+        val iv = all.copyOfRange(0, GCM_IV_BYTES)
+        val body = all.copyOfRange(GCM_IV_BYTES, all.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            key(),
+            GCMParameterSpec(GCM_TAG_BITS, iv)
+        )
+        return String(cipher.doFinal(body), Charsets.UTF_8)
+    }
+}
+
+/**
+ * Parse a MAL redirect (`xanyme://oauth?code=...&state=...`)
+ * out of whatever the viewer pasted or the WebView tried to
+ * navigate to: the full redirect text, a bare `code=...`
+ * fragment, or just the raw code. Returns (code, state?) or
+ * null when no code can be found. Pure string work — the
+ * caller verifies [state] against the pending attempt.
+ */
+fun parseMalRedirect(text: String): Pair<String, String?>? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.contains("code=")) {
+        var code: String? = null
+        var state: String? = null
+        val query = trimmed.substringAfter('?', trimmed)
+            .substringBefore('#')
+        for (part in query.split('&')) {
+            when {
+                part.startsWith("code=") ->
+                    code = part.removePrefix("code=").trim()
+                part.startsWith("state=") ->
+                    state = part.removePrefix("state=").trim()
+            }
+        }
+        val found = code?.takeIf { it.isNotBlank() } ?: return null
+        return found to state?.takeIf { it.isNotBlank() }
+    }
+    // A bare code: one token, no spaces, no URL punctuation
+    // beyond the code alphabet MAL uses.
+    if (!trimmed.contains(' ') && !trimmed.contains('\n') &&
+        trimmed.all { it.isLetterOrDigit() || it in "-._~" }
+    ) {
+        return trimmed to null
+    }
+    return null
+}

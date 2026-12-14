@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.History
@@ -30,6 +31,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -241,8 +245,22 @@ class MainActivity : ComponentActivity() {
                     .firstOrNull() ?: emptyList()
                 com.xanyme.app.data.LoadedExtensions.applyEnabledStates(rows)
             }
-            for (source in com.xanyme.app.data.LoadedExtensions.enabled()) {
-                runCatching { com.xanyme.app.data.SourceHealth.selfTest(source, db) }
+            // Round 1: the startup checks run IN PARALLEL, one
+            // coroutine per source — sequentially, one slow or
+            // hanging source held every later source in
+            // "Checking…" behind it (and the whole sweep could
+            // run for minutes). Each check also carries its own
+            // hard timeout inside SourceSelfTest, so the sweep
+            // always ends and every source lands on an honest
+            // result of its own.
+            coroutineScope {
+                com.xanyme.app.data.LoadedExtensions.enabled().map { source ->
+                    async {
+                        runCatching {
+                            com.xanyme.app.data.SourceHealth.selfTest(source, db)
+                        }
+                    }
+                }.awaitAll()
             }
         }
         // The viewer's accent (1.6.0): load the persisted preset
@@ -886,10 +904,14 @@ fun XanymeApp(db: AppDatabase) {
  */
 @Composable
 private fun PhoneTopBar(onOpenSettings: () -> Unit) {
-    Row(
+    // Round 1: the wordmark clears the status bar. The scrim
+    // still runs edge-to-edge (behind the status bar too), but
+    // the 56dp row itself starts below the status-bar inset —
+    // before, the row sat at the window's top edge and the
+    // wordmark shared its line with the status icons.
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
             .background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(
                     colors = listOf(
@@ -897,7 +919,13 @@ private fun PhoneTopBar(onOpenSettings: () -> Unit) {
                         androidx.compose.ui.graphics.Color.Transparent
                     )
                 )
-            ),
+            )
+    ) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .height(56.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -919,6 +947,7 @@ private fun PhoneTopBar(onOpenSettings: () -> Unit) {
                 tint = androidx.compose.ui.graphics.Color.White
             )
         }
+    }
     }
 }
 

@@ -60,8 +60,10 @@ import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The Installed Sources page (owner ruling, 1.1.9 — "just like
@@ -225,6 +227,12 @@ fun InstalledSourcesScreen(
         val health = healthStatuses[source.id] ?: SourceStatus.Unknown
         val test = testResults[source.id]
         return when {
+            // Round 1: a check RUNNING now outranks the stored
+            // verdict — the row must say "Checking…" while it
+            // checks and land on the new verdict when it ends,
+            // never sit on the old words (or spin forever).
+            health is SourceStatus.Testing ->
+                "Checking…" to MaterialTheme.colorScheme.onSurfaceVariant
             test != null && test.allOk ->
                 "Working — passed its check" to Color.White
             test != null ->
@@ -270,18 +278,46 @@ fun InstalledSourcesScreen(
                     onClick = {
                         // Re-run the four-leg check on every source.
                         scope.launch {
-                            for (source in LoadedExtensions.all()) {
-                                withContext(Dispatchers.IO) {
-                                    SourceHealth.selfTest(source, db)
-                                }
+                            // Round 1: every source checks in
+                            // parallel, each with its own hard
+                            // timeout (SourceSelfTest) — "Check
+                            // all" ends when the slowest source
+                            // ends, not after all of them in a row.
+                            coroutineScope {
+                                LoadedExtensions.all().map { source ->
+                                    async(Dispatchers.IO) {
+                                        SourceHealth.selfTest(source, db)
+                                    }
+                                }.awaitAll()
                             }
                         }
                     },
-                    enabled = loaded.isNotEmpty(),
+                    // Round 1: while any check runs the button
+                    // says so and waits; the moment every check
+                    // lands (hard timeout included) it re-enables
+                    // — checking visibly ends. Rows stay tappable
+                    // throughout: selection is never blocked.
+                    enabled = loaded.isNotEmpty() &&
+                        healthStatuses.values.none {
+                            it is SourceStatus.Testing
+                        },
                     modifier = Modifier
                         .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
                         .tvFocus(isTv, RoundedCornerShape(24.dp))
-                ) { Text("Check all") }
+                ) {
+                    Text(
+                        if (healthStatuses.values.any {
+                                it is SourceStatus.Testing
+                            }
+                        ) {
+                            "Checking…"
+                        } else {
+                            "Check all"
+                        },
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
         if (loaded.isEmpty()) {
@@ -621,19 +657,13 @@ internal fun InstalledEntryRow(
     // and contract compositions).
     claimGate: com.xanyme.app.ui.components.FocusGate? = null
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 20.dp, bottom = 4.dp)
-            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-            .clip(RoundedCornerShape(12.dp))
-            .background(SurfaceFill)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    // Round 1 phone shape: content full width, Uninstall below
+    // it — beside the content it crushed the name/version/
+    // health lines and crowded "Browse ›" against the version
+    // line. TV keeps the shipped side-by-side row.
+    val content: @Composable (Modifier) -> Unit = { contentModifier ->
         Row(
-            modifier = Modifier
-                .weight(1f)
+            modifier = contentModifier
                 .clip(RoundedCornerShape(8.dp))
                 .then(
                     if (claimGate != null) {
@@ -703,10 +733,15 @@ internal fun InstalledEntryRow(
                     browseLabel,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(start = 12.dp)
                 )
             }
         }
+    }
+    val uninstallButton: @Composable () -> Unit = {
         if (onUninstallRequest != null) {
             OutlinedButton(
                 onClick = onUninstallRequest,
@@ -714,7 +749,41 @@ internal fun InstalledEntryRow(
                 modifier = Modifier
                     .padding(start = 12.dp)
                     .tvFocus(isTv, RoundedCornerShape(24.dp))
-            ) { Text("Uninstall") }
+            ) { Text("Uninstall", maxLines = 1, softWrap = false) }
+        }
+    }
+    if (isTv) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 20.dp, bottom = 4.dp)
+                .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceFill)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            content(Modifier.weight(1f))
+            uninstallButton()
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 20.dp, bottom = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceFill)
+                .padding(16.dp)
+        ) {
+            content(Modifier.fillMaxWidth())
+            if (onUninstallRequest != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.CenterEnd
+                ) { uninstallButton() }
+            }
         }
     }
 }
@@ -742,24 +811,11 @@ internal fun InstalledSectionRow(
     onBrowse: () -> Unit,
     onUninstallRequest: (() -> Unit)?
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            // Indent (gridlines pass, 1.4.0): the section card's
-            // leading edge sits on the entry's icon line —
-            // sidePad + the card's own 16dp padding = 64dp — not
-            // on an arbitrary 24dp step (which put the edge at
-            // 72dp, on no line at all).
-            .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
-            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-            .clip(RoundedCornerShape(12.dp))
-            .background(SurfaceFill)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    // Round 1 phone shape as InstalledEntryRow: content full
+    // width, Uninstall below; TV row unchanged.
+    val content: @Composable (Modifier) -> Unit = { contentModifier ->
         Row(
-            modifier = Modifier
-                .weight(1f)
+            modifier = contentModifier
                 .clip(RoundedCornerShape(8.dp))
                 .then(
                     if (onUninstallRequest != null) {
@@ -790,9 +846,14 @@ internal fun InstalledSectionRow(
                 "Browse ›",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(start = 12.dp)
             )
         }
+    }
+    val uninstallButton: @Composable () -> Unit = {
         if (onUninstallRequest != null) {
             OutlinedButton(
                 onClick = onUninstallRequest,
@@ -800,7 +861,45 @@ internal fun InstalledSectionRow(
                 modifier = Modifier
                     .padding(start = 12.dp)
                     .tvFocus(isTv, RoundedCornerShape(24.dp))
-            ) { Text("Uninstall") }
+            ) { Text("Uninstall", maxLines = 1, softWrap = false) }
+        }
+    }
+    if (isTv) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Indent (gridlines pass, 1.4.0): the section
+                // card's leading edge sits on the entry's icon
+                // line — sidePad + the card's own 16dp padding
+                // = 64dp — not on an arbitrary 24dp step.
+                .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
+                .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceFill)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            content(Modifier.weight(1f))
+            uninstallButton()
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceFill)
+                .padding(16.dp)
+        ) {
+            content(Modifier.fillMaxWidth())
+            if (onUninstallRequest != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.CenterEnd
+                ) { uninstallButton() }
+            }
         }
     }
 }

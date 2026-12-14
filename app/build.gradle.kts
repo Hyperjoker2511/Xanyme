@@ -24,16 +24,13 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 46
-        versionName = "1.17.11"
-        // Universal APK, all devices (owner's ruling 2026-12-11:
-        // "app should be available to all device"): ARM for the
-        // Jio box (armeabi-v7a) and phones (arm64-v8a), plus
-        // x86/x86_64 for Intel devices and emulators. Native
-        // libraries that ship no x86 build simply have no .so
-        // for those ABIs; the app itself installs and runs.
+        versionCode = 47
+        versionName = "1.18.0"
+        // ARM only (owner's ruling 2026-12-15: "Remove x86"):
+        // arm64-v8a for phones, armeabi-v7a for the Jio box.
+        // x86/x86_64 removed before the 1.18.0 build.
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 

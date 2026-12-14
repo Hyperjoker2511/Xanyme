@@ -119,15 +119,28 @@ fun LibraryScreen(
     // airing data incomplete → the show is simply absent from
     // this set: no badge, and no claim either way.
     var newEpisodeIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    // Round 1: the AIRED counts themselves, kept beside the
+    // phone's NEW set so the TV grid's chip can do the same
+    // maths (aired − watched). The TV chip used to read
+    // planned-total − watched, over-claiming unaired episodes
+    // as "new" on releasing shows. Fetched for every library
+    // entry with an AniList id (the TV grid shows every status
+    // family); the phone badge still only renders on its
+    // Watching rows, exactly as before. Unknown aired count →
+    // absent from the map → no chip and no claim either way.
+    var airedById by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     LaunchedEffect(library) {
-        val watchingIds = library
-            .filter { it.status == "WATCHING" && it.mediaId > 0 }
+        val ids = library
+            .filter { it.mediaId > 0 }
             .map { it.mediaId }
-        if (watchingIds.isEmpty()) {
+            .distinct()
+        if (ids.isEmpty()) {
             newEpisodeIds = emptySet()
+            airedById = emptyMap()
             return@LaunchedEffect
         }
-        val aired = com.xanyme.app.data.AniListApi.latestAiredByIds(watchingIds)
+        val aired = com.xanyme.app.data.AniListApi.latestAiredByIds(ids)
+        airedById = aired
         newEpisodeIds = library
             .filter { e -> aired[e.mediaId]?.let { it > e.watchedEpisode } == true }
             .map { it.mediaId }
@@ -329,6 +342,7 @@ fun LibraryScreen(
                 neighbourFocus.focusedKey = e.mediaId.toString()
             },
             entries = selectedEntries,
+            airedById = airedById,
                     cardFocusGates = cardFocusGates,
             hostPreferredGate = claimKey?.let { cardFocusGates[it] }
                 ?: selectedEntries.firstOrNull()?.let { cardFocusGates[it.mediaId] },
@@ -612,6 +626,9 @@ private fun TvLibraryContent(
     selectedStatus: String,
     onSelectStatus: (String) -> Unit,
     entries: List<LibraryEntry>,
+    // Aired counts by AniList id (Round 1): the chip maths
+    // reads these, never the planned total.
+    airedById: Map<Int, Int> = emptyMap(),
     cardFocusGates: MutableMap<Int, FocusGate>,
     hostPreferredGate: FocusGate? = null,
     onClick: (LibraryEntry) -> Unit,
@@ -706,7 +723,11 @@ private fun TvLibraryContent(
                             }
                         }
                     }
-                    val unwatched = (e.totalEpisodes ?: 0) - e.watchedEpisode
+                    // Aired-but-unwatched only (Round 1): a
+                    // releasing show's unaired episodes are not
+                    // "new". No aired data → no chip.
+                    val unwatched = airedById[e.mediaId]
+                        ?.let { aired -> aired - e.watchedEpisode } ?: 0
                     TvMediaPosterCell(
                         media = Media(
                             id = e.mediaId,

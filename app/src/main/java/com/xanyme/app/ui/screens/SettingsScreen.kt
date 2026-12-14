@@ -1,6 +1,8 @@
 package com.xanyme.app.ui.screens
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FactCheck
@@ -42,7 +45,9 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Subtitles
@@ -90,6 +95,8 @@ import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.MalAuth
+import com.xanyme.app.data.MalSync
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.PlaybackSettings
 import com.xanyme.app.data.SourceHealth
@@ -195,6 +202,24 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var aniListPanelOpen by remember { mutableStateOf(false) }
     var aniListAuthTick by remember { mutableStateOf(0) }
     BackHandler(enabled = aniListPanelOpen) { aniListPanelOpen = false }
+    // MyAnimeList door (Round 1): the optional second tracker,
+    // same overlay + auth-tick idiom as the AniList door above.
+    // AniList stays the default primary tracker; the choice is
+    // the viewer's, stored by MalAuth in the default prefs.
+    var malPanelOpen by remember { mutableStateOf(false) }
+    var malAuthTick by remember { mutableStateOf(0) }
+    BackHandler(enabled = malPanelOpen) { malPanelOpen = false }
+    var primaryTracker by remember { mutableStateOf(MalAuth.primaryTracker(context)) }
+    // Round 1 opt-in toggles (owner defaults: both OFF). The
+    // keys are the contract with the player/downloads work:
+    // "auto_skip_enabled" and "delete_watched_downloads" in the
+    // default SharedPreferences, read there when they act.
+    var autoSkip by remember {
+        mutableStateOf(playerPrefs.getBoolean("auto_skip_enabled", false))
+    }
+    var deleteWatchedDownloads by remember {
+        mutableStateOf(playerPrefs.getBoolean("delete_watched_downloads", false))
+    }
     // Backup & restore (1.3.0): one versioned file in the app's
     // external folder; the status line under the doors says what
     // happened, in plain words.
@@ -261,6 +286,10 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             languageOptions = languageOptions,
             backupStatus = backupStatus,
             aniListAuthTick = aniListAuthTick,
+            malAuthTick = malAuthTick,
+            autoSkip = autoSkip,
+            deleteWatchedDownloads = deleteWatchedDownloads,
+            primaryTracker = primaryTracker,
             onOpenDiagnostics = onOpenDiagnostics,
             onDnsModeChange = { mode ->
                 dnsMode = mode
@@ -290,6 +319,20 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             onOpenAccent = { accentOpen = true },
             onOpenAniListPanel = { aniListPanelOpen = true },
             onAniListAuthChanged = { aniListAuthTick++ },
+            onOpenMalPanel = { malPanelOpen = true },
+            onMalAuthChanged = { malAuthTick++ },
+            onAutoSkipChange = {
+                autoSkip = it
+                playerPrefs.edit().putBoolean("auto_skip_enabled", it).apply()
+            },
+            onDeleteWatchedDownloadsChange = {
+                deleteWatchedDownloads = it
+                playerPrefs.edit().putBoolean("delete_watched_downloads", it).apply()
+            },
+            onPrimaryTrackerChange = {
+                primaryTracker = it
+                MalAuth.setPrimaryTracker(context, it)
+            },
             onBackup = {
                 settingsScope.launch {
                     backupStatus = try {
@@ -366,6 +409,28 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) {
                 autoplay = it
                 playerPrefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
+            }
+        }
+        item {
+            SettingSwitch(
+                "Auto-skip openings and endings",
+                "Skip openings and endings automatically when their times are known — off keeps the manual Skip button",
+                autoSkip,
+                isTv = isTv
+            ) {
+                autoSkip = it
+                playerPrefs.edit().putBoolean("auto_skip_enabled", it).apply()
+            }
+        }
+        item {
+            SettingSwitch(
+                "Delete watched downloads",
+                "Remove a downloaded episode from this device after you finish watching it",
+                deleteWatchedDownloads,
+                isTv = isTv
+            ) {
+                deleteWatchedDownloads = it
+                playerPrefs.edit().putBoolean("delete_watched_downloads", it).apply()
             }
         }
         item {
@@ -604,6 +669,19 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 onAuthChanged = { aniListAuthTick++ }
             )
         }
+        item {
+            MalDoor(
+                isTv = isTv,
+                authTick = malAuthTick,
+                primaryTracker = primaryTracker,
+                onOpenSignIn = { malPanelOpen = true },
+                onAuthChanged = { malAuthTick++ },
+                onPrimaryTrackerChange = {
+                    primaryTracker = it
+                    MalAuth.setPrimaryTracker(context, it)
+                }
+            )
+        }
         item { SettingGroup("About") }
         item {
             SettingRow(
@@ -627,6 +705,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     }
                 }
             }
+        }
+        item {
+            SettingRow(
+                "Telegram group",
+                "News, help and suggestions with other Xanyme viewers — t.me/xreader_xanyme",
+                "Open",
+                isTv = isTv
+            ) { openTelegramGroup(context) }
         }
         item {
             // Display-only: the version is information, not an
@@ -809,6 +895,34 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         )
     }
+    AnimatedVisibility(
+        visible = malPanelOpen,
+        enter = fadeIn(tween(durationMillis = 300, easing = SettingsEmphasizedDecelerate)),
+        exit = fadeOut(tween(durationMillis = 200, easing = SettingsEmphasizedAccelerate))
+    ) {
+        // The MyAnimeList sign-in panel (Round 1): the same
+        // full-screen overlay idiom as the AniList panel above.
+        MalSignInPanel(
+            isTv = isTv,
+            onDismiss = { malPanelOpen = false },
+            onSignedIn = {
+                malPanelOpen = false
+                malAuthTick++
+            }
+        )
+    }
+    }
+}
+
+/** One tap to the Xreader & Xanyme Telegram group (Round 1).
+ *  A plain VIEW intent: Telegram if installed, the browser
+ *  otherwise; no browser at all (some TV boxes) fails quietly
+ *  instead of crashing Settings. */
+private fun openTelegramGroup(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/xreader_xanyme"))
+        )
     }
 }
 
@@ -1047,6 +1161,160 @@ internal fun AniListDoor(
                             localTick++
                             onAuthChanged()
                         }
+                    }
+                ) {
+                    Text(
+                        "Sign out",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { signOutConfirmOpen = false }) {
+                    Text(
+                        "Cancel",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        )
+    }
+}
+
+/**
+ * The MyAnimeList door (Round 1): AniListDoor's three states
+ * for the optional second tracker, plus the primary-tracker
+ * choice. AniList is the default primary; signing in to MAL
+ * never changes that by itself. When both are connected,
+ * progress goes to both and the higher episode count wins —
+ * the primary choice only settles a status difference at equal
+ * progress. [authTick] is the caller's re-read counter, exactly
+ * as in AniListDoor.
+ */
+@Composable
+internal fun MalDoor(
+    isTv: Boolean,
+    authTick: Int = 0,
+    primaryTracker: String,
+    onOpenSignIn: () -> Unit,
+    onAuthChanged: () -> Unit,
+    onPrimaryTrackerChange: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val doorScope = rememberCoroutineScope()
+    val syncUiState by MalSync.uiState.collectAsState()
+    var signOutConfirmOpen by remember { mutableStateOf(false) }
+    var localTick by remember { mutableStateOf(0) }
+    val stateTick = authTick + localTick
+    val signedIn = stateTick.let { MalAuth.isSignedIn(context) }
+    val expired = signedIn && MalAuth.isExpired(context)
+    val username = MalAuth.username(context).orEmpty()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SettingGroup("MyAnimeList")
+        when {
+            !signedIn -> {
+                SettingRow(
+                    "MyAnimeList",
+                    "Optional second list — sync your library with MyAnimeList too",
+                    "Sign in",
+                    isTv = isTv
+                ) { onOpenSignIn() }
+            }
+            expired -> {
+                SettingInfoRow(
+                    "MyAnimeList account",
+                    "Signed in to MyAnimeList",
+                    "Sign-in expired",
+                    isTv = isTv
+                )
+                SettingRow(
+                    "Sign in again",
+                    "Your MyAnimeList sign-in has expired",
+                    "Sign in",
+                    isTv = isTv
+                ) { onOpenSignIn() }
+                SettingRow(
+                    "Sign out",
+                    "Stop syncing with MyAnimeList — your library stays on this device",
+                    "Sign out",
+                    isTv = isTv
+                ) { signOutConfirmOpen = true }
+            }
+            else -> {
+                SettingInfoRow(
+                    "MyAnimeList account",
+                    "Signed in to MyAnimeList",
+                    username,
+                    isTv = isTv
+                )
+                val running = syncUiState as? SyncUiState.Running
+                SettingRow(
+                    "Sync now",
+                    running?.text
+                        ?: MalAuth.lastSyncSummary(context)
+                        ?: "Not synced yet",
+                    "Sync",
+                    isTv = isTv
+                ) {
+                    if (syncUiState !is SyncUiState.Running) {
+                        doorScope.launch {
+                            MalSync.syncNow(context, full = true)
+                            localTick++
+                        }
+                    }
+                }
+                SettingRow(
+                    "Sign out",
+                    "Stop syncing with MyAnimeList — your library stays on this device",
+                    "Sign out",
+                    isTv = isTv
+                ) { signOutConfirmOpen = true }
+            }
+        }
+        SettingRow(
+            "Primary tracker",
+            "Your main list — progress still goes to both when both are connected, and the higher episode count wins",
+            if (primaryTracker == MalAuth.TRACKER_MAL) "MyAnimeList" else "AniList",
+            isTv = isTv
+        ) {
+            onPrimaryTrackerChange(
+                if (primaryTracker == MalAuth.TRACKER_MAL) {
+                    MalAuth.TRACKER_ANILIST
+                } else {
+                    MalAuth.TRACKER_MAL
+                }
+            )
+        }
+    }
+    if (signOutConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { signOutConfirmOpen = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "Sign out of MyAnimeList",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = if (isTv) 24.sp else 20.sp
+                    )
+                )
+            },
+            text = {
+                Text(
+                    "Your library stays on this device. Xanyme will stop reading and updating your MyAnimeList list.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        signOutConfirmOpen = false
+                        MalAuth.signOut(context)
+                        localTick++
+                        onAuthChanged()
                     }
                 ) {
                     Text(
@@ -1344,6 +1612,10 @@ private fun TvSettingsHub(
     languageOptions: List<String>,
     backupStatus: String?,
     aniListAuthTick: Int,
+    malAuthTick: Int,
+    autoSkip: Boolean,
+    deleteWatchedDownloads: Boolean,
+    primaryTracker: String,
     onOpenDiagnostics: () -> Unit,
     onDnsModeChange: (String) -> Unit,
     onAutoplayChange: (Boolean) -> Unit,
@@ -1354,6 +1626,11 @@ private fun TvSettingsHub(
     onOpenAccent: () -> Unit,
     onOpenAniListPanel: () -> Unit,
     onAniListAuthChanged: () -> Unit,
+    onOpenMalPanel: () -> Unit,
+    onMalAuthChanged: () -> Unit,
+    onAutoSkipChange: (Boolean) -> Unit,
+    onDeleteWatchedDownloadsChange: (Boolean) -> Unit,
+    onPrimaryTrackerChange: (String) -> Unit,
     onBackup: () -> Unit,
     onRestore: () -> Unit
 ) {
@@ -1513,6 +1790,43 @@ private fun TvSettingsHub(
                                     )
                                 }
                             }
+                            item { TvGroupLabel("MyAnimeList") }
+                            item {
+                                TvSettingsCard {
+                                    TvMalRows(
+                                        authTick = malAuthTick,
+                                        onOpenSignIn = onOpenMalPanel,
+                                        onAuthChanged = onMalAuthChanged
+                                    )
+                                }
+                            }
+                            item { TvGroupLabel("Trackers") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Sync,
+                                        title = "Primary tracker",
+                                        subtitle = "Your main list — progress still goes to both when both are connected",
+                                        value = if (primaryTracker == MalAuth.TRACKER_MAL) {
+                                            "MyAnimeList"
+                                        } else {
+                                            "AniList"
+                                        }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Primary tracker",
+                                                options = listOf(
+                                                    MalAuth.TRACKER_ANILIST to "AniList",
+                                                    MalAuth.TRACKER_MAL to "MyAnimeList"
+                                                ),
+                                                current = primaryTracker,
+                                                onPick = { onPrimaryTrackerChange(it) }
+                                            )
+                                        )
+                                    }
+                                }
+                            }
                             item { TvGroupLabel("Backup & restore") }
                             item {
                                 TvSettingsCard {
@@ -1624,6 +1938,20 @@ private fun TvSettingsHub(
                                     if (state.isFocused) focusReporter?.invoke(pageGate)
                                 }
                                     ) { onAutoplayChange(it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.SkipNext,
+                                        title = "Auto-skip openings and endings",
+                                        subtitle = "Skip automatically when their times are known — off keeps the manual Skip button",
+                                        checked = autoSkip
+                                    ) { onAutoSkipChange(it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Delete,
+                                        title = "Delete watched downloads",
+                                        subtitle = "Remove a downloaded episode after you finish watching it",
+                                        checked = deleteWatchedDownloads
+                                    ) { onDeleteWatchedDownloadsChange(it) }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Speed,
@@ -1884,6 +2212,14 @@ private fun TvSettingsHub(
                                         subtitle = "Xanyme for Android + Android TV",
                                         value = UpdateNotice.currentVersion(context).ifEmpty { "1.3.0" }
                                     )
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Send,
+                                        title = "Telegram group",
+                                        subtitle = "News, help and suggestions — t.me/xreader_xanyme",
+                                        value = "Open",
+                                        showChevron = false
+                                    ) { openTelegramGroup(context) }
                                 }
                             }
                             item {
@@ -2587,6 +2923,147 @@ private fun TvAniListRows(
                             localTick++
                             onAuthChanged()
                         }
+                    }
+                ) {
+                    Text(
+                        "Sign out",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { signOutConfirmOpen = false }) {
+                    Text(
+                        "Cancel",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        )
+    }
+}
+
+/**
+ * The MyAnimeList rows of the TV Account & sync page: the same
+ * three states and the same words as the phone list's MalDoor,
+ * drawn as §3.8 rows. The primary-tracker row lives beside it
+ * in the hub (it needs the frame's option picker).
+ */
+@Composable
+private fun TvMalRows(
+    authTick: Int = 0,
+    onOpenSignIn: () -> Unit,
+    onAuthChanged: () -> Unit
+) {
+    val context = LocalContext.current
+    val doorScope = rememberCoroutineScope()
+    val syncUiState by MalSync.uiState.collectAsState()
+    var signOutConfirmOpen by remember { mutableStateOf(false) }
+    var localTick by remember { mutableStateOf(0) }
+    val stateTick = authTick + localTick
+    val signedIn = stateTick.let { MalAuth.isSignedIn(context) }
+    val expired = signedIn && MalAuth.isExpired(context)
+    val username = MalAuth.username(context).orEmpty()
+    Column {
+        when {
+            !signedIn -> {
+                TvSettingRow(
+                    icon = Icons.Filled.Person,
+                    title = "MyAnimeList",
+                    subtitle = "Optional second list — sync your library with MyAnimeList too",
+                    value = "Sign in",
+                    showChevron = false
+                ) { onOpenSignIn() }
+            }
+            expired -> {
+                TvInfoRow(
+                    icon = Icons.Filled.Person,
+                    title = "MyAnimeList account",
+                    subtitle = "Signed in to MyAnimeList",
+                    value = "Sign-in expired"
+                )
+                TvSettingDivider()
+                TvSettingRow(
+                    icon = Icons.Filled.Sync,
+                    title = "Sign in again",
+                    subtitle = "Your MyAnimeList sign-in has expired",
+                    value = "Sign in",
+                    showChevron = false
+                ) { onOpenSignIn() }
+                TvSettingDivider()
+                TvSettingRow(
+                    icon = Icons.Filled.Person,
+                    title = "Sign out",
+                    subtitle = "Stop syncing with MyAnimeList — your library stays on this TV",
+                    value = "Sign out",
+                    showChevron = false
+                ) { signOutConfirmOpen = true }
+            }
+            else -> {
+                TvInfoRow(
+                    icon = Icons.Filled.Person,
+                    title = "MyAnimeList account",
+                    subtitle = "Signed in to MyAnimeList",
+                    value = username
+                )
+                TvSettingDivider()
+                val running = syncUiState as? SyncUiState.Running
+                TvSettingRow(
+                    icon = Icons.Filled.Sync,
+                    title = "Sync now",
+                    subtitle = running?.text
+                        ?: MalAuth.lastSyncSummary(context)
+                        ?: "Not synced yet",
+                    value = "Sync",
+                    showChevron = false
+                ) {
+                    if (syncUiState !is SyncUiState.Running) {
+                        doorScope.launch {
+                            MalSync.syncNow(context, full = true)
+                            localTick++
+                        }
+                    }
+                }
+                TvSettingDivider()
+                TvSettingRow(
+                    icon = Icons.Filled.Person,
+                    title = "Sign out",
+                    subtitle = "Stop syncing with MyAnimeList — your library stays on this TV",
+                    value = "Sign out",
+                    showChevron = false
+                ) { signOutConfirmOpen = true }
+            }
+        }
+    }
+    if (signOutConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { signOutConfirmOpen = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "Sign out of MyAnimeList",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 24.sp
+                    )
+                )
+            },
+            text = {
+                Text(
+                    "Your library stays on this TV. Xanyme will stop reading and updating your MyAnimeList list.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        signOutConfirmOpen = false
+                        MalAuth.signOut(context)
+                        localTick++
+                        onAuthChanged()
                     }
                 ) {
                     Text(

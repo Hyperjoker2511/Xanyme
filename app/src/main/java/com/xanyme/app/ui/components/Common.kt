@@ -78,6 +78,54 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.xanyme.app.ui.theme.SurfaceFill
 
 /**
+ * Synopsis text, cleaned for display (Round 1): AniList and
+ * source descriptions arrive as a mix of HTML and Markdown, and
+ * stripping tags alone left the raw Markdown on screen ("**bold**",
+ * "[text](url)", "~~strike~~", AniList's "~!spoiler!~"). This is
+ * the ONE cleaner every synopsis surface reads: markup is removed,
+ * the words stay, whitespace collapses to single spaces. Pure, so
+ * it is safe to call inside remember{} at any call site.
+ */
+fun cleanSynopsisText(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    var text = raw
+    // HTML line breaks become spaces before tags are stripped.
+    text = text.replace(Regex("(?i)<br\\s*/?>"), " ")
+    text = text.replace(Regex("<[^>]*>"), "")
+    // Common entities the tag strip leaves behind.
+    text = text
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+    // Markdown images keep their alt text; links keep their label.
+    text = text.replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+    text = text.replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+    // AniList spoiler markers.
+    text = text.replace("~!", "").replace("!~", "")
+    // Emphasis / strike / code markers, strongest first so the
+    // single-marker passes cannot half-eat a double marker.
+    text = text.replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+    text = text.replace(Regex("__([^_]+)__"), "$1")
+    text = text.replace(Regex("~~([^~]+)~~"), "$1")
+    text = text.replace(Regex("```[a-zA-Z]*"), " ")
+    text = text.replace(Regex("`([^`]+)`"), "$1")
+    text = text.replace(Regex("\\*([^*\\n]+)\\*"), "$1")
+    // Single-underscore italics only at word boundaries, so a
+    // snake_case name in the text is never mangled.
+    text = text.replace(Regex("(?<!\\w)_([^_\\n]+)_(?!\\w)"), "$1")
+    // Line-leading structure: headings, quotes, list bullets, rules.
+    text = text.replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
+    text = text.replace(Regex("(?m)^\\s*>\\s?"), "")
+    text = text.replace(Regex("(?m)^\\s*[-*+]\\s+"), "")
+    text = text.replace(Regex("(?m)^\\s*(-{3,}|\\*{3,}|_{3,})\\s*$"), " ")
+    return text.replace(Regex("\\s+"), " ").trim()
+}
+
+/**
  * Section title: 26sp semibold on TV (20sp on phone), used by
  * every row/shelf heading app-wide so a screen is learned once.
  * PLAIN WHITE since 1.1.9 (Crunchyroll accent discipline, adopted

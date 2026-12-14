@@ -98,6 +98,7 @@ import com.xanyme.app.data.SyncUiState
 import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.ErrorView
+import com.xanyme.app.ui.components.cleanSynopsisText
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.trackFocusGate
@@ -123,6 +124,7 @@ import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Per-source match state for the "Watch from" picker (plan Step 1). */
 sealed interface SourceMatch {
@@ -166,7 +168,10 @@ internal fun autoPickIndex(failedFlags: List<Boolean>): Int {
     return if (passed >= 0) passed else 0
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class
+)
 @Composable
 fun DetailsScreen(
     isTv: Boolean,
@@ -300,6 +305,7 @@ fun DetailsScreen(
     // the same flow Settings' Account section renders.
     val syncUiState by AniListSync.uiState.collectAsState()
     val scope = rememberCoroutineScope()
+    val markContext = androidx.compose.ui.platform.LocalContext.current
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, isTv
     )
@@ -307,19 +313,39 @@ fun DetailsScreen(
     // The per-source matching pass, shared by the page load and by
     // pairing changes (a pair / re-pair / unpair re-runs ONLY this,
     // not the whole page load).
-    suspend fun runMatching(mm: Media) {
+    // Generation guard for the parallel matching below: a newer
+    // run (pairing change, new title) supersedes an older one, so
+    // a slow source from a stale run can never write into the
+    // current list.
+    var matchGeneration by remember { mutableStateOf(0) }
+    fun runMatching(mm: Media) {
         val sources = LoadedExtensions.enabled()
         // Every source starts as Checking — including one whose
         // self-test failed (1.2.0, hygiene item 8): the check is
         // advisory, so a failed source is matched live like any
         // other and stays selectable with its warning if it has
-        // the title. Only a check still RUNNING (Testing) waits.
+        // the title.
+        // Round 1: matching is PARALLEL and no source waits on
+        // another. Before, sources matched one after another and
+        // a source whose health check was still RUNNING was
+        // skipped outright — left at "Checking…" in the picker
+        // forever, unselectable, while its check never visibly
+        // ended. Now every source matches live at once (the
+        // health check is advisory; it never gates selection),
+        // each under its own hard timeout, and each result lands
+        // in the picker the moment IT answers — Play and the
+        // picker work from whatever has landed, never blocked
+        // behind the slowest source.
+        val generation = ++matchGeneration
         matches = sources.map { source -> SourceMatch.Checking(source) }
         for (source in sources) {
-            val health = SourceHealth.statusOf(source.id)
-            if (health is SourceStatus.Testing) continue
-            val result: SourceMatch =
-                when (val out = com.xanyme.app.data.TitleMatcher.match(source, mm, db)) {
+            scope.launch {
+                val health = SourceHealth.statusOf(source.id)
+                val out = withTimeoutOrNull(45_000L) {
+                    com.xanyme.app.data.TitleMatcher.match(source, mm, db)
+                }
+                if (generation != matchGeneration) return@launch
+                val result: SourceMatch = when (out) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
                         SourceMatch.Has(
                             source, out.anime, out.episodes, paired = out.paired,
@@ -329,8 +355,16 @@ fun DetailsScreen(
                         SourceMatch.NoMatch(source)
                     is com.xanyme.app.data.TitleMatcher.Outcome.Errored ->
                         SourceMatch.Errored(source, out.error.plainUserReason())
+                    null -> SourceMatch.Errored(
+                        source,
+                        java.util.concurrent.TimeoutException()
+                            .plainUserReason()
+                    )
                 }
-            matches = matches.map { if (it.source.id == source.id) result else it }
+                matches = matches.map {
+                    if (it.source.id == source.id) result else it
+                }
+            }
         }
     }
 
@@ -758,6 +792,11 @@ fun DetailsScreen(
                     }
                 }
                 watchedEp = newWatched
+                // Delete watched downloads (Round 1): a manual
+                // mark outside the player deletes that episode's
+                // download at once when the switch is on — no
+                // file is playing here, so no timing trap.
+                DownloadEngine.deleteWatchedIfEnabled(markContext, mediaId, n)
             } else {
                 if (n <= watchedEp) {
                     val newWatched = n - 1
@@ -914,11 +953,10 @@ fun DetailsScreen(
             nextPositionMs = epProgress[nextEp]?.positionMs ?: 0L
         )
         val cleanSynopsis = remember(m.description) {
-            m.description
-                ?.replace(Regex("<[^>]*>"), "")
-                ?.replace(Regex("\\s+"), " ")
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
+            // Round 1: HTML *and* Markdown stripped (AniList
+            // descriptions carry both) — cleanSynopsisText is
+            // the one cleaner every synopsis surface reads.
+            cleanSynopsisText(m.description).takeIf { it.isNotBlank() }
         }
         // Auto's failover, when it happened: the sources Auto
         // passed over because they couldn't load. Shown on the
@@ -2496,12 +2534,9 @@ fun DetailsScreen(
                     // Same cleaned text the Overview tab shows in
                     // full; this is its 3-line excerpt.
                     val headerSynopsis = remember(m.description) {
-                        m.description
-                            ?.replace(Regex("<[^>]*>"), "")
-                            ?.replace(Regex("\\s+"), " ")
-                            ?.trim()
+                        cleanSynopsisText(m.description)
                     }
-                    if (!headerSynopsis.isNullOrBlank()) {
+                    if (headerSynopsis.isNotBlank()) {
                         Text(
                             headerSynopsis,
                             color = TextSecondary,
@@ -2536,9 +2571,16 @@ fun DetailsScreen(
         item {
             val nextEp = (watchedEp + 1).coerceAtLeast(1)
             var playFocused by remember { mutableStateOf(false) }
-            Row(
+            // Round 1: a FlowRow, not a Row — Play (with its long
+            // resume label) + Add to Library + Trailer cannot fit
+            // one phone line, and in a Row the last button was
+            // crushed until "Trailer" wrapped mid-word. Buttons
+            // now keep their natural width and wrap whole onto
+            // the next line; every label is single-line no-wrap.
+            androidx.compose.foundation.layout.FlowRow(
                 modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Button(
                     onClick = { playEpisode(nextEp) },
@@ -2587,7 +2629,7 @@ fun DetailsScreen(
                     // focused primary's fill/label pair is now a
                     // stated fact — violet fill, near-black label,
                     // white ring — not an inheritance.
-                    Text(playLabel, color = MaterialTheme.colorScheme.onPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(playLabel, color = MaterialTheme.colorScheme.onPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
@@ -2623,7 +2665,7 @@ fun DetailsScreen(
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
-                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp)
+                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp, maxLines = 1, softWrap = false)
                 }
                 // Trailer (1.17.7): beside the library button,
                 // only when AniList carries a YouTube trailer.
@@ -2636,7 +2678,7 @@ fun DetailsScreen(
                     ) {
                         Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Trailer", fontSize = 16.sp)
+                        Text("Trailer", fontSize = 16.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -2722,7 +2764,7 @@ fun DetailsScreen(
         }
         // Synopsis
         m.description?.let { desc ->
-            val clean = desc.replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
+            val clean = cleanSynopsisText(desc)
             if (clean.isNotBlank()) {
                 item {
                     Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp)) {
@@ -4683,8 +4725,8 @@ internal fun DetailsEpisodeRow(
                 // AniZip synopsis (1.17.8): the unavailable
                 // row carries it too — enrichment is a fact
                 // about the episode, not about any source.
-                val zipSyn = zipSynopsis?.trim()
-                if (!zipSyn.isNullOrBlank()) {
+                val zipSyn = cleanSynopsisText(zipSynopsis)
+                if (zipSyn.isNotBlank()) {
                     Text(
                         zipSyn,
                         color = TextSecondary,
@@ -4905,8 +4947,8 @@ internal fun DetailsEpisodeRow(
             // SOURCE's own summary for this episode, as
             // before. Neither → no line; an invented one
             // would be a fabrication.
-            val epSummary = zipSynopsis?.trim()?.takeIf { it.isNotBlank() }
-                ?: sep.summary?.trim()
+            val epSummary = cleanSynopsisText(zipSynopsis).takeIf { it.isNotBlank() }
+                ?: cleanSynopsisText(sep.summary).takeIf { it.isNotBlank() }
             if (!epSummary.isNullOrBlank()) {
                 Text(
                     epSummary,
@@ -6138,7 +6180,7 @@ internal fun TvDetailsEpRow(
                 // audit's text column clean in all three
                 // row states). Absent AniZip data → no line,
                 // the row keeps its previous height.
-                val synopsis = zipSynopsis?.trim()
+                val synopsis = cleanSynopsisText(zipSynopsis)
                 if (!synopsis.isNullOrBlank()) {
                     Text(
                         synopsis,

@@ -42,7 +42,15 @@ object BackupStore {
      */
     val RESTORABLE_PREF_KEYS = setOf(
         "accent_color",
+        // Round 1 viewer settings (default prefs): the two
+        // opt-in toggles and the primary-tracker choice. MAL
+        // tokens are NOT here and never can be — they live
+        // encrypted in MalAuth's dedicated store, exactly like
+        // AniList's token store, outside the default prefs this
+        // allowlist draws from.
+        "auto_skip_enabled",
         "buffer_preset",
+        "delete_watched_downloads",
         "dns_mode",
         "player_audio_lang",
         "player_autoplay_next",
@@ -55,6 +63,7 @@ object BackupStore {
         "player_sub_size",
         "player_volume",
         "poster_size",
+        "primary_tracker",
         "sources_last_repo"
     )
 

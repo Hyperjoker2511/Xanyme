@@ -147,10 +147,14 @@ import com.xanyme.app.ui.components.tvInitialFocusIf
 import eu.kanade.tachiyomi.animesource.model.Video
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A loader failure that names the stage it died at (plan Step 5:
  *  player errors name the stage and the real reason, never a bare
@@ -302,7 +306,13 @@ object VideoResolver {
         for (source in ordered) {
             var stage = "Finding the show"
             try {
-                val match = when (val out = com.xanyme.app.data.TitleMatcher.match(source, media, db)) {
+                // Round 1: each source attempt is hard-bounded —
+                // a hanging source fails over to the next instead
+                // of holding playback (and every later source)
+                // behind it forever.
+                val match = when (val out = withTimeoutOrNull(45_000L) {
+                    com.xanyme.app.data.TitleMatcher.match(source, media, db)
+                } ?: throw java.util.concurrent.TimeoutException()) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out
                     is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
                         throw StageException(stage, "Couldn't find it on ${source.name}")
@@ -314,7 +324,9 @@ object VideoResolver {
                     ?: match.episodes.getOrNull(episode - 1)
                     ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
-                val videos = ExtensionBridge.videos(source, ep)
+                val videos = withTimeoutOrNull(45_000L) {
+                    ExtensionBridge.videos(source, ep)
+                } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
                 // Bridge returns best-first already; keep that order.
                 // Malformed individual links are skipped, not fatal.
@@ -421,6 +433,11 @@ internal object PlayerPrefs {
     const val KEY_SUB_POSITION = "player_sub_position" // 0 Low, 1 Raised, 2 High
     const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
     const val KEY_SPEED = "player_speed" // float
+    // Auto-skip openings/endings (Round 1, Settings switch):
+    // default FALSE — the manual Skip pill is the shipped
+    // behaviour; on, a matched OP/ED segment is skipped the
+    // moment playback enters it.
+    const val KEY_AUTO_SKIP = "auto_skip_enabled" // Boolean; absent = false
     // The viewer's volume level (1.17.11, audit D10): written
     // by every volume change, read at player build and at the
     // control's first composition - the level used to reset
@@ -822,18 +839,26 @@ fun PlayerScreen(
                 available = true
             )
         )
-        for (source in LoadedExtensions.enabled()) {
-            when (val out = com.xanyme.app.data.TitleMatcher.match(source, m, db)) {
-                is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
-                    built += PlayerSourceOption(
-                        key = source.id.toString(),
-                        name = source.name,
-                        note = "Has this anime · ${out.episodes.size} episodes",
-                        available = true
-                    )
-                is com.xanyme.app.data.TitleMatcher.Outcome.NotFound -> Unit
-                is com.xanyme.app.data.TitleMatcher.Outcome.Errored -> Unit
-            }
+        // Round 1: options match in parallel, each hard-bounded
+        // — one slow source no longer delays the whole list.
+        built += coroutineScope {
+            LoadedExtensions.enabled().map { source ->
+                async {
+                    val out = withTimeoutOrNull(45_000L) {
+                        com.xanyme.app.data.TitleMatcher.match(source, m, db)
+                    }
+                    if (out is com.xanyme.app.data.TitleMatcher.Outcome.Found) {
+                        PlayerSourceOption(
+                            key = source.id.toString(),
+                            name = source.name,
+                            note = "Has this anime · ${out.episodes.size} episodes",
+                            available = true
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
         }
         sourceOptions = built
     }
@@ -1046,18 +1071,26 @@ fun SessionPlayerScreen(
                 available = true
             )
         )
-        for (source in LoadedExtensions.enabled()) {
-            when (val out = com.xanyme.app.data.TitleMatcher.match(source, m, db)) {
-                is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
-                    built += PlayerSourceOption(
-                        key = source.id.toString(),
-                        name = source.name,
-                        note = "Has this anime · ${out.episodes.size} episodes",
-                        available = true
-                    )
-                is com.xanyme.app.data.TitleMatcher.Outcome.NotFound -> Unit
-                is com.xanyme.app.data.TitleMatcher.Outcome.Errored -> Unit
-            }
+        // Round 1: options match in parallel, each hard-bounded
+        // — one slow source no longer delays the whole list.
+        built += coroutineScope {
+            LoadedExtensions.enabled().map { source ->
+                async {
+                    val out = withTimeoutOrNull(45_000L) {
+                        com.xanyme.app.data.TitleMatcher.match(source, m, db)
+                    }
+                    if (out is com.xanyme.app.data.TitleMatcher.Outcome.Found) {
+                        PlayerSourceOption(
+                            key = source.id.toString(),
+                            name = source.name,
+                            note = "Has this anime · ${out.episodes.size} episodes",
+                            available = true
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
         }
         sessionSourceOptions = built
     }
@@ -1502,7 +1535,20 @@ private fun PlayerCore(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var speed by remember { mutableStateOf(prefs.getFloat(PlayerPrefs.KEY_SPEED, 1f)) }
+    // Per-show playback speed (Round 1): a speed chosen while
+    // watching a show is remembered FOR THAT SHOW (the
+    // player_sub_pref_$mediaId precedent) and restored when it
+    // plays again; shows never set ride the global player_speed.
+    val showSpeedKey = mediaId?.let { "player_speed_$it" }
+    var speed by remember {
+        mutableStateOf(
+            if (showSpeedKey != null && prefs.contains(showSpeedKey)) {
+                prefs.getFloat(showSpeedKey, 1f)
+            } else {
+                prefs.getFloat(PlayerPrefs.KEY_SPEED, 1f)
+            }
+        )
+    }
     var settingsOpen by remember { mutableStateOf(false) }
     // Which panel section a quick door asked to open expanded
     // (1.5.0): "audio" / "subs" from the bottom bar's quick
@@ -1554,6 +1600,9 @@ private fun PlayerCore(
     // so it stays as a manual Play-now door and never advances
     // on its own.
     val prefAutoplayNext = remember { prefs.getBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, true) }
+    // Auto-skip (Round 1): read once per player open, like the
+    // autoplay switch above. Default off = manual pill only.
+    val prefAutoSkip = remember { prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false) }
     val subPrefFromShow = remember {
         showSubKey?.let { prefs.getString(it, null) } != null
     }
@@ -1843,6 +1892,17 @@ private fun PlayerCore(
     }
 
     var exoPlayer by remember { mutableStateOf(buildPlayer(softwareDecoders = false)) }
+
+    // One speed-choice write path (Round 1): the global default
+    // AND this show's own memory move together, so the next
+    // episode of THIS show restores the choice while a show
+    // never set still rides the global.
+    fun setSpeedChoice(newSpeed: Float) {
+        speed = newSpeed
+        exoPlayer.setPlaybackSpeed(newSpeed)
+        prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, newSpeed).apply()
+        showSpeedKey?.let { prefs.edit().putFloat(it, newSpeed).apply() }
+    }
 
     // Sleep timer expiry (1.16.0): while an end time is set, a
     // once-a-second loop keeps the chrome's remaining-minutes
@@ -2497,6 +2557,14 @@ private fun PlayerCore(
                         val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: pos
                         persist(pos, dur)
                         markWatched()
+                        // Delete watched downloads (Round 1): at
+                        // episode END — never at the 92% mark,
+                        // which would break the last stretch of
+                        // a downloaded file still playing.
+                        mediaId?.let { mid ->
+                            com.xanyme.app.data.DownloadEngine
+                                .deleteWatchedIfEnabled(context, mid, episodeNumber)
+                        }
                     }
                     // Sleep timer (1.16.0): "End of episode" is
                     // honoured at this same choke point — pause
@@ -2697,6 +2765,16 @@ private fun PlayerCore(
                 } catch (t: Throwable) {
                     Log.e("XanymePlayer", "Final progress save failed: ${t.userReason()}")
                 }
+            }
+            // Delete watched downloads (Round 1): leaving the
+            // player — Back, advancing to the next episode, an
+            // episode pick — after the watched mark (92%+) also
+            // removes the download. The persist above runs
+            // first, so a final position past 92% marks watched
+            // before this reads it. Not watched → nothing goes.
+            if (watchedMarked && mediaId != null) {
+                com.xanyme.app.data.DownloadEngine
+                    .deleteWatchedIfEnabled(context, mediaId, episodeNumber)
             }
             exoPlayer.removeListener(listener)
             exoPlayer.release()
@@ -3106,6 +3184,31 @@ private fun PlayerCore(
             seekGate.claim()
         }
     }
+    // Auto-skip (Round 1): with the Settings switch on, entering
+    // a matched opening/ending segment seeks straight to its end
+    // — once per segment per episode open, only while actually
+    // playing (a pause inside the segment is the viewer's), and
+    // never touching focus: no pill is composed in this mode
+    // (see the pill layer's visibility), so nothing can steal
+    // or strand the remote. Off (the default), the manual pill
+    // behaves exactly as shipped.
+    var autoSkippedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(activeSkip, prefAutoSkip, isPlaying) {
+        val iv = activeSkip ?: return@LaunchedEffect
+        if (!prefAutoSkip || !isPlaying) return@LaunchedEffect
+        val key = "${iv.type}:${iv.startSec}:${iv.endSec}"
+        if (key in autoSkippedKeys) return@LaunchedEffect
+        autoSkippedKeys = autoSkippedKeys + key
+        val endMs = (iv.endSec * 1000).toLong()
+            .let { if (durationMs > 0) minOf(it, durationMs) else it }
+        exoPlayer.seekTo(endMs)
+        positionMs = endMs
+        playerNote = when (iv.type) {
+            "op", "mixed-op" -> "Skipped intro"
+            "ed", "mixed-ed" -> "Skipped ending"
+            else -> "Skipped"
+        }
+    }
 
     // Lights-down (Crunchyroll study A7, 1.1.9): the player comes
     // up FROM black — a 250 ms fade that runs concurrently with
@@ -3192,7 +3295,8 @@ private fun PlayerCore(
         // disposed the focused seek bar) and no overlay is up.
         anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible &&
-            resumePrompt == null && activeSkip == null && streamError == null,
+            resumePrompt == null &&
+            (activeSkip == null || prefAutoSkip) && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
         // anchor's click IS the pause gesture — the TV chrome
         // has never carried a play/pause button (TvChromeBottomBar's
@@ -3683,11 +3787,7 @@ private fun PlayerCore(
                                 prefs.edit().putInt(PlayerPrefs.KEY_SUB_POSITION, it).apply()
                             },
                             speed = speed,
-                            onSpeed = { s2 ->
-                                speed = s2
-                                exoPlayer.setPlaybackSpeed(s2)
-                                prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, s2).apply()
-                            },
+                            onSpeed = { s2 -> setSpeedChoice(s2) },
                             resizePref = resizePref,
                             onResize = {
                                 resizePref = it
@@ -4105,11 +4205,7 @@ private fun PlayerCore(
                         prefs.edit().putInt(PlayerPrefs.KEY_SUB_POSITION, it).apply()
                     },
                     speed = speed,
-                    onSpeed = { s ->
-                        speed = s
-                        exoPlayer.setPlaybackSpeed(s)
-                        prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, s).apply()
-                    },
+                    onSpeed = { s -> setSpeedChoice(s) },
                     resizePref = resizePref,
                     onResize = {
                         resizePref = it
@@ -4177,7 +4273,8 @@ private fun PlayerCore(
         // only renders the label through the exit fade; it
         // never keeps the layer alive.
         AnimatedVisibility(
-            visible = activeSkip != null && !nextCardVisible && !settingsOpen &&
+            visible = activeSkip != null && !prefAutoSkip &&
+                !nextCardVisible && !settingsOpen &&
                 !loading && streamError == null && resumePrompt == null,
             enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
                 slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },

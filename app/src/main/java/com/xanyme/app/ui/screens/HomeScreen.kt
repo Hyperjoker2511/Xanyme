@@ -113,6 +113,7 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.ErrorView
+import com.xanyme.app.ui.components.cleanSynopsisText
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.LoadingRow
@@ -2484,14 +2485,19 @@ private fun TvHeaderTab(
     // segment took the white focused fill while its text
     // stayed white. White on white, invisible. The
     // precedence is now a single when, focus first:
-    //   focused             → white fill, black text
-    //   selected, unfocused → translucent white fill, white text
+    //   focused             → white fill, black text, ring + jump
+    //   selected, unfocused → white fill, black text (Round 1:
+    //                         the selected side is PERMANENTLY
+    //                         solid white + black, readable at
+    //                         rest — the translucent fill was
+    //                         still unreadable on the box)
     //   neither             → transparent, white 75% text
-    // No path can pair a white fill with white text.
+    // No path can pair a white fill with white text. Focus is
+    // told apart from mere selection by the thick ring and the
+    // size jump below, never by fill strength.
     var focused by remember { mutableStateOf(false) }
     val textColor = when {
-        focused -> Color.Black
-        selected -> Color.White
+        focused || selected -> Color.Black
         else -> Color.White.copy(alpha = 0.75f)
     }
     // 1.17.9 (owner: "hard to navigate, I can't see what
@@ -2513,19 +2519,20 @@ private fun TvHeaderTab(
     // see what I'm selecting"): 1.08 was still too quiet.
     // The focused segment now grows to 1.25, its label goes
     // Bold, and a white HALO ring is drawn OUTSIDE the pill
-    // (see drawBehind below) - four channels against the
-    // selected state (fill strength, scale, weight, halo),
-    // where the brief asks for at least two.
+    // (see drawBehind below).
+    // Round 1 (owner ruling): the selected segment is solid
+    // white + black text PERMANENTLY, so fill/weight no longer
+    // separate focus from selection — the thick ring (halo +
+    // black border) and the 1.25 size jump do, on their own.
     val focusScale by animateFloatAsState(
         targetValue = if (focused) 1.25f else 1f,
         animationSpec = TvMotion.FocusIn,
         label = "headerTabFocusScale"
     )
-    val selectedFill = Color.White.copy(alpha = 0.16f)
-    val shownFill = when {
-        focused -> Color.White
-        selected -> selectedFill
-        else -> Color.Transparent
+    val shownFill = if (focused || selected) {
+        Color.White
+    } else {
+        Color.Transparent
     }
     Box(
         modifier = Modifier
@@ -2564,8 +2571,8 @@ private fun TvHeaderTab(
             .then(
                 if (focused) {
                     Modifier.border(
-                        2.5.dp,
-                        Color.Black.copy(alpha = 0.85f),
+                        3.5.dp,
+                        Color.Black,
                         RoundedCornerShape(percent = 50)
                     )
                 } else {
@@ -2592,7 +2599,7 @@ private fun TvHeaderTab(
             text = label,
             color = textColor,
             fontSize = su(TvHomeSpec.TAB_TEXT),
-            fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1
         )
     }
@@ -4236,10 +4243,8 @@ fun HeroBanner(
             if (info.isNotEmpty()) {
                 Text(text = info, color = Color(0xFFD7D7DE), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
             }
-            val synopsis = media.description
-                ?.replace(Regex("<[^>]*>"), "")
-                ?.replace(Regex("\\s+"), " ")?.trim()
-            if (!synopsis.isNullOrBlank()) {
+            val synopsis = cleanSynopsisText(media.description)
+            if (synopsis.isNotBlank()) {
                 Text(
                     text = synopsis,
                     color = Color(0xFFC9C9D1),

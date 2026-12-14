@@ -9,6 +9,7 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="anilist_auth.xml" />
+        <exclude domain="sharedpref" path="mal_auth.xml" />
         <!-- Source-session cookies + caches: see backup_rules.xml. -->
         <exclude domain="sharedpref" path="network_cookies.xml" />
         <exclude domain="sharedpref" path="filler_guide_cache.xml" />
@@ -16,6 +17,7 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="anilist_auth.xml" />
+        <exclude domain="sharedpref" path="mal_auth.xml" />
         <!-- Source-session cookies + caches: see backup_rules.xml. -->
         <exclude domain="sharedpref" path="network_cookies.xml" />
         <exclude domain="sharedpref" path="filler_guide_cache.xml" />

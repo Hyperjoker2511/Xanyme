@@ -11,6 +11,7 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="anilist_auth.xml" />
+    <exclude domain="sharedpref" path="mal_auth.xml" />
     <!-- Source-session cookies (2026-12-11 review): plaintext
          session material for user-installed sources must never
          ride a cloud backup or device transfer. -->
