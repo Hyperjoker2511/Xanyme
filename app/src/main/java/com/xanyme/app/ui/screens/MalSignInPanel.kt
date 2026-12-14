@@ -103,10 +103,16 @@ fun MalSignInPanel(
     }
     // A redirect that opened the app itself (manual road on a
     // phone with Xanyme installed): show its code for copying.
+    // Consumed once: the intent data is cleared as it is read,
+    // so leaving and reopening this panel never re-shows the
+    // same (by then expired) code as if it had just arrived.
     val receivedCode = remember {
-        val data = (context as? Activity)?.intent?.data
+        val activity = context as? Activity
+        val data = activity?.intent?.data
         if (data != null && data.scheme == "xanyme" && data.host == "oauth") {
-            parseMalRedirect(data.toString())
+            val parsed = parseMalRedirect(data.toString())
+            activity?.intent?.data = null
+            parsed
         } else {
             null
         }

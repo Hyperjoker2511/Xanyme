@@ -189,7 +189,17 @@ object SourceSelfTest {
             withTimeoutOrNull(CHECK_TIMEOUT_MS) { deferred.await() }
         } catch (e: CancellationException) {
             deferred.cancel()
-            if (isCurrentRun(source.id, generation) &&
+            // Invalidate this run BEFORE restoring the status:
+            // a leg stuck in an uninterruptible execute() can
+            // still return later, and its publish must find its
+            // generation gone (or already claimed, the negated
+            // form publishResult leaves — see there) instead of
+            // overwriting the restored status. Only the run
+            // that still owns the generation restores anything;
+            // a newer run's Testing state is not ours to end.
+            val wasCurrent = runGenerations.remove(source.id, generation) ||
+                runGenerations.remove(source.id, -generation)
+            if (wasCurrent &&
                 SourceHealth.statusOf(source.id) is SourceStatus.Testing
             ) {
                 SourceHealth.set(source.id, previous)
@@ -414,7 +424,18 @@ object SourceSelfTest {
         generation: Long,
         previous: SourceStatus
     ) {
-        if (!isCurrentRun(result.sourceId, generation)) return
+        // Claim the verdict atomically: the first publish for a
+        // generation — the legs landing, or the timeout verdict
+        // in run() — negates the stored generation, so any
+        // second publish for the same run (a leg stuck in an
+        // uninterruptible execute() returning after the 60 s
+        // timeout already published) fails this replace and is
+        // discarded whole: no verdict overwrite, no second
+        // failure-streak increment, no duplicate Diagnostics.
+        // Generations are counter-issued positives, so the
+        // negated form can never collide with a newer run, and
+        // run()'s cancel path removes either form.
+        if (!runGenerations.replace(result.sourceId, generation, -generation)) return
         SourceTestStore.set(result)
         if (db != null) {
             try {
@@ -434,7 +455,10 @@ object SourceSelfTest {
                 }
             }
         }
-        if (!isCurrentRun(result.sourceId, generation)) return
+        // Still ours? A newer run (or a cancel) during the
+        // writes above replaces/removes the claimed generation;
+        // then the health/streak write is theirs, not ours.
+        if (!isCurrentRun(result.sourceId, -generation)) return
         if (result.allOk) {
             consecutiveFailures.remove(result.sourceId)
             SourceHealth.set(

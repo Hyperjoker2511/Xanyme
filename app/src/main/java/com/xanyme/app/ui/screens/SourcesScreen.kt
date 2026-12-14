@@ -658,6 +658,8 @@ fun SourcesScreen(
                 val sectionsOfRow = LoadedExtensions.all()
                     .filter { it.name.equals(src.name, ignoreCase = true) }
                 val health = loadedSource?.let { healthStatuses[it.id] } ?: SourceStatus.Unknown
+                val storedTest = com.xanyme.app.data.SourceTestStore
+                    .of(loadedSource?.id ?: -1)
                 val updateRepo = updateRepoFor(src)
               Column {
                 // The row itself is InstalledSourceRow (1.2.0):
@@ -674,9 +676,8 @@ fun SourcesScreen(
                     // (slow-source grace), and the row must still
                     // show that check's honest result instead of
                     // "Not checked yet".
-                    healthSummary =
-                        com.xanyme.app.data.SourceTestStore
-                            .of(loadedSource?.id ?: -1)?.summaryLine(),
+                    healthSummary = storedTest?.summaryLine(),
+                    healthPassed = storedTest?.allOk,
                     loaded = loadedSource != null,
                     updateLine = updateRepo?.let { repo ->
                         "Update available — v${src.version} → v${repo.version}"
@@ -1339,6 +1340,10 @@ fun InstalledSourceRow(
     metaLine: String,
     health: SourceStatus,
     healthSummary: String?,
+    // The stored verdict behind healthSummary: true = passed,
+    // false = failed, null = no stored verdict. Colours the
+    // summary line by verdict, not by its mere presence.
+    healthPassed: Boolean? = null,
     loaded: Boolean,
     updateLine: String?,
     updating: Boolean,
@@ -1430,7 +1435,10 @@ fun InstalledSourceRow(
                         healthSummary != null -> healthSummary
                         else -> "Not checked yet"
                     },
-                    color = if (loaded && healthSummary != null) {
+                    // Error colour only for a FAILED stored
+                    // verdict — a passed check shown here (health
+                    // back at Unknown) reads muted, not as an error.
+                    color = if (loaded && healthPassed == false) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant

@@ -2,6 +2,7 @@ package com.xanyme.app
 
 import android.app.UiModeManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
@@ -136,6 +137,19 @@ class MainActivity : ComponentActivity() {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * singleTop delivery (manifest): a xanyme://oauth redirect
+     * landing on the already-running app arrives here instead
+     * of stacking a second MainActivity. Adopt it as the
+     * activity intent so the MAL sign-in panel — which reads
+     * activity.intent when it opens — sees the received code.
+     * No navigation routing: where the viewer is stays put.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

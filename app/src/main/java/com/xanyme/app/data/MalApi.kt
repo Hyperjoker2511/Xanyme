@@ -575,7 +575,21 @@ object MalSync {
                         watchedEpisode = remote.progress,
                         totalEpisodes = media.episodes,
                         score = null,
-                        lastWatched = System.currentTimeMillis()
+                        // lastWatched is the Continue Watching /
+                        // library-ordering key (0 = never watched
+                        // here): only a show actually being
+                        // watched, with progress, earns a stamp.
+                        // Stamping every import "now" flooded
+                        // Continue Watching with PLANNING /
+                        // ON_HOLD / COMPLETED shows never opened.
+                        lastWatched = if (
+                            remote.localStatus == "WATCHING" &&
+                            remote.progress > 0
+                        ) {
+                            System.currentTimeMillis()
+                        } else {
+                            0L
+                        }
                     )
                     LibraryStore(db).upsert(entry)
                     snapshot[media.id] = stateOf(entry.status, entry.watchedEpisode)

@@ -173,10 +173,17 @@ object MalAuth {
 
     // ---- Session ----
 
-    /** Store a proven session. A DIFFERENT MAL account signing
-     *  in discards the previous account's sync bookkeeping (id
-     *  map + pushed snapshot — identity binding, like the
-     *  AniList panel); library rows are never touched. */
+    /** Store a proven session from a FRESH sign-in. A DIFFERENT
+     *  MAL account signing in discards the previous account's
+     *  sync bookkeeping (id map + pushed snapshot — identity
+     *  binding, like the AniList panel); library rows are never
+     *  touched. The refresh token is replaced unconditionally:
+     *  a fresh sign-in whose response carries none must not
+     *  leave the PREVIOUS account's refresh token behind, or
+     *  silent renewal would swap the session back to that
+     *  account. (Renewal is the other road —
+     *  [saveRefreshedTokens] keeps the stored token when its
+     *  response carries none, same session.) */
     fun saveSession(
         context: Context,
         accessToken: String,
@@ -203,6 +210,10 @@ object MalAuth {
             .remove(KEY_PENDING_STATE)
         if (!refreshToken.isNullOrBlank()) {
             edit.putString(KEY_REFRESH_CIPHER, encrypt(refreshToken))
+        } else {
+            // Fresh sign-in, no refresh token issued: clear any
+            // previous account's, never inherit it.
+            edit.remove(KEY_REFRESH_CIPHER)
         }
         if (previousUsername != null && previousUsername != username) {
             edit.remove(KEY_ID_MAP)
