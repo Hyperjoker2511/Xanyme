@@ -474,7 +474,7 @@ object MalRedirectBus {
         _redirects
 
     fun publish(url: String) {
-        if (!url.startsWith(REDIRECT_URI)) return
+        if (!url.startsWith(MalAuth.REDIRECT_URI)) return
         val parsed = parseMalRedirect(url)
         _redirects.value = if (parsed != null) {
             Redirect(parsed.first, parsed.second, System.currentTimeMillis())
