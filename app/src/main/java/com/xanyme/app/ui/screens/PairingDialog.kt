@@ -95,7 +95,7 @@ fun PairingSearchDialog(
         errorText = null
         scope.launch {
             try {
-                results = ExtensionBridge.search(source, q)
+                results = ExtensionBridge.search(source, q, manual = true)
                 searched = true
             } catch (e: CancellationException) {
                 throw e
@@ -148,7 +148,7 @@ fun PairingSearchDialog(
                                         searching = true
                                         errorText = null
                                         try {
-                                            results = ExtensionBridge.search(source, v)
+                                            results = ExtensionBridge.search(source, v, manual = true)
                                             searched = true
                                         } catch (e: CancellationException) {
                                             throw e

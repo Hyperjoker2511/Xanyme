@@ -560,8 +560,11 @@ object LoadedExtensions {
 
 /** Plain-words rate-limit failure: the message IS the sentence
  *  the viewer reads (plainUserReason passes it through). */
-class SourceRateLimitedException :
-    Exception("This source is rate-limiting the app — wait a minute and try again")
+class SourceRateLimitedException(waitSeconds: Long = 60) :
+    Exception(
+        "This source is rate-limiting the app — wait about " +
+            "$waitSeconds seconds and try again"
+    )
 
 /**
  * Per-source request gate (1.18.4, owner photo: a freshly
@@ -608,11 +611,24 @@ object SourceRateGate {
         return false
     }
 
-    suspend fun <T> run(source: AnimeCatalogueSource, block: suspend () -> T): T {
+    suspend fun <T> run(
+        source: AnimeCatalogueSource,
+        manual: Boolean = false,
+        block: suspend () -> T
+    ): T {
         val gate = gates.computeIfAbsent(source.id) { Gate() }
         return gate.mutex.withLock {
             val now = System.currentTimeMillis()
-            if (now < gate.cooldownUntil) throw SourceRateLimitedException()
+            // Manual user search has priority (1.22.1, owner
+            // photo): his own tap is never blocked by a cooldown
+            // the background matcher earned — it tries once. If
+            // the source still 429s, the plain countdown below
+            // says how long. Background calls still fail fast.
+            if (now < gate.cooldownUntil && !manual) {
+                throw SourceRateLimitedException(
+                    ((gate.cooldownUntil - now) / 1000).coerceAtLeast(1)
+                )
+            }
             val wait = gate.lastStartAt + MIN_SPACING_MS - now
             if (wait > 0) delay(wait)
             gate.lastStartAt = System.currentTimeMillis()
@@ -635,7 +651,7 @@ object SourceRateGate {
                     if (isRateLimited(t2)) {
                         gate.cooldownUntil =
                             System.currentTimeMillis() + COOLDOWN_MS
-                        throw SourceRateLimitedException()
+                        throw SourceRateLimitedException(COOLDOWN_MS / 1000)
                     }
                     throw t2
                 }
@@ -647,8 +663,12 @@ object SourceRateGate {
 object ExtensionBridge {
 
     /** Search a loaded source by title. Returns the matching shows. */
-    suspend fun search(source: AnimeCatalogueSource, query: String): List<SAnime> =
-        SourceRateGate.run(source) {
+    suspend fun search(
+        source: AnimeCatalogueSource,
+        query: String,
+        manual: Boolean = false
+    ): List<SAnime> =
+        SourceRateGate.run(source, manual) {
             withContext(Dispatchers.IO) {
                 val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
                 page.animes

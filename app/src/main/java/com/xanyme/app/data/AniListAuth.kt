@@ -124,7 +124,17 @@ object AniListAuth {
      *  bundling, this stays empty and sign-in stops after
      *  Approve with a plain-words line — never a fake
      *  success. Do NOT fill from any other app's secret. */
-    const val CLIENT_SECRET = ""
+    /** Decoded at runtime from the CI-injected, XOR-obfuscated
+     *  BuildConfig value (1.22.1). Empty on local builds. */
+    fun clientSecret(): String {
+        val raw = com.xanyme.app.BuildConfig.ANILIST_SECRET_XOR
+        if (raw.isBlank()) return ""
+        val key = com.xanyme.app.BuildConfig.ANILIST_SECRET_KEY
+        val bytes = raw.split(",").mapIndexed { i, n ->
+            (n.toInt() xor key[i % key.length].code).toByte()
+        }.toByteArray()
+        return String(bytes, Charsets.UTF_8)
+    }
 
     const val PIN_PAGE_URL = "https://anilist.co/api/v2/oauth/pin"
 

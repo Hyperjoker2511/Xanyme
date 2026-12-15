@@ -179,7 +179,7 @@ suspend fun exchangeAniListCode(
     code: String,
     onError: (String) -> Unit
 ): String? = withContext(Dispatchers.IO) {
-    if (AniListAuth.CLIENT_SECRET.isBlank()) {
+    if (AniListAuth.clientSecret().isBlank()) {
         onError("client secret not bundled (owner decision pending)")
         return@withContext null
     }
@@ -187,7 +187,7 @@ suspend fun exchangeAniListCode(
         val form = okhttp3.FormBody.Builder()
             .add("grant_type", "authorization_code")
             .add("client_id", AniListAuth.CLIENT_ID.toString())
-            .add("client_secret", AniListAuth.CLIENT_SECRET)
+            .add("client_secret", AniListAuth.clientSecret())
             .add("redirect_uri", AniListAuth.PIN_PAGE_URL)
             .add("code", code)
             .build()
@@ -352,7 +352,7 @@ fun AniListSignInPanel(
         if (busy || captureHandled || captureStopLatched) return
         if (code == lastCapturedCode) return
         lastCapturedCode = code
-        if (AniListAuth.CLIENT_SECRET.isBlank()) {
+        if (AniListAuth.clientSecret().isBlank()) {
             // H1: hide the WebView or this line renders
             // behind the PIN page and the viewer is stuck
             // there unexplained (TV/in-app road).

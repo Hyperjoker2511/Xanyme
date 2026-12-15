@@ -24,6 +24,8 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build release APK
+        env:
+          ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
         run: gradle assembleRelease --stacktrace
 
       - name: Upload APK artifact

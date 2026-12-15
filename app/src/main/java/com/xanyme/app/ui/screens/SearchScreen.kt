@@ -298,7 +298,7 @@ fun SearchScreen(
         val failures = mutableListOf<Pair<String, String>>()
         for (source in LoadedExtensions.enabled()) {
             if (SourceHealth.statusOf(source.id) is SourceStatus.Failed) continue
-            runCatching { ExtensionBridge.search(source, q) }
+            runCatching { ExtensionBridge.search(source, q, manual = true) }
                 .onSuccess { found -> if (found.isNotEmpty()) hits += source to found }
                 .onFailure { t ->
                     // Plain words on screen (1.1.9); the full

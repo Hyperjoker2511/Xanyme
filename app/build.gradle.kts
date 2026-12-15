@@ -24,8 +24,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = "1.22.0"
+        versionCode = 55
+        versionName = "1.22.1"
         // ARM only (owner's ruling 2026-12-15: "Remove x86"):
         // arm64-v8a for phones, armeabi-v7a for the Jio box.
         // x86/x86_64 removed before the 1.18.0 build.
@@ -62,6 +62,25 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+
+    // AniList client secret (1.22.1, owner decision): injected at
+    // CI build time ONLY from the ANILIST_CLIENT_SECRET Actions
+    // secret the owner types himself. Never in the repo, never
+    // printed. XOR-obfuscated into BuildConfig so it is not a
+    // plain string in the APK (honest note: still extractable
+    // by anyone who unpacks and reads the decode — same as
+    // every app that bundles it). Local builds without the env
+    // var get an empty secret and sign-in stops plainly.
+    val anilistSecret = System.getenv("ANILIST_CLIENT_SECRET").orEmpty()
+    val xorKey = "xanyme-al-58835"
+    val obfuscated = anilistSecret.toByteArray(Charsets.UTF_8)
+        .mapIndexed { i, b -> (b.toInt() xor xorKey[i % xorKey.length].code) }
+        .joinToString(",")
+    defaultConfig {
+        buildConfigField("String", "ANILIST_SECRET_XOR", "\"$obfuscated\"")
+        buildConfigField("String", "ANILIST_SECRET_KEY", "\"$xorKey\"")
     }
 
     packaging {
