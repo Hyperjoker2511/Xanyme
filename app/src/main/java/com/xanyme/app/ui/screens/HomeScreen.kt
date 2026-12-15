@@ -1,7 +1,9 @@
 package com.xanyme.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -4319,6 +4321,13 @@ fun HeroBanner(
     // 160ms lag); brand, buttons and dots are STATIC siblings
     // outside the stage — they never slide/ghost with the
     // slide change. Swipe left/right changes the slide.
+    // Premium swipe (1.22.2): art+copy follow the finger at
+    // 35% (damped), spring back on release; past threshold
+    // the slide changes and the offset springs home. Buttons
+    // and dots are siblings, so they never move. Transform
+    // only — cheap on low devices; reduced motion = no follow.
+    val dragOffset = remember { Animatable(0f) }
+    val heroScope = rememberCoroutineScope()
     var dragTotal by remember { mutableStateOf(0f) }
     Box(
         modifier = Modifier
@@ -4330,11 +4339,33 @@ fun HeroBanner(
             .pointerInput(pageCount, currentPage) {
                 detectHorizontalDragGestures(
                     onDragStart = { dragTotal = 0f },
-                    onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount },
+                    onHorizontalDrag = { _, dragAmount ->
+                        dragTotal += dragAmount
+                        if (!TvMotion.reduced) {
+                            heroScope.launch {
+                                dragOffset.snapTo(dragTotal * 0.35f)
+                            }
+                        }
+                    },
                     onDragEnd = {
                         if (dragTotal < -80f) onNext?.invoke()
                         else if (dragTotal > 80f) onPrev?.invoke()
                         dragTotal = 0f
+                        heroScope.launch {
+                            dragOffset.animateTo(
+                                0f,
+                                spring(dampingRatio = 0.82f, stiffness = 320f)
+                            )
+                        }
+                    },
+                    onDragCancel = {
+                        dragTotal = 0f
+                        heroScope.launch {
+                            dragOffset.animateTo(
+                                0f,
+                                spring(dampingRatio = 0.82f, stiffness = 320f)
+                            )
+                        }
                     }
                 )
             }
@@ -4342,8 +4373,20 @@ fun HeroBanner(
         TvHeroStage(
             item = media,
             contentKey = { it.id },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                translationX = dragOffset.value
+            },
             backdrop = { stageMedia ->
+                // Premium art (1.22.2): new art settles from
+                // 1.06 scale while crossfading (transform only).
+                val artScale = remember(stageMedia.id) {
+                    Animatable(if (TvMotion.reduced) 1f else 1.06f)
+                }
+                LaunchedEffect(stageMedia.id) {
+                    if (!TvMotion.reduced) {
+                        artScale.animateTo(1f, tween(900, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                    }
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
@@ -4353,7 +4396,10 @@ fun HeroBanner(
                             .build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = artScale.value
+                            scaleY = artScale.value
+                        }
                     )
                     Box(
                         modifier = Modifier.fillMaxSize().background(
@@ -4370,6 +4416,26 @@ fun HeroBanner(
                 }
             },
             content = { stageMedia ->
+                // Premium copy (1.22.2): title rises first,
+                // meta follows 90ms later (stagger). Still ONE
+                // text layer — stage exit finishes before this
+                // enters, so two titles never show together.
+                val titleIn = remember(stageMedia.id) {
+                    Animatable(if (TvMotion.reduced) 1f else 0f)
+                }
+                val metaIn = remember(stageMedia.id) {
+                    Animatable(if (TvMotion.reduced) 1f else 0f)
+                }
+                LaunchedEffect(stageMedia.id) {
+                    if (!TvMotion.reduced) {
+                        launch {
+                            titleIn.animateTo(1f, tween(420, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                        }
+                        launch {
+                            metaIn.animateTo(1f, tween(420, delayMillis = 90, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                        }
+                    }
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
@@ -4381,7 +4447,11 @@ fun HeroBanner(
                             text = stageMedia.titleText(),
                             color = Color.White, fontSize = 30.sp,
                             fontWeight = FontWeight.ExtraBold, lineHeight = 33.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.graphicsLayer {
+                                alpha = titleIn.value
+                                translationY = (1f - titleIn.value) * 26f
+                            }
                         )
                         val info = mediaMetaLine(stageMedia)
                         // ONE meta line only (1.22.2): it
@@ -4397,6 +4467,10 @@ fun HeroBanner(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = 8.dp)
+                                    .graphicsLayer {
+                                        alpha = metaIn.value
+                                        translationY = (1f - metaIn.value) * 18f
+                                    }
                             )
                         }
                     }
@@ -4488,17 +4562,22 @@ fun HeroBanner(
                             .coerceIn(0, maxOf(0, pageCount - 7))
                         val dotEnd = minOf(pageCount, dotStart + 7)
                         for (index in dotStart until dotEnd) {
-                            // Fixed slot, scale only (no layout animation).
+                            // Premium dots (1.22.2): fixed slot,
+                            // width morphs by animated scaleX +
+                            // alpha (transform only, no layout).
+                            val dotP by animateFloatAsState(
+                                targetValue = if (index == currentPage) 1f else 0f,
+                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
+                                label = "heroDotMorph"
+                            )
                             Box(
                                 modifier = Modifier.width(24.dp).height(8.dp)
                                     .graphicsLayer {
-                                        scaleX = if (index == currentPage) 1f else 0.34f
+                                        scaleX = 0.34f + 0.66f * dotP
+                                        alpha = 0.35f + 0.65f * dotP
                                     }
                                     .clip(RoundedCornerShape(50))
-                                    .background(
-                                        if (index == currentPage) Color.White
-                                        else Color.White.copy(alpha = 0.35f)
-                                    )
+                                    .background(Color.White)
                                     .clickable { onDot?.invoke(index) }
                             )
                         }
