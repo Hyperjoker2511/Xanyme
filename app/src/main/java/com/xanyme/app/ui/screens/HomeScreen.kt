@@ -365,6 +365,7 @@ fun HomeScreen(
     onOpenDetails: (Int) -> Unit,
     onPlay: (Int, Int) -> Unit,
     onBrowseGenre: (String?) -> Unit = {},
+    onOpenSearch: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     // A source page opened from the TV Home's Source
     // Catalogue tab (1.17.9): a plain push (MainActivity),
@@ -783,6 +784,34 @@ fun HomeScreen(
                                 currentPage = pagerState.currentPage
                             )
                         }
+                    }
+                }
+                // Search entry on Home (1.18.2 six-door
+                // nav): no Search tab any more — this pill
+                // is the door, browse rows stay below.
+                item(key = "home-search-entry") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = sidePad, vertical = 14.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(com.xanyme.app.ui.theme.SurfaceFill)
+                            .clickable { onOpenSearch() }
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Filled.Search,
+                            contentDescription = "Search",
+                            tint = Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            "Search anime…",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 15.sp,
+                            modifier = Modifier.padding(start = 12.dp)
+                        )
                     }
                 }
                 homeRowsItems(
@@ -4185,11 +4214,27 @@ fun HeroBanner(
     pageCount: Int = 1,
     currentPage: Int = 0
 ) {
+    // Hero entry motion (1.18.2): artwork settles in with
+    // a soft spring scale/fade on first compose.
+    var heroIn by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { heroIn = true }
+    val heroAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (heroIn) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.85f, stiffness = 260f
+        ),
+        label = "heroIn"
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(340.dp)
             .background(BackgroundDark)
+            // 1.18.2 (owner): tapping the hero poster opens
+            // the show, same as More Info. Buttons inside
+            // consume their own taps first.
+            .clickable { onMoreInfo() }
+            .graphicsLayer { alpha = heroAlpha }
     ) {
         // 1.17.1 (Defect 3): size-bound like every other
         // hero request — the bare string model decoded the

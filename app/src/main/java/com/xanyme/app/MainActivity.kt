@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.padding
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryBooks
@@ -79,6 +82,16 @@ import com.xanyme.app.ui.components.navGlass
 import com.xanyme.app.ui.components.navGlassTier
 import dev.chrisbanes.haze.hazeSource
 
+private fun Modifier.androidxClickable(onClick: () -> Unit): Modifier =
+    this.then(androidx.compose.foundation.clickable(
+        interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource(),
+        indication = null,
+        onClick = onClick
+    ))
+
+private fun Modifier.androidxScale(scale: Float): Modifier =
+    this.then(androidx.compose.ui.draw.scale(scale))
+
 fun Context.isTv(): Boolean {
     val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
     return uiMode == Configuration.UI_MODE_TYPE_TELEVISION
@@ -86,19 +99,21 @@ fun Context.isTv(): Boolean {
 
 data class NavItem(val route: String, val label: String, val icon: ImageVector)
 
+// Six-door phone nav (1.18.2, owner 2026-12-15, pulled
+// forward from Round 2): Home · Library · History ·
+// Downloads · Sources · Settings. No Browse tab, no
+// separate Search tab — browse rows + a search entry live
+// on Home. Settings is in the bar. No Anime/Source
+// Catalogue switch on mobile (that pill is TV-only).
+// "Sources" is the USE-side Installed Sources page; the
+// management screen keeps its "sources" route.
 val BOTTOM_NAV = listOf(
     NavItem("home", "Home", Icons.Filled.Home),
-    NavItem("browse", "Browse", Icons.Filled.PlayArrow),
-    NavItem("search", "Search", Icons.Filled.Search),
     NavItem("library", "Library", Icons.Filled.LibraryBooks),
-    // History (1.17.9, owner's ruling): the full watched
-    // record is a nav destination of its own, beside Library —
-    // Continue Watching stays the recent few on Home.
     NavItem("history", "History", Icons.Filled.History),
-    // "Sources" in the nav is the USE-side Installed Sources page
-    // (1.1.9, Aniyomi's arrangement); the management screen keeps
-    // its own "sources" route, reached from that page.
-    NavItem("installed", "Sources", Icons.Filled.Source)
+    NavItem("downloads", "Downloads", Icons.Filled.Download),
+    NavItem("installed", "Sources", Icons.Filled.Source),
+    NavItem("settings", "Settings", Icons.Filled.Settings)
 )
 val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountCircle)
 
@@ -112,7 +127,7 @@ val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountC
  * source pages, the player and the details screens keep their
  * own chrome.
  */
-internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "sources", "installed", "history")
+internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "sources", "installed", "history", "downloads", "settings")
 
 /**
  * The phone top bar's visibility rule (1.11.0), kept pure so
@@ -345,22 +360,55 @@ fun XanymeApp(db: AppDatabase) {
     // the animation load from a 2 GB box. The phone keeps
     // the NavHost defaults untouched — off TV every spec is
     // null, and a null transition parameter IS the default.
+    // Motion (1.18.2, owner: "Don't forget about
+    // transitions and animations" — ColorOS 17-style
+    // bouncy spring taste): PHONE tab switches fade +
+    // rise with a spring; drill-ins slide + fade. TV
+    // stays transition-free (1.17.10 focus-trap rule
+    // above — dual trees strand focus on the box, and
+    // the 2 GB tier stays light). Frosted-tier phones
+    // (low devices) get a short plain fade instead.
+    val springy = glassTier == NavGlassTier.Liquid
     val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ EnterTransition.None }) else null
+        if (isTv) ({ EnterTransition.None }) else ({
+            androidx.compose.animation.fadeIn(
+                if (springy) androidx.compose.animation.core.spring(
+                    dampingRatio = 0.82f, stiffness = 380f
+                ) else androidx.compose.animation.core.tween(140)
+            ) + androidx.compose.animation.slideInVertically(
+                if (springy) androidx.compose.animation.core.spring(
+                    dampingRatio = 0.82f, stiffness = 380f
+                ) else androidx.compose.animation.core.tween(140)
+            ) { it / 24 }
+        })
     val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ ExitTransition.None }) else null
-    val tabPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ EnterTransition.None }) else null
-    val tabPopExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ ExitTransition.None }) else null
+        if (isTv) ({ ExitTransition.None }) else ({
+            androidx.compose.animation.fadeOut(
+                androidx.compose.animation.core.tween(120)
+            )
+        })
+    val tabPopEnterSpec = tabEnterSpec
+    val tabPopExitSpec = tabExitSpec
     val drillEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ EnterTransition.None }) else null
+        if (isTv) ({ EnterTransition.None }) else ({
+            androidx.compose.animation.fadeIn(
+                if (springy) androidx.compose.animation.core.spring(
+                    dampingRatio = 0.85f, stiffness = 420f
+                ) else androidx.compose.animation.core.tween(140)
+            ) + androidx.compose.animation.slideInHorizontally(
+                if (springy) androidx.compose.animation.core.spring(
+                    dampingRatio = 0.85f, stiffness = 420f
+                ) else androidx.compose.animation.core.tween(140)
+            ) { it / 8 }
+        })
     val drillExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ ExitTransition.None }) else null
-    val drillPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ EnterTransition.None }) else null
-    val drillPopExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ ExitTransition.None }) else null
+        if (isTv) ({ ExitTransition.None }) else ({
+            androidx.compose.animation.fadeOut(
+                androidx.compose.animation.core.tween(120)
+            )
+        })
+    val drillPopEnterSpec = drillEnterSpec
+    val drillPopExitSpec = drillExitSpec
 
     // No-source routing (1.1.1): any play attempt with no WORKING
     // source lands on Sources with its start-here guidance visible,
@@ -539,6 +587,9 @@ fun XanymeApp(db: AppDatabase) {
                                 popUpTo("home") { inclusive = false }
                                 launchSingleTop = true
                             }
+                        },
+                        onOpenSearch = {
+                            navController.navigate("search") { launchSingleTop = true }
                         },
                         onBrowseGenre = { genre ->
                             // A hero genre chip (1.1.5) opens Browse
@@ -930,50 +981,110 @@ fun XanymeApp(db: AppDatabase) {
         // for real; frosted tier is translucent gradient +
         // bright border. Same doors as before.
         if (!isTv && !isPlayer && !isDetails) {
+            // 1.18.2: custom six-door bar — equal-weight
+            // cells so every door fits INSIDE the floating
+            // glass (1.18.1's M3 NavigationBarItem clipped
+            // Home/Sources at the edges on the M31). The
+            // selected white pill SPRINGS between doors
+            // (owner motion addendum); frosted-tier phones
+            // get a short tween instead of the spring.
             val barShape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
+            val selectedIndex = BOTTOM_NAV.indexOfFirst {
+                it.route == currentRouteBase ||
+                    (it.route == "installed" && currentRouteBase == "sources")
+            }.coerceAtLeast(0)
+            val pillFraction by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = selectedIndex.toFloat(),
+                animationSpec = if (glassTier == NavGlassTier.Liquid) {
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = 0.68f, stiffness = 320f
+                    )
+                } else {
+                    androidx.compose.animation.core.tween(160)
+                },
+                label = "navPill"
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 12.dp)
                     .navigationBarsPadding()
-                    .padding(bottom = 14.dp)
+                    .padding(bottom = 12.dp)
                     .shadow(18.dp, barShape)
                     .navGlass(glassTier, hazeState, barShape)
+                    .height(64.dp)
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
-                NavigationBar(
-                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                    tonalElevation = 0.dp,
-                    // The floating wrapper already applies
-                    // navigationBarsPadding; M3's own inset
-                    // would double it and crush the items
-                    // inside the fixed 72dp on 3-button-nav
-                    // phones (re-check finding 2).
-                    windowInsets = androidx.compose.foundation.layout.WindowInsets(0.dp),
-                    modifier = Modifier.height(72.dp)
+                androidx.compose.foundation.layout.BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    for (item in BOTTOM_NAV) {
-                        val selected = currentRouteBase == item.route
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(item.route) {
-                                    popUpTo("home") { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                            },
-                            icon = { Icon(item.icon, contentDescription = item.label) },
-                            label = { Text(item.label) },
-                            colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
-                                selectedIconColor = androidx.compose.ui.graphics.Color.Black,
-                                selectedTextColor = androidx.compose.ui.graphics.Color.White,
-                                indicatorColor = androidx.compose.ui.graphics.Color.White,
-                                unselectedIconColor =
-                                    androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f),
-                                unselectedTextColor =
-                                    androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f)
+                    val cellW = maxWidth / BOTTOM_NAV.size
+                    // Sliding selected pill (white surface,
+                    // black icon — owner's rule).
+                    Box(
+                        modifier = Modifier
+                            .offset(x = cellW * pillFraction)
+                            .size(width = cellW, height = maxHeight)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp))
+                            .background(androidx.compose.ui.graphics.Color.White)
+                    )
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        for ((index, item) in BOTTOM_NAV.withIndex()) {
+                            val selected = index == selectedIndex
+                            val iconScale by androidx.compose.animation.core.animateFloatAsState(
+                                targetValue = if (selected) 1.12f else 1f,
+                                animationSpec = if (glassTier == NavGlassTier.Liquid) {
+                                    androidx.compose.animation.core.spring(
+                                        dampingRatio = 0.55f, stiffness = 420f
+                                    )
+                                } else {
+                                    androidx.compose.animation.core.tween(140)
+                                },
+                                label = "navIcon"
                             )
-                        )
+                            androidx.compose.foundation.layout.Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp))
+                                    .androidxClickable {
+                                        if (!selected) {
+                                            navController.navigate(item.route) {
+                                                popUpTo("home") { inclusive = false }
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                            ) {
+                                Icon(
+                                    item.icon,
+                                    contentDescription = item.label,
+                                    tint = if (selected) {
+                                        androidx.compose.ui.graphics.Color.Black
+                                    } else {
+                                        androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f)
+                                    },
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .androidxScale(iconScale)
+                                )
+                                Text(
+                                    item.label,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        androidx.compose.ui.graphics.Color.Black
+                                    } else {
+                                        androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }

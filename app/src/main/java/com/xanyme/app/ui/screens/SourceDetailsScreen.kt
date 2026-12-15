@@ -1082,6 +1082,28 @@ internal fun SourceWatchedToggle(
     isTv: Boolean,
     onToggle: () -> Unit
 ) {
+    if (!isTv) {
+        // Icon only on phone (1.18.2, owner ruling).
+        androidx.compose.material3.IconButton(
+            onClick = onToggle,
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .size(40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    if (isWatched) MaterialTheme.colorScheme.primary
+                    else SurfaceVariantDark
+                )
+        ) {
+            Icon(
+                if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
+                contentDescription = if (isWatched) "Mark unwatched" else "Mark watched",
+                tint = if (isWatched) MaterialTheme.colorScheme.onPrimary else Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        return
+    }
     if (isWatched) {
         Button(
             onClick = onToggle,

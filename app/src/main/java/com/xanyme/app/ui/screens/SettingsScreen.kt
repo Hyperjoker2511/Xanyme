@@ -139,6 +139,16 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 .getOrDefault(eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE)
         )
     }
+    // Custom DNS (1.18.2, owner: "No option to add DNS our
+    // own — very useful on TV"): own DoH URL, edited in a
+    // dialog reachable from both faces.
+    var dnsCustomUrl by remember {
+        mutableStateOf(
+            runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().customDnsUrl }
+                .getOrDefault("")
+        )
+    }
+    var dnsDialogOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // Preferred track languages (1.3.0, C5): REAL settings — the
     // player reads these same keys (PlayerPrefs) when an episode
@@ -292,8 +302,12 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             primaryTracker = primaryTracker,
             onOpenDiagnostics = onOpenDiagnostics,
             onDnsModeChange = { mode ->
-                dnsMode = mode
-                runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(mode) }
+                if (mode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM) {
+                    dnsDialogOpen = true
+                } else {
+                    dnsMode = mode
+                    runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(mode) }
+                }
             },
             onAutoplayChange = {
                 autoplay = it
@@ -501,6 +515,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites",
                 when (dnsMode) {
                     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE -> "Google"
+                    eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM -> "Custom"
                     eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Off"
                     else -> "Cloudflare"
                 },
@@ -510,11 +525,17 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE ->
                         eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE
                     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE ->
+                        eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM
+                    eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM ->
                         eu.kanade.tachiyomi.network.DNS_MODE_OFF
                     else -> eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE
                 }
-                dnsMode = next
-                runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(next) }
+                if (next == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM) {
+                    dnsDialogOpen = true
+                } else {
+                    dnsMode = next
+                    runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(next) }
+                }
             }
         }
         item { SettingGroup("Screen") }
@@ -736,6 +757,63 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             )
         }
     }
+    }
+    if (dnsDialogOpen) {
+        // Custom DNS editor (1.18.2): own DoH URL, both
+        // faces. Plain words: must start https://; if it
+        // can't be reached the app falls back to system
+        // DNS instead of breaking (FallbackDns).
+        var draft by remember { mutableStateOf(dnsCustomUrl) }
+        val valid = draft.trim().startsWith("https://") && draft.trim().length > 12
+        AlertDialog(
+            onDismissRequest = { dnsDialogOpen = false },
+            title = { Text("Your own DNS") },
+            text = {
+                Column {
+                    Text(
+                        "Paste a DNS-over-HTTPS address, like https://dns.example.com/dns-query. " +
+                            "If it can't be reached, the app falls back to system DNS — nothing breaks. " +
+                            "Pick Cloudflare, Google or Off any time to leave it.",
+                        fontSize = 14.sp
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = true,
+                        label = { Text("DNS-over-HTTPS URL") },
+                        modifier = Modifier.fillMaxWidth().padding(top = 14.dp)
+                    )
+                    if (draft.isNotBlank() && !valid) {
+                        Text(
+                            "That doesn't look like an https:// DNS address yet.",
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = valid,
+                    onClick = {
+                        dnsCustomUrl = draft.trim()
+                        runCatching {
+                            val helper = eu.kanade.tachiyomi.network.NetworkHelper.get()
+                            helper.setCustomDnsUrl(draft.trim())
+                            helper.setDnsMode(eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM)
+                        }
+                        dnsMode = eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM
+                        dnsDialogOpen = false
+                    }
+                ) { Text("Use this DNS") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { dnsDialogOpen = false }
+                ) { Text("Cancel") }
+            }
+        )
     }
     if (accentOpen) {
         if (isTv) {
@@ -2106,6 +2184,7 @@ private fun TvSettingsHub(
                                                 options = listOf(
                                                     eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE to "Cloudflare",
                                                     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE to "Google",
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM to "Custom (your own)",
                                                     eu.kanade.tachiyomi.network.DNS_MODE_OFF to "Off"
                                                 ),
                                                 current = dnsMode,
@@ -2273,6 +2352,7 @@ private fun TvSettingsHub(
 /** The DNS mode's plain label (the phone list's wording). */
 private fun tvDnsLabel(dnsMode: String): String = when (dnsMode) {
     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE -> "Google"
+    eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM -> "Custom"
     eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Off"
     else -> "Cloudflare"
 }

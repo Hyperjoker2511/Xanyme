@@ -1108,7 +1108,7 @@ fun SourcesScreen(
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 modifier = Modifier
-                                    .height(52.dp)
+                                    .height(if (isTv) 52.dp else 42.dp)
                                     .tvInitialFocusIf(isTv && installClaimsFocus && src.id == firstStartHereId)
                                     .tvFocus(isTv, RoundedCornerShape(24.dp))
                             ) {
@@ -1142,6 +1142,7 @@ fun SourcesScreen(
                         if (isTv) {
                             Row(
                                 modifier = Modifier
+                                    .animateItem()
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp)
                                     .tvRowFocus(isTv, RoundedCornerShape(18.dp))
@@ -1154,24 +1155,26 @@ fun SourcesScreen(
                                 installButton()
                             }
                         } else {
-                            // Phone (Round 1): card text full
-                            // width, Install below it at the
-                            // end, sized to its label.
-                            Column(
+                            // Phone (1.18.2, owner: cards took
+                            // too much space): compact row —
+                            // name/lang/version left, Install
+                            // inline right, minimal height.
+                            Row(
                                 modifier = Modifier
+                                    .animateItem(
+                                        placementSpec = androidx.compose.animation.core.spring(
+                                            dampingRatio = 0.8f, stiffness = 380f
+                                        )
+                                    )
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .padding(vertical = 3.dp)
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(SurfaceFill)
-                                    .padding(16.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                cardText(Modifier.fillMaxWidth())
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 12.dp),
-                                    contentAlignment = Alignment.CenterEnd
-                                ) { installButton() }
+                                cardText(Modifier.weight(1f))
+                                installButton()
                             }
                         }
                     }

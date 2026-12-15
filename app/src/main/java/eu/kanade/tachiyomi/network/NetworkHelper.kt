@@ -16,6 +16,8 @@ import java.util.concurrent.TimeUnit
 const val DNS_MODE_CLOUDFLARE = "cloudflare"
 const val DNS_MODE_GOOGLE = "google"
 const val DNS_MODE_OFF = "off"
+const val DNS_MODE_CUSTOM = "custom"
+const val PREF_DNS_CUSTOM_URL = "dns_custom_url"
 const val PREF_DNS_MODE = "dns_mode"
 
 /**
@@ -59,6 +61,19 @@ class SwappableDns(private val provider: (String) -> Dns) : Dns {
  * Settings choice — Cloudflare / Google / Off — persisted in the
  * default SharedPreferences and applied live through [SwappableDns].
  */
+/** Primary resolver with a system fallback (1.18.2 custom
+ *  DNS): a wrong/unreachable custom DoH must never silently
+ *  break all networking — lookups fall back to system DNS
+ *  and the Settings screen says so in plain words. */
+class FallbackDns(private val primary: Dns) : Dns {
+    override fun lookup(hostname: String): List<InetAddress> =
+        try {
+            primary.lookup(hostname)
+        } catch (e: Exception) {
+            Dns.SYSTEM.lookup(hostname)
+        }
+}
+
 class NetworkHelper(context: Context) {
 
     private val appContext: Context = context.applicationContext
@@ -97,6 +112,20 @@ class NetworkHelper(context: Context) {
                 InetAddress.getByName("8.8.4.4")
             )
             .build()
+        DNS_MODE_CUSTOM -> {
+            val url = customDnsUrl.trim()
+            val parsed = runCatching { url.toHttpUrl() }.getOrNull()
+            if (parsed == null || parsed.scheme != "https") {
+                Dns.SYSTEM
+            } else {
+                FallbackDns(
+                    DnsOverHttps.Builder()
+                        .client(bootstrapClient)
+                        .url(parsed)
+                        .build()
+                )
+            }
+        }
         DNS_MODE_OFF -> Dns.SYSTEM
         else -> DnsOverHttps.Builder()
             .client(bootstrapClient)
@@ -111,6 +140,10 @@ class NetworkHelper(context: Context) {
     /** The shared resolver — app-side clients (repo index, extension
      *  downloads, AniList, Coil, the player) resolve through this
      *  same instance, so one Settings choice governs them all. */
+    @Volatile
+    var customDnsUrl: String = ""
+        private set
+
     val dns: SwappableDns = SwappableDns { mode -> dohFor(mode) }
 
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -134,6 +167,7 @@ class NetworkHelper(context: Context) {
     init {
         @Suppress("DEPRECATION")
         val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+        customDnsUrl = prefs.getString(PREF_DNS_CUSTOM_URL, "") ?: ""
         dns.setMode(prefs.getString(PREF_DNS_MODE, DNS_MODE_CLOUDFLARE) ?: DNS_MODE_CLOUDFLARE)
     }
 
@@ -142,6 +176,15 @@ class NetworkHelper(context: Context) {
 
     /** Persist and apply a new DNS mode — live for every client that
      *  resolves through [dns], on its next lookup. */
+    /** Persist + apply the owner's own DoH URL (1.18.2). */
+    fun setCustomDnsUrl(url: String) {
+        @Suppress("DEPRECATION")
+        val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+        prefs.edit().putString(PREF_DNS_CUSTOM_URL, url.trim()).apply()
+        customDnsUrl = url.trim()
+        if (dns.mode == DNS_MODE_CUSTOM) dns.setMode(DNS_MODE_CUSTOM)
+    }
+
     fun setDnsMode(mode: String) {
         @Suppress("DEPRECATION")
         val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)

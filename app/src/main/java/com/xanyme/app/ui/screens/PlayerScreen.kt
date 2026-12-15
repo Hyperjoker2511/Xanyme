@@ -1559,7 +1559,9 @@ private fun PlayerCore(
     // orientation and the system bars. There was no fullscreen
     // mechanism before — rotating the phone by hand was the
     // only way, and the owner called that "very bad".
-    var fullScreen by remember { mutableStateOf(false) }
+    // 1.18.2 (owner): Play goes straight to fullscreen
+    // video on phone. TV unaffected (effect gates !isTv).
+    var fullScreen by remember { mutableStateOf(!context.isTv()) }
     // Player settings + tracks (1.1.6): the stream's real track
     // list, refreshed on every onTracksChanged; the separate-file
     // audio pick (-1 = the video's own audio, >= 0 = an index into
@@ -1726,7 +1728,9 @@ private fun PlayerCore(
         if (isTv) return@LaunchedEffect
         val activity = context.findActivity() ?: return@LaunchedEffect
         activity.requestedOrientation = if (fullScreen) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            // 1.18.2: portrait allowed too — full sensor,
+            // rotation respected, never forced landscape.
+            ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }

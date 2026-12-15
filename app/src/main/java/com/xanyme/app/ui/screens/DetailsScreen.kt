@@ -5078,65 +5078,29 @@ internal fun DetailsWatchedToggle(
         }
         return
     }
-    // Compact on phone (1.12.0): 38dp tall, a 16dp glyph, a
-    // 13sp label and tighter side padding — the full TV pill
-    // (44/18/14) ate the phone row's width and starved the
-    // title beside it. TV keeps its shipped size untouched.
-    val toggleHeight = if (isTv) 44.dp else 38.dp
-    val toggleIcon = if (isTv) 18.dp else 16.dp
-    val toggleLabel = if (isTv) 14.sp else 13.sp
-    val togglePadding = if (isTv) {
-        ButtonDefaults.ContentPadding
-    } else {
-        androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp)
-    }
-    if (isWatched) {
-        Button(
-            onClick = onToggle,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ),
-            shape = RoundedCornerShape(24.dp),
-            contentPadding = togglePadding,
-            modifier = Modifier
-                .padding(start = 12.dp)
-                .height(toggleHeight)
-                .tvFocus(isTv, RoundedCornerShape(24.dp))
-        ) {
-            Icon(
-                Icons.Filled.Check,
-                contentDescription = null,
-                modifier = Modifier.size(toggleIcon)
+    // Icon only on phone (1.18.2, owner: "We don't need
+    // mark watched in big words icon is enough"): a round
+    // 40dp eye/check button; titles get the freed width.
+    // TV keeps its pill above.
+    androidx.compose.material3.IconButton(
+        onClick = onToggle,
+        modifier = Modifier
+            .padding(start = 8.dp)
+            .size(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                if (isWatched) MaterialTheme.colorScheme.primary
+                else SurfaceVariantDark
             )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Mark unwatched", fontSize = toggleLabel, fontWeight = FontWeight.Bold)
-        }
-    } else {
-        OutlinedButton(
-            onClick = onToggle,
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = SurfaceVariantDark,
-                contentColor = Color.White
-            ),
-            shape = RoundedCornerShape(24.dp),
-            contentPadding = togglePadding,
-            modifier = Modifier
-                .padding(start = 12.dp)
-                .height(toggleHeight)
-                .tvFocus(isTv, RoundedCornerShape(24.dp))
-        ) {
-            Icon(
-                Icons.Filled.Visibility,
-                contentDescription = null,
-                modifier = Modifier.size(toggleIcon)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Mark watched", fontSize = toggleLabel, fontWeight = FontWeight.Bold)
-        }
+    ) {
+        Icon(
+            if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
+            contentDescription = if (isWatched) "Mark unwatched" else "Mark watched",
+            tint = if (isWatched) MaterialTheme.colorScheme.onPrimary else Color.White,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
-
 /**
  * One card of the Episodes source strip (1.1.9): the source's
  * name, its coverage of this show in one line ("9 of 12
