@@ -293,14 +293,23 @@ fun SearchScreen(
         searchFailed = detailed == null
         val (list, _) = detailed ?: (emptyList<Media>() to false)
         results = list
+        // AniList results show now; sources stream in after.
+        searching = false
 
         val hits = mutableListOf<Pair<AnimeCatalogueSource, List<SAnime>>>()
         val failures = mutableListOf<Pair<String, String>>()
         for (source in LoadedExtensions.enabled()) {
             if (SourceHealth.statusOf(source.id) is SourceStatus.Failed) continue
-            runCatching { ExtensionBridge.search(source, q, manual = true) }
-                .onSuccess { found -> if (found.isNotEmpty()) hits += source to found }
-                .onFailure { t ->
+            try {
+                val found = ExtensionBridge.search(source, q, manual = true)
+                if (found.isNotEmpty()) {
+                    hits += source to found
+                    sourceResults = hits.toList()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                run {
                     // Plain words on screen (1.1.9); the full
                     // error is saved to Diagnostics.
                     failures += source.name to t.plainUserReason()
@@ -308,6 +317,7 @@ fun SearchScreen(
                         db, source.name, source.id.toString(), "Searching from Search", t
                     )
                 }
+            }
         }
         sourceResults = hits
         sourceErrors = failures

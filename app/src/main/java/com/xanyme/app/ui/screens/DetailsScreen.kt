@@ -1050,12 +1050,7 @@ fun DetailsScreen(
                                         .size(du(120f), du(180f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Surface2)
-                                        .tvFloatFocus()
-                                        .onFocusChanged { posterFocused = it.isFocused || it.hasFocus }
-                                        .combinedClickable(
-                                            onClick = {},
-                                            onLongClick = {}
-                                        )
+
                                 )
                             }
                             // "Your progress" under the poster:
@@ -2420,9 +2415,14 @@ fun DetailsScreen(
             detailsPlayGate.claim()
         }
     }
+    var prevTab by remember { mutableStateOf(tab) }
     LaunchedEffect(tab) {
-        // Tab switch lands at tabs, not mid-list (1.22.1).
-        runCatching { listState.scrollToItem(1) }
+        // Tab switch lands at tabs, not mid-list (1.22.1);
+        // first composition must NOT scroll past hero.
+        if (prevTab != tab) {
+            prevTab = tab
+            runCatching { listState.scrollToItem(1) }
+        }
     }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
@@ -2942,7 +2942,7 @@ fun DetailsScreen(
             // else the next" — and the row names the source Auto
             // currently resolves to, so he can see what it picked.
             item {
-                val autoSelected = pickChoice == "auto"
+                val autoSelected = pickChoice == "auto" || pickChoice == null
                 val autoResolved = autoResolvedMatch
                 Row(
                     modifier = Modifier

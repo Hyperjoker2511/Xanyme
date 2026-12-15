@@ -346,6 +346,7 @@ internal object HomeStateCache {
     var continueItems: List<Pair<Media, WatchProgress>> = emptyList()
     var cwLoaded: Boolean = false
     var primariesLoaded: Boolean = false
+    var deferredComplete: Boolean = false
     var allPrimaryEmpty: Boolean = false
     var loadedAtMs: Long = 0L
     var scrollIndex: Int = 0
@@ -357,7 +358,7 @@ internal object HomeStateCache {
     var tab: Int = 0
 
     fun fresh(): Boolean =
-        primariesLoaded &&
+        primariesLoaded && deferredComplete &&
             System.currentTimeMillis() - loadedAtMs < REFRESH_AFTER_MS
 }
 
@@ -502,6 +503,7 @@ fun HomeScreen(
             return@LaunchedEffect
         }
         forceReload = false
+        HomeStateCache.deferredComplete = false
         loading = true; error = false
         pendingRows = HomeLoads.deferredRowKeys()
         try {
@@ -535,7 +537,8 @@ fun HomeScreen(
                         }
                         else -> {
                             val genre = key.removePrefix(HomeLoads.GENRE_KEY_PREFIX)
-                            genreRows = genreRows.filter { it.first != genre } + (genre to items)
+                            genreRows = (genreRows.filter { it.first != genre } + (genre to items))
+                                .sortedBy { HOME_GENRES.indexOf(it.first) }
                             HomeStateCache.genreRows = genreRows
                         }
                     }
@@ -550,6 +553,7 @@ fun HomeScreen(
                 }
             )
             error = allPrimaryEmpty
+            HomeStateCache.deferredComplete = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -869,6 +873,7 @@ fun HomeScreen(
                     upcoming = upcoming,
                     recommendations = recommendations,
                     genreRows = genreRows,
+                    pendingRows = pendingRows,
                     onOpenDiagnostics = onOpenDiagnostics,
                     onDismissUpdate = {
                         com.xanyme.app.data.UpdateNotice.dismiss(noticeContext, updateAvailable!!)
@@ -4274,7 +4279,7 @@ fun HeroBanner(
             .clip(RoundedCornerShape(bottomStart = 36.dp, bottomEnd = 36.dp))
             .background(com.xanyme.app.ui.components.Pack.Card)
             .clickable { onMoreInfo() }
-            .pointerInput(pageCount) {
+            .pointerInput(pageCount, currentPage) {
                 androidx.compose.foundation.gestures.detectHorizontalDragGestures(
                     onDragStart = { dragTotal = 0f },
                     onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount },
@@ -4682,6 +4687,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
     upcoming: List<Media> = emptyList(),
     recommendations: List<Media> = emptyList(),
     genreRows: List<Pair<String, List<Media>>> = emptyList(),
+    pendingRows: Set<String> = emptySet(),
     onOpenDiagnostics: () -> Unit,
     onDismissUpdate: () -> Unit,
     onOpenDetails: (Int) -> Unit,
@@ -4841,6 +4847,16 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
         }
         item(key = "genre-gap-$genre") {
             Spacer(modifier = Modifier.height(28.dp))
+        }
+    }
+    if (pendingRows.isNotEmpty()) {
+        item(key = "rows-loading-more") {
+            Text(
+                "Loading more rows…",
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 14.sp,
+                modifier = Modifier.padding(horizontal = sidePad, vertical = 8.dp)
+            )
         }
     }
     item { Spacer(modifier = Modifier.height(16.dp)) }

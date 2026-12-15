@@ -296,7 +296,13 @@ fun LibraryScreen(
         }
     }
 
-    if (libraryLoaded && library.isEmpty() && history.isEmpty()) {
+    if (!libraryLoaded) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Loading your library…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+        }
+        return
+    }
+    if (library.isEmpty() && history.isEmpty()) {
         // 1.17.10: on TV the page host owns this state's
         // entry focus — the Browse button is its preferred
         // AND fallback target (always composed, visible).
