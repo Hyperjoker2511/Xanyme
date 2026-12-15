@@ -82,6 +82,64 @@ import com.xanyme.app.ui.tv.tvFloatFocus
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.launch
 
+/**
+ * Library quick-play decision (1.22.5 doubt-review). The
+ * episode is clamped to what exists: the lower of the
+ * planned total and the AIRED count, when either is known.
+ * A completed show (or one watched to its known end under
+ * COMPLETED) replays episode 1 and the label says so. A
+ * show caught up with airing — or with nothing aired yet —
+ * has no episode to play: [episode] is null and [label] /
+ * [plainNote] say why in plain words instead of launching
+ * an unaired episode number at the sources.
+ */
+internal data class LibraryQuickPlay(
+    val episode: Int?,
+    val label: String,
+    val plainNote: String?
+)
+
+internal fun libraryQuickPlay(
+    status: String,
+    watchedEpisode: Int,
+    totalEpisodes: Int?,
+    airedEpisodes: Int?
+): LibraryQuickPlay {
+    val caps = listOfNotNull(
+        totalEpisodes?.takeIf { it > 0 },
+        airedEpisodes?.takeIf { it > 0 }
+    )
+    val cap = caps.minOrNull()
+    if (airedEpisodes != null && airedEpisodes <= 0) {
+        return LibraryQuickPlay(
+            episode = null,
+            label = "No episodes aired yet",
+            plainNote = "No episodes of this show have aired yet."
+        )
+    }
+    if (status == "COMPLETED") {
+        return LibraryQuickPlay(
+            episode = 1,
+            label = "Play episode 1 again",
+            plainNote = null
+        )
+    }
+    if (cap != null && watchedEpisode >= cap) {
+        return LibraryQuickPlay(
+            episode = null,
+            label = "You're caught up — episode ${cap + 1} hasn't aired yet",
+            plainNote = "You're caught up. Episode ${cap + 1} hasn't aired yet."
+        )
+    }
+    val next = (watchedEpisode + 1).coerceAtLeast(1)
+        .let { if (cap != null) it.coerceAtMost(cap) else it }
+    return LibraryQuickPlay(
+        episode = next,
+        label = "Play episode $next",
+        plainNote = null
+    )
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
@@ -154,6 +212,34 @@ fun LibraryScreen(
             .map { it.mediaId }
             .toSet()
     }
+
+    // Quick-play door (1.22.5): one decision for the phone
+    // row button and both faces' long-press Play; an
+    // unaired/caught-up show gets a plain line, no launch.
+    fun quickPlay(entry: LibraryEntry) {
+        val decision = libraryQuickPlay(
+            status = entry.status,
+            watchedEpisode = entry.watchedEpisode,
+            totalEpisodes = entry.totalEpisodes,
+            airedEpisodes = airedById[entry.mediaId]
+        )
+        val episode = decision.episode
+        if (episode != null) {
+            onPlay(entry.mediaId, episode)
+        } else {
+            android.widget.Toast.makeText(
+                libraryContext,
+                decision.plainNote ?: decision.label,
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+    fun quickPlayLabel(entry: LibraryEntry): String = libraryQuickPlay(
+        status = entry.status,
+        watchedEpisode = entry.watchedEpisode,
+        totalEpisodes = entry.totalEpisodes,
+        airedEpisodes = airedById[entry.mediaId]
+    ).label
 
     val continueWatching = library.filter { it.watchedEpisode > 0 && (it.status == "WATCHING" || it.status == "REPEATING") }
     val watchlist = library.filter { it.status == "PLANNING" }
@@ -372,10 +458,8 @@ fun LibraryScreen(
                 onToggleLibrary = {
                     scope.launch { LibraryStore(db).delete(ae.mediaId) }
                 },
-                onPlay = {
-                    onPlay(ae.mediaId, (ae.watchedEpisode + 1).coerceAtLeast(1))
-                },
-                playLabel = "Play episode ${(ae.watchedEpisode + 1).coerceAtLeast(1)}",
+                onPlay = { quickPlay(ae) },
+                playLabel = quickPlayLabel(ae),
                 onDetails = { openEntry(ae) },
                 detailsLabel = "Open"
             )
@@ -665,9 +749,7 @@ fun LibraryScreen(
                         modifier = Modifier.padding(start = 8.dp)
                             .size(44.dp).clip(RoundedCornerShape(50))
                             .background(MaterialTheme.colorScheme.primary)
-                            .clickable {
-                                onPlay(e.mediaId, (e.watchedEpisode + 1).coerceAtLeast(1))
-                            },
+                            .clickable { quickPlay(e) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text("▶", color = MaterialTheme.colorScheme.onPrimary,
@@ -715,10 +797,8 @@ fun LibraryScreen(
                 onToggleLibrary = {
                     scope.launch { LibraryStore(db).delete(ae.mediaId) }
                 },
-                onPlay = {
-                    onPlay(ae.mediaId, (ae.watchedEpisode + 1).coerceAtLeast(1))
-                },
-                playLabel = "Play episode ${(ae.watchedEpisode + 1).coerceAtLeast(1)}",
+                onPlay = { quickPlay(ae) },
+                playLabel = quickPlayLabel(ae),
                 onDetails = { openEntry(ae) },
                 detailsLabel = "Open"
             )

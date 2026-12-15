@@ -762,7 +762,7 @@ internal fun compactGridSizing(
 }
 
 @Composable
-fun ErrorView(message: String, onRetry: () -> Unit) {
+fun ErrorView(message: String, onRetry: () -> Unit, retryGate: FocusGate? = null) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -776,7 +776,10 @@ fun ErrorView(message: String, onRetry: () -> Unit) {
             fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
         )
         Spacer(modifier = Modifier.height(16.dp))
-        Button(onClick = onRetry) { Text("Retry") }
+        Button(
+            onClick = onRetry,
+            modifier = if (retryGate != null) Modifier.focusGate(retryGate) else Modifier
+        ) { Text("Retry") }
     }
 }
 
@@ -864,6 +867,15 @@ class FocusGate {
 
     private val attachCount = MutableStateFlow(0)
 
+    // Placement generation (1.22.5 doubt-review): bumped on
+    // every NEW attachment. A gate can move between subtrees
+    // (the Home Anime/Source pill lives in the hero on one
+    // tab and over the Sources surface on the other); a claim
+    // issued against the OLD placement must not count as
+    // delivered when that placement is about to detach.
+    private val attachGenerationFlow = MutableStateFlow(0)
+    val attachGeneration: Int get() = attachGenerationFlow.value
+
     /** True while at least one placement of the target node is attached. */
     val isAttached: Boolean get() = attachCount.value > 0
 
@@ -875,6 +887,7 @@ class FocusGate {
 
     internal fun nodeAttached() {
         attachCount.value += 1
+        attachGenerationFlow.value += 1
     }
 
     internal fun nodeDetached() {
@@ -909,6 +922,37 @@ class FocusGate {
      */
     suspend fun claim(timeoutMs: Long = 10_000L): Boolean =
         awaitAttached(timeoutMs) && tryRequestFocus()
+
+    /**
+     * Claim the NEXT placement of this gate (1.22.5): wait
+     * until a placement newer than [afterGeneration] has
+     * attached, then request focus repeatedly for a short
+     * window — the old placement may still be detaching
+     * while the new one attaches, and a single request in
+     * that overlap can land on the dying node. If no new
+     * placement arrives (the switch turned out to be a
+     * no-op re-select), fall back to claiming the current
+     * placement if it is still attached. The caller must
+     * run this in a scope that SURVIVES the subtree swap;
+     * a scope inside the swapping subtree is cancelled
+     * mid-claim (the second switch-back race).
+     */
+    suspend fun claimNewPlacement(
+        afterGeneration: Int,
+        timeoutMs: Long = 2_000L
+    ): Boolean {
+        val arrived = withTimeoutOrNull(timeoutMs) {
+            attachGenerationFlow.first { it > afterGeneration }
+            true
+        } ?: false
+        if (!arrived) return isAttached && tryRequestFocus()
+        var issued = false
+        repeat(15) {
+            if (isAttached && tryRequestFocus()) issued = true
+            kotlinx.coroutines.delay(40L)
+        }
+        return issued
+    }
 }
 
 private class FocusGateNode(var gate: FocusGate) : Modifier.Node() {

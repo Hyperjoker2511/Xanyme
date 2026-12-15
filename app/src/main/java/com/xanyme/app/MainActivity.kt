@@ -173,6 +173,21 @@ class MainActivity : ComponentActivity() {
      * activity.intent when it opens — sees the received code.
      * No navigation routing: where the viewer is stays put.
      */
+    /**
+     * PiP lifecycle (1.22.5): publish the mode so the player
+     * closes panels / hides chrome in the small window and
+     * restores controls on return. Playback itself is
+     * untouched — the same activity keeps playing.
+     */
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        com.xanyme.app.ui.screens.PipState.inPip.value =
+            isInPictureInPictureMode
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

@@ -80,6 +80,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -134,6 +135,108 @@ import com.xanyme.app.ui.theme.AccentStore
 // 300 ms in / 200 ms out. The overlays on this screen ride them.
 private val SettingsEmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 private val SettingsEmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
+
+/**
+ * Settings search matching (1.22.5 doubt-review): the query
+ * is split into words and EVERY word must match the row's
+ * keywords (any order — "skip opening" finds auto-skip
+ * openings), hyphens/spaces are the same ("auto skip" =
+ * "auto-skip"), and plain synonyms expand each word
+ * (intro→openings, color→colour, login→sign in, …).
+ */
+internal val SETTINGS_SEARCH_SYNONYMS: Map<String, List<String>> = mapOf(
+    "intro" to listOf("openings", "opening"),
+    "opening" to listOf("openings", "intro"),
+    "outro" to listOf("endings", "ending"),
+    "ending" to listOf("endings", "outro"),
+    "color" to listOf("colour", "accent"),
+    "colour" to listOf("color", "accent"),
+    "login" to listOf("sign", "account"),
+    "signin" to listOf("sign", "account"),
+    "account" to listOf("accounts", "sign"),
+    "subs" to listOf("subtitles", "subtitle"),
+    "subtitle" to listOf("subtitles"),
+    "captions" to listOf("subtitles", "subtitle"),
+    "download" to listOf("downloads"),
+    "downloads" to listOf("download"),
+    "storage" to listOf("cache", "data", "backup"),
+    "internet" to listOf("dns", "connection"),
+    "network" to listOf("dns", "connection"),
+    "picture" to listOf("poster", "screen"),
+    "size" to listOf("poster"),
+    "theme" to listOf("accent", "colour", "color"),
+    "dark" to listOf("theme", "accent"),
+    "update" to listOf("version", "about"),
+    "version" to listOf("update", "about"),
+    "test" to listOf("self-test", "diagnostics"),
+    "check" to listOf("self-test", "diagnostics", "update"),
+    "language" to listOf("audio", "subtitles", "subtitle"),
+    "sound" to listOf("audio"),
+    "voice" to listOf("audio"),
+    "next" to listOf("autoplay", "episode"),
+    "episode" to listOf("autoplay", "next"),
+    "skip" to listOf("auto-skip"),
+    "tracker" to listOf("anilist", "myanimelist", "sync"),
+    "tracking" to listOf("tracker", "sync"),
+    "mal" to listOf("myanimelist"),
+    "export" to listOf("backup", "data"),
+    "import" to listOf("restore", "backup"),
+    "save" to listOf("backup", "data"),
+    "group" to listOf("telegram"),
+    "chat" to listOf("telegram")
+)
+
+internal fun settingsSearchMatches(query: String, keywords: String): Boolean {
+    val words = query.lowercase()
+        .split(Regex("[^a-z0-9]+"))
+        .filter { it.isNotBlank() }
+    if (words.isEmpty()) return true
+    val haystack = " " + keywords.lowercase().replace('-', ' ') + " "
+    return words.all { word ->
+        val options = listOf(word) + (SETTINGS_SEARCH_SYNONYMS[word] ?: emptyList())
+        options.any { option ->
+            val needle = option.replace('-', ' ')
+            haystack.contains(needle)
+        }
+    }
+}
+
+/** Every searchable row's keywords, for the empty state. */
+internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
+    "accounts sync anilist myanimelist tracker",
+    "anilist account sync sign in",
+    "myanimelist mal account sync sign in",
+    "primary tracker anilist myanimelist",
+    "playback autoplay auto-skip buffer cache audio",
+    "autoplay next episode",
+    "auto-skip openings intro skip",
+    "auto-skip endings outro skip",
+    "delete watched downloads",
+    "buffer playback",
+    "playback cache clear storage",
+    "audio language",
+    "subtitles language",
+    "subtitles by default",
+    "subtitle language",
+    "connection dns",
+    "dns connection https cloudflare google custom",
+    "screen poster size",
+    "poster size screen",
+    "theme accent colour color",
+    "accent colour color theme",
+    "help diagnostics self-test",
+    "diagnostics help",
+    "install self-test sources help",
+    "your data backup restore",
+    "back up backup data",
+    "restore backup data",
+    "backup restore data",
+    "about update telegram version",
+    "update check version about",
+    "telegram group about",
+    "version about",
+    "data anilist about credits"
+)
 
 @Composable
 fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
@@ -415,12 +518,15 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         )
     } else {
-    // Settings search (1.22.5, phone): filters the rows
-    // below by title/keywords; blank shows everything.
-    var settingsQuery by remember { mutableStateOf("") }
+    // Settings search (1.22.5, phone): multi-word +
+    // synonym matching (settingsSearchMatches); blank
+    // shows everything. rememberSaveable so the query
+    // survives rotation / process recreation.
+    var settingsQuery by rememberSaveable { mutableStateOf("") }
     fun settingsMatches(keywords: String): Boolean =
-        settingsQuery.isBlank() ||
-            keywords.contains(settingsQuery.trim(), ignoreCase = true)
+        settingsSearchMatches(settingsQuery, keywords)
+    val settingsSearchEmpty = settingsQuery.isNotBlank() &&
+        SETTINGS_SEARCH_KEYS.none { settingsMatches(it) }
     LazyColumn(
         modifier = Modifier
             .fillMaxHeight()
@@ -451,6 +557,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 placeholder = { Text("Search settings") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (settingsSearchEmpty) item {
+            Text(
+                "No settings match \u201C${settingsQuery.trim()}\u201D — try a shorter word, like \u201Cskip\u201D or \u201Ccolour\u201D.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(vertical = 12.dp)
             )
         }
         if (settingsMatches("accounts sync anilist myanimelist tracker")) item { SettingGroup("Accounts & sync") }

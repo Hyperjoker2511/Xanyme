@@ -2655,39 +2655,23 @@ fun DetailsScreen(
             val libraryButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                 OutlinedButton(
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
-                    onClick = {
-                        scope.launch {
-                            if (inLibrary) {
-                                LibraryStore(db).delete(mediaId)
-                                inLibrary = false
-                                libraryStatus = null
-                                libraryScore = null
-                            } else {
-                                LibraryStore(db).upsert(
-                                    LibraryEntry(
-                                        mediaId = mediaId,
-                                        title = m.titleText(),
-                                        coverUrl = m.coverUrl(),
-                                        status = "PLANNING",
-                                        watchedEpisode = watchedEp,
-                                        totalEpisodes = m.episodes,
-                                        lastWatched = System.currentTimeMillis()
-                                    )
-                                )
-                                inLibrary = true
-                                libraryStatus = "PLANNING"
-                                // The Watch-from pick is NOT written
-                                // here: it is stored at the moment he
-                                // taps a picker row, and adding to the
-                                // library must not manufacture a pick
-                                // he never made.
-                            }
-                        }
-                    },
+                    // Status picker on BOTH faces (1.22.5
+                    // doubt-review): the phone button used to
+                    // toggle add/remove only, so Rewatching
+                    // (and every other status) was unsettable
+                    // on phone. It now opens the same status
+                    // sheet TV uses — Watching / Plan to
+                    // Watch / Completed / On Hold /
+                    // Rewatching / Dropped / Remove — and
+                    // the label names the current status.
+                    onClick = { statusSheetOpen = true },
                     shape = RoundedCornerShape(28.dp),
                     modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
-                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp, maxLines = 1, softWrap = false)
+                    Text(
+                        if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to Library",
+                        fontSize = 16.sp, maxLines = 1, softWrap = false
+                    )
                 }
             }
             val trailerButton: @Composable (Modifier) -> Unit = { buttonModifier ->
@@ -3766,7 +3750,7 @@ fun DetailsScreen(
     // statuses Xanyme carries, plus removal. Every write goes
     // through setLibraryStatus → LibraryStore, and the AniList
     // sync engine picks the change up on its own schedule.
-    if (isTv && statusSheetOpen) {
+    if (statusSheetOpen) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { statusSheetOpen = false },
             containerColor = SurfaceDark,
@@ -3774,7 +3758,7 @@ fun DetailsScreen(
                 Text(
                     "My List",
                     color = Color.White,
-                    fontSize = 22.sp,
+                    fontSize = if (isTv) 22.sp else 20.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             },

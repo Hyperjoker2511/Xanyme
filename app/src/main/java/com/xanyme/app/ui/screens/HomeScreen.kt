@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -156,6 +157,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -1356,7 +1358,6 @@ private fun TvHomeScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val focusManager = LocalFocusManager.current
     val posterScale = PosterSizeSetting.scaleFactor(PosterSizeSetting.current(context))
 
     // Header tabs (C-B12): 0 = Anime, 1 = Source Catalogue.
@@ -1369,6 +1370,13 @@ private fun TvHomeScreen(
     val heroTargets = remember { List(5) { FocusGate() } }
     val bannerTarget = remember { FocusGate() }
     val noticeTarget = remember { FocusGate() }
+    // 1.22.5 doubt-review: wired content gates for every
+    // pill landing — the Sources search entry (always
+    // composed on the Source tab) and the error Retry.
+    // Pill Down/Back and the host entry ladder land on
+    // these, never on geometry and never on the pill.
+    val sourceEntryGate = remember { FocusGate() }
+    val errorRetryGate = remember { FocusGate() }
     // The notice Dismiss pill's own focus, for the pill
     // treatment's caller half (white fill → black content).
     var noticeDismissFocused by remember { mutableStateOf(false) }
@@ -1506,6 +1514,46 @@ private fun TvHomeScreen(
         heroResetKey++
     }
 
+    // Pill switch (1.22.5 doubt-review): the claim runs in
+    // THIS scope, which survives the tab swap — the header's
+    // own scope dies with its subtree (hero item vs Sources
+    // surface), which cancelled the claim mid-flight on the
+    // second switch-back. The claim waits for the segment's
+    // NEW placement (generation guard) and the host entry
+    // claim stands down while it is in flight, so the two
+    // never race. A rapid re-switch cancels the older claim.
+    var pillClaimInFlight by remember { mutableStateOf(false) }
+    var pillClaimJob by remember { mutableStateOf<Job?>(null) }
+    fun selectTab(picked: Int) {
+        val generation = tabTargets[picked].attachGeneration
+        tab = picked
+        HomeStateCache.tab = picked
+        onAnyFocusGain()
+        heroFocusInside = false
+        pillClaimJob?.cancel()
+        pillClaimInFlight = true
+        pillClaimJob = scope.launch {
+            try {
+                tabTargets[picked].claimNewPlacement(generation)
+            } finally {
+                pillClaimInFlight = false
+            }
+        }
+    }
+    // Pill Back: land on the first attached content gate,
+    // else the rail — never a geometric guess, never stay
+    // trapped on the pill while content/rail exists.
+    fun claimContentOrRail(gates: List<FocusGate?>, rail: FocusGate?) {
+        scope.launch {
+            for (gate in gates) {
+                if (gate != null && gate.isAttached && gate.tryRequestFocus()) {
+                    return@launch
+                }
+            }
+            rail?.claim()
+        }
+    }
+
 
     // Rotation (1.22.2 regression fix): every 9 s on the
     // Anime tab, wherever focus sits — the old rule (only
@@ -1577,8 +1625,23 @@ private fun TvHomeScreen(
         updateAvailable != null -> noticeTarget
         else -> firstRowEntryTarget
     }
-    val noticeUpTarget: FocusGate =
-        if (allSourcesDown) bannerTarget else heroTargets[0]
+    val noticeUpTarget: FocusGate = when {
+        allSourcesDown -> bannerTarget
+        hero != null -> heroTargets[0]
+        else -> tabTargets[0]
+    }
+    // The Anime tab's wired content entry (1.22.5): hero
+    // Play when a hero exists; while it is absent/loading,
+    // the banner, the notice, or the first row's entry —
+    // whichever content is actually composed. Null only
+    // when nothing focusable is composed yet (the pill
+    // then escapes to the rail; the host stays).
+    val animeContentGate: FocusGate? = when {
+        hero != null -> heroTargets[0]
+        allSourcesDown -> bannerTarget
+        updateAvailable != null -> noticeTarget
+        else -> firstRowEntryTarget
+    }
 
     // The loading face (kept behaviour, new geometry): with
     // local content the frame paints immediately; a fresh
@@ -2004,21 +2067,24 @@ private fun TvHomeScreen(
                                 // MainActivity's wiring).
                                 onOpenSourcePage = { sourceId ->
                                     onOpenSourcePage(sourceId)
-                                }
+                                },
+                                entryGate = sourceEntryGate,
+                                claimInitialFocus = false
                             )
                         }
                         TvHomeHeader(
                             selected = tab,
-                            onSelect = { picked ->
-                                tab = picked
-                                HomeStateCache.tab = picked
-                                onAnyFocusGain()
-                                heroFocusInside = false
-                            },
+                            onSelect = { picked -> selectTab(picked) },
                             tabTargets = tabTargets,
-                            downTarget = null,
+                            // Wired landing (1.22.5): Down/Back
+                            // go to the Sources search entry
+                            // gate, never geometric search.
+                            downTarget = sourceEntryGate,
                             onBackReturn = {
-                                focusManager.moveFocus(FocusDirection.Down)
+                                claimContentOrRail(
+                                    listOf(sourceEntryGate),
+                                    shellFocus?.railGateFor("home")
+                                )
                             },
                             onFocusGain = {
                                 onAnyFocusGain()
@@ -2040,20 +2106,20 @@ private fun TvHomeScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
-                            ErrorView("Couldn't load anime. Check your connection.") { onRetry() }
+                            ErrorView("Couldn't load anime. Check your connection.", { onRetry() }, errorRetryGate)
                         }
                         TvHomeHeader(
                             selected = tab,
-                            onSelect = { picked ->
-                                tab = picked
-                                HomeStateCache.tab = picked
-                                onAnyFocusGain()
-                                heroFocusInside = false
-                            },
+                            onSelect = { picked -> selectTab(picked) },
                             tabTargets = tabTargets,
-                            downTarget = null,
+                            // Wired landing (1.22.5): Down/Back
+                            // go to Retry, never geometry.
+                            downTarget = errorRetryGate,
                             onBackReturn = {
-                                focusManager.moveFocus(FocusDirection.Down)
+                                claimContentOrRail(
+                                    listOf(errorRetryGate),
+                                    shellFocus?.railGateFor("home")
+                                )
                             },
                             onFocusGain = {
                                 onAnyFocusGain()
@@ -2187,25 +2253,24 @@ private fun TvHomeScreen(
                             }
                                 TvHomeHeader(
                                     selected = tab,
-                                    onSelect = { picked ->
-                                        tab = picked
-                                        HomeStateCache.tab = picked
-                                        onAnyFocusGain()
-                                        heroFocusInside = false
-                                    },
+                                    onSelect = { picked -> selectTab(picked) },
                                     tabTargets = tabTargets,
                                     onBackReturn = {
-                                        scope.launch { heroTargets[0].claim() }
+                                        claimContentOrRail(
+                                            listOf(animeContentGate),
+                                            shellFocus?.railGateFor("home")
+                                        )
                                     },
                                     // 1.22.5: Down from the pill
-                                    // returns to hero Play, the
-                                    // content focus the viewer
-                                    // came from. (1.22.4 pointed
-                                    // at the Next cluster, which
-                                    // is absent for a single-show
-                                    // hero — detached gate =
-                                    // Cancel = pill trap.)
-                                    downTarget = heroTargets[0],
+                                    // returns to hero Play; while
+                                    // the hero is absent/loading it
+                                    // escapes to the composed
+                                    // content gate (banner / notice
+                                    // / first row), else the rail —
+                                    // never a detached-gate Cancel
+                                    // trap, never geometry.
+                                    downTarget = animeContentGate
+                                        ?: shellFocus?.railGateFor("home"),
                                     onFocusGain = {
                                         onAnyFocusGain()
                                         heroFocusInside = false
@@ -2260,7 +2325,11 @@ private fun TvHomeScreen(
                                             .tvBoxFocus()
                                             .focusGate(bannerTarget)
                                             .focusLink(
-                                                upTarget = heroTargets[0],
+                                                upTarget = if (hero != null) {
+                                                    heroTargets[0]
+                                                } else {
+                                                    tabTargets[0]
+                                                },
                                                 downTarget = bannerDownTarget
                                             )
                                             .clickable { onOpenDiagnostics() }
@@ -2481,18 +2550,35 @@ private fun TvHomeScreen(
             TvPageFocusHost(
                 route = "home",
                 coordinator = shellFocus,
+                // Explicit content gates only (1.22.5
+                // doubt-review): Anime = return poster /
+                // hero Play / banner / notice / first row /
+                // error Retry; Source (incl. a cached
+                // Source-tab entry) = the Sources search
+                // entry. NEVER the pill, and with no content
+                // gate attached the host enter STAYS instead
+                // of Default-landing on the pill.
                 preferredTargetGate = if (tab == 0) {
-                    returnPosterGate ?: heroTargets[0]
+                    returnPosterGate
+                        ?: if (error && !hasLocalContent) {
+                            errorRetryGate
+                        } else {
+                            animeContentGate
+                        }
                 } else {
-                    null
+                    sourceEntryGate
                 },
-                // Fallback is hero/content — NEVER the
-                // Anime/Source pill (deliberate-only path).
                 fallbackAnchorGate = if (tab == 0) {
-                    heroTargets[0]
+                    if (error && !hasLocalContent) {
+                        errorRetryGate
+                    } else {
+                        animeContentGate
+                    }
                 } else {
-                    firstRowEntryTarget
+                    sourceEntryGate
                 },
+                enterFallbackStay = true,
+                claimEnabled = !pillClaimInFlight,
                 onClaimOutcome = onHomeClaimOutcome,
                 modifier = Modifier.fillMaxSize()
             ) { _ ->
@@ -2574,10 +2660,12 @@ private fun TvHomeHeader(
     // at the pill's edge, so focus read as nothing (owner:
     // "can't see focus"). Background carries the shape;
     // SWITCH_PAD room lets the halo draw inside the row.
-    val scope = rememberCoroutineScope()
+    // The switch claim is the CALLER's (1.22.5): onSelect
+    // runs it in TvHomeScreen's scope, which survives the
+    // subtree swap. A claim launched here died with this
+    // header's composition on the second switch-back.
     fun switchTo(index: Int) {
         onSelect(index)
-        scope.launch { tabTargets[index].claim() }
     }
     Row(
         modifier = modifier
@@ -2601,6 +2689,7 @@ private fun TvHomeHeader(
             target = tabTargets[0],
             otherTarget = tabTargets[1],
             downTarget = downTarget,
+            downCancel = downTarget == null,
             onFocusGain = onFocusGain,
             onClick = { onSelect(0) },
             onSwitchToOther = { switchTo(1) },
@@ -2613,6 +2702,7 @@ private fun TvHomeHeader(
             target = tabTargets[1],
             otherTarget = tabTargets[0],
             downTarget = downTarget,
+            downCancel = downTarget == null,
             onFocusGain = onFocusGain,
             onClick = { onSelect(1) },
             onSwitchToOther = { switchTo(0) },
@@ -2630,6 +2720,7 @@ private fun TvHeaderTab(
     target: FocusGate,
     otherTarget: FocusGate,
     downTarget: FocusGate?,
+    downCancel: Boolean = false,
     onFocusGain: () -> Unit,
     onClick: () -> Unit,
     onSwitchToOther: () -> Unit,
@@ -2756,7 +2847,7 @@ private fun TvHeaderTab(
                 RoundedCornerShape(percent = 50)
             )
             .focusGate(target)
-            .focusLink(downTarget = downTarget, upCancel = true)
+            .focusLink(downTarget = downTarget, upCancel = true, downCancel = downCancel)
             .focusProperties {
                 // Step-by-step sides: only the direction
                 // TOWARD the other segment crosses the
@@ -3609,6 +3700,11 @@ private fun TvPosterCard(
                     painter = artPainter,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    // TopCenter (1.22.5 doubt-review: the
+                    // earlier claim named this card but the
+                    // alignment was never set — centre crop
+                    // cut heads on portrait-cover fallback).
+                    alignment = Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize().tvImageReveal(
                         artLoaded || artPainter.state is AsyncImagePainter.State.Success
                     )
@@ -3860,6 +3956,11 @@ private fun TvContinueWatchingCard(
                     painter = artPainter,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    // TopCenter (1.22.5 doubt-review: the
+                    // earlier claim named this CW card but
+                    // the alignment was never set — centre
+                    // crop cut heads on cover fallback).
+                    alignment = Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize().tvImageReveal(
                         artLoaded || artPainter.state is AsyncImagePainter.State.Success
                     )
@@ -4618,9 +4719,17 @@ fun HeroBanner(
             // Static sibling like the buttons, so slide
             // changes never ghost them; genres follow media.
             if (!media.genres.isNullOrEmpty()) {
+                // Overflow guard (1.22.5 doubt-review): long
+                // genre names scroll sideways instead of
+                // pushing chips off the hero, and each chip
+                // ellipsizes past a sane width.
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(bottom = 12.dp)
+                        .fillMaxWidth()
+                        .androidx.compose.foundation.horizontalScroll(
+                            androidx.compose.foundation.rememberScrollState()
+                        )
                 ) {
                     media.genres.take(3).forEach { g ->
                         Box(
@@ -4629,8 +4738,12 @@ fun HeroBanner(
                                 .clickable { onBrowseGenre(g) }
                                 .padding(horizontal = 14.dp, vertical = 7.dp)
                         ) {
-                            Text(g, color = Color.White, fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(
+                                g, color = Color.White, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 160.dp)
+                            )
                         }
                     }
                 }

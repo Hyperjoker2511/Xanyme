@@ -258,6 +258,19 @@ fun TvPageFocusHost(
     preferredTargetGate: FocusGate?,
     fallbackAnchorGate: FocusGate?,
     modifier: Modifier = Modifier,
+    // 1.22.5 doubt-review: pages whose first focusable is a
+    // deliberate-only control (Home's Anime/Source pill)
+    // must never receive focus through the framework
+    // Default enter — with no explicit content gate
+    // attached, enter STAYS (Cancel) and the entry claim
+    // never claims the host group itself.
+    enterFallbackStay: Boolean = false,
+    // While false the entry claim stands down entirely
+    // (Home's pill switch claim is in flight; the host
+    // claim must not race it onto content). Flipping back
+    // to true re-runs the claim, which then stands down
+    // if focus already landed in the page.
+    claimEnabled: Boolean = true,
     onClaimOutcome: (TvClaimOutcome) -> Unit = {},
     content: @Composable (onChildFocused: (FocusGate) -> Unit) -> Unit
 ) {
@@ -280,8 +293,9 @@ fun TvPageFocusHost(
     // can never steal focus from a viewer already driving.
     LaunchedEffect(
         route, token, windowInfo.isWindowFocused,
-        preferredTargetGate, fallbackAnchorGate
+        preferredTargetGate, fallbackAnchorGate, claimEnabled
     ) {
+        if (!claimEnabled) return@LaunchedEffect
         if (!windowInfo.isWindowFocused) return@LaunchedEffect
         if (coordinator.wasCancelledByUserRailInput(token)) {
             val outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
@@ -345,6 +359,10 @@ fun TvPageFocusHost(
                     null
                 fallbackAnchorGate?.isAttached == true ->
                     fallbackAnchorGate
+                // Stay-enter pages never claim the host
+                // group: its Default enter is the page's
+                // first focusable (Home's pill).
+                enterFallbackStay -> null
                 hostGate.isAttached -> hostGate
                 else -> null
             }
@@ -420,7 +438,11 @@ fun TvPageFocusHost(
                     lastFocusedGate.value?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: preferredTargetGate?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: fallbackAnchorGate?.takeIf { it.isAttached }?.requesterOrDefault()
-                        ?: FocusRequester.Default
+                        ?: if (enterFallbackStay) {
+                            FocusRequester.Cancel
+                        } else {
+                            FocusRequester.Default
+                        }
                 }
                 exit = { direction ->
                     if (direction == FocusDirection.Left) {

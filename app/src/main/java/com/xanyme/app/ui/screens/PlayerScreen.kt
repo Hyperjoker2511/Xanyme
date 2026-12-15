@@ -78,6 +78,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -542,6 +543,16 @@ internal object PlayerBackDiscipline {
         nextCardVisible -> PlayerBackAction.DISMISS_NEXT_CARD
         else -> PlayerBackAction.EXIT
     }
+}
+
+/**
+ * Picture-in-picture mode bus (1.22.5 doubt-review):
+ * MainActivity.onPictureInPictureModeChanged publishes
+ * here; the player collects it to close panels and hide
+ * chrome inside PiP, and to bring controls back on exit.
+ */
+object PipState {
+    val inPip = kotlinx.coroutines.flow.MutableStateFlow(false)
 }
 
 // Material 3 motion tokens (1.5.0 player): the published M3
@@ -1641,6 +1652,7 @@ private fun PlayerCore(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
+    val inPip by PipState.inPip.collectAsState()
     // 1.22.2: any remote key is interaction — it restarts
     // the 5 s auto-hide clock (navigating the pills used
     // to hide the chrome mid-travel).
@@ -1725,30 +1737,9 @@ private fun PlayerCore(
     // their behaviour until they split it.
     var prefAutoSkipOp by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false))) }
     var prefAutoSkipEd by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false))) }
-    // Picture in picture (1.22.5, real): only where the
-    // device declares the feature (phones; TV boxes that
-    // lack it never see the row — no fake switch).
-    val pipContext = androidx.compose.ui.platform.LocalContext.current
-    val pipAction: (() -> Unit)? = remember {
-        val activity = pipContext as? android.app.Activity
-        val supported = pipContext.packageManager.hasSystemFeature(
-            android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE
-        )
-        if (activity == null || !supported) {
-            null
-        } else {
-            {
-                runCatching {
-                    activity.enterPictureInPictureMode(
-                        android.app.PictureInPictureParams.Builder()
-                            .setAspectRatio(android.util.Rational(16, 9))
-                            .build()
-                    )
-                }
-                Unit
-            }
-        }
-    }
+    // Picture in picture (1.22.5): the action itself is
+    // built after exoPlayer exists (aspect from the real
+    // video size); see pipAction below.
     fun autoSkipFor(type: String?): Boolean = when (type) {
         "op", "mixed-op" -> prefAutoSkipOp
         "ed", "mixed-ed" -> prefAutoSkipEd
@@ -1954,7 +1945,7 @@ private fun PlayerCore(
     // The card is hidden AND its countdown paused while
     // settings/episodes/sources is open — one Next surface
     // at a time, and no auto-play firing under a panel.
-    val nextCardEffective = nextCardVisible && !settingsOpen &&
+    val nextCardEffective = nextCardVisible && !inPip && !settingsOpen &&
         !episodesOpen && !sourcesOpen
     LaunchedEffect(nextCardEffective, nextCardStopped) {
         if (nextCardEffective && !nextCardStopped) {
@@ -2066,6 +2057,67 @@ private fun PlayerCore(
     }
 
     var exoPlayer by remember { mutableStateOf(buildPlayer(softwareDecoders = false)) }
+
+    // Picture in picture lifecycle (1.22.5 doubt-review):
+    // phone-only row (never on TV, even where a box declares
+    // the feature), panels closed + chrome hidden on enter,
+    // aspect from the actual video when known, and a plain
+    // line when the phone refuses. Mode changes arrive via
+    // MainActivity.onPictureInPictureModeChanged -> PipState.
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            settingsOpen = false
+            sourcesOpen = false
+            episodesOpen = false
+            controlsVisible = false
+        } else {
+            // Back from PiP: controls up, panels stay closed.
+            controlsVisible = true
+        }
+    }
+    val pipContext = androidx.compose.ui.platform.LocalContext.current
+    val pipAction: (() -> Unit)? = if (
+        pipContext.isTv() ||
+        !pipContext.packageManager.hasSystemFeature(
+            android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE
+        )
+    ) {
+        null
+    } else {
+        {
+            val activity = pipContext as? android.app.Activity
+            // Close everything first so no panel/chrome is
+            // frozen into the small window.
+            settingsOpen = false
+            sourcesOpen = false
+            episodesOpen = false
+            controlsVisible = false
+            val videoSize = runCatching { exoPlayer.videoSize }.getOrNull()
+            val aspect = if (
+                videoSize != null && videoSize.width > 0 && videoSize.height > 0
+            ) {
+                // PiP accepts roughly 0.42..2.39; clamp.
+                val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat())
+                    .coerceIn(0.42f, 2.39f)
+                android.util.Rational((ratio * 1000).toInt(), 1000)
+            } else {
+                android.util.Rational(16, 9)
+            }
+            val entered = activity != null && runCatching {
+                activity.enterPictureInPictureMode(
+                    android.app.PictureInPictureParams.Builder()
+                        .setAspectRatio(aspect)
+                        .build()
+                )
+            }.getOrDefault(false)
+            if (!entered) {
+                controlsVisible = true
+                playerNote =
+                    "Picture in picture couldn't start on this phone."
+            }
+            Unit
+        }
+    }
 
     // One speed-choice write path (Round 1): the global default
     // AND this show's own memory move together, so the next
@@ -3452,7 +3504,7 @@ private fun PlayerCore(
     // rides the transitions pack's TvPlayerChrome instead
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
-    val chromeWanted = controlsVisible && !loading && streamError == null && resumePrompt == null
+    val chromeWanted = controlsVisible && !inPip && !loading && streamError == null && resumePrompt == null
     // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this

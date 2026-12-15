@@ -66,8 +66,13 @@ fun mapLocalStatusToMal(local: String): String? = when (local) {
     else -> null
 }
 
-/** MAL list status → local status. */
-fun mapMalStatusToLocal(mal: String): String? = when (mal) {
+/**
+ * MAL list status → local status. MAL carries rewatching
+ * as a flag beside `watching` (`is_rewatching`), not as a
+ * status word: watching + is_rewatching is REPEATING.
+ */
+fun mapMalStatusToLocal(mal: String, isRewatching: Boolean = false): String? =
+    if (mal == "watching" && isRewatching) "REPEATING" else when (mal) {
     "watching" -> "WATCHING"
     "plan_to_watch" -> "PLANNING"
     "completed" -> "COMPLETED"
@@ -356,7 +361,12 @@ object MalApi {
                     entries[malId] = MalListEntry(
                         malId = malId,
                         localStatus = listStatus?.optString("status")
-                            ?.let { mapMalStatusToLocal(it) },
+                            ?.let {
+                                mapMalStatusToLocal(
+                                    it,
+                                    listStatus.optBoolean("is_rewatching", false)
+                                )
+                            },
                         progress = listStatus?.optInt("num_episodes_watched", 0) ?: 0
                     )
                 }
@@ -392,6 +402,16 @@ object MalApi {
                     val form = FormBody.Builder()
                         .add("status", malStatus)
                         .add("num_watched_episodes", progress.coerceAtLeast(0).toString())
+                        // Rewatching rides MAL's own flag
+                        // (1.22.5): REPEATING pushes watching +
+                        // is_rewatching=true; every other
+                        // status clears it, so a later pull
+                        // can tell the two apart instead of
+                        // flattening REPEATING to WATCHING.
+                        .add(
+                            "is_rewatching",
+                            if (localStatus == "REPEATING") "true" else "false"
+                        )
                         .build()
                     val request = Request.Builder()
                         .url("$API_BASE/anime/$malId/my_list_status")
@@ -419,6 +439,21 @@ object MalApi {
         }
     }
 }
+
+/**
+ * The status a MAL pull may write locally (1.22.5
+ * doubt-review): MAL `watching` without the rewatching
+ * flag must NEVER flatten a local REPEATING to WATCHING —
+ * older pushes (and MAL-side edits that drop the flag)
+ * would erase the viewer's Rewatching on every sync.
+ * Every other remote status is taken as-is.
+ */
+internal fun malPullStatus(localStatus: String, remoteStatus: String?): String =
+    if (localStatus == "REPEATING" && remoteStatus == "WATCHING") {
+        "REPEATING"
+    } else {
+        remoteStatus ?: localStatus
+    }
 
 /**
  * The MAL sync facade, shaped like AniListSync's: [uiState] for
@@ -790,7 +825,7 @@ object MalSync {
                     val takeStatus = primaryIsMal || !aniListConnected
                     val merged = local.copy(
                         status = if (takeStatus) {
-                            remote.localStatus ?: local.status
+                            malPullStatus(local.status, remote.localStatus)
                         } else {
                             local.status
                         },
@@ -810,7 +845,12 @@ object MalSync {
                     // Same progress. A status difference is the
                     // primary tracker's call; agreement just
                     // refreshes the snapshot.
-                    val remoteStatus = remote.localStatus
+                    // Effective remote status: watching
+                    // agrees with local REPEATING (never
+                    // flatten, never re-push in a loop).
+                    val remoteStatus = remote.localStatus?.let {
+                        malPullStatus(local.status, it)
+                    }
                     when {
                         remoteStatus == null || remoteStatus == local.status -> {
                             snapshot[local.mediaId] = localState
@@ -875,7 +915,8 @@ object MalSync {
                         // Continue Watching with PLANNING /
                         // ON_HOLD / COMPLETED shows never opened.
                         lastWatched = if (
-                            remote.localStatus == "WATCHING" &&
+                            (remote.localStatus == "WATCHING" ||
+                                remote.localStatus == "REPEATING") &&
                             remote.progress > 0
                         ) {
                             System.currentTimeMillis()

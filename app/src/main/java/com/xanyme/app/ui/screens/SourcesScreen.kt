@@ -127,7 +127,16 @@ fun SourcesScreen(
     db: AppDatabase,
     onOpenSourcePage: (Long) -> Unit,
     highlightGuidance: Boolean = false,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    // 1.22.5 doubt-review: when embedded as Home's Source
+    // Catalogue tab, Home owns the landing — the pill's
+    // Down/Back and the page host's entry claim land on
+    // [entryGate] (the search field, always composed even
+    // while loading/empty), and this screen's own initial
+    // claims (Refresh / first Install) must not race the
+    // pill switch claim. The standalone route keeps them.
+    entryGate: com.xanyme.app.ui.components.FocusGate? = null,
+    claimInitialFocus: Boolean = true
 ) {
     // Own Back handling (1.17.11, audit B3): see
     // DiagnosticsScreen. Registered ONLY when a caller passes
@@ -459,7 +468,7 @@ fun SourcesScreen(
     // First focus: on a guidance visit, the first start-here Install
     // is the primary action and claims it; otherwise Refresh does
     // (the behaviour the screen shipped with).
-    val installClaimsFocus = isTv && guidanceVisible && nothingInstalled && firstStartHereId != null
+    val installClaimsFocus = claimInitialFocus && isTv && guidanceVisible && nothingInstalled && firstStartHereId != null
 
     LazyColumn(
         state = listState,
@@ -479,7 +488,7 @@ fun SourcesScreen(
                     OutlinedButton(
                         onClick = { refresh() },
                         modifier = Modifier
-                            .tvInitialFocusIf(!installClaimsFocus)
+                            .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus)
                             .tvFocus(true, RoundedCornerShape(24.dp))
                     ) { Text("Refresh") }
                 }
@@ -540,6 +549,13 @@ fun SourcesScreen(
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
                     .height(60.dp)
+                    .then(
+                        if (entryGate != null) {
+                            Modifier.focusGate(entryGate)
+                        } else {
+                            Modifier
+                        }
+                    )
             )
         }
         // Sources that are on disk but failed to load at startup.
