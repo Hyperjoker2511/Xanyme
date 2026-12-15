@@ -189,6 +189,7 @@ import kotlin.math.roundToInt
  * FocusRequester.Default, and the press falls back to
  * ordinary geometric search, which cannot throw.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun Modifier.focusLink(
     upTarget: FocusGate? = null,
     downTarget: FocusGate? = null,
@@ -2596,6 +2597,7 @@ private fun TvHomeHeader(
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TvHeaderTab(
     label: String,
