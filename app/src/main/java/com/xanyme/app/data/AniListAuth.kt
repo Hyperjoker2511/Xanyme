@@ -133,7 +133,9 @@ object AniListAuth {
             .putInt(KEY_USER_ID, userId)
             .putString(KEY_USERNAME, username)
             .putLong(KEY_EXPIRES_AT, decodeJwtExpiresAtMs(token))
-            .apply()
+            // commit(): sign-in must survive an immediate
+            // process death, not resurrect signed-out.
+            .commit()
     }
 
     /** The decrypted token, or null when absent or

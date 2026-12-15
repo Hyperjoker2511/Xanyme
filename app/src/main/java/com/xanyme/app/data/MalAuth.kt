@@ -123,10 +123,14 @@ object MalAuth {
             verifier = randomToken(64),
             state = randomToken(32)
         )
+        // commit(), never apply(): the browser round-trip can
+        // get this process killed, and an unflushed apply()
+        // would lose (or resurrect an older) verifier — the
+        // token exchange would then fail on a good code.
         prefs(context).edit()
             .putString(KEY_PENDING_VERIFIER, pending.verifier)
             .putString(KEY_PENDING_STATE, pending.state)
-            .apply()
+            .commit()
         return pending
     }
 
@@ -145,20 +149,31 @@ object MalAuth {
         prefs(context).edit()
             .remove(KEY_PENDING_VERIFIER)
             .remove(KEY_PENDING_STATE)
-            .apply()
+            .commit()
     }
 
     /** The authorize URL for [pending]. PKCE `plain` ONLY:
-     *  challenge == verifier, method spelled out. No
-     *  redirect_uri parameter — MAL lands on the registered
-     *  `xanyme://oauth` (build sheet, checked 2026-12-13). */
+     *  challenge == verifier, method spelled out.
+     *
+     *  redirect_uri is sent HERE and again, identical, in the
+     *  token exchange (MalApi). MAL's docs: the token
+     *  request's redirect_uri must be identical to the one in
+     *  the authorization request, and may be omitted only when
+     *  the authorize request omitted it too. 1.19.0 omitted it
+     *  here but sent it in the exchange — MAL refused every
+     *  good code after Allow (owner proof 2026-12-15). Both
+     *  legs now carry it, URL-encoded. */
     fun authorizeUrl(pending: PendingAuth): String =
         "https://myanimelist.net/v1/oauth2/authorize" +
             "?response_type=code" +
             "&client_id=$CLIENT_ID" +
-            "&code_challenge=${pending.verifier}" +
+            "&redirect_uri=" +
+                java.net.URLEncoder.encode(REDIRECT_URI, "UTF-8") +
+            "&code_challenge=" +
+                java.net.URLEncoder.encode(pending.verifier, "UTF-8") +
             "&code_challenge_method=plain" +
-            "&state=${pending.state}"
+            "&state=" +
+                java.net.URLEncoder.encode(pending.state, "UTF-8")
 
     private fun randomToken(length: Int): String {
         // RFC 7636 unreserved set; MAL's plain challenge must be
@@ -221,7 +236,9 @@ object MalAuth {
                 .remove(KEY_LAST_SYNC_AT)
                 .remove(KEY_LAST_SYNC_SUMMARY)
         }
-        edit.apply()
+        // commit(): a process death right after sign-in must
+        // not resurrect the signed-out state.
+        edit.commit()
     }
 
     /** Silent renewal landed: swap the token pair in place.
@@ -389,6 +406,10 @@ object MalAuth {
  * null when no code can be found. Pure string work — the
  * caller verifies [state] against the pending attempt.
  */
+private fun urlDecode(value: String): String =
+    runCatching { java.net.URLDecoder.decode(value, "UTF-8") }
+        .getOrDefault(value)
+
 fun parseMalRedirect(text: String): Pair<String, String?>? {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return null
@@ -400,9 +421,9 @@ fun parseMalRedirect(text: String): Pair<String, String?>? {
         for (part in query.split('&')) {
             when {
                 part.startsWith("code=") ->
-                    code = part.removePrefix("code=").trim()
+                    code = urlDecode(part.removePrefix("code=").trim())
                 part.startsWith("state=") ->
-                    state = part.removePrefix("state=").trim()
+                    state = urlDecode(part.removePrefix("state=").trim())
             }
         }
         val found = code?.takeIf { it.isNotBlank() } ?: return null
@@ -426,13 +447,45 @@ fun parseMalRedirect(text: String): Pair<String, String?>? {
  * completes automatically — no code to copy or paste.
  */
 object MalRedirectBus {
+
+    /** One delivered redirect and when it landed. Codes are
+     *  short-lived and single-use: a redirect older than
+     *  [FRESH_MS] is stale and must never be exchanged (it
+     *  would only earn a confusing expired-code failure). */
+    data class Redirect(
+        val code: String?,
+        val state: String?,
+        val atMs: Long,
+        /** MAL refused/cancelled (error=access_denied etc.):
+         *  no code, but the panel must say so in plain words
+         *  instead of leaving the viewer on a stale
+         *  "finish in your browser" line. */
+        val denied: Boolean = false
+    ) {
+        fun isFresh(nowMs: Long = System.currentTimeMillis()): Boolean =
+            nowMs - atMs in 0..FRESH_MS
+    }
+
+    const val FRESH_MS = 10L * 60L * 1000L
+
     private val _redirects =
-        kotlinx.coroutines.flow.MutableStateFlow<Pair<String, String?>?>(null)
-    val redirects: kotlinx.coroutines.flow.StateFlow<Pair<String, String?>?> =
+        kotlinx.coroutines.flow.MutableStateFlow<Redirect?>(null)
+    val redirects: kotlinx.coroutines.flow.StateFlow<Redirect?> =
         _redirects
 
     fun publish(url: String) {
-        parseMalRedirect(url)?.let { _redirects.value = it }
+        if (!url.startsWith(REDIRECT_URI)) return
+        val parsed = parseMalRedirect(url)
+        _redirects.value = if (parsed != null) {
+            Redirect(parsed.first, parsed.second, System.currentTimeMillis())
+        } else {
+            Redirect(
+                code = null,
+                state = null,
+                atMs = System.currentTimeMillis(),
+                denied = url.contains("error=")
+            )
+        }
     }
 
     fun consume() {

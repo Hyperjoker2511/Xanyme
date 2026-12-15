@@ -71,7 +71,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -79,6 +81,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -221,6 +225,25 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var malAuthTick by remember { mutableStateOf(0) }
     BackHandler(enabled = malPanelOpen) { malPanelOpen = false }
     var primaryTracker by remember { mutableStateOf(MalAuth.primaryTracker(context)) }
+    // Accounts cards must show the signed-in state the moment
+    // the viewer is back (browser sign-in completes while
+    // Settings sits behind the panel / browser): re-read both
+    // stores on every resume, not only on panel callbacks.
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        if (activity == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    aniListAuthTick++
+                    malAuthTick++
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
+        }
+    }
     // Round 1 opt-in toggles (owner defaults: both OFF). The
     // keys are the contract with the player/downloads work:
     // "auto_skip_enabled" and "delete_watched_downloads" in the

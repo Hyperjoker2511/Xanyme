@@ -1,5 +1,7 @@
 package com.xanyme.app.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -140,7 +142,7 @@ fun SectionTitle(text: String, isTv: Boolean, modifier: Modifier = Modifier) {
     Text(
         text = text,
         color = androidx.compose.ui.graphics.Color.White,
-        fontSize = if (isTv) 26.sp else 20.sp,
+        fontSize = if (isTv) 26.sp else 21.sp,
         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
         modifier = modifier
     )
@@ -484,7 +486,18 @@ fun PosterCard(
     focusRequester: FocusRequester? = null
 ) {
     var focused by remember { mutableStateOf(false) }
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(18.dp)
+    // Spring focus grow (1.20.0 redesign): the TV card eases
+    // to its focused size instead of snapping — same end
+    // state, same focus chain, ColorOS-style motion.
+    val focusScale by animateFloatAsState(
+        targetValue = if (isTv && focused) 1.06f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = 420f
+        ),
+        label = "posterFocusScale"
+    )
     // Bring-into-view: when D-pad focus lands on this card, ask the
     // nearest scrollable ancestor to bring the WHOLE card into view
     // (one item at a time — no half-screen scroll leaps).
@@ -555,10 +568,8 @@ fun PosterCard(
                 .width(width)
                 .height(height)
                 .graphicsLayer {
-                    if (isTv && focused) {
-                        scaleX = 1.06f
-                        scaleY = 1.06f
-                    }
+                    scaleX = focusScale
+                    scaleY = focusScale
                 }
                 .then(
                     if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier

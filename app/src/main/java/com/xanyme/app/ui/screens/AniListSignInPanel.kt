@@ -1,6 +1,10 @@
 package com.xanyme.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,7 +27,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +52,8 @@ import com.xanyme.app.data.extractTokenFromPinPageText
 import com.xanyme.app.data.looksLikeJwt
 import com.xanyme.app.data.plainReason
 import com.xanyme.app.data.tokenFromRedirectUrl
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +99,14 @@ import java.util.concurrent.TimeUnit
  *  token material. */
 sealed interface AniListViewerResult {
     data class Ok(val userId: Int, val username: String) : AniListViewerResult
-    data class Rejected(val detail: String) : AniListViewerResult
+
+    /** [transport] = AniList never answered (offline/timeout):
+     *  the plain line must blame the connection, not the
+     *  token, and a retry with the same token stays allowed. */
+    data class Rejected(
+        val detail: String,
+        val transport: Boolean = false
+    ) : AniListViewerResult
 }
 
 private val viewerClient = OkHttpClient.Builder()
@@ -143,7 +158,7 @@ suspend fun fetchAniListViewer(token: String): AniListViewerResult =
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            AniListViewerResult.Rejected(plainReason(t))
+            AniListViewerResult.Rejected(plainReason(t), transport = true)
         }
     }
 
@@ -174,6 +189,19 @@ fun AniListSignInPanel(
     var tokenField by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var captureHandled by remember { mutableStateOf(false) }
+    // Phone browser road (1.19.1, owner: "For anilist not
+    // opened browser"): AniList's registered redirect for
+    // this app is its PIN page, which shows the token in the
+    // browser — no deep link back exists, and an external
+    // browser's page cannot be read by the app. So: browser
+    // for the login (already logged in there), copy the token
+    // AniList shows, come back — the panel reads the clipboard
+    // ONCE on return and finishes by itself. Paste stays a
+    // hidden fallback; the in-app page stays as a secondary
+    // road. TV keeps the in-app page only (no external
+    // browser on TV).
+    var awaitingBrowserReturn by remember { mutableStateOf(false) }
+    var lastTriedToken by remember { mutableStateOf<String?>(null) }
 
     BackHandler { onDismiss() }
 
@@ -188,6 +216,8 @@ fun AniListSignInPanel(
      *  origin (automatic capture vs the typed fallback). */
     fun proveAndFinish(token: String, rejectedLine: String) {
         if (busy || captureHandled) return
+        if (token == lastTriedToken) return
+        lastTriedToken = token
         busy = true
         scope.launch {
             when (val result = fetchAniListViewer(token)) {
@@ -223,9 +253,21 @@ fun AniListSignInPanel(
                 }
                 is AniListViewerResult.Rejected -> {
                     busy = false
-                    statusLine = rejectedLine
+                    // A transport failure must not lock this
+                    // token out of a manual retry; a real
+                    // rejection stays remembered so returning
+                    // from the browser does not re-prove a dead
+                    // clipboard token on every resume.
+                    if (result.transport) lastTriedToken = null
+                    val line = if (result.transport) {
+                        "Couldn't reach AniList to finish signing " +
+                            "in — check your connection and try again"
+                    } else {
+                        rejectedLine
+                    }
+                    statusLine = line
                     fallbackVisible = true
-                    recordFailure(rejectedLine, result.detail)
+                    recordFailure(line, result.detail)
                 }
             }
         }
@@ -238,10 +280,81 @@ fun AniListSignInPanel(
         )
     }
 
+    /** The token on the clipboard, if what is there is one.
+     *  Read ONLY while awaiting the browser return or on the
+     *  viewer's explicit finish tap — never in the background. */
+    fun clipboardToken(): String? {
+        val clipboard = context.getSystemService(
+            Context.CLIPBOARD_SERVICE
+        ) as? ClipboardManager ?: return null
+        val text = runCatching {
+            clipboard.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        return extractTokenFromPinPageText(text)
+            ?: text.takeIf { looksLikeJwt(it) }
+            ?: tokenFromRedirectUrl(text)
+    }
+
+    fun finishFromClipboard(manual: Boolean) {
+        val token = clipboardToken()
+        if (token != null) {
+            awaitingBrowserReturn = false
+            onCapturedToken(token)
+        } else if (manual) {
+            statusLine = "No AniList token on the clipboard yet — " +
+                "copy the token AniList showed, then tap finish"
+            fallbackVisible = true
+        }
+    }
+
+    // Returning from the browser: if the copied token is
+    // waiting, finish sign-in without another tap.
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        if (activity == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME &&
+                    awaitingBrowserReturn && !busy && !captureHandled
+                ) {
+                    finishFromClipboard(manual = false)
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
+        }
+    }
+
+    /** Phone: AniList in the phone browser (already logged
+     *  in there); the PIN page token is copied and Xanyme
+     *  finishes on return. */
+    fun openBrowser() {
+        awaitingBrowserReturn = true
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTHORIZE_URL))
+            )
+            statusLine = "Approve in your browser, copy the token " +
+                "AniList shows, then come back — Xanyme finishes " +
+                "on its own"
+        } catch (t: Throwable) {
+            awaitingBrowserReturn = false
+            fallbackVisible = true
+            statusLine = "No browser found on this phone — " +
+                "sign in inside Xanyme instead"
+            recordFailure("No browser found for AniList sign-in", plainReason(t))
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun openWebView() {
         if (webView != null) {
             showWebView = true
+            webView?.loadUrl(AniListAuth.AUTHORIZE_URL)
             return
         }
         try {
@@ -406,8 +519,15 @@ fun AniListSignInPanel(
                     )
                 )
                 Text(
-                    "1. Tap Sign in with AniList. 2. Log in to AniList and tap Approve. " +
-                        "3. Xanyme finishes on its own — there's nothing to type.",
+                    if (isTv) {
+                        "1. Tap Sign in with AniList. 2. Log in to AniList and tap Approve. " +
+                            "3. Xanyme finishes on its own — there's nothing to type."
+                    } else {
+                        "Opens AniList in your browser — if you're already " +
+                            "logged in there, tap Approve, copy the token " +
+                            "AniList shows, and come back. Xanyme finishes " +
+                            "on its own."
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontSize = if (isTv) 18.sp else 16.sp
@@ -430,7 +550,7 @@ fun AniListSignInPanel(
                     )
                 }
                 Button(
-                    onClick = { openWebView() },
+                    onClick = { if (isTv) openWebView() else openBrowser() },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -447,6 +567,47 @@ fun AniListSignInPanel(
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
+                }
+                if (!isTv && awaitingBrowserReturn) {
+                    Button(
+                        onClick = { finishFromClipboard(manual = true) },
+                        enabled = !busy,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .height(52.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text(
+                            "I've copied the token — finish",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (!isTv) {
+                    TextButton(
+                        onClick = { openWebView() },
+                        enabled = !busy,
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text(
+                            "Sign in inside Xanyme instead",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+                if (!fallbackVisible) {
+                    TextButton(
+                        onClick = { fallbackVisible = true },
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text(
+                            "Use a token instead",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp
+                        )
+                    }
                 }
                 if (fallbackVisible) {
                     Text(

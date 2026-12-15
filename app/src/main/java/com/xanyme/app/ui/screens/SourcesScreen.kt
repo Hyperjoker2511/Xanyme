@@ -458,7 +458,7 @@ fun SourcesScreen(
                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                Text("Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 32.sp else 28.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.weight(1f))
                 OutlinedButton(
                     onClick = { refresh() },

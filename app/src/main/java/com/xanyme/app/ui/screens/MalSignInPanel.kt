@@ -134,6 +134,12 @@ fun MalSignInPanel(
     var codeField by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var captureHandled by remember { mutableStateOf(false) }
+    // Codes are single-use: the same redirect can arrive by
+    // two roads (bus + activity intent on a cold start), and
+    // exchanging twice would burn the good code's success
+    // into an invalid_grant failure. Remember the last code
+    // handed to the exchange and never send it again.
+    var lastExchangedCode by remember { mutableStateOf<String?>(null) }
 
     BackHandler { onDismiss() }
 
@@ -160,6 +166,13 @@ fun MalSignInPanel(
     /** Exchange a code from either road, then finish sign-in. */
     fun exchangeAndFinish(code: String, state: String?) {
         if (busy || captureHandled) return
+        if (code == lastExchangedCode) return
+        // The DURABLY stored pending attempt is the authority,
+        // not this panel's memory: after a process death in
+        // the browser the panel is recreated, and only the
+        // stored verifier matches the code MAL just issued.
+        val stored = MalAuth.pendingAuth(context)
+        if (stored != null) pending = stored
         if (state != null && state != pending.state) {
             statusLine =
                 "That code belongs to a different sign-in attempt — " +
@@ -171,8 +184,10 @@ fun MalSignInPanel(
             return
         }
         busy = true
+        lastExchangedCode = code
+        val verifier = pending.verifier
         scope.launch {
-            when (val result = MalApi.exchangeCodeAndSignIn(context, code, pending.verifier)) {
+            when (val result = MalApi.exchangeCodeAndSignIn(context, code, verifier)) {
                 is MalApi.SignInResult.Ok -> {
                     captureHandled = true
                     busy = false
@@ -187,6 +202,11 @@ fun MalSignInPanel(
                 }
                 is MalApi.SignInResult.Failed -> {
                     busy = false
+                    // Allow a manual retry of the same code
+                    // (e.g. the exchange never reached MAL);
+                    // the double-road guard only needs to
+                    // cover the in-flight exchange.
+                    lastExchangedCode = null
                     showWebView = false
                     statusLine = result.plainLine
                     manualVisible = true
@@ -224,18 +244,37 @@ fun MalSignInPanel(
     LaunchedEffect(busRedirect) {
         val r = busRedirect ?: return@LaunchedEffect
         MalRedirectBus.consume()
-        if (!isTv) exchangeAndFinish(r.first, r.second)
-    }
-    LaunchedEffect(Unit) {
-        if (!isTv && receivedCode != null) {
-            exchangeAndFinish(receivedCode.first, receivedCode.second)
+        // A stale redirect (panel opened long after the code
+        // landed) is dropped silently — exchanging it could
+        // only fail. TV never auto-exchanges a phone code.
+        if (!isTv && r.isFresh()) {
+            if (r.denied || r.code == null) {
+                statusLine = "MyAnimeList sign-in was cancelled " +
+                    "or refused — tap Sign in to try again"
+                recordFailure(
+                    "MyAnimeList sign-in was cancelled or refused",
+                    "Redirect carried an error, no code"
+                )
+            } else {
+                exchangeAndFinish(r.code, r.state)
+            }
         }
     }
+    // No second auto-exchange from the activity intent: the
+    // bus above already carries the same redirect (published
+    // in MainActivity.onCreate/onNewIntent) with a freshness
+    // stamp. receivedCode stays for the TV copy display. A
+    // code is single-use — one road only.
 
     /** Phone: MAL in the phone browser (already logged in
      *  there for most viewers — direct login, Google works);
      *  the xanyme://oauth redirect returns and completes. */
     fun openBrowser() {
+        // Fresh attempt per authorization request (MAL: a
+        // unique verifier for every request), committed to
+        // disk BEFORE leaving for the browser, so it survives
+        // this process being killed while backgrounded.
+        pending = MalAuth.beginPendingAuth(context)
         try {
             context.startActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse(MalAuth.authorizeUrl(pending)))
@@ -251,6 +290,7 @@ fun MalSignInPanel(
 
     @SuppressLint("SetJavaScriptEnabled")
     fun openWebView() {
+        pending = MalAuth.beginPendingAuth(context)
         if (webView != null) {
             showWebView = true
             webView?.loadUrl(MalAuth.authorizeUrl(pending))
@@ -475,6 +515,10 @@ fun MalSignInPanel(
                     ) {
                         Button(
                             onClick = {
+                                // Each copied link is a fresh
+                                // attempt (unique verifier),
+                                // committed before it leaves.
+                                pending = MalAuth.beginPendingAuth(context)
                                 copyText(
                                     "MyAnimeList sign-in link",
                                     MalAuth.authorizeUrl(pending),

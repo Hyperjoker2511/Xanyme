@@ -118,8 +118,27 @@ object MalApi {
         val tokens = when (val result = postToken(form)) {
             is TokenResult.Ok -> result.tokens
             is TokenResult.Failed -> return@withContext SignInResult.Failed(
-                plainLine = "MyAnimeList didn't accept that sign-in — " +
-                    "the code may have expired, so try signing in again",
+                plainLine = when (result.errorCategory) {
+                    "invalid_grant" ->
+                        "That MyAnimeList sign-in code had already " +
+                            "expired or been used — tap Sign in and " +
+                            "approve again"
+                    "invalid_client", "unauthorized_client" ->
+                        "MyAnimeList refused this app's sign-in " +
+                            "registration — this is an app problem, " +
+                            "not your account; please report it"
+                    "invalid_request" ->
+                        "MyAnimeList refused the sign-in request " +
+                            "itself — tap Sign in and try once more; " +
+                            "if it repeats, please report it"
+                    null ->
+                        "Couldn't reach MyAnimeList to finish " +
+                            "signing in — check your connection " +
+                            "and try again"
+                    else ->
+                        "MyAnimeList didn't accept that sign-in — " +
+                            "try signing in again"
+                },
                 detail = result.detail
             )
         }
@@ -146,7 +165,16 @@ object MalApi {
 
     private sealed interface TokenResult {
         data class Ok(val tokens: Tokens) : TokenResult
-        data class Failed(val detail: String) : TokenResult
+
+        /** [errorCategory] is MAL's OAuth error word
+         *  (invalid_grant, invalid_client, ...) or null when
+         *  MAL never answered (transport failure). [detail]
+         *  carries HTTP status + category only — never the
+         *  code, verifier, or any token. */
+        data class Failed(
+            val detail: String,
+            val errorCategory: String? = null
+        ) : TokenResult
     }
 
     private suspend fun postToken(form: FormBody): TokenResult =
@@ -156,15 +184,31 @@ object MalApi {
                 client.newCall(request).execute().use { response ->
                     val text = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
+                        // MAL's error body is
+                        // {"error":"invalid_grant",...} — keep
+                        // ONLY the category word (sanitised to
+                        // the OAuth alphabet), never the rest.
+                        val category = runCatching {
+                            JSONObject(text).optString("error")
+                        }.getOrNull()
+                            ?.takeIf {
+                                it.isNotBlank() && it.length <= 40 &&
+                                    it.all { c ->
+                                        c.isLetterOrDigit() || c == '_'
+                                    }
+                            }
                         return@withContext TokenResult.Failed(
-                            "Token endpoint answered HTTP ${response.code}"
+                            "Token endpoint answered HTTP ${response.code}" +
+                                (category?.let { " ($it)" } ?: ""),
+                            errorCategory = category ?: "http_${response.code}"
                         )
                     }
                     val json = JSONObject(text)
                     val access = json.optString("access_token")
                     if (access.isBlank()) {
                         return@withContext TokenResult.Failed(
-                            "Token endpoint returned no access token"
+                            "Token endpoint returned no access token",
+                            errorCategory = "no_token"
                         )
                     }
                     TokenResult.Ok(

@@ -1,6 +1,8 @@
 package com.xanyme.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.size
@@ -5102,7 +5104,13 @@ internal fun DetailsEpisodeRow(
 internal fun EpisodeSynopsis(text: String, isTv: Boolean) {
     var expanded by remember(text) { mutableStateOf(false) }
     val longEnough = text.length > 90
-    Column {
+    // Spring expand/fold on phone (1.20.0 redesign motion);
+    // TV never expands, so its layout is untouched.
+    Column(
+        modifier = Modifier.animateContentSize(
+            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+        )
+    ) {
         Text(
             text,
             color = TextSecondary,

@@ -1,8 +1,11 @@
 package com.xanyme.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -35,11 +38,29 @@ val SurfaceFillRaised = Color.White.copy(alpha = 0.12f)
 val XanymeTypography = Typography(
     displayLarge = TextStyle(fontSize = 48.sp, fontWeight = FontWeight.Bold),
     headlineLarge = TextStyle(fontSize = 32.sp, fontWeight = FontWeight.Bold),
+    headlineMedium = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold),
+    headlineSmall = TextStyle(fontSize = 24.sp, fontWeight = FontWeight.SemiBold),
     titleLarge = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.SemiBold),
     titleMedium = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
     bodyLarge = TextStyle(fontSize = 18.sp),
     bodyMedium = TextStyle(fontSize = 15.sp),
+    bodySmall = TextStyle(fontSize = 13.sp),
+    labelLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+    labelMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
     labelSmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+)
+
+// 1.20.0 full-redesign shape language: soft, large radii
+// everywhere (ColorOS feel) — cards, buttons, dialogs, sheets
+// all read as one family on phone and TV. Shapes only; no
+// focus or layout behaviour changes.
+val XanymeShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(28.dp),
+    extraLarge = RoundedCornerShape(32.dp)
 )
 
 private fun darkColors(accent: Color, onAccent: Color) = darkColorScheme(
@@ -105,5 +126,10 @@ fun XanymeTheme(
         darkTheme -> darkColors(accent, onAccent)
         else -> lightColors(accent, onAccent)
     }
-    MaterialTheme(colorScheme = colors, typography = XanymeTypography, content = content)
+    MaterialTheme(
+        colorScheme = colors,
+        typography = XanymeTypography,
+        shapes = XanymeShapes,
+        content = content
+    )
 }

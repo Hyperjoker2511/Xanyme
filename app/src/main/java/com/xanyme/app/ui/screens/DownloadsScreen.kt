@@ -406,8 +406,8 @@ private fun DownloadsPhone(
         Text(
             text = "Downloads",
             color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.padding(top = 8.dp)
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
