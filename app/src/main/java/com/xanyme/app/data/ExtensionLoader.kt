@@ -18,7 +18,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -553,28 +557,123 @@ object LoadedExtensions {
  * for every source and every caller — present and future probes
  * cannot re-introduce the failure by forgetting it.
  */
+
+/** Plain-words rate-limit failure: the message IS the sentence
+ *  the viewer reads (plainUserReason passes it through). */
+class SourceRateLimitedException :
+    Exception("This source is rate-limiting the app — wait a minute and try again")
+
+/**
+ * Per-source request gate (1.18.4, owner photo: a freshly
+ * installed AnimePahe answered "You are being rate limited"
+ * and the card dead-ended at "Couldn't check"). The app was
+ * hammering sources: Details matching runs parallel across
+ * sources and searched EVERY AniList name variant per source,
+ * the install self-test probed at the same time, and pairing
+ * searched again — a strict source 429s under that burst.
+ *
+ * The gate is the one choke point (ExtensionBridge search /
+ * episodes / popular / latest): calls to ONE source are
+ * serialised with a minimum spacing, a 429 waits and retries
+ * ONCE, and a second 429 cools that source down for a minute
+ * — calls in the cooldown fail plainly at once instead of
+ * hitting the source again and extending the ban. Different
+ * sources still run in parallel; selection is never blocked
+ * behind another source.
+ */
+object SourceRateGate {
+    private const val MIN_SPACING_MS = 1_000L
+    private const val RETRY_WAIT_MS = 6_000L
+    private const val COOLDOWN_MS = 60_000L
+
+    private class Gate {
+        val mutex = Mutex()
+        var lastStartAt = 0L
+        var cooldownUntil = 0L
+    }
+
+    private val gates = ConcurrentHashMap<Long, Gate>()
+
+    private fun isRateLimited(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            val msg = cur.message.orEmpty()
+            if (msg.contains("429") ||
+                msg.contains("rate limit", ignoreCase = true) ||
+                msg.contains("rate-limit", ignoreCase = true) ||
+                msg.contains("too many requests", ignoreCase = true)
+            ) return true
+            cur = cur.cause
+        }
+        return false
+    }
+
+    suspend fun <T> run(source: AnimeCatalogueSource, block: suspend () -> T): T {
+        val gate = gates.getOrPut(source.id) { Gate() }
+        return gate.mutex.withLock {
+            val now = System.currentTimeMillis()
+            if (now < gate.cooldownUntil) throw SourceRateLimitedException()
+            val wait = gate.lastStartAt + MIN_SPACING_MS - now
+            if (wait > 0) delay(wait)
+            gate.lastStartAt = System.currentTimeMillis()
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (!isRateLimited(t)) throw t
+                // Wait, then retry ONCE — still holding the
+                // gate, so queued calls to this source wait
+                // behind the retry instead of piling on.
+                delay(RETRY_WAIT_MS)
+                gate.lastStartAt = System.currentTimeMillis()
+                try {
+                    block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t2: Throwable) {
+                    if (isRateLimited(t2)) {
+                        gate.cooldownUntil =
+                            System.currentTimeMillis() + COOLDOWN_MS
+                        throw SourceRateLimitedException()
+                    }
+                    throw t2
+                }
+            }
+        }
+    }
+}
+
 object ExtensionBridge {
 
     /** Search a loaded source by title. Returns the matching shows. */
     suspend fun search(source: AnimeCatalogueSource, query: String): List<SAnime> =
-        withContext(Dispatchers.IO) {
-            val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
-            page.animes
+        SourceRateGate.run(source) {
+            withContext(Dispatchers.IO) {
+                val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
+                page.animes
+            }
         }
 
     /** First page of a source's Popular catalogue. Used by the
      *  self-test's fairness fallback (an empty probe search is not
      *  proof a source is broken) — see SourceSelfTest. */
     suspend fun popular(source: AnimeCatalogueSource): List<SAnime> =
-        withContext(Dispatchers.IO) { source.getPopularAnime(1).animes }
+        SourceRateGate.run(source) {
+            withContext(Dispatchers.IO) { source.getPopularAnime(1).animes }
+        }
 
     /** First page of a source's Latest catalogue (same fallback). */
     suspend fun latest(source: AnimeCatalogueSource): List<SAnime> =
-        withContext(Dispatchers.IO) { source.getLatestUpdates(1).animes }
+        SourceRateGate.run(source) {
+            withContext(Dispatchers.IO) { source.getLatestUpdates(1).animes }
+        }
 
     /** Episodes for a show the caller already holds as an [SAnime]. */
     suspend fun episodes(source: AnimeCatalogueSource, anime: SAnime): List<SEpisode> =
-        withContext(Dispatchers.IO) { source.getEpisodeList(anime) }
+        SourceRateGate.run(source) {
+            withContext(Dispatchers.IO) { source.getEpisodeList(anime) }
+        }
 
     /** Episodes for a show (by its source URL). */
     suspend fun episodes(source: AnimeCatalogueSource, animeUrl: String): List<SEpisode> {

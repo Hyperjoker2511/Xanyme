@@ -15,9 +15,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Call
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -64,6 +70,16 @@ object DownloadEngine {
     private const val PROTECTED_PLAIN =
         "This episode's stream is protected, so it can't be downloaded."
 
+    /** Resolution must answer within this, or the row fails in
+     *  plain words instead of spinning forever (1.18.4). */
+    private const val RESOLVE_TIMEOUT_MS = 120_000L
+
+    /** No byte progress for this long = stalled: the watchdog
+     *  stops the transfer and the row fails plainly (or the
+     *  next offered video is tried once) instead of an endless
+     *  spinner on a dead/slow host (1.18.4). */
+    private const val STALL_TIMEOUT_MS = 75_000L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
@@ -86,6 +102,29 @@ object DownloadEngine {
      *  twice while the first tap is still resolving. */
     private val resolving = ConcurrentHashMap.newKeySet<String>()
 
+    /** Row ids whose stream link is still being resolved (1.18.4):
+     *  the row exists from the tap (QUEUED, no URL yet) so the
+     *  viewer sees it immediately; the queue must not pick it
+     *  up until resolution fills the URL in. */
+    private val resolvingIds = ConcurrentHashMap.newKeySet<String>()
+
+    /** The live HTTP call of each transfer, so cancel and the
+     *  stall watchdog can stop a blocking read at once instead
+     *  of waiting for the next chunk check. */
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+
+    /** Last byte-progress moment per transfer (stall watchdog). */
+    private val lastProgressAt = ConcurrentHashMap<String, Long>()
+
+    /** Ids the watchdog declared stalled (not viewer-cancelled). */
+    private val stalled = ConcurrentHashMap.newKeySet<String>()
+
+    /** A kick that arrived while the queue was finishing: the
+     *  queue loops once more instead of stranding the new row
+     *  QUEUED forever (the lost-wakeup race). Guarded by
+     *  [queueLock]. */
+    private var pendingKick = false
+
     /**
      * Idempotent startup: load the manifest, revert any
      * DOWNLOADING item to QUEUED (its process died mid-transfer),
@@ -97,6 +136,7 @@ object DownloadEngine {
         if (db == null) db = AppDatabase.get(context.applicationContext)
         if (!started.compareAndSet(false, true)) {
             publish()
+            kick()
             return
         }
         for (row in DownloadStore.storedAll()) {
@@ -135,25 +175,45 @@ object DownloadEngine {
         val key = tripleKey(mediaId, episodeNumber, sourceId)
         if (isDuplicate(mediaId, episodeNumber, sourceId)) return
         if (!resolving.add(key)) return
+        // 1.18.4: the row exists from the tap. Before, no row
+        // appeared until resolution finished, so a slow or hung
+        // source looked like a dead button / endless spinner
+        // with nothing on the Downloads screen either.
+        val base = DownloadItem(
+            id = UUID.randomUUID().toString(),
+            mediaId = mediaId, title = title, coverUrl = coverUrl,
+            episodeNumber = episodeNumber, episodeTitle = episodeTitle,
+            sourceId = sourceId,
+            animeUrl = anime.url, episodeUrl = episode.url,
+            state = DownloadState.QUEUED,
+            downloadedBytes = 0L, totalBytes = -1L,
+            localPath = null, plainError = null,
+            createdAt = System.currentTimeMillis()
+        )
+        clearFailedTriple(base)
+        resolvingIds += base.id
+        DownloadStore.upsertStored(
+            StoredDownload(base, source.name, "", emptyList(), emptyList(), null)
+        )
+        publish()
         scope.launch {
             try {
-                val base = DownloadItem(
-                    id = UUID.randomUUID().toString(),
-                    mediaId = mediaId, title = title, coverUrl = coverUrl,
-                    episodeNumber = episodeNumber, episodeTitle = episodeTitle,
-                    sourceId = sourceId,
-                    animeUrl = anime.url, episodeUrl = episode.url,
-                    state = DownloadState.QUEUED,
-                    downloadedBytes = 0L, totalBytes = -1L,
-                    localPath = null, plainError = null,
-                    createdAt = System.currentTimeMillis()
-                )
                 val videos = try {
-                    ExtensionBridge.videos(source, episode)
+                    withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                        ExtensionBridge.videos(source, episode)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
                     insertFailed(base, source.name, t.plainUserReason(), t.fullReason())
+                    return@launch
+                }
+                if (videos == null) {
+                    insertFailed(
+                        base, source.name,
+                        "The source took too long to give a download link — tap Retry",
+                        "ExtensionBridge.videos did not answer within ${RESOLVE_TIMEOUT_MS}ms for ${episode.url}"
+                    )
                     return@launch
                 }
                 // The player's first-pick rule (see the class
@@ -167,9 +227,12 @@ object DownloadEngine {
                     )
                     return@launch
                 }
+                if (cancelled.contains(base.id)) return@launch
                 insertResolved(rowFromVideo(StoredDownload(base, source.name, "", emptyList(), emptyList(), null), video, source))
             } finally {
                 resolving.remove(key)
+                resolvingIds.remove(base.id)
+                kick()
             }
         }
     }
@@ -178,7 +241,8 @@ object DownloadEngine {
      * AniList road: resolve through the player's own resolver
      * (preferred source first, then the rest) and queue its
      * first link. Used by callers that hold an AniList identity
-     * rather than a live source session.
+     * rather than a live source session. Row-first like
+     * [enqueue] (1.18.4).
      */
     fun enqueueAniList(
         context: Context,
@@ -187,62 +251,75 @@ object DownloadEngine {
         preferredSourceId: String?
     ) {
         init(context)
+        val pref = preferredSourceId?.takeUnless { it == "auto" }
+        if (DownloadStore.all().any {
+                it.mediaId == mediaId && it.episodeNumber == episodeNumber &&
+                    it.state != DownloadState.FAILED
+            }
+        ) return
+        val base = DownloadItem(
+            id = UUID.randomUUID().toString(),
+            mediaId = mediaId, title = title, coverUrl = coverUrl,
+            episodeNumber = episodeNumber, episodeTitle = episodeTitle,
+            sourceId = pref ?: "",
+            animeUrl = "", episodeUrl = "",
+            state = DownloadState.QUEUED,
+            downloadedBytes = 0L, totalBytes = -1L,
+            localPath = null, plainError = null,
+            createdAt = System.currentTimeMillis()
+        )
+        clearFailedTriple(base)
+        resolvingIds += base.id
+        DownloadStore.upsertStored(
+            StoredDownload(base, "", "", emptyList(), emptyList(), null)
+        )
+        publish()
         scope.launch {
-            val database = db ?: return@launch
-            when (val out = com.xanyme.app.ui.screens.VideoResolver.resolveDetailed(
-                mediaId, episodeNumber,
-                preferredSourceId?.takeUnless { it == "auto" },
-                database
-            )) {
-                is com.xanyme.app.ui.screens.ResolveOutcome.Success -> {
-                    val sourceId = out.sourceId.toString()
-                    if (isDuplicate(mediaId, episodeNumber, sourceId)) return@launch
-                    // First link of the resolver's best-first
-                    // list — the same first-pick rule as above.
-                    val link = out.videos.firstOrNull() ?: return@launch
-                    val base = DownloadItem(
-                        id = UUID.randomUUID().toString(),
-                        mediaId = mediaId, title = title, coverUrl = coverUrl,
-                        episodeNumber = episodeNumber, episodeTitle = episodeTitle,
-                        sourceId = sourceId,
-                        animeUrl = "", episodeUrl = "",
-                        state = DownloadState.QUEUED,
-                        downloadedBytes = 0L, totalBytes = -1L,
-                        localPath = null, plainError = null,
-                        createdAt = System.currentTimeMillis()
+            try {
+                val database = db
+                if (database == null) {
+                    insertFailed(base, "", "Downloads aren't ready yet — tap Retry", "AppDatabase was null at enqueue")
+                    return@launch
+                }
+                val out = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                    com.xanyme.app.ui.screens.VideoResolver.resolveDetailed(
+                        mediaId, episodeNumber, pref, database
                     )
-                    insertResolved(
-                        StoredDownload(
-                            item = base,
-                            sourceName = out.sourceName,
-                            videoUrl = link.url,
-                            headers = link.headers.entries.map { it.key to it.value },
-                            subtitleTracks = link.subtitleUrls.entries.map { it.key to it.value },
-                            resolution = parseQuality(link.quality)
+                }
+                if (out == null) {
+                    insertFailed(
+                        base, "",
+                        "The source took too long to give a download link — tap Retry",
+                        "VideoResolver did not answer within ${RESOLVE_TIMEOUT_MS}ms"
+                    )
+                    return@launch
+                }
+                when (out) {
+                    is com.xanyme.app.ui.screens.ResolveOutcome.Success -> {
+                        val link = out.videos.firstOrNull()
+                        if (link == null) {
+                            insertFailed(base, out.sourceName, "No playable videos came back", "Resolver returned no links")
+                            return@launch
+                        }
+                        if (cancelled.contains(base.id)) return@launch
+                        insertResolved(
+                            StoredDownload(
+                                item = base.copy(sourceId = out.sourceId.toString()),
+                                sourceName = out.sourceName,
+                                videoUrl = link.url,
+                                headers = link.headers.entries.map { it.key to it.value },
+                                subtitleTracks = link.subtitleUrls.entries.map { it.key to it.value },
+                                resolution = parseQuality(link.quality)
+                            )
                         )
-                    )
+                    }
+                    is com.xanyme.app.ui.screens.ResolveOutcome.Failure -> {
+                        insertFailed(base, "", out.reason, out.detail)
+                    }
                 }
-                is com.xanyme.app.ui.screens.ResolveOutcome.Failure -> {
-                    val sourceId = preferredSourceId?.takeUnless { it == "auto" } ?: ""
-                    if (isDuplicate(mediaId, episodeNumber, sourceId)) return@launch
-                    val base = DownloadItem(
-                        id = UUID.randomUUID().toString(),
-                        mediaId = mediaId, title = title, coverUrl = coverUrl,
-                        episodeNumber = episodeNumber, episodeTitle = episodeTitle,
-                        sourceId = sourceId,
-                        animeUrl = "", episodeUrl = "",
-                        state = DownloadState.FAILED,
-                        downloadedBytes = 0L, totalBytes = -1L,
-                        localPath = null, plainError = out.reason,
-                        createdAt = System.currentTimeMillis()
-                    )
-                    clearFailedTriple(base)
-                    DownloadStore.upsertStored(
-                        StoredDownload(base, "", "", emptyList(), emptyList(), null)
-                    )
-                    publish()
-                    recordDiagnostic(base, "", out.reason, out.detail)
-                }
+            } finally {
+                resolvingIds.remove(base.id)
+                kick()
             }
         }
     }
@@ -252,6 +329,7 @@ object DownloadEngine {
     /** Cancel: stop the transfer, delete the partial, remove the row. */
     fun cancel(id: String) {
         cancelled += id
+        activeCalls[id]?.cancel()
         transferJobs[id]?.cancel()
         DownloadStore.remove(id)
         appContext?.let { DownloadStore.itemDir(it, id).deleteRecursively() }
@@ -264,6 +342,7 @@ object DownloadEngine {
     fun retry(id: String) {
         val row = DownloadStore.stored(id) ?: return
         cancelled.remove(id)
+        stalled.remove(id)
         DownloadStore.upsertStored(
             row.copy(
                 item = row.item.copy(
@@ -281,6 +360,7 @@ object DownloadEngine {
     /** One press: the files and the row are gone. */
     fun deleteItem(context: Context, id: String) {
         cancelled += id
+        activeCalls[id]?.cancel()
         transferJobs[id]?.cancel()
         DownloadStore.remove(id)
         DownloadStore.itemDir(context, id).deleteRecursively()
@@ -328,7 +408,12 @@ object DownloadEngine {
 
     private fun kick() {
         synchronized(queueLock) {
-            if (queueJob?.isActive == true) return
+            if (queueJob?.isActive == true) {
+                // The queue may be about to exit; make it look
+                // once more rather than stranding this row.
+                pendingKick = true
+                return
+            }
             queueJob = scope.launch { runQueue() }
         }
     }
@@ -336,8 +421,23 @@ object DownloadEngine {
     private suspend fun runQueue() {
         while (true) {
             val next = DownloadStore.storedAll()
-                .filter { it.item.state == DownloadState.QUEUED }
-                .minByOrNull { it.item.createdAt } ?: break
+                .filter {
+                    it.item.state == DownloadState.QUEUED &&
+                        it.item.id !in resolvingIds
+                }
+                .minByOrNull { it.item.createdAt }
+            if (next == null) {
+                val again = synchronized(queueLock) {
+                    if (pendingKick) {
+                        pendingKick = false
+                        true
+                    } else {
+                        queueJob = null
+                        false
+                    }
+                }
+                if (again) continue else break
+            }
             // The transfer runs as its own job so cancel(id) can
             // stop IT without stopping the queue behind it.
             val job = scope.async { doTransfer(next.item.id) }
@@ -377,15 +477,51 @@ object DownloadEngine {
         )
         DownloadStore.upsertStored(row)
         publish()
+        lastProgressAt[id] = System.currentTimeMillis()
+        // Stall watchdog (1.18.4): a host that stops sending
+        // (or trickles) used to spin forever with no progress
+        // and no failure. No byte progress for
+        // STALL_TIMEOUT_MS stops the live call; the transfer
+        // then fails plainly or tries the next offered video.
+        val watchdog = scope.launch {
+            while (isActive) {
+                delay(10_000)
+                val last = lastProgressAt[id] ?: break
+                if (System.currentTimeMillis() - last > STALL_TIMEOUT_MS &&
+                    !cancelled.contains(id)
+                ) {
+                    stalled += id
+                    activeCalls[id]?.cancel()
+                    break
+                }
+            }
+        }
         try {
             performTransfer(row, allowReResolve = true)
         } catch (e: CancellationException) {
             // Cancelled by the viewer: cancel() already removed
             // the row and the partial. Nothing to record.
         } catch (e: ProtectedStream) {
-            fail(row, PROTECTED_PLAIN, "The HLS playlist carries an EXT-X-KEY (encrypted stream)")
+            if (!cancelled.contains(id)) {
+                fail(row, PROTECTED_PLAIN, "The HLS playlist carries an EXT-X-KEY (encrypted stream)")
+            }
+        } catch (e: Stall) {
+            if (!cancelled.contains(id)) {
+                fail(
+                    row,
+                    "The download stalled — the source stopped sending. Tap Retry",
+                    "No byte progress for ${STALL_TIMEOUT_MS}ms"
+                )
+            }
         } catch (t: Throwable) {
-            fail(row, t.plainUserReason(), t.fullReason())
+            if (!cancelled.contains(id)) {
+                fail(row, t.plainUserReason(), t.fullReason())
+            }
+        } finally {
+            watchdog.cancel()
+            lastProgressAt.remove(id)
+            stalled.remove(id)
+            activeCalls.remove(id)
         }
     }
 
@@ -393,24 +529,68 @@ object DownloadEngine {
 
     private class HttpStatus(val code: Int) : Exception("HTTP $code")
     private class ProtectedStream : Exception("EXT-X-KEY")
+    private class Stall : Exception("stalled")
+
+    /** Download transfers never ride the shared 10 MB HTTP
+     *  cache (1.18.4): segment/file bodies churned it and a
+     *  cached playlist could go stale. Same DNS/cookies/UA. */
+    private fun downloadClient(): OkHttpClient =
+        NetworkHelper.get().client.newBuilder().cache(null).build()
+
+    /** Run one request with its call registered, so cancel /
+     *  the stall watchdog can stop the blocking read at once.
+     *  A watchdog-cancelled call surfaces as [Stall]. */
+    private inline fun <T> executeTracked(
+        id: String,
+        client: OkHttpClient,
+        request: Request,
+        block: (Response) -> T
+    ): T {
+        val call = client.newCall(request)
+        activeCalls[id] = call
+        try {
+            return call.execute().use(block)
+        } catch (e: java.io.IOException) {
+            if (stalled.contains(id)) throw Stall()
+            throw e
+        } finally {
+            activeCalls.remove(id, call)
+        }
+    }
+
+    private fun touchProgress(id: String) {
+        lastProgressAt[id] = System.currentTimeMillis()
+    }
 
     private suspend fun performTransfer(row: StoredDownload, allowReResolve: Boolean) {
         val ctx = appContext ?: throw IllegalStateException("DownloadEngine not initialised")
         val dir = DownloadStore.itemDir(ctx, row.item.id).apply { mkdirs() }
-        val isHls = sniffIsHls(row)
+        touchProgress(row.item.id)
         try {
+            val isHls = sniffIsHls(row)
             if (isHls) {
                 performHls(row, dir)
             } else {
                 performDirect(row, dir)
             }
-        } catch (e: HttpStatus) {
-            // A stored URL that refuses with a 4xx at transfer
-            // start gets ONE re-resolution by rebuilding the
-            // source (see reResolve) before the row fails.
-            if (allowReResolve && e.code in 400..499 && !cancelled.contains(row.item.id)) {
-                val fresh = reResolve(row)
-                if (fresh != null && fresh.videoUrl.isNotBlank() && fresh.videoUrl != row.videoUrl) {
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            // 1.18.4: the first offered video is not the only
+            // chance. A dead/refusing/protected/stalled first
+            // host gets ONE re-resolution that picks a
+            // DIFFERENT offered video before the row fails —
+            // before, the same first pick was retried or the
+            // row simply spun/failed.
+            val retryable = t is HttpStatus || t is Stall ||
+                t is ProtectedStream || t is java.io.IOException
+            if (allowReResolve && retryable && !cancelled.contains(row.item.id)) {
+                touchProgress(row.item.id)
+                val fresh = reResolve(row, excludeUrl = row.videoUrl)
+                touchProgress(row.item.id)
+                if (fresh != null && fresh.videoUrl.isNotBlank() &&
+                    fresh.videoUrl != row.videoUrl
+                ) {
+                    stalled.remove(row.item.id)
                     val resumed = fresh.copy(
                         item = fresh.item.copy(
                             state = DownloadState.DOWNLOADING,
@@ -425,7 +605,10 @@ object DownloadEngine {
                     return
                 }
             }
-            throw java.io.IOException("HTTP ${e.code} downloading ${row.videoUrl}")
+            if (t is HttpStatus) {
+                throw java.io.IOException("HTTP ${t.code} downloading ${row.videoUrl}")
+            }
+            throw t
         }
     }
 
@@ -444,12 +627,12 @@ object DownloadEngine {
     private fun sniffIsHls(row: StoredDownload): Boolean {
         if (row.videoUrl.contains(".m3u8", ignoreCase = true)) return true
         return try {
-            val client = NetworkHelper.get().client
+            val client = downloadClient()
             val request = buildRequest(row.videoUrl, row.headers)
                 .newBuilder()
                 .header("Range", "bytes=0-2047")
                 .build()
-            client.newCall(request).execute().use { res ->
+            executeTracked(row.item.id, client, request) { res ->
                 if (!res.isSuccessful) return false
                 val type = res.body?.contentType()?.toString().orEmpty()
                 if (type.contains("mpegurl", ignoreCase = true) ||
@@ -471,9 +654,9 @@ object DownloadEngine {
     }
 
     private fun performDirect(row: StoredDownload, dir: File) {
-        val client = NetworkHelper.get().client
+        val client = downloadClient()
         val request = buildRequest(row.videoUrl, row.headers)
-        client.newCall(request).execute().use { res ->
+        executeTracked(row.item.id, client, request) { res ->
             if (!res.isSuccessful) throw HttpStatus(res.code)
             val body = res.body ?: throw java.io.IOException("Empty body for ${row.videoUrl}")
             val total = body.contentLength()
@@ -482,6 +665,7 @@ object DownloadEngine {
             val target = File(dir, name)
             var written = 0L
             var lastFlush = 0L
+            var lastFlushAt = System.currentTimeMillis()
             body.byteStream().use { input ->
                 part.outputStream().use { out ->
                     val buffer = ByteArray(64 * 1024)
@@ -491,8 +675,13 @@ object DownloadEngine {
                         if (n < 0) break
                         out.write(buffer, 0, n)
                         written += n
-                        if (written - lastFlush >= 512 * 1024) {
+                        touchProgress(row.item.id)
+                        val now = System.currentTimeMillis()
+                        if (written - lastFlush >= 256 * 1024 ||
+                            now - lastFlushAt >= 1_000
+                        ) {
                             lastFlush = written
+                            lastFlushAt = now
                             progress(row, written, total)
                         }
                     }
@@ -510,14 +699,14 @@ object DownloadEngine {
 
     private fun performHls(row: StoredDownload, dir: File) {
         var playlistUrl = row.videoUrl
-        var text = fetchPlaylistText(playlistUrl, row.headers)
+        var text = fetchPlaylistText(row.item.id, playlistUrl, row.headers)
         // Master playlist: pick the variant the chosen Video's
         // resolution matches, else the highest bandwidth.
         if (text.contains("#EXT-X-STREAM-INF")) {
             val variant = pickVariant(text, row.resolution)
                 ?: throw java.io.IOException("The master playlist listed no variants")
             playlistUrl = resolveUrl(playlistUrl, variant)
-            text = fetchPlaylistText(playlistUrl, row.headers)
+            text = fetchPlaylistText(row.item.id, playlistUrl, row.headers)
             if (text.contains("#EXT-X-STREAM-INF")) {
                 throw java.io.IOException("The playlist kept answering with a master playlist")
             }
@@ -541,7 +730,7 @@ object DownloadEngine {
         }
         if (entries.isEmpty()) throw java.io.IOException("The playlist listed no segments")
 
-        val client = NetworkHelper.get().client
+        val client = downloadClient()
         var totalBytes = 0L
         var doneSegments = 0
         for ((segIndex, entry) in entries.withIndex()) {
@@ -550,7 +739,7 @@ object DownloadEngine {
             val ext = extensionOf(segUrl) ?: if (entry.isMap) ".mp4" else ".ts"
             val name = if (entry.isMap) "init$ext" else "seg%05d%s".format(segIndex, ext)
             val file = File(dir, name)
-            client.newCall(buildRequest(segUrl, row.headers)).execute().use { res ->
+            executeTracked(row.item.id, client, buildRequest(segUrl, row.headers)) { res ->
                 if (!res.isSuccessful) throw HttpStatus(res.code)
                 val body = res.body ?: throw java.io.IOException("Empty segment body")
                 body.byteStream().use { input ->
@@ -562,6 +751,7 @@ object DownloadEngine {
                             if (n < 0) break
                             out.write(buffer, 0, n)
                             totalBytes += n
+                            touchProgress(row.item.id)
                         }
                     }
                 }
@@ -581,9 +771,9 @@ object DownloadEngine {
         finishDone(row, playlistFile.absolutePath, totalBytes, subs)
     }
 
-    private fun fetchPlaylistText(url: String, headers: List<Pair<String, String>>): String {
-        val client = NetworkHelper.get().client
-        client.newCall(buildRequest(url, headers)).execute().use { res ->
+    private fun fetchPlaylistText(id: String, url: String, headers: List<Pair<String, String>>): String {
+        val client = downloadClient()
+        executeTracked(id, client, buildRequest(url, headers)) { res ->
             if (!res.isSuccessful) throw HttpStatus(res.code)
             val text = res.body?.string() ?: throw java.io.IOException("Empty playlist body")
             if (!text.trimStart().startsWith("#EXTM3U")) {
@@ -631,7 +821,8 @@ object DownloadEngine {
      *  download — the paths that landed are what the item keeps. */
     private fun downloadSubtitles(row: StoredDownload, dir: File): List<String> {
         if (row.subtitleTracks.isEmpty()) return emptyList()
-        val client = NetworkHelper.get().client
+        touchProgress(row.item.id)
+        val client = downloadClient()
         val out = mutableListOf<String>()
         for ((index, track) in row.subtitleTracks.withIndex()) {
             val (lang, url) = track
@@ -667,7 +858,7 @@ object DownloadEngine {
      * no live source matches (or the row came from the AniList
      * road), the player's resolver is the fallback road.
      */
-    private suspend fun reResolve(row: StoredDownload): StoredDownload? {
+    private suspend fun reResolve(row: StoredDownload, excludeUrl: String? = null): StoredDownload? {
         val item = row.item
         try {
             val sourceIdLong = item.sourceId.toLongOrNull()
@@ -682,7 +873,10 @@ object DownloadEngine {
                     ?: episodes.firstOrNull { it.episode_number.toInt() == item.episodeNumber }
                     ?: return null
                 val videos = ExtensionBridge.videos(source, episode)
-                val video = videos.firstOrNull() ?: return null
+                val video = videos.firstOrNull { v ->
+                    excludeUrl == null ||
+                        rowFromVideo(row, v, source).videoUrl != excludeUrl
+                } ?: return null
                 return rowFromVideo(row, video, source)
             }
         } catch (e: CancellationException) {
@@ -698,7 +892,8 @@ object DownloadEngine {
                 database
             )) {
                 is com.xanyme.app.ui.screens.ResolveOutcome.Success -> {
-                    val link = out.videos.firstOrNull() ?: return null
+                    val link = out.videos.firstOrNull { it.url != excludeUrl }
+                        ?: return null
                     row.copy(
                         sourceName = out.sourceName,
                         videoUrl = link.url,
@@ -743,6 +938,8 @@ object DownloadEngine {
     }
 
     private fun insertResolved(row: StoredDownload) {
+        if (cancelled.contains(row.item.id)) return
+        if (DownloadStore.stored(row.item.id) == null) return
         clearFailedTriple(row.item)
         DownloadStore.upsertStored(row)
         publish()
@@ -750,6 +947,7 @@ object DownloadEngine {
     }
 
     private fun insertFailed(base: DownloadItem, sourceName: String, plain: String, detail: String) {
+        if (cancelled.contains(base.id)) return
         val failed = base.copy(state = DownloadState.FAILED, plainError = plain)
         clearFailedTriple(failed)
         DownloadStore.upsertStored(StoredDownload(failed, sourceName, "", emptyList(), emptyList(), null))
@@ -762,9 +960,9 @@ object DownloadEngine {
     private fun clearFailedTriple(item: DownloadItem) {
         for (row in DownloadStore.storedAll()) {
             if (row.item.state == DownloadState.FAILED &&
+                row.item.id != item.id &&
                 row.item.mediaId == item.mediaId &&
-                row.item.episodeNumber == item.episodeNumber &&
-                row.item.sourceId == item.sourceId
+                row.item.episodeNumber == item.episodeNumber
             ) {
                 DownloadStore.remove(row.item.id)
             }
@@ -781,6 +979,7 @@ object DownloadEngine {
         "$mediaId:$episodeNumber:$sourceId"
 
     private fun progress(row: StoredDownload, downloaded: Long, total: Long, percent: Int = -1) {
+        touchProgress(row.item.id)
         if (cancelled.contains(row.item.id)) return
         val stored = DownloadStore.stored(row.item.id) ?: return
         val pct = when {

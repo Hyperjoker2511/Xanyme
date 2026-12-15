@@ -156,6 +156,38 @@ private fun stateLine(item: DownloadItem): String = when (item.state) {
     DownloadState.FAILED -> "Failed — ${item.plainError ?: "Something went wrong while loading this"}"
 }
 
+/** Visible transfer progress (1.18.4): a bar under the state
+ *  line whenever a download is queued/downloading — percent
+ *  when the engine knows it, a thin indeterminate-looking
+ *  sliver while preparing. */
+@Composable
+private fun DownloadProgressBar(item: DownloadItem, track: androidx.compose.ui.graphics.Color, fill: androidx.compose.ui.graphics.Color) {
+    if (item.state != DownloadState.DOWNLOADING &&
+        item.state != DownloadState.QUEUED
+    ) return
+    val pct = when {
+        item.progressPercent >= 0 -> item.progressPercent
+        item.totalBytes > 0 -> (item.downloadedBytes * 100 / item.totalBytes).toInt()
+        else -> -1
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .height(4.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(track)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(if (pct >= 0) pct.coerceIn(2, 100) / 100f else 0.08f)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(fill)
+        )
+    }
+}
+
 private fun humanBytes(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"
     bytes < 1024L * 1024L -> "%.1f KB".format(bytes / 1024.0)
@@ -309,6 +341,7 @@ private fun TvDownloadRow(
                 color = if (item.state == DownloadState.FAILED) TvColors.Text else TvColors.Secondary,
                 fontSize = su(13f)
             )
+            DownloadProgressBar(item, TvColors.Surface2, TvColors.Text)
         }
         // The first row's first action takes initial focus, so
         // the D-pad lands somewhere real on entry.
@@ -430,6 +463,11 @@ private fun DownloadsPhone(
                                 text = stateLine(item),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            DownloadProgressBar(
+                                item,
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                MaterialTheme.colorScheme.primary
                             )
                             Row(modifier = Modifier.padding(top = 6.dp)) {
                                 when (item.state) {

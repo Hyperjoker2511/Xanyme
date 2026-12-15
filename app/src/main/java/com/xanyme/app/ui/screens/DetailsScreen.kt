@@ -3030,7 +3030,12 @@ fun DetailsScreen(
                                 // The probe itself now runs on IO
                                 // via ExtensionBridge, so this state
                                 // is for genuine check failures.
-                                stateText = "Couldn't check"
+                                val r = showableReason(match.reason)
+                                stateText = if (r != null) {
+                                    "Couldn't check — $r"
+                                } else {
+                                    "Couldn't check"
+                                }
                                 stateColor = MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             is SourceMatch.HealthFailed -> {
@@ -3227,7 +3232,9 @@ fun DetailsScreen(
                                 )
                                 is SourceMatch.Errored -> SourceStripCard(
                                     name = match.source.name,
-                                    line1 = "Couldn't check",
+                                    line1 = showableReason(match.reason)
+                                        ?.let { "Couldn't check — $it" }
+                                        ?: "Couldn't check",
                                     line2 = null,
                                     selected = false,
                                     isTv = isTv,
@@ -5157,12 +5164,38 @@ internal fun PhoneEpisodeDownloadButton(
                 tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(20.dp)
             )
-            DownloadState.DOWNLOADING, DownloadState.QUEUED ->
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(20.dp)
-                )
+            DownloadState.DOWNLOADING, DownloadState.QUEUED -> {
+                // Visible progress (1.18.4): a determinate ring
+                // with the percent once the engine knows it —
+                // before, an indeterminate spinner forever read
+                // as "not downloading at all".
+                val pct = item?.progressPercent?.takeIf { it >= 0 }
+                    ?: item?.takeIf { it.totalBytes > 0 }?.let {
+                        (it.downloadedBytes * 100 / it.totalBytes).toInt()
+                    }
+                Box(contentAlignment = Alignment.Center) {
+                    if (pct != null) {
+                        CircularProgressIndicator(
+                            progress = { pct.coerceIn(0, 100) / 100f },
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            "$pct",
+                            color = Color.White,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
             else -> Icon(
                 Icons.Filled.Download,
                 contentDescription = label,
@@ -5497,10 +5530,11 @@ private fun TvEpisodeDownloadAction(
             onClick = { if (itemId != null) DownloadEngine.cancel(itemId) }
         }
         item.state == DownloadState.DOWNLOADING -> {
-            val pct = if (item.totalBytes > 0) {
-                (item.downloadedBytes * 100 / item.totalBytes).toInt()
-            } else {
-                null
+            val pct = when {
+                item.progressPercent >= 0 -> item.progressPercent
+                item.totalBytes > 0 ->
+                    (item.downloadedBytes * 100 / item.totalBytes).toInt()
+                else -> null
             }
             label = if (pct != null) {
                 "Downloading · $pct% — tap to cancel"

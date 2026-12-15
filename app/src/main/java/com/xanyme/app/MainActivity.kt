@@ -291,14 +291,49 @@ class MainActivity : ComponentActivity() {
             // hard timeout inside SourceSelfTest, so the sweep
             // always ends and every source lands on an honest
             // result of its own.
-            coroutineScope {
-                com.xanyme.app.data.LoadedExtensions.enabled().map { source ->
-                    async {
-                        runCatching {
-                            com.xanyme.app.data.SourceHealth.selfTest(source, db)
-                        }
+            // 1.18.4: don't re-test sources whose stored
+            // verdict is fresh (< 6 h) on every cold start —
+            // the full sweep every launch was the visible
+            // "testing non stop" and burst strict sources
+            // into rate limiting. Manual "Test again" /
+            // "Check all" / install still force a check.
+            // The sweep as a whole is also bounded.
+            val freshCutoff = System.currentTimeMillis() - 6 * 60 * 60_000L
+            val toTest = com.xanyme.app.data.LoadedExtensions.enabled()
+                .filter { source ->
+                    val stored = com.xanyme.app.data.SourceTestStore
+                        .of(source.id)
+                    stored == null || stored.testedAt < freshCutoff
+                }
+            // Restore health from fresh stored verdicts so rows
+            // don't sit at Unknown while no check runs.
+            for (source in com.xanyme.app.data.LoadedExtensions.enabled()) {
+                if (source in toTest) continue
+                val stored = com.xanyme.app.data.SourceTestStore
+                    .of(source.id) ?: continue
+                com.xanyme.app.data.SourceHealth.set(
+                    source.id,
+                    if (stored.allOk) {
+                        com.xanyme.app.data.SourceStatus.Working(
+                            "Passed its check — search, episodes, videos and the play link all answered"
+                        )
+                    } else {
+                        com.xanyme.app.data.SourceStatus.Failed(
+                            stored.summaryLine()
+                        )
                     }
-                }.awaitAll()
+                )
+            }
+            kotlinx.coroutines.withTimeoutOrNull(90_000L) {
+                coroutineScope {
+                    toTest.map { source ->
+                        async {
+                            runCatching {
+                                com.xanyme.app.data.SourceHealth.selfTest(source, db)
+                            }
+                        }
+                    }.awaitAll()
+                }
             }
         }
         // The viewer's accent (1.6.0): load the persisted preset

@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import kotlinx.coroutines.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Title matching (1.1.9, owner rulings): "Some have different name
@@ -24,6 +25,33 @@ import kotlinx.coroutines.CancellationException
  *    words it that way and offers pairing.
  */
 object TitleMatcher {
+
+    /**
+     * Match-result cache (1.18.4): re-entering Details (or a
+     * pairing tick) used to re-search every source from zero —
+     * part of the burst that rate-limited a fresh AnimePahe.
+     * Found/NotFound answers hold for ten minutes; failures
+     * are never cached, and a stored pairing (checked first,
+     * below) always wins over the cache.
+     */
+    private const val CACHE_TTL_MS = 10 * 60_000L
+    private val cache = ConcurrentHashMap<String, Pair<Long, Outcome>>()
+
+    private fun cached(key: String): Outcome? {
+        val hit = cache[key] ?: return null
+        if (System.currentTimeMillis() - hit.first > CACHE_TTL_MS) {
+            cache.remove(key)
+            return null
+        }
+        return hit.second
+    }
+
+    private fun store(key: String, outcome: Outcome): Outcome {
+        if (outcome !is Outcome.Errored) {
+            cache[key] = System.currentTimeMillis() to outcome
+        }
+        return outcome
+    }
 
     /** AniList's full name set for [media], in try order:
      *  english, romaji, native, synonyms. Deduped (case-insensitive),
@@ -95,12 +123,24 @@ object TitleMatcher {
             }
         }
 
-        // 2. Search the full name set.
+        // 2. Cached answer (see cache note above).
+        val cacheKey = "${media.id}:${source.id}"
+        cached(cacheKey)?.let { return it }
+
+        // 3. Search the name set — but stop early (1.18.4):
+        // searching english+romaji+native+every synonym on
+        // every Details entry is what burst a strict source
+        // into 429. Once a weak candidate exists, one more
+        // variant gets its exact-match chance, then we stop;
+        // synonyms are only reached while nothing has been
+        // found, and five searches is the hard cap.
         val variants = nameVariants(media)
         var weak: SAnime? = null
         var weakVariant: String? = null
         try {
-            for (variant in variants) {
+            for ((index, variant) in variants.withIndex()) {
+                if (index >= 5) break
+                if (weak != null && index >= 2) break
                 val results = ExtensionBridge.search(source, variant)
                 if (results.isEmpty()) continue
                 val exact = results.firstOrNull { r ->
@@ -110,7 +150,7 @@ object TitleMatcher {
                     val eps = ExtensionBridge.episodes(source, exact)
                         .sortedBy { it.episode_number }
                     if (eps.isNotEmpty()) {
-                        return Outcome.Found(exact, eps, matchedVariant = variant, paired = false)
+                        return store(cacheKey, Outcome.Found(exact, eps, matchedVariant = variant, paired = false))
                     }
                     // An exact-name page with no episodes is not a
                     // usable match; keep looking.
@@ -121,14 +161,17 @@ object TitleMatcher {
                     weakVariant = variant
                 }
             }
-            val candidate = weak ?: return Outcome.NotFound
+            val candidate = weak ?: return store(cacheKey, Outcome.NotFound)
             val eps = ExtensionBridge.episodes(source, candidate)
                 .sortedBy { it.episode_number }
-            return if (eps.isEmpty()) {
-                Outcome.NotFound
-            } else {
-                Outcome.Found(candidate, eps, matchedVariant = weakVariant, paired = false)
-            }
+            return store(
+                cacheKey,
+                if (eps.isEmpty()) {
+                    Outcome.NotFound
+                } else {
+                    Outcome.Found(candidate, eps, matchedVariant = weakVariant, paired = false)
+                }
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

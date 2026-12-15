@@ -97,6 +97,16 @@ object SourceSelfTest {
     private val checkScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val runGenerations =
         java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /** In-flight checks by source (1.18.4): startup sweep +
+     *  install check + "Test again" + "Check all" could each
+     *  start a full four-leg run for the SAME source at once —
+     *  verdicts were generation-discarded but the network work
+     *  still hammered the source (rate-limit fuel) and
+     *  "Testing…" never visibly ended. A second caller now
+     *  joins the run already going. */
+    private val inFlight =
+        java.util.concurrent.ConcurrentHashMap<Long, kotlinx.coroutines.Deferred<SourceTestResult>>()
     private val generationCounter =
         java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -176,11 +186,36 @@ object SourceSelfTest {
      * "source checking never stops".
      */
     suspend fun run(source: AnimeCatalogueSource, db: AppDatabase?): SourceTestResult {
+        inFlight[source.id]?.let { return it.await() }
+        val deferred = checkScope.async { runOnce(source, db) }
+        val existing = inFlight.putIfAbsent(source.id, deferred)
+        if (existing != null) {
+            deferred.cancel()
+            return existing.await()
+        }
+        try {
+            return deferred.await()
+        } finally {
+            inFlight.remove(source.id, deferred)
+        }
+    }
+
+    private suspend fun runOnce(source: AnimeCatalogueSource, db: AppDatabase?): SourceTestResult {
         val generation = generationCounter.incrementAndGet()
         runGenerations[source.id] = generation
         val previous = SourceHealth.statusOf(source.id)
             .takeUnless { it is SourceStatus.Testing }
             ?: SourceStatus.Unknown
+        // 1.18.4: the failure streak used to live only in
+        // memory, so a source that fails once per launch NEVER
+        // reached Failed — every cold start looped
+        // Testing -> Unknown -> Testing ("testing non stop").
+        // Seed the streak from the stored verdict: a stored
+        // failure counts as the first strike.
+        val stored = SourceTestStore.of(source.id)
+        if (stored != null && !stored.allOk) {
+            consecutiveFailures.merge(source.id, 1) { old, _ -> maxOf(old, 1) }
+        }
         SourceHealth.set(source.id, SourceStatus.Testing)
         val deferred = checkScope.async {
             runLegs(source, db, generation, previous)
