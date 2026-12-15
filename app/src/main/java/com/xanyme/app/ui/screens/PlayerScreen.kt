@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
@@ -6610,7 +6611,7 @@ internal fun PlayerRootBox(
             .clickable { onToggleControls() }
             .then(
                 if (gesturesEnabled) Modifier.pointerInput(Unit) {
-                    androidx.compose.foundation.gestures.detectTapGestures(
+                    detectTapGestures(
                         onDoubleTap = { offset ->
                             onDoubleTapSeek(offset.x > size.width / 2f)
                         },

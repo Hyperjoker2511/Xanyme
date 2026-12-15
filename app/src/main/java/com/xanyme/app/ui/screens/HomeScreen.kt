@@ -833,6 +833,7 @@ fun HomeScreen(
                             onDot = { i -> heroIndex = i }
                         )
                     }
+                }
                 item(key = "home-search-entry") {
                     Row(
                         modifier = Modifier
