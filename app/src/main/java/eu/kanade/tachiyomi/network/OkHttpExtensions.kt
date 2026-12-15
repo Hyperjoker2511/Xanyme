@@ -59,8 +59,13 @@ fun Call.asObservable(): Observable<Response> {
 fun Call.asObservableSuccess(): Observable<Response> {
     return asObservable().doOnNext { response ->
         if (!response.isSuccessful) {
+            val e = HttpException(response.code).apply {
+                cfMitigated = response.header("cf-mitigated")
+                server = response.header("Server")
+                retryAfter = response.header("Retry-After")
+            }
             response.close()
-            throw HttpException(response.code)
+            throw e
         }
     }
 }
@@ -109,8 +114,17 @@ suspend fun Call.awaitSuccess(): Response {
     val callStack = Exception().stackTrace.run { copyOfRange(1, size) }
     val response = await(callStack)
     if (!response.isSuccessful) {
+        // 1.22.4 diagnostic: keep the headers that name the
+        // real cause (Cloudflare challenge vs plain refusal
+        // vs rate limit) instead of dropping them here.
+        val e = HttpException(response.code).apply {
+            stackTrace = callStack
+            cfMitigated = response.header("cf-mitigated")
+            server = response.header("Server")
+            retryAfter = response.header("Retry-After")
+        }
         response.close()
-        throw HttpException(response.code).apply { stackTrace = callStack }
+        throw e
     }
     return response
 }
@@ -137,4 +151,12 @@ fun OkHttpClient.newCachelessCallWithProgress(request: Request, listener: Progre
  * @since extensions-lib 1.5
  * @param code [Int] the HTTP status code
  */
-class HttpException(val code: Int) : IllegalStateException("HTTP error $code")
+class HttpException(val code: Int) : IllegalStateException("HTTP error $code") {
+    /** Response headers that name the cause, when the host
+     *  captured them (1.22.4). Vars, not constructor params,
+     *  so the (Int) constructor extensions link against is
+     *  unchanged. */
+    var cfMitigated: String? = null
+    var server: String? = null
+    var retryAfter: String? = null
+}

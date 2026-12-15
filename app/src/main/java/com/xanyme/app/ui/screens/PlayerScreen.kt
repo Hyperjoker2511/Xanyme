@@ -8,7 +8,9 @@ import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusRestorer
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
@@ -3086,7 +3088,11 @@ private fun PlayerCore(
     // track list plus the current link's separate audio files.
     // Nothing is offered that is not actually there.
     val currentLink = videos.getOrNull(currentIndex)
-    val subtitleOptions = tracks?.groups
+    // 1.22.4: one row per subtitle choice. Streams often carry
+    // the same language in several groups/renditions, which
+    // listed "English" two/three times (owner proof). Dedupe
+    // by label, keeping the selected track when one is.
+    val subtitleOptions = (tracks?.groups
         ?.filter { it.type == C.TRACK_TYPE_TEXT }
         ?.flatMap { g ->
             (0 until g.length)
@@ -3095,7 +3101,9 @@ private fun PlayerCore(
                     val format = g.getTrackFormat(i)
                     TrackOption(subtitleTrackLabel(format), g.isTrackSelected(i), g, i, format)
                 }
-        } ?: emptyList()
+        } ?: emptyList())
+        .groupBy { it.label.trim().lowercase() }
+        .values.map { dupes -> dupes.firstOrNull { it.selected } ?: dupes.first() }
     // While a separate audio file is merged in, IT is the audio —
     // listing the embedded tracks would just describe that same
     // file back, so the embedded list only shows for native audio.
@@ -3111,7 +3119,9 @@ private fun PlayerCore(
                         val format = g.getTrackFormat(i)
                         TrackOption(audioTrackLabel(format), g.isTrackSelected(i), g, i, format)
                     }
-            } ?: emptyList()
+            } ?: emptyList())
+            .groupBy { it.label.trim().lowercase() }
+            .values.map { dupes -> dupes.firstOrNull { it.selected } ?: dupes.first() }
     }
     val externalAudioOptions = currentLink?.audioUrls?.entries?.mapIndexed { idx, entry ->
         TrackOption(
@@ -3848,7 +3858,7 @@ private fun PlayerCore(
                             settingsOpen = true
                         },
                         onAudioSubs = { settingsSection = "audio"; settingsOpen = true },
-                        onNextEpisode = onNext,
+                        onNextEpisode = if (nextCardVisible || settingsOpen) null else onNext,
                         // Source pill (1.17.0): appended AFTER the
                         // existing pills, and only when a switcher
                         // exists with a real choice to offer.
@@ -3907,9 +3917,11 @@ private fun PlayerCore(
                     )
                 }
                 if (panelMounted) {
+                    // 1.22.4: solid panel slides, never fades —
+                    // alpha over live video read as ghost text
+                    // while scrolling (owner proof).
                     Box(
                         modifier = Modifier.graphicsLayer {
-                            alpha = panelProgress
                             translationX = 24.dp.toPx() * (1f - panelProgress)
                         }
                     ) {
@@ -4320,7 +4332,13 @@ private fun PlayerCore(
             // Next at BOTTOM (1.22.1 owner: centre Next caused
             // accidental taps when skipping). Centre keeps
             // play/pause + skip icons only.
-            if (onNext != null) {
+            // 1.22.4 ONE Next: hidden while the Up-next card,
+            // settings, or the skip pill owns that corner, and
+            // never composed as an invisible tap layer while
+            // chrome is fading/hidden (owner: two Next layers).
+            if (onNext != null && chromeWanted && !nextCardVisible &&
+                !settingsOpen && activeSkip == null
+            ) {
                 Box(
                     modifier = Modifier.align(Alignment.BottomEnd)
                         .graphicsLayer { alpha = chromeProgress }
@@ -4380,7 +4398,6 @@ private fun PlayerCore(
             if (panelMounted) {
                 Box(
                     modifier = Modifier.graphicsLayer {
-                        alpha = panelProgress
                         translationX = 24.dp.toPx() * (1f - panelProgress)
                     }
                 ) {
@@ -4817,7 +4834,7 @@ private fun PlayerSettingsPanel(
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(if (isTv) du(380f) else 340.dp)
-                .background(if (isTv) Color.Black.copy(alpha = 0.92f) else com.xanyme.app.ui.components.Pack.Card)
+                .background(if (isTv) Color.Black else com.xanyme.app.ui.components.Pack.Card)
                 .focusProperties { canFocus = false }
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -4852,6 +4869,7 @@ private fun PlayerSettingsPanel(
             // panel opens on the two summary rows; a tap unfolds
             // that choice's options in place.
             var expanded by remember { mutableStateOf(initialExpanded) }
+            var showAllQuality by remember(qualities) { mutableStateOf(false) }
             // 1.17.9 (item 10 — owner: "same as before —
             // continue scroll, full clutter"): on TV the two
             // groups are no longer one long list. The panel
@@ -4878,7 +4896,12 @@ private fun PlayerSettingsPanel(
                 page = null
             }
             androidx.compose.foundation.lazy.LazyColumn(
+                // Solid panel + clipped, focus-restoring list:
+                // rows never paint over chrome/video text and
+                // D-pad return lands on the row last used.
                 modifier = Modifier.padding(top = 8.dp)
+                    .clip(androidx.compose.ui.graphics.RectangleShape)
+                    .focusRestorer()
             ) {
                 // 1.17.1 (Item 9 — the declutter): the panel
                 // is TWO groups a viewer can hold in their
@@ -5015,7 +5038,7 @@ private fun PlayerSettingsPanel(
                             )
                         }
                     }
-                    items(audioOptions.size) { i ->
+                    items(audioOptions.size, key = { "audio:" + audioOptions[it].label }) { i ->
                         val option = audioOptions[i]
                         PlayerSettingsRow(
                             label = option.label,
@@ -5082,7 +5105,7 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("submode:auto")
                         )
                     }
-                    items(subtitleOptions.size) { i ->
+                    items(subtitleOptions.size, key = { "sub:" + subtitleOptions[it].label }) { i ->
                         val option = subtitleOptions[i]
                         PlayerSettingsRow(
                             label = option.label,
@@ -5149,7 +5172,24 @@ private fun PlayerSettingsPanel(
                         )
                     }
                     if (expanded == "quality") {
-                    items(qualities.size) { idx ->
+                    // 1.22.4 compact quality: duplicate labels
+                    // collapse to one row (first index wins,
+                    // current kept), first 6 show, rest behind
+                    // one "Show all" row — never a wall of rows.
+                    val qualityRows = qualities.withIndex()
+                        .groupBy { it.value.trim().lowercase() }
+                        .values.map { dupes ->
+                            dupes.firstOrNull { it.index == currentQuality } ?: dupes.first()
+                        }
+                    val visibleQuality = if (showAllQuality || qualityRows.size <= 6) {
+                        qualityRows
+                    } else {
+                        val head = qualityRows.take(6)
+                        val current = qualityRows.firstOrNull { it.index == currentQuality }
+                        if (current != null && current !in head) head + current else head
+                    }
+                    items(visibleQuality.size, key = { "q:" + visibleQuality[it].index }) { vi ->
+                        val idx = visibleQuality[vi].index
                         PlayerSettingsRow(
                             label = qualities[idx],
                             selected = idx == currentQuality,
@@ -5164,12 +5204,26 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("q:$idx")
                         )
                     }
+                    if (!showAllQuality && qualityRows.size > 6) {
+                        item(key = "q:more") {
+                            PlayerSettingsRow(
+                                label = "Show all ${qualityRows.size} qualities",
+                                selected = false,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = { showAllQuality = true },
+                                focusKey = "q:more",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("q:more")
+                            )
+                        }
+                    }
                     }
                 }
                 // Episode hops close the "This episode"
                 // group (1.17.1 declutter: they sat at the
                 // very bottom under the standing settings).
-                if ((hasPrev || hasNext) && (page == "episode")) {
+                if (hasPrev && (page == "episode")) {
                     item { PlayerSettingsHeader("Episodes", isTv = isTv) }
                     if (hasPrev) {
                         item {
@@ -5188,23 +5242,9 @@ private fun PlayerSettingsPanel(
                             )
                         }
                     }
-                    if (hasNext) {
-                        item {
-                            PlayerSettingsRow(
-                                label = "Next episode",
-                                selected = false,
-                                isTv = isTv,
-                                claimFocus = false,
-                                onClick = {
-                                    focusRestore.onRowSelected("ep:next")
-                                    onNextEpisode()
-                                },
-                                focusKey = "ep:next",
-                                focusRestore = focusRestore,
-                                focusGate = gateFor("ep:next")
-                            )
-                        }
-                    }
+                    // 1.22.4: no Next row here — the ONE
+                    // Next is the bottom button / TV pill
+                    // (Up-next card at episode end).
                 }
                 // 1.17.9: the Playback group's three shapes,
                 // mirroring the This-episode group above.
@@ -5919,7 +5959,7 @@ private fun TvChromeBottomBar(
             }
             Spacer(modifier = Modifier.height(du(18f)))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRestorer(),
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -5930,20 +5970,21 @@ private fun TvChromeBottomBar(
                 TvControlPill(
                     label = if (isPlaying) "Pause" else "Play",
                     icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    onClick = onTogglePlayPause
+                    onClick = onTogglePlayPause,
+                    seekGate = seekGate, isFirst = true
                 )
-                TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes)
-                TvControlPill(label = "Audio & subs", icon = Icons.Filled.Audiotrack, onClick = onAudioSubs)
+                TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes, seekGate = seekGate)
+                TvControlPill(label = "Audio & subs", icon = Icons.Filled.Audiotrack, onClick = onAudioSubs, seekGate = seekGate)
                 // 1.22.2: a real Settings gear pill on TV —
                 // the panel was only reachable through
                 // Audio & subs, and the gear existed only
                 // in the phone chrome.
-                TvControlPill(label = "Settings", icon = Icons.Filled.Settings, onClick = onSettings)
+                TvControlPill(label = "Settings", icon = Icons.Filled.Settings, onClick = onSettings, seekGate = seekGate, isLast = onNextEpisode == null && onSource == null)
                 if (onNextEpisode != null) {
-                    TvControlPill(label = "Next episode", icon = Icons.Filled.SkipNext, onClick = onNextEpisode)
+                    TvControlPill(label = "Next episode", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = onSource == null)
                 }
                 if (onSource != null) {
-                    TvControlPill(label = sourceLabel ?: "Source", icon = Icons.Filled.SwapHoriz, onClick = onSource)
+                    TvControlPill(label = sourceLabel ?: "Source", icon = Icons.Filled.SwapHoriz, onClick = onSource, seekGate = seekGate, isLast = true)
                 }
             }
         }
@@ -5989,6 +6030,9 @@ private fun TvSeekBar(
     Box(
         modifier = modifier
             .height(du(28f))
+            // Fixed path: Up stays (nothing above in chrome),
+            // Down steps to the pill row below.
+            .focusProperties { up = FocusRequester.Cancel }
             .focusGate(focusGate)
             .tvClaimFocusUntilDelivered(true)
             .onFocusChanged { focused = it.isFocused }
@@ -6102,7 +6146,10 @@ private fun TvSeekBar(
 private fun TvControlPill(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    seekGate: FocusGate? = null,
+    isFirst: Boolean = false,
+    isLast: Boolean = false
 ) {
     var focused by remember { mutableStateOf(false) }
     val accent = AccentStore.current.color
@@ -6135,6 +6182,15 @@ private fun TvControlPill(
                     Modifier
                 }
             )
+            // Fixed paths (1.22.4): Up always lands on the
+            // seek bar, Down stays, row ends stay — no
+            // geometric jump to nav/pill/other regions.
+            .focusProperties {
+                if (seekGate != null) up = seekGate.requesterOrDefault()
+                down = FocusRequester.Cancel
+                if (isFirst) left = FocusRequester.Cancel
+                if (isLast) right = FocusRequester.Cancel
+            }
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
             .padding(horizontal = du(18f), vertical = du(11f)),
@@ -6179,7 +6235,7 @@ private fun TvEpisodesPanel(
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(du(520f))
-                .background(Color.Black.copy(alpha = 0.66f))
+                .background(Color.Black)
                 // 1.17.1 (Defect 1): the panel's right and
                 // bottom edges floor at the safe frame —
                 // du(30)/du(34) under-run a 48dp crop.
@@ -6349,7 +6405,7 @@ private fun TvSourcesPanel(
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(du(520f))
-                .background(Color.Black.copy(alpha = 0.66f))
+                .background(Color.Black)
                 // 1.17.1 (Defect 1): the panel's right and
                 // bottom edges floor at the safe frame —
                 // du(30)/du(34) under-run a 48dp crop.

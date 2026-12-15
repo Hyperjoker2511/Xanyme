@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.util.system.ChildFirstPathClassLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -563,16 +564,34 @@ object LoadedExtensions {
  *  countdown is shown ONLY when the server itself stated a
  *  wait ([waitSeconds] parsed from its own answer); when it
  *  did not, no number is invented. */
-class SourceRateLimitedException(waitSeconds: Long? = null) :
-    Exception(
-        if (waitSeconds != null && waitSeconds > 0) {
-            "This source is rate-limiting the app — wait about " +
-                "$waitSeconds seconds and try again"
-        } else {
-            "This source is rate-limiting the app — " +
+class SourceRateLimitedException(
+    waitSeconds: Long? = null,
+    // 1.22.4 diagnostic: WHO said no. A real server 429 and
+    // our own background quiet must never read the same —
+    // the owner could not tell them apart (AnimePahe proof).
+    fromOurGate: Boolean = false
+) : Exception(
+    when {
+        fromOurGate ->
+            "Background checks for this source are paused by " +
+                "the app after it rate-limited us — your own " +
+                "tap still goes through"
+        waitSeconds != null && waitSeconds > 0 ->
+            "The site is rate-limiting the app (HTTP 429) — " +
+                "wait about $waitSeconds seconds and try again"
+        else ->
+            "The site is rate-limiting the app (HTTP 429) — " +
                 "try again in a little while"
-        }
-    )
+    }
+)
+
+/** 1.22.4: the site answered with a Cloudflare check, not a
+ *  rate limit. Named plainly; passing it needs the WebView
+ *  solver, which is a separate hard patch (not half-built). */
+class SourceCloudflareChallengeException(code: Int) : Exception(
+    "The site put up a Cloudflare check (HTTP $code) — " +
+        "the app can't pass it yet"
+)
 
 /**
  * Per-source request gate — Aniyomi-shaped (owner order:
@@ -639,18 +658,69 @@ object SourceRateGate {
 
     private val gates = ConcurrentHashMap<Long, Gate>()
 
+    /** The HTTP status in the chain, if any — from the typed
+     *  host exception first, else an explicit "HTTP nnn" /
+     *  "error nnn" shape. A bare "429" inside some other
+     *  number/text is NOT a rate limit (1.22.4: the old
+     *  substring match mislabelled other failures). */
+    private fun httpCode(t: Throwable): Int? {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is HttpException) return cur.code
+            val m = Regex(
+                """(?:HTTP(?: error)?|response code:?)\s*(\d{3})""",
+                RegexOption.IGNORE_CASE
+            ).find(cur.message.orEmpty())
+            if (m != null) return m.groupValues[1].toIntOrNull()
+            cur = cur.cause
+        }
+        return null
+    }
+
+    /** Cloudflare check? cf-mitigated: challenge header, or
+     *  Server: cloudflare on a 403/503, or the challenge text
+     *  in the message. Checked BEFORE rate-limit so a CF
+     *  answer is never reported as 429. */
+    private fun cloudflareCode(t: Throwable): Int? {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is HttpException) {
+                val cf = cur.cfMitigated?.contains("challenge", ignoreCase = true) == true
+                val cfServer = cur.server?.contains("cloudflare", ignoreCase = true) == true &&
+                    (cur.code == 403 || cur.code == 503)
+                if (cf || cfServer) return cur.code
+            }
+            val msg = cur.message.orEmpty()
+            if (msg.contains("cf-mitigated", ignoreCase = true) ||
+                (msg.contains("cloudflare", ignoreCase = true) &&
+                    (msg.contains("challenge", ignoreCase = true) ||
+                        msg.contains("just a moment", ignoreCase = true)))
+            ) return httpCode(t) ?: 403
+            cur = cur.cause
+        }
+        return null
+    }
+
     private fun isRateLimited(t: Throwable): Boolean {
+        if (httpCode(t) == 429) return true
         var cur: Throwable? = t
         while (cur != null) {
             val msg = cur.message.orEmpty()
-            if (msg.contains("429") ||
-                msg.contains("rate limit", ignoreCase = true) ||
-                msg.contains("rate-limit", ignoreCase = true) ||
-                msg.contains("too many requests", ignoreCase = true)
+            if (msg.contains("too many requests", ignoreCase = true) ||
+                Regex("""\brate[- ]limit""", RegexOption.IGNORE_CASE).containsMatchIn(msg)
             ) return true
             cur = cur.cause
         }
         return false
+    }
+
+    /** Map a failure to its named plain cause, or null to
+     *  rethrow as-is (other HTTP codes keep their own plain
+     *  line via PlainWords — 403 refused, 404 gone, 5xx). */
+    private fun classify(gate: Gate, t: Throwable): Throwable? {
+        cloudflareCode(t)?.let { return SourceCloudflareChallengeException(it) }
+        if (isRateLimited(t)) return onRateLimited(gate, t)
+        return null
     }
 
     /** The wait the SERVER stated, in seconds, or null when
@@ -659,6 +729,10 @@ object SourceRateGate {
     private fun serverWaitSeconds(t: Throwable): Long? {
         var cur: Throwable? = t
         while (cur != null) {
+            if (cur is HttpException) {
+                cur.retryAfter?.trim()?.toLongOrNull()
+                    ?.takeIf { it in 1..3600 }?.let { return it }
+            }
             val msg = cur.message.orEmpty()
             for (pattern in WAIT_PATTERNS) {
                 val m = pattern.find(msg) ?: continue
@@ -716,16 +790,39 @@ object SourceRateGate {
                 gate.lastStartAt = System.currentTimeMillis()
             }
             try {
-                val result = block()
-                synchronized(gate) {
-                    gate.bgQuietUntil = 0L
-                    gate.serverWaitUntil = 0L
+                try {
+                    val result = block()
+                    synchronized(gate) {
+                        gate.bgQuietUntil = 0L
+                        gate.serverWaitUntil = 0L
+                    }
+                    return result
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    // 1.22.4 (extension behaviour): a REAL 429
+                    // on the viewer's own tap retries ONCE
+                    // after ~3 s — unless the server stated a
+                    // longer wait, which we honour instead.
+                    // Cloudflare/other errors never retry.
+                    val wait = serverWaitSeconds(t)
+                    if (cloudflareCode(t) == null && isRateLimited(t) &&
+                        (wait == null || wait <= 3)
+                    ) {
+                        delay(3_000L)
+                        val result = block()
+                        synchronized(gate) {
+                            gate.bgQuietUntil = 0L
+                            gate.serverWaitUntil = 0L
+                        }
+                        return result
+                    }
+                    throw t
                 }
-                return result
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                if (isRateLimited(t)) throw onRateLimited(gate, t)
+                classify(gate, t)?.let { throw it }
                 throw t
             } finally {
                 synchronized(gate) { gate.manualActive-- }
@@ -739,9 +836,12 @@ object SourceRateGate {
                 val waitMs = synchronized(gate) {
                     when {
                         now < gate.serverWaitUntil -> throw SourceRateLimitedException(
-                            ((gate.serverWaitUntil - now) / 1000).coerceAtLeast(1)
+                            ((gate.serverWaitUntil - now) / 1000).coerceAtLeast(1),
+                            fromOurGate = true
                         )
-                        now < gate.bgQuietUntil -> throw SourceRateLimitedException()
+                        now < gate.bgQuietUntil -> throw SourceRateLimitedException(
+                            fromOurGate = true
+                        )
                         gate.manualActive > 0 -> YIELD_POLL_MS
                         else -> gate.lastStartAt + BG_MIN_SPACING_MS - now
                     }
@@ -760,7 +860,7 @@ object SourceRateGate {
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                if (isRateLimited(t)) throw onRateLimited(gate, t)
+                classify(gate, t)?.let { throw it }
                 throw t
             }
         }

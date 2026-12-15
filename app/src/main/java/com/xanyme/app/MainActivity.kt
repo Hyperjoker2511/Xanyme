@@ -476,6 +476,16 @@ fun XanymeApp(db: AppDatabase) {
         navController.navigate("sources?highlight=true") { launchSingleTop = true }
     }
 
+    // 1.22.4: a manual "Open Sources" tap is NOT a failure.
+    // It used to route through the guided highlight, so the
+    // Sources page wrongly said "no source is working right
+    // now" even while a source was playing fine (owner proof).
+    // Guided stays only for guardedPlay's no-enabled-source
+    // route; every manual door opens Sources plainly.
+    fun openSourcesPlain() {
+        navController.navigate("sources?highlight=false") { launchSingleTop = true }
+    }
+
     fun guardedPlay(route: String) {
         // Manual Play is never blocked by background health: only
         // route to Sources when no source is installed/enabled at all.
@@ -838,7 +848,7 @@ fun XanymeApp(db: AppDatabase) {
                         onOpenShow = { token -> navController.navigate("sdetails/$token") },
                         onPlaySession = { t, ep -> navController.navigate("playerx/$t/$ep") },
                         onBack = { navController.popBackStack() },
-                        onOpenSources = { openSourcesGuided() }
+                        onOpenSources = { openSourcesPlain() }
                     )
                 }
                 composable(
@@ -854,7 +864,7 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onPlaySession = { t, ep -> navController.navigate("playerx/$t/$ep") },
                         onBack = { navController.popBackStack() },
-                        onOpenSources = { openSourcesGuided() },
+                        onOpenSources = { openSourcesPlain() },
                         onOpenDetails = { id ->
                             com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
                             navController.navigate("details/$id")
@@ -876,7 +886,7 @@ fun XanymeApp(db: AppDatabase) {
                         onPlaySession = { token, ep -> navController.navigate("playerx/$token/$ep") },
                         onOpenDetails = { other -> navController.navigate("details/$other") },
                         onBack = { navController.popBackStack() },
-                        onOpenSources = { openSourcesGuided() },
+                        onOpenSources = { openSourcesPlain() },
                         onBrowseGenre = { genre ->
                             // A Details Overview genre chip
                             // (1.17.0) opens Browse filtered to
@@ -911,7 +921,7 @@ fun XanymeApp(db: AppDatabase) {
                         sourceId = sourceId,
                         db = db,
                         onBack = { navController.popBackStack() },
-                        onOpenSources = { openSourcesGuided() },
+                        onOpenSources = { openSourcesPlain() },
                         onOpenDiagnostics = { navController.navigate("diagnostics") },
                         onPlayEpisode = { nextEp ->
                             val route = if (sourceId != null) {
@@ -941,7 +951,7 @@ fun XanymeApp(db: AppDatabase) {
                         episodeNumber = ep,
                         db = db,
                         onBack = { navController.popBackStack() },
-                        onOpenSources = { openSourcesGuided() },
+                        onOpenSources = { openSourcesPlain() },
                         onOpenDiagnostics = { navController.navigate("diagnostics") },
                         onPlayEpisode = { t, nextEp ->
                             navController.navigate("playerx/$t/$nextEp") {
@@ -970,7 +980,7 @@ fun XanymeApp(db: AppDatabase) {
                         token = token,
                         db = db,
                         onBack = { navController.popBackStack() },
-                        onOpenSources = { openSourcesGuided() },
+                        onOpenSources = { openSourcesPlain() },
                         onOpenDiagnostics = { navController.navigate("diagnostics") },
                         onPlayEpisode = { t, nextEp ->
                             navController.navigate("playerlocal/$t") {

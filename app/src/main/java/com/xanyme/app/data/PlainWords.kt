@@ -23,6 +23,14 @@ fun plainReason(t: Throwable): String {
     while (cur != null && seen.add(cur)) {
         val name = cur::class.simpleName ?: ""
         val msg = cur.message?.trim().orEmpty()
+        // 1.22.4: our own named-cause exceptions already carry
+        // the exact plain sentence (real 429 + server wait,
+        // Cloudflare check, our background pause). Pass them
+        // through verbatim — the HTTP regex below would strip
+        // the wait and flatten CF into a bare refusal.
+        if ((name == "SourceRateLimitedException" ||
+                name == "SourceCloudflareChallengeException") && msg.isNotBlank()
+        ) return msg
         when {
             name.contains("UnrecognizedInputFormat") ->
                 return "This link didn't serve a playable video"
@@ -59,6 +67,17 @@ fun plainReason(t: Throwable): String {
         // which the plain regex missed until the 1.2.0 photo —
         // "code=403", "Invalid response code: 403" from the media
         // data source).
+        // 1.22.4: a Cloudflare check names itself — never
+        // flattened into "rate-limiting" or a bare refusal.
+        if (msg.contains("cf-mitigated", ignoreCase = true) ||
+            msg.contains("cloudflare", ignoreCase = true) &&
+            (msg.contains("challenge", ignoreCase = true) ||
+                msg.contains("just a moment", ignoreCase = true) ||
+                msg.contains("checking your browser", ignoreCase = true))
+        ) {
+            return "The site put up a Cloudflare check (HTTP 403) — " +
+                "the app can't pass it yet"
+        }
         val http = Regex("""(?:HTTP(?: error)?|code[:=]?|response code:?)\s*(\d{3})""", RegexOption.IGNORE_CASE)
             .find(msg)?.groupValues?.get(1)
         if (http != null) {

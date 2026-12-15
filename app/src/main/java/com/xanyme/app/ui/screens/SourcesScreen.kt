@@ -140,7 +140,10 @@ fun SourcesScreen(
         androidx.activity.compose.BackHandler { onBack() }
     }
     val context = LocalContext.current
-    val installed by db.source().all().collectAsState(initial = emptyList())
+    // Null until Room first emits: guidance must not flash
+    // "install a source" at a viewer who has sources (1.22.4).
+    val installedOrNull by db.source().all().collectAsState(initial = null)
+    val installed = installedOrNull ?: emptyList()
     // The Enabled/Disabled switches take effect immediately
     // (1.17.11, audit B1): every row change re-applies the flags
     // to the live registry, so a source switched off here stops
@@ -439,7 +442,10 @@ fun SourcesScreen(
     // Start-here guidance leads the screen whenever nothing is
     // installed yet, and whenever the viewer was routed here because
     // playback had no working source.
-    val guidanceVisible = installed.isEmpty() || highlightGuidance
+    // 1.22.4: guidance (and its "no source working" line)
+    // only when NOTHING is installed. A highlight flag on a
+    // device with installed sources must not claim failure.
+    val guidanceVisible = installedOrNull != null && installed.isEmpty()
     val firstStartHereId = visibleRepoSources.firstOrNull { isStartHere(it) }?.id
     // First focus: on a guidance visit, the first start-here Install
     // is the primary action and claims it; otherwise Refresh does
@@ -567,9 +573,9 @@ fun SourcesScreen(
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    if (highlightGuidance && installed.isNotEmpty()) {
+                    if (highlightGuidance && installed.isEmpty()) {
                         Text(
-                            "You were sent here because no source is working right now.",
+                            "You were sent here because no source is installed yet.",
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 15.sp,
                             modifier = Modifier.padding(top = 8.dp)
