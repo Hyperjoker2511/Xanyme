@@ -25,11 +25,13 @@ class TrackerSyncSummaryTest {
         importFailed: Boolean = false,
         failed: Int = 0,
         rateLimited: Boolean = false,
-        removedOnMal: Int = 0
+        removedOnMal: Int = 0,
+        lookupFailed: Boolean = false
     ) = malSyncSummary(
         updated, added, pushed, agree, library, noMalId,
         unchecked, unmatched, historyOnly, malOnly,
-        importFailed, failed, rateLimited, removedOnMal
+        importFailed, failed, rateLimited, removedOnMal,
+        lookupFailed
     )
 
     @Test
@@ -61,6 +63,30 @@ class TrackerSyncSummaryTest {
     @Test
     fun unchecked_isNotCleanSuccessWording() {
         assertTrue(summary(unchecked = 7, library = 7).contains("couldn't be checked"))
+    }
+
+    @Test
+    fun errorsButEverythingMatched_couldntCheckClauseBothDirections() {
+        // Resolve direction: GraphQL errors, partial data,
+        // every show still matched (unchecked == 0).
+        val resolve = summary(agree = 5, library = 5, lookupFailed = true)
+        assertTrue(resolve.contains("everything already matches"))
+        assertTrue(resolve.contains("couldn't check everything just now"))
+        // Import direction: errors, no unmatched MAL shows.
+        val import = summary(agree = 5, library = 5, importFailed = true)
+        assertTrue(import.contains("couldn't check everything just now"))
+        // Both at once: one clause, not a repeated pair.
+        val both = summary(
+            agree = 5, library = 5,
+            lookupFailed = true, importFailed = true
+        )
+        assertEquals(1, both.split("couldn't check everything").size - 1)
+        // Counted cases keep their counted clause only.
+        val counted = summary(
+            unchecked = 2, library = 5, lookupFailed = true
+        )
+        assertTrue(counted.contains("2 shows couldn't be checked"))
+        assertTrue(!counted.contains("couldn't check everything"))
     }
 
     @Test

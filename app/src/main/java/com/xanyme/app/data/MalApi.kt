@@ -895,7 +895,13 @@ object MalSync {
         saveIdMap(context, idMap)
         saveSnapshot(context, snapshot)
 
-        val incomplete = failed > 0 || unchecked > 0 || importLookupFailed
+        // lookupFailed too (final re-check fix 1.21.0):
+        // GraphQL errors with partial data can resolve every
+        // show (unchecked == 0) yet the run is not clean —
+        // stamping a fresh success would throttle the next
+        // pull for 6 h on an incomplete answer.
+        val incomplete = failed > 0 || unchecked > 0 ||
+            lookupFailed || importLookupFailed
         val summary = malSyncSummary(
             updated = updated,
             added = added,
@@ -910,7 +916,8 @@ object MalSync {
             importLookupFailed = importLookupFailed,
             failed = failed,
             rateLimited = rateLimited,
-            removedOnMal = removedOnMal
+            removedOnMal = removedOnMal,
+            lookupFailed = lookupFailed
         )
         Diagnostics.record(
             db, "MyAnimeList", "mal", "Sync", summary,
@@ -1039,7 +1046,8 @@ fun malSyncSummary(
     importLookupFailed: Boolean,
     failed: Int,
     rateLimited: Boolean,
-    removedOnMal: Int = 0
+    removedOnMal: Int = 0,
+    lookupFailed: Boolean = false
 ): String {
     fun shows(n: Int): String = if (n == 1) "1 show" else "$n shows"
     val parts = mutableListOf<String>()
@@ -1084,6 +1092,17 @@ fun malSyncSummary(
             "${shows(malOnlyUnmatched)} on MyAnimeList couldn't " +
                 "be matched here, so ${if (malOnlyUnmatched == 1) "it was" else "they were"} skipped"
         }
+    }
+    // Errors arrived but everything still matched (final
+    // re-check fix 1.21.0), either direction: resolve
+    // errors with no unchecked shows, or import errors
+    // with no unmatched MAL shows. The counted clauses
+    // above already cover the counted cases; this one
+    // keeps "everything already matches" honest.
+    if ((lookupFailed && unchecked == 0) ||
+        (importLookupFailed && malOnlyUnmatched == 0)
+    ) {
+        parts += "couldn't check everything just now — will try again"
     }
     if (removedOnMal > 0) {
         parts += "${shows(removedOnMal)} you removed on " +
