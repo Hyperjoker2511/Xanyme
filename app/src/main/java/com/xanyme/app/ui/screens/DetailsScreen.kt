@@ -992,6 +992,7 @@ fun DetailsScreen(
                     .data(m.bannerImage ?: m.coverUrl()).size(960, 540).crossfade(false).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -2467,10 +2468,15 @@ fun DetailsScreen(
                     AsyncImage(
                         model = coil.request.ImageRequest.Builder(
                             androidx.compose.ui.platform.LocalContext.current
-                        ).data(m.bannerImage ?: m.coverUrl())
+                        // 1.22.5 art fix: 440dp portrait hero —
+                        // poster first (banner wide crop hid
+                        // the subject, owner flower crop),
+                        // banner fallback, top-biased.
+                        ).data(m.coverUrl() ?: m.bannerImage)
                             .size(1080, 1320).crossfade(false).build(),
                         contentDescription = m.titleText(),
                         contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
                         // Poster tap: nothing (1.22.1 owner:
                         // action sheet duplicated buttons below).
                         modifier = Modifier.fillMaxSize()
@@ -2828,6 +2834,7 @@ fun DetailsScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(SurfaceVariantDark)
+                                .clickable { onBrowseGenre(g) }
                                 .padding(horizontal = 16.dp, vertical = 9.dp)
                         ) {
                             Text(g, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -3778,6 +3785,7 @@ fun DetailsScreen(
                         "PLANNING" to "Plan to Watch",
                         "COMPLETED" to "Completed",
                         "ON_HOLD" to "On Hold",
+                        "REPEATING" to "Rewatching",
                         "DROPPED" to "Dropped"
                     )
                     for ((value, label) in options) {
@@ -5256,6 +5264,7 @@ private fun prettyLibraryStatus(status: String?): String = when (status?.upperca
     "PLANNING" -> "Plan to Watch"
     "COMPLETED" -> "Completed"
     "ON_HOLD" -> "On Hold"
+    "REPEATING" -> "Rewatching"
     "DROPPED" -> "Dropped"
     else -> "My List"
 }

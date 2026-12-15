@@ -27,6 +27,7 @@
             android:launchMode="singleTop"
             android:banner="@drawable/tv_banner"
             android:exported="true"
+            android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:screenOrientation="unspecified">
             <intent-filter>

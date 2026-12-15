@@ -61,6 +61,7 @@ fun mapLocalStatusToMal(local: String): String? = when (local) {
     "PLANNING" -> "plan_to_watch"
     "COMPLETED" -> "completed"
     "ON_HOLD" -> "on_hold"
+    "REPEATING" -> "watching"
     "DROPPED" -> "dropped"
     else -> null
 }

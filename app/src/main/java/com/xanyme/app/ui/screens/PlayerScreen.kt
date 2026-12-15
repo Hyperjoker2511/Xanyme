@@ -451,7 +451,9 @@ internal object PlayerPrefs {
     // default FALSE — the manual Skip pill is the shipped
     // behaviour; on, a matched OP/ED segment is skipped the
     // moment playback enters it.
-    const val KEY_AUTO_SKIP = "auto_skip_enabled" // Boolean; absent = false
+    const val KEY_AUTO_SKIP = "auto_skip_enabled" // legacy combined; seeds OP/ED defaults
+    const val KEY_AUTO_SKIP_OP = "auto_skip_op_enabled"
+    const val KEY_AUTO_SKIP_ED = "auto_skip_ed_enabled"
     // The viewer's volume level (1.17.11, audit D10): written
     // by every volume change, read at player build and at the
     // control's first composition - the level used to reset
@@ -1718,7 +1720,40 @@ private fun PlayerCore(
     var prefAutoplayNext by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, true)) }
     // Auto-skip (Round 1): read once per player open, like the
     // autoplay switch above. Default off = manual pill only.
-    var prefAutoSkip by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false)) }
+    // Separate OP/ED auto-skip (1.22.5); each defaults to
+    // the legacy combined switch so existing viewers keep
+    // their behaviour until they split it.
+    var prefAutoSkipOp by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false))) }
+    var prefAutoSkipEd by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false))) }
+    // Picture in picture (1.22.5, real): only where the
+    // device declares the feature (phones; TV boxes that
+    // lack it never see the row — no fake switch).
+    val pipContext = androidx.compose.ui.platform.LocalContext.current
+    val pipAction: (() -> Unit)? = remember {
+        val activity = pipContext as? android.app.Activity
+        val supported = pipContext.packageManager.hasSystemFeature(
+            android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE
+        )
+        if (activity == null || !supported) {
+            null
+        } else {
+            {
+                runCatching {
+                    activity.enterPictureInPictureMode(
+                        android.app.PictureInPictureParams.Builder()
+                            .setAspectRatio(android.util.Rational(16, 9))
+                            .build()
+                    )
+                }
+                Unit
+            }
+        }
+    }
+    fun autoSkipFor(type: String?): Boolean = when (type) {
+        "op", "mixed-op" -> prefAutoSkipOp
+        "ed", "mixed-ed" -> prefAutoSkipEd
+        else -> prefAutoSkipOp && prefAutoSkipEd
+    }
     val subPrefFromShow = remember {
         showSubKey?.let { prefs.getString(it, null) } != null
     }
@@ -3372,9 +3407,9 @@ private fun PlayerCore(
     // or strand the remote. Off (the default), the manual pill
     // behaves exactly as shipped.
     var autoSkippedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(activeSkip, prefAutoSkip, isPlaying) {
+    LaunchedEffect(activeSkip, prefAutoSkipOp, prefAutoSkipEd, isPlaying) {
         val iv = activeSkip ?: return@LaunchedEffect
-        if (!prefAutoSkip || !isPlaying) return@LaunchedEffect
+        if (!autoSkipFor(iv.type) || !isPlaying) return@LaunchedEffect
         val key = "${iv.type}:${iv.startSec}:${iv.endSec}"
         if (key in autoSkippedKeys) return@LaunchedEffect
         autoSkippedKeys = autoSkippedKeys + key
@@ -3487,7 +3522,7 @@ private fun PlayerCore(
         anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible &&
             resumePrompt == null &&
-            (activeSkip == null || prefAutoSkip) && streamError == null,
+            (activeSkip == null || autoSkipFor(activeSkip?.type)) && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
         // anchor's click IS the pause gesture — the TV chrome
         // has never carried a play/pause button (TvChromeBottomBar's
@@ -3977,7 +4012,7 @@ private fun PlayerCore(
                         onNextEpisode = if (
                             nextCardVisible || settingsOpen ||
                             episodesOpen || sourcesOpen ||
-                            (activeSkip != null && !prefAutoSkip)
+                            (activeSkip != null && !autoSkipFor(activeSkip?.type))
                         ) {
                             null
                         } else {
@@ -4112,11 +4147,17 @@ private fun PlayerCore(
                             },
                             sleepSelection = sleepSelection,
                             onSleep = { applySleep(it) },
-                            autoSkip = prefAutoSkip,
-                            onAutoSkip = {
-                                prefAutoSkip = it
-                                prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP, it).apply()
+                            autoSkipOp = prefAutoSkipOp,
+                            onAutoSkipOp = {
+                                prefAutoSkipOp = it
+                                prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, it).apply()
                             },
+                            autoSkipEd = prefAutoSkipEd,
+                            onAutoSkipEd = {
+                                prefAutoSkipEd = it
+                                prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, it).apply()
+                            },
+                            onPictureInPicture = pipAction,
                             autoplayNext = prefAutoplayNext,
                             onAutoplayNext = {
                                 prefAutoplayNext = it
@@ -4465,7 +4506,7 @@ private fun PlayerCore(
             // hidden) still shows Next.
             if (onNext != null && chromeWanted && !nextCardVisible &&
                 !settingsOpen && !episodesOpen && !sourcesOpen &&
-                (activeSkip == null || prefAutoSkip)
+                (activeSkip == null || autoSkipFor(activeSkip?.type))
             ) {
                 Box(
                     modifier = Modifier.align(Alignment.BottomEnd)
@@ -4592,11 +4633,17 @@ private fun PlayerCore(
                     },
                     sleepSelection = sleepSelection,
                     onSleep = { applySleep(it) },
-                    autoSkip = prefAutoSkip,
-                    onAutoSkip = {
-                        prefAutoSkip = it
-                        prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP, it).apply()
+                    autoSkipOp = prefAutoSkipOp,
+                    onAutoSkipOp = {
+                        prefAutoSkipOp = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, it).apply()
                     },
+                    autoSkipEd = prefAutoSkipEd,
+                    onAutoSkipEd = {
+                        prefAutoSkipEd = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, it).apply()
+                    },
+                    onPictureInPicture = pipAction,
                     autoplayNext = prefAutoplayNext,
                     onAutoplayNext = {
                         prefAutoplayNext = it
@@ -4654,7 +4701,7 @@ private fun PlayerCore(
         // only renders the label through the exit fade; it
         // never keeps the layer alive.
         AnimatedVisibility(
-            visible = activeSkip != null && !prefAutoSkip &&
+            visible = activeSkip != null && !autoSkipFor(activeSkip?.type) &&
                 !nextCardVisible && !settingsOpen &&
                 !episodesOpen && !sourcesOpen &&
                 !loading && streamError == null && resumePrompt == null,
@@ -4934,8 +4981,11 @@ private fun PlayerSettingsPanel(
     onSleep: (Int) -> Unit = {},
     // 1.22.0: standing toggles live in the sheet too (same
     // pref keys as Settings; apply immediately).
-    autoSkip: Boolean = false,
-    onAutoSkip: (Boolean) -> Unit = {},
+    autoSkipOp: Boolean = false,
+    onAutoSkipOp: (Boolean) -> Unit = {},
+    autoSkipEd: Boolean = false,
+    onAutoSkipEd: (Boolean) -> Unit = {},
+    onPictureInPicture: (() -> Unit)? = null,
     autoplayNext: Boolean = true,
     onAutoplayNext: (Boolean) -> Unit = {},
     // True while the panel is sliding out: input is off so
@@ -5659,24 +5709,53 @@ private fun PlayerSettingsPanel(
                     )
                 }
                 }
-                // Standing toggles (1.22.0): same keys as
-                // Settings, applied live. One auto-skip toggle:
-                // the engine treats OP/ED as one switch.
+                // Standing toggles: same keys as Settings,
+                // applied live. OP and ED split (1.22.5).
                 item {
                     PlayerSettingsRow(
-                        label = "Auto-skip openings & endings: " +
-                            if (autoSkip) "On" else "Off",
-                        selected = autoSkip,
+                        label = "Auto-skip openings: " +
+                            if (autoSkipOp) "On" else "Off",
+                        selected = autoSkipOp,
                         isTv = isTv,
                         claimFocus = false,
                         onClick = {
-                            focusRestore.onRowSelected("tgl:autoskip")
-                            onAutoSkip(!autoSkip)
+                            focusRestore.onRowSelected("tgl:autoskipop")
+                            onAutoSkipOp(!autoSkipOp)
                         },
-                        focusKey = "tgl:autoskip",
+                        focusKey = "tgl:autoskipop",
                         focusRestore = focusRestore,
-                        focusGate = gateFor("tgl:autoskip")
+                        focusGate = gateFor("tgl:autoskipop")
                     )
+                }
+                item {
+                    PlayerSettingsRow(
+                        label = "Auto-skip endings: " +
+                            if (autoSkipEd) "On" else "Off",
+                        selected = autoSkipEd,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("tgl:autoskiped")
+                            onAutoSkipEd(!autoSkipEd)
+                        },
+                        focusKey = "tgl:autoskiped",
+                        focusRestore = focusRestore,
+                        focusGate = gateFor("tgl:autoskiped")
+                    )
+                }
+                if (onPictureInPicture != null) {
+                    item {
+                        PlayerSettingsRow(
+                            label = "Picture in picture",
+                            selected = false,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = { onPictureInPicture() },
+                            focusKey = "tgl:pip",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("tgl:pip")
+                        )
+                    }
                 }
                 item {
                     PlayerSettingsRow(

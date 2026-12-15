@@ -388,6 +388,7 @@ fun HomeScreen(
     onOpenDetails: (Int) -> Unit,
     onPlay: (Int, Int) -> Unit,
     onOpenSearch: () -> Unit = {},
+    onBrowseGenre: (String) -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     // A source page opened from the TV Home's Source
     // Catalogue tab (1.17.9): a plain push (MainActivity),
@@ -848,7 +849,8 @@ fun HomeScreen(
                             onNext = {
                                 heroIndex = (safeIndex + 1) % trending.size
                             },
-                            onDot = { i -> heroIndex = i }
+                            onDot = { i -> heroIndex = i },
+                            onBrowseGenre = onBrowseGenre
                         )
                     }
                 }
@@ -4278,6 +4280,7 @@ internal fun BackdropArtwork(media: Media?) {
                             .build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -4415,7 +4418,8 @@ fun HeroBanner(
     onToggleList: (() -> Unit)? = null,
     onPrev: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
-    onDot: ((Int) -> Unit)? = null
+    onDot: ((Int) -> Unit)? = null,
+    onBrowseGenre: (String) -> Unit = {}
 ) {
     // TV hero behaviour copied to mobile (1.22.1, owner:
     // "TV hero does it better"): backdrop + copy swap through
@@ -4490,14 +4494,22 @@ fun HeroBanner(
                     }
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
+                    // 1.22.5 art fix: this hero box is
+                    // PORTRAIT (560dp tall); the wide banner
+                    // (AniList ~4.75:1) crop-filled into it
+                    // was an extreme centre zoom (owner:
+                    // One Piece hero badly cropped). Portrait
+                    // poster first, banner only as fallback,
+                    // top-biased so faces/subject survive.
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
-                            .data(stageMedia.bannerImage ?: stageMedia.coverUrl())
+                            .data(stageMedia.coverUrl() ?: stageMedia.bannerImage)
                             .size(1080, 1440)
                             .crossfade(false)
                             .build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             scaleX = artScale.value
                             scaleY = artScale.value
@@ -4602,6 +4614,27 @@ fun HeroBanner(
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)
         ) {
+            // Genre chips (1.22.5): tappable -> genre browse.
+            // Static sibling like the buttons, so slide
+            // changes never ghost them; genres follow media.
+            if (!media.genres.isNullOrEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 12.dp)
+                ) {
+                    media.genres.take(3).forEach { g ->
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.18f))
+                                .clickable { onBrowseGenre(g) }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text(g, color = Color.White, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                }
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -4761,6 +4794,7 @@ fun ContinueWatchingRow(
                                 .build(),
                             contentDescription = m.titleText(),
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
                             modifier = Modifier.fillMaxSize()
                         )
                         if (p.durationMs > 0) {

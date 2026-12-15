@@ -82,7 +82,7 @@ fun mapRemoteStatusToLocal(remote: String): String? = when (remote) {
     "COMPLETED" -> "COMPLETED"
     "PAUSED" -> "ON_HOLD"
     "DROPPED" -> "DROPPED"
-    "REPEATING" -> "WATCHING"
+    "REPEATING" -> "REPEATING"
     else -> null
 }
 
@@ -92,6 +92,7 @@ fun mapLocalStatusToRemote(local: String): String? = when (local) {
     "PLANNING" -> "PLANNING"
     "COMPLETED" -> "COMPLETED"
     "ON_HOLD" -> "PAUSED"
+    "REPEATING" -> "REPEATING"
     "DROPPED" -> "DROPPED"
     else -> null
 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -92,7 +93,8 @@ fun LibraryScreen(
     // The Airing Schedule door (1.7.0): defaulted so every
     // existing call site compiles untouched; MainActivity wires
     // it to the "schedule" route.
-    onOpenSchedule: () -> Unit = {}
+    onOpenSchedule: () -> Unit = {},
+    onPlay: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val libraryFlow by db.library().all().collectAsState(initial = null)
     val historyFlow by db.history().all().collectAsState(initial = null)
@@ -153,7 +155,7 @@ fun LibraryScreen(
             .toSet()
     }
 
-    val continueWatching = library.filter { it.watchedEpisode > 0 && it.status == "WATCHING" }
+    val continueWatching = library.filter { it.watchedEpisode > 0 && (it.status == "WATCHING" || it.status == "REPEATING") }
     val watchlist = library.filter { it.status == "PLANNING" }
     val watching = library.filter { it.status == "WATCHING" }
     val completed = library.filter { it.status == "COMPLETED" }
@@ -163,6 +165,7 @@ fun LibraryScreen(
     // PAUSED / DROPPED lists — was invisible. Same sections,
     // same row component as Watching / Completed below.
     val onHold = library.filter { it.status == "ON_HOLD" }
+    val rewatching = library.filter { it.status == "REPEATING" }
     val dropped = library.filter { it.status == "DROPPED" }
 
     // TV focus claim, LATCHED (1.6.0, workstream L). Pre-fix, the
@@ -205,6 +208,7 @@ fun LibraryScreen(
         Triple("WATCHING", "Watching", watching),
         Triple("PLANNING", "Watchlist", watchlist),
         Triple("COMPLETED", "Completed", completed),
+        Triple("REPEATING", "Rewatching", rewatching),
         Triple("ON_HOLD", "On hold", onHold),
         Triple("DROPPED", "Dropped", dropped)
     )
@@ -368,6 +372,10 @@ fun LibraryScreen(
                 onToggleLibrary = {
                     scope.launch { LibraryStore(db).delete(ae.mediaId) }
                 },
+                onPlay = {
+                    onPlay(ae.mediaId, (ae.watchedEpisode + 1).coerceAtLeast(1))
+                },
+                playLabel = "Play episode ${(ae.watchedEpisode + 1).coerceAtLeast(1)}",
                 onDetails = { openEntry(ae) },
                 detailsLabel = "Open"
             )
@@ -383,17 +391,20 @@ fun LibraryScreen(
         val filters = listOf(
             "ALL" to "All", "WATCHING" to "Watching",
             "PLANNING" to "Watchlist", "COMPLETED" to "Completed",
+            "REPEATING" to "Rewatching",
             "ON_HOLD" to "On hold", "DROPPED" to "Dropped"
         )
         val counts = mapOf(
             "ALL" to library.size, "WATCHING" to watching.size,
             "PLANNING" to watchlist.size, "COMPLETED" to completed.size,
+            "REPEATING" to rewatching.size,
             "ON_HOLD" to onHold.size, "DROPPED" to dropped.size
         )
         val baseEntries = when (phoneFilter) {
             "WATCHING" -> watching
             "PLANNING" -> watchlist
             "COMPLETED" -> completed
+            "REPEATING" -> rewatching
             "ON_HOLD" -> onHold
             "DROPPED" -> dropped
             else -> library
@@ -648,8 +659,20 @@ fun LibraryScreen(
                             }
                         }
                     }
-                    Text("›", color = com.xanyme.app.ui.components.Pack.Muted,
-                        fontSize = 22.sp, modifier = Modifier.padding(start = 8.dp))
+                    // Quick-play (1.22.5): straight to the next
+                    // episode, no Details stop.
+                    Box(
+                        modifier = Modifier.padding(start = 8.dp)
+                            .size(44.dp).clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable {
+                                onPlay(e.mediaId, (e.watchedEpisode + 1).coerceAtLeast(1))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("▶", color = MaterialTheme.colorScheme.onPrimary,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
             if (history.isNotEmpty() && phoneFilter == "ALL") {
@@ -692,6 +715,10 @@ fun LibraryScreen(
                 onToggleLibrary = {
                     scope.launch { LibraryStore(db).delete(ae.mediaId) }
                 },
+                onPlay = {
+                    onPlay(ae.mediaId, (ae.watchedEpisode + 1).coerceAtLeast(1))
+                },
+                playLabel = "Play episode ${(ae.watchedEpisode + 1).coerceAtLeast(1)}",
                 onDetails = { openEntry(ae) },
                 detailsLabel = "Open"
             )

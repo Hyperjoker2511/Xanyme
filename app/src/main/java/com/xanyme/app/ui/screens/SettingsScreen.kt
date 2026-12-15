@@ -247,8 +247,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // keys are the contract with the player/downloads work:
     // "auto_skip_enabled" and "delete_watched_downloads" in the
     // default SharedPreferences, read there when they act.
-    var autoSkip by remember {
-        mutableStateOf(playerPrefs.getBoolean("auto_skip_enabled", false))
+    var autoSkipOp by remember {
+        mutableStateOf(playerPrefs.getBoolean("auto_skip_op_enabled", playerPrefs.getBoolean("auto_skip_enabled", false)))
+    }
+    var autoSkipEd by remember {
+        mutableStateOf(playerPrefs.getBoolean("auto_skip_ed_enabled", playerPrefs.getBoolean("auto_skip_enabled", false)))
     }
     var deleteWatchedDownloads by remember {
         mutableStateOf(playerPrefs.getBoolean("delete_watched_downloads", false))
@@ -311,7 +314,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             backupStatus = backupStatus,
             aniListAuthTick = aniListAuthTick,
             malAuthTick = malAuthTick,
-            autoSkip = autoSkip,
+            autoSkipOp = autoSkipOp,
+            autoSkipEd = autoSkipEd,
             deleteWatchedDownloads = deleteWatchedDownloads,
             primaryTracker = primaryTracker,
             onOpenDiagnostics = onOpenDiagnostics,
@@ -349,9 +353,13 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             onAniListAuthChanged = { aniListAuthTick++ },
             onOpenMalPanel = { malPanelOpen = true },
             onMalAuthChanged = { malAuthTick++ },
-            onAutoSkipChange = {
-                autoSkip = it
-                playerPrefs.edit().putBoolean("auto_skip_enabled", it).apply()
+            onAutoSkipOpChange = {
+                autoSkipOp = it
+                playerPrefs.edit().putBoolean("auto_skip_op_enabled", it).apply()
+            },
+            onAutoSkipEdChange = {
+                autoSkipEd = it
+                playerPrefs.edit().putBoolean("auto_skip_ed_enabled", it).apply()
             },
             onDeleteWatchedDownloadsChange = {
                 deleteWatchedDownloads = it
@@ -407,6 +415,12 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         )
     } else {
+    // Settings search (1.22.5, phone): filters the rows
+    // below by title/keywords; blank shows everything.
+    var settingsQuery by remember { mutableStateOf("") }
+    fun settingsMatches(keywords: String): Boolean =
+        settingsQuery.isBlank() ||
+            keywords.contains(settingsQuery.trim(), ignoreCase = true)
     LazyColumn(
         modifier = Modifier
             .fillMaxHeight()
@@ -430,8 +444,17 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         // sit directly under the title, sign-in state and
         // the Primary tracker choice with them. Same doors,
         // same stores — only the position changed.
-        item { SettingGroup("Accounts & sync") }
         item {
+            androidx.compose.material3.OutlinedTextField(
+                value = settingsQuery,
+                onValueChange = { settingsQuery = it },
+                placeholder = { Text("Search settings") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (settingsMatches("accounts sync anilist myanimelist tracker")) item { SettingGroup("Accounts & sync") }
+        if (settingsMatches("anilist account sync sign in")) item {
             AniListDoor(
                 isTv = isTv,
                 authTick = aniListAuthTick,
@@ -440,7 +463,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 onAuthChanged = { aniListAuthTick++ }
             )
         }
-        item {
+        if (settingsMatches("myanimelist mal account sync sign in")) item {
             MalDoor(
                 isTv = isTv,
                 authTick = malAuthTick,
@@ -449,7 +472,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 onAuthChanged = { malAuthTick++ }
             )
         }
-        item {
+        if (settingsMatches("primary tracker anilist myanimelist")) item {
             PrimaryTrackerSegmented(
                 primaryTracker = primaryTracker,
                 onPrimaryTrackerChange = {
@@ -458,8 +481,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             )
         }
-        item { SettingGroup("Playback") }
-        item {
+        if (settingsMatches("playback autoplay auto-skip buffer cache audio")) item { SettingGroup("Playback") }
+        if (settingsMatches("autoplay next episode")) item {
             SettingSwitch(
                 "Autoplay next episode", "Start the next episode automatically", autoplay,
                 isTv = isTv
@@ -468,18 +491,29 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
             }
         }
-        item {
+        if (settingsMatches("auto-skip openings intro skip")) item {
             SettingSwitch(
-                "Auto-skip openings and endings",
-                "Skip openings and endings automatically when their times are known — off keeps the manual Skip button",
-                autoSkip,
+                "Auto-skip openings",
+                "Skip openings automatically when their times are known — off keeps the manual Skip button",
+                autoSkipOp,
                 isTv = isTv
             ) {
-                autoSkip = it
-                playerPrefs.edit().putBoolean("auto_skip_enabled", it).apply()
+                autoSkipOp = it
+                playerPrefs.edit().putBoolean("auto_skip_op_enabled", it).apply()
             }
         }
-        item {
+        if (settingsMatches("auto-skip endings outro skip")) item {
+            SettingSwitch(
+                "Auto-skip endings",
+                "Skip endings automatically when their times are known — off keeps the manual Skip button",
+                autoSkipEd,
+                isTv = isTv
+            ) {
+                autoSkipEd = it
+                playerPrefs.edit().putBoolean("auto_skip_ed_enabled", it).apply()
+            }
+        }
+        if (settingsMatches("delete watched downloads")) item {
             SettingSwitch(
                 "Delete watched downloads",
                 "Remove a downloaded episode from this device after you finish watching it",
@@ -490,7 +524,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putBoolean("delete_watched_downloads", it).apply()
             }
         }
-        item {
+        if (settingsMatches("buffer playback")) item {
             SettingChoiceRow(
                 "Buffer",
                 "How much video is kept ready ahead of the picture",
@@ -508,7 +542,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
-        item {
+        if (settingsMatches("playback cache clear storage")) item {
             SettingRow(
                 "Playback cache",
                 "Video kept on this device for smoother replay",
@@ -522,7 +556,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        item {
+        if (settingsMatches("audio language")) item {
             SettingChoiceRow(
                 "Audio language",
                 "The dub language new episodes try first, when the source offers it",
@@ -535,15 +569,15 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, it).apply()
             }
         }
-        item { SettingGroup("Subtitles") }
-        item {
+        if (settingsMatches("subtitles language")) item { SettingGroup("Subtitles") }
+        if (settingsMatches("subtitles by default")) item {
             SettingSwitch("Subtitles by default", "Show subtitles when the source offers them", subtitlesOn, isTv = isTv) {
                 subtitlesOn = it
                 storedSubPref = if (it) "auto" else "off"
                 playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, storedSubPref).apply()
             }
         }
-        item {
+        if (settingsMatches("subtitle language")) item {
             SettingChoiceRow(
                 "Subtitle language",
                 "The subtitle language new episodes try first, when the source offers it",
@@ -556,8 +590,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, it).apply()
             }
         }
-        item { SettingGroup("Connection — DNS") }
-        item {
+        if (settingsMatches("connection dns")) item { SettingGroup("Connection — DNS") }
+        if (settingsMatches("dns connection https cloudflare google custom")) item {
             SettingChoiceRow(
                 "DNS-over-HTTPS",
                 if (
@@ -592,12 +626,12 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        item { SettingGroup("Screen") }
+        if (settingsMatches("screen poster size")) item { SettingGroup("Screen") }
         // No phone "Screen edges" row: SafeMargins.margin() is a
         // fixed 20dp on phone, so the calibration changed
         // nothing here — a dead control. It stays on the TV
         // Interface page, where overscan is real.
-        item {
+        if (settingsMatches("poster size screen")) item {
             SettingChoiceRow(
                 "Poster size",
                 "How big posters are on Home and in your library",
@@ -610,8 +644,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 PosterSizeSetting.select(context, it)
             }
         }
-        item { SettingGroup("Theme") }
-        item {
+        if (settingsMatches("theme accent colour color")) item { SettingGroup("Theme") }
+        if (settingsMatches("accent colour color theme")) item {
             // One row + the swatch dialog (the dialog existed but
             // only the TV hub could open it; the phone showed a
             // wall of preset chips instead).
@@ -623,8 +657,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "Change"
             ) { accentOpen = true }
         }
-        item { SettingGroup("Help") }
-        item {
+        if (settingsMatches("help diagnostics self-test")) item { SettingGroup("Help") }
+        if (settingsMatches("diagnostics help")) item {
             SettingRow(
                 "Diagnostics",
                 "Saved details of source and playback problems — the app keeps the evidence itself",
@@ -633,7 +667,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "View"
             ) { onOpenDiagnostics() }
         }
-        item {
+        if (settingsMatches("install self-test sources help")) item {
             SettingRow(
                 "Install self-test",
                 "Runs the four-leg check — search, episodes, video links, play link — on every switched-on source",
@@ -666,8 +700,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        item { SettingGroup("Your data") }
-        item {
+        if (settingsMatches("your data backup restore")) item { SettingGroup("Your data") }
+        if (settingsMatches("back up backup data")) item {
             SettingRow(
                 "Back up my data",
                 "Library, progress, source picks and settings in one file, at ${com.xanyme.app.data.BackupStore.displayPath(context)}",
@@ -690,7 +724,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        item {
+        if (settingsMatches("restore backup data")) item {
             SettingRow(
                 "Restore from backup",
                 "Restoring adds what's in the backup and overwrites the same shows here — it never deletes anything",
@@ -728,7 +762,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         }
         if (backupStatus != null) {
-            item {
+            if (settingsMatches("backup restore data")) item {
                 Text(
                     backupStatus!!,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -737,8 +771,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
-        item { SettingGroup("About") }
-        item {
+        if (settingsMatches("about update telegram version")) item { SettingGroup("About") }
+        if (settingsMatches("update check version about")) item {
             SettingRow(
                 "Update",
                 "Xanyme checks GitHub for a newer version, at most once a day",
@@ -762,7 +796,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        item {
+        if (settingsMatches("telegram group about")) item {
             SettingRow(
                 "Telegram group",
                 "News, help and suggestions with other Xanyme viewers — t.me/xreader_xanyme",
@@ -771,7 +805,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "Open"
             ) { openTelegramGroup(context) }
         }
-        item {
+        if (settingsMatches("version about")) item {
             // Display-only: the version is information, not an
             // action, so it is NOT a SettingRow — no dead click
             // target, no focus stop (1.6.0 dead-row sweep; the
@@ -784,7 +818,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv
             )
         }
-        item {
+        if (settingsMatches("data anilist about credits")) item {
             Text(
                 "Data from AniList",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1973,7 +2007,8 @@ private fun TvSettingsHub(
     backupStatus: String?,
     aniListAuthTick: Int,
     malAuthTick: Int,
-    autoSkip: Boolean,
+    autoSkipOp: Boolean,
+    autoSkipEd: Boolean,
     deleteWatchedDownloads: Boolean,
     primaryTracker: String,
     onOpenDiagnostics: () -> Unit,
@@ -1988,7 +2023,8 @@ private fun TvSettingsHub(
     onAniListAuthChanged: () -> Unit,
     onOpenMalPanel: () -> Unit,
     onMalAuthChanged: () -> Unit,
-    onAutoSkipChange: (Boolean) -> Unit,
+    onAutoSkipOpChange: (Boolean) -> Unit,
+    onAutoSkipEdChange: (Boolean) -> Unit,
     onDeleteWatchedDownloadsChange: (Boolean) -> Unit,
     onPrimaryTrackerChange: (String) -> Unit,
     onBackup: () -> Unit,
@@ -2347,10 +2383,17 @@ private fun TvSettingsHub(
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.SkipNext,
-                                        title = "Auto-skip openings and endings",
-                                        subtitle = "Skip automatically when their times are known — off keeps the manual Skip button",
-                                        checked = autoSkip
-                                    ) { onAutoSkipChange(it) }
+                                        title = "Auto-skip openings",
+                                        subtitle = "Skip openings automatically when their times are known — off keeps the manual Skip button",
+                                        checked = autoSkipOp
+                                    ) { onAutoSkipOpChange(it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.SkipNext,
+                                        title = "Auto-skip endings",
+                                        subtitle = "Skip endings automatically when their times are known — off keeps the manual Skip button",
+                                        checked = autoSkipEd
+                                    ) { onAutoSkipEdChange(it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Delete,

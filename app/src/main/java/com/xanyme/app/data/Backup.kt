@@ -49,6 +49,8 @@ object BackupStore {
         // AniList's token store, outside the default prefs this
         // allowlist draws from.
         "auto_skip_enabled",
+        "auto_skip_op_enabled",
+        "auto_skip_ed_enabled",
         "buffer_preset",
         "delete_watched_downloads",
         "dns_mode",

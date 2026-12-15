@@ -657,6 +657,11 @@ fun XanymeApp(db: AppDatabase) {
                         },
                         onOpenSearch = {
                             navController.navigate("search") { launchSingleTop = true }
+                        },
+                        onBrowseGenre = { genre ->
+                            navController.navigate(
+                                "browse?genre=${android.net.Uri.encode(genre)}"
+                            )
                         }
                     )
                 }
@@ -714,6 +719,7 @@ fun XanymeApp(db: AppDatabase) {
                             }
                         },
                         onOpenSourceShow = { token -> navController.navigate("sdetails/$token") },
+                        onPlay = { id, ep -> navController.navigate("player/$id/$ep") },
                         onOpenSchedule = { navController.navigate("schedule") }
                     )
                 }
