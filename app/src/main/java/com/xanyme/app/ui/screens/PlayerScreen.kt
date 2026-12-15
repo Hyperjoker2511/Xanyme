@@ -10,7 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.foundation.focusRestorer
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
@@ -3110,7 +3110,7 @@ private fun PlayerCore(
     val embeddedAudioOptions = if (audioPick >= 0) {
         emptyList()
     } else {
-        tracks?.groups
+        (tracks?.groups
             ?.filter { it.type == C.TRACK_TYPE_AUDIO }
             ?.flatMap { g ->
                 (0 until g.length)
@@ -4732,6 +4732,7 @@ private fun PlayerCore(
  * and the subtitle/appearance choices persist (PlayerPrefs).
  * Back or a tap on the scrim closes it.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun PlayerSettingsPanel(
     isTv: Boolean,
@@ -5879,6 +5880,7 @@ private fun TvChromeTopBar(
  * and are NOT animated (the pack is explicit) — this slot only
  * rides the wrapper's rise/fade.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TvChromeBottomBar(
     positionMs: Long,
@@ -6010,6 +6012,7 @@ private fun TvChromeBottomBar(
  * thumb grows (r10u) while focused — one glance at TV
  * distance says where focus is.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TvSeekBar(
     positionMs: Long,
@@ -6142,6 +6145,7 @@ private fun TvSeekBar(
  * the player too; border + scale read at TV distance even
  * where the accent sits close to the video's colours.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TvControlPill(
     label: String,
