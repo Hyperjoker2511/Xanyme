@@ -681,7 +681,6 @@ fun DetailsScreen(
         val pos = activeChunk.indexOfFirst { it.number == n }
         if (pos >= 0) {
             val firstRowIndex = 3 +
-                (if (displayMatches.isNotEmpty()) 1 else 0) +
                 1 +
                 (if (epChunks.size > 1) 2 else 0)
             listState.animateScrollToItem(firstRowIndex + pos)

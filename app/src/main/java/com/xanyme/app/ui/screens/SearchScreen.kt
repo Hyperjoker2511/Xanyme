@@ -301,7 +301,7 @@ fun SearchScreen(
         for (source in LoadedExtensions.enabled()) {
             if (SourceHealth.statusOf(source.id) is SourceStatus.Failed) continue
             try {
-                val found = ExtensionBridge.search(source, q, manual = true)
+                val found = ExtensionBridge.search(source, q)
                 if (found.isNotEmpty()) {
                     hits += source to found
                     sourceResults = hits.toList()

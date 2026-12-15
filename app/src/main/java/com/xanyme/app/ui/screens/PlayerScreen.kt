@@ -3359,7 +3359,7 @@ private fun PlayerCore(
         },
         onMediaPlay = { exoPlayer.play() },
         onMediaPause = { exoPlayer.pause() },
-        gesturesEnabled = !isTv,
+        gesturesEnabled = !isTv && !settingsOpen && !sourcesOpen && !episodesOpen && !nextCardVisible && resumePrompt == null,
         onDoubleTapSeek = { forward ->
             val delta = skipAmountSec * 1000L * if (forward) 1 else -1
             val target = (positionMs + delta)

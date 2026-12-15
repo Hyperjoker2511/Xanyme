@@ -140,7 +140,7 @@ object TitleMatcher {
         try {
             for ((index, variant) in variants.withIndex()) {
                 if (index >= 3) break
-                if (weak != null && index >= 1) break
+                if (weak != null && index >= 2) break
                 val results = ExtensionBridge.search(source, variant)
                 if (results.isEmpty()) continue
                 val exact = results.firstOrNull { r ->
