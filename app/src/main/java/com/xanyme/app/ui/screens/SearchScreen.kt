@@ -316,8 +316,15 @@ fun SearchScreen(
         searching = false
     }
 
-    val cardW = if (isTv) 280.dp else 112.dp
-    val cardH = if (isTv) 420.dp else 168.dp
+    // Phone card width fills its grid cell exactly
+    // (1.18.3 alignment: fixed 112dp left a ragged gap
+    // in every cell). 3 columns, sidePad + 12dp gaps.
+    val phoneCardW = (
+        (androidx.compose.ui.platform.LocalConfiguration.current
+            .screenWidthDp - 32 - 24) / 3
+        ).dp
+    val cardW = if (isTv) 280.dp else phoneCardW
+    val cardH = if (isTv) 420.dp else phoneCardW * 1.5f
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
     // Returning from a show: its poster reclaims focus instead of
     // the search box claiming initial focus again.
@@ -420,6 +427,7 @@ fun SearchScreen(
                     val selected = kind == index
                     Box(
                         modifier = Modifier
+                            .weight(1f)
                             .clip(RoundedCornerShape(22.dp))
                             .background(if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
                             // Visible focus + a taller D-pad
@@ -573,7 +581,10 @@ fun SearchScreen(
             } else {
                 androidx.compose.foundation.lazy.LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = sidePad, vertical = 12.dp),
+                    contentPadding = PaddingValues(
+                        start = sidePad, end = sidePad, top = 12.dp,
+                        bottom = if (isTv) 12.dp else 104.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(episodeHits, key = { "${it.first.id}-${it.second}" }) { (m, num, ep) ->
@@ -592,8 +603,8 @@ fun SearchScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(168.dp)
-                                    .height(94.dp)
+                                    .width(112.dp)
+                                    .height(63.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(com.xanyme.app.ui.theme.SurfaceVariantDark),
                                 contentAlignment = Alignment.Center
@@ -642,7 +653,10 @@ fun SearchScreen(
         }
         LazyVerticalGrid(
             columns = if (isTv) GridCells.Fixed(6) else GridCells.Fixed(3),
-            contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
+            contentPadding = PaddingValues(
+                start = sidePad, end = sidePad, top = 16.dp,
+                bottom = if (isTv) 16.dp else 104.dp
+            ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
             modifier = Modifier.fillMaxSize()

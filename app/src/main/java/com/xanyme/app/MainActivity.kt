@@ -1143,7 +1143,9 @@ private fun PhoneTopBar(onOpenSettings: () -> Unit) {
         Box(modifier = Modifier.weight(1f))
         IconButton(
             onClick = onOpenSettings,
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .size(40.dp)
         ) {
             Icon(
                 Icons.Filled.Settings,

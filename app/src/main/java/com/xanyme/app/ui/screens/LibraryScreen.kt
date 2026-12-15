@@ -371,7 +371,11 @@ fun LibraryScreen(
                 url = backdropUrl ?: library.firstOrNull()?.coverUrl
             )
         }
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout
+                .PaddingValues(bottom = 104.dp)
+        ) {
         // The Airing Schedule door (1.7.0): the first item of the
         // list, above every row, so D-pad Up from the first row's
         // cards lands on it and it is the first thing read on the
@@ -454,7 +458,22 @@ fun LibraryScreen(
                             text = "${h.title}  •  Episode ${h.episode}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 15.sp,
-                            modifier = Modifier.padding(vertical = 4.dp)
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style
+                                .TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(
+                                    if (h.mediaId > 0) {
+                                        Modifier.clickable {
+                                            onOpenDetails(h.mediaId)
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(vertical = 8.dp)
                         )
                     }
                 }

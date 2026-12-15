@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -475,6 +476,9 @@ fun SourceDetailsScreen(
         }
     }
 
+    val downloadItems by com.xanyme.app.data.DownloadEngine.items
+        .collectAsState()
+    val downloadContext = androidx.compose.ui.platform.LocalContext.current
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         // Header (restructured — screen-waste + focus-escape
         // investigation, 2026-12-02): poster + title + clamped
@@ -652,6 +656,30 @@ fun SourceDetailsScreen(
                         onToggleWatched = {
                             val n = ep.episode_number.toInt()
                             markEpisode(n, watched = !(n <= watchedEp))
+                        },
+                        downloadItem = downloadItems.firstOrNull {
+                            it.episodeNumber == ep.episode_number.toInt() &&
+                                it.sourceId == source.id.toString()
+                        },
+                        onDownload = if (isTv) {
+                            null
+                        } else {
+                            {
+                                com.xanyme.app.data.DownloadEngine.enqueue(
+                                    context = downloadContext,
+                                    mediaId = resolvedId
+                                        ?: syntheticMediaId(source.id, anime.url),
+                                    title = fullAnime.title,
+                                    coverUrl = fullAnime.thumbnail_url,
+                                    episodeNumber = ep.episode_number.toInt(),
+                                    episodeTitle = ep.name.trim()
+                                        .takeIf { it.isNotBlank() }
+                                        ?: "Episode ${ep.episode_number.toInt()}",
+                                    source = source,
+                                    anime = fullAnime,
+                                    episode = ep
+                                )
+                            }
                         }
                     )
                 }
@@ -896,7 +924,10 @@ internal fun SourceEpisodeRow(
     isFiller: Boolean = false,
     onPlay: () -> Unit,
     onActions: () -> Unit,
-    onToggleWatched: () -> Unit
+    onToggleWatched: () -> Unit,
+    // 1.18.3: phone download door, same as Details rows.
+    downloadItem: com.xanyme.app.data.DownloadItem? = null,
+    onDownload: (() -> Unit)? = null
 ) {
     val epNum = ep.episode_number.toInt()
     // The content stop (thumbnail + titles + markers), shared by
@@ -979,14 +1010,7 @@ internal fun SourceEpisodeRow(
             ep.summary?.let { raw ->
                 val clean = cleanSynopsisText(raw)
                 if (clean.isNotBlank()) {
-                    Text(
-                        clean,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 3.dp)
-                    )
+                    EpisodeSynopsis(clean, isTv)
                 }
             }
         }
@@ -1035,28 +1059,36 @@ internal fun SourceEpisodeRow(
             )
         }
     } else {
-        // Phone (Round 1): content full width on top, the Mark
-        // watched pill sized to its content below it, aligned
-        // to the end — the title is never crushed beside it.
-        Column(
+        // Phone (1.18.3): same trailing column as the
+        // Details rows — eye over download in one 40dp
+        // column, aligned with every other episode row
+        // (the old below-the-row eye wasted a row of
+        // height and sat on no shared edge).
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = sidePad, vertical = 4.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            content(Modifier.fillMaxWidth())
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                contentAlignment = Alignment.CenterEnd
+            content(Modifier.weight(1f))
+            Column(
+                modifier = Modifier.padding(start = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 SourceWatchedToggle(
                     isWatched = epNum in 1..watchedEp,
                     isTv = isTv,
                     onToggle = onToggleWatched
                 )
+                if (onDownload != null) {
+                    PhoneEpisodeDownloadButton(
+                        item = downloadItem,
+                        onDownload = onDownload
+                    )
+                }
             }
         }
     }

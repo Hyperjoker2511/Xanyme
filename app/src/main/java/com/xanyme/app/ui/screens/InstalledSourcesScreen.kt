@@ -249,7 +249,10 @@ fun InstalledSourcesScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = sidePad)
+        modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            bottom = if (isTv) 0.dp else 104.dp
+        )
     ) {
         item {
             Row(

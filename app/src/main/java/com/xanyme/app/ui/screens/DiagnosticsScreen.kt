@@ -3,6 +3,7 @@ package com.xanyme.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -88,7 +89,10 @@ fun DiagnosticsScreen(
         modifier = Modifier
             .fillMaxSize()
             .then(if (isTv) Modifier.fillMaxWidth(0.82f) else Modifier.fillMaxWidth())
-            .padding(horizontal = sidePad)
+            .padding(horizontal = sidePad),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            bottom = if (isTv) 0.dp else 104.dp
+        )
     ) {
         item {
             Row(
@@ -185,24 +189,49 @@ fun DiagnosticsScreen(
                         )
                     }
                 }
-                if (entries.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = { scope.launch { db.diagnostics().clear() } },
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
-                    ) { Text("Clear all") }
+                // Phone: buttons stack at the end so the
+                // title column keeps its width (1.18.3
+                // audit: side-by-side crushed it). TV keeps
+                // the shipped inline pair.
+                val headerButtons: @Composable () -> Unit = {
+                    if (entries.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch { db.diagnostics().clear() }
+                            },
+                            modifier = Modifier.tvFocus(
+                                isTv, RoundedCornerShape(24.dp)
+                            )
+                        ) { Text("Clear all", maxLines = 1, softWrap = false) }
+                    }
+                    Button(
+                        onClick = onBack,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = com.xanyme.app.ui.theme
+                                .SurfaceVariantDark,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .then(
+                                if (isTv) Modifier.tvInitialFocus()
+                                else Modifier
+                            )
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) { Text("Back") }
                 }
-                Spacer(modifier = Modifier.padding(6.dp))
-                Button(
-                    onClick = onBack,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = com.xanyme.app.ui.theme.SurfaceVariantDark,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
-                ) { Text("Back") }
+                if (isTv) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) { headerButtons() }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(start = 12.dp)
+                    ) { headerButtons() }
+                }
             }
         }
         if (entries.isEmpty()) {

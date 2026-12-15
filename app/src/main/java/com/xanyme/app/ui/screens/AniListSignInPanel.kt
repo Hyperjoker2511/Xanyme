@@ -9,6 +9,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -308,9 +311,9 @@ fun AniListSignInPanel(
             // fallback field offered instead.
             webViewFailed = true
             fallbackVisible = true
-            statusLine = "This TV can't show the AniList sign-in page"
+            statusLine = "This device can't show the AniList sign-in page"
             recordFailure(
-                "This TV can't show the AniList sign-in page",
+                "This device can't show the AniList sign-in page",
                 plainReason(t)
             )
         }
@@ -322,14 +325,46 @@ fun AniListSignInPanel(
             .background(MaterialTheme.colorScheme.background)
     ) {
         if (showWebView && webView != null) {
-            AndroidView(
-                factory = { webView!! },
-                modifier = Modifier.fillMaxSize()
-            )
+            // Cancel bar over the sign-in page (1.18.3
+            // audit: the WebView filled the screen with no
+            // visible way out but Back; MAL already had one).
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Sign in to AniList, then tap Approve",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { showWebView = false },
+                        modifier = Modifier.tvFocus(
+                            isTv, RoundedCornerShape(24.dp)
+                        )
+                    ) {
+                        Text(
+                            "Cancel",
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            fontSize = 16.sp
+                        )
+                    }
+                }
+                AndroidView(
+                    factory = { webView!! },
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            }
         } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = if (isTv) 64.dp else 24.dp, vertical = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -351,7 +386,7 @@ fun AniListSignInPanel(
                 )
                 if (webViewFailed) {
                     Text(
-                        "This TV can't show the AniList sign-in page",
+                        "This device can't show the AniList sign-in page",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyLarge
                     )

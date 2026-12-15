@@ -265,7 +265,9 @@ fun ScheduleScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = sidePad)
+                        .padding(horizontal = sidePad),
+                    contentPadding = androidx.compose.foundation.layout
+                        .PaddingValues(bottom = 104.dp)
                 ) {
                     if (sections.pinnedToday.isNotEmpty()) {
                         item {

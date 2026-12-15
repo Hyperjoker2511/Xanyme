@@ -2327,6 +2327,9 @@ fun DetailsScreen(
     if (isTv) {
         tvDetailsPane()
     } else {
+    // Phone episode download doors (1.18.3): the engine's
+    // live items, same flow the TV pane reads.
+    val phoneDownloadItems by DownloadEngine.items.collectAsState()
     Box(modifier = Modifier.fillMaxSize().graphicsLayer().background(BackgroundDark)) {
         // Full Bleed backdrop (DESIGN-V1 Details): the show's art as a
         // blurred, faded wash behind the HEADER — the cover requested
@@ -2446,7 +2449,16 @@ fun DetailsScreen(
                                 .background(SurfaceVariantDark)
                                 .onFocusChanged { posterFocused = it.isFocused || it.hasFocus }
                                 .combinedClickable(
-                                    onClick = {},
+                                    // Phone: a tap opens the same
+                                    // actions (1.18.3 audit: the
+                                    // tap was dead, long-press
+                                    // only). TV keeps long-press
+                                    // + the focused actions button.
+                                    onClick = {
+                                        if (!isTv) {
+                                            posterActionsOpen = true
+                                        }
+                                    },
                                     onLongClick = { posterActionsOpen = true }
                                 )
                         )
@@ -2478,7 +2490,11 @@ fun DetailsScreen(
                         )
                     }
                 }
-                Column(modifier = Modifier.padding(start = 32.dp).weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .padding(start = if (isTv) 32.dp else 16.dp)
+                        .weight(1f)
+                ) {
                     // Fact pills first: airing dot · format · rating · year.
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         m.status?.let { st ->
@@ -3396,7 +3412,7 @@ fun DetailsScreen(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = SurfaceVariantDark
                             ),
-                            modifier = Modifier.width(320.dp)
+                            modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Button(
@@ -3546,6 +3562,47 @@ fun DetailsScreen(
                         // one store path, two doors (1.6.0).
                         onToggleWatched = { n ->
                             markEpisode(n, watched = !(n <= watchedEp))
+                        },
+                        downloadItem = phoneDownloadItems.firstOrNull {
+                            it.mediaId == mediaId &&
+                                it.episodeNumber == aep.number
+                        },
+                        onDownload = { n ->
+                            val sel = selected
+                            val sep = aep.sourceEpisode
+                            if (sel != null && sep != null) {
+                                DownloadEngine.enqueue(
+                                    context = markContext,
+                                    mediaId = mediaId,
+                                    title = m.titleText(),
+                                    coverUrl = m.coverUrl(),
+                                    episodeNumber = n,
+                                    episodeTitle = aep.anilistTitle?.trim()
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: sep.name.trim().takeIf {
+                                            it.isNotBlank() &&
+                                                !it.equals(
+                                                    "Episode $n",
+                                                    ignoreCase = true
+                                                )
+                                        } ?: "Episode $n",
+                                    source = sel.source,
+                                    anime = sel.anime,
+                                    episode = sep
+                                )
+                            } else {
+                                DownloadEngine.enqueueAniList(
+                                    context = markContext,
+                                    mediaId = mediaId,
+                                    title = m.titleText(),
+                                    coverUrl = m.coverUrl(),
+                                    episodeNumber = n,
+                                    episodeTitle = aep.anilistTitle?.trim()
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: "Episode $n",
+                                    preferredSourceId = pickChoice
+                                )
+                            }
                         }
                     )
                     if (rowIdx < activeChunk.lastIndex) {
@@ -4649,7 +4706,11 @@ internal fun DetailsEpisodeRow(
     onPlay: (Int) -> Unit,
     onUnavailable: (Int) -> Unit = {},
     onActions: (Int) -> Unit,
-    onToggleWatched: (Int) -> Unit
+    onToggleWatched: (Int) -> Unit,
+    // 1.18.3 (owner): a visible download door on every
+    // phone episode row, with the engine's live state.
+    downloadItem: DownloadItem? = null,
+    onDownload: ((Int) -> Unit)? = null
 ) {
     val epNum = aep.number
     val sep = aep.sourceEpisode
@@ -4727,14 +4788,7 @@ internal fun DetailsEpisodeRow(
                 // about the episode, not about any source.
                 val zipSyn = cleanSynopsisText(zipSynopsis)
                 if (zipSyn.isNotBlank()) {
-                    Text(
-                        zipSyn,
-                        color = TextSecondary,
-                        fontSize = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 3.dp)
-                    )
+                    EpisodeSynopsis(zipSyn, isTv)
                 }
             }
             // Filler is a fact about the EPISODE, not about this
@@ -4950,14 +5004,7 @@ internal fun DetailsEpisodeRow(
             val epSummary = cleanSynopsisText(zipSynopsis).takeIf { it.isNotBlank() }
                 ?: cleanSynopsisText(sep.summary).takeIf { it.isNotBlank() }
             if (!epSummary.isNullOrBlank()) {
-                Text(
-                    epSummary,
-                    color = TextSecondary,
-                    fontSize = 14.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 3.dp)
-                )
+                EpisodeSynopsis(epSummary, isTv)
             }
             if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
                 val leftSec = (prog.positionMs / 1000).toInt()
@@ -4984,11 +5031,149 @@ internal fun DetailsEpisodeRow(
             }
         }
       }
-      DetailsWatchedToggle(
-          isWatched = watchedEp > 0 && epNum <= watchedEp,
-          isTv = isTv,
-          onToggle = { onToggleWatched(epNum) }
-      )
+      if (isTv) {
+          DetailsWatchedToggle(
+              isWatched = watchedEp > 0 && epNum <= watchedEp,
+              isTv = isTv,
+              onToggle = { onToggleWatched(epNum) }
+          )
+      } else {
+          // Phone: eye over download, one 40dp column —
+          // both doors visible, title keeps its width.
+          Column(
+              modifier = Modifier.padding(start = 8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              horizontalAlignment = Alignment.CenterHorizontally
+          ) {
+              DetailsWatchedToggle(
+                  isWatched = watchedEp > 0 && epNum <= watchedEp,
+                  isTv = isTv,
+                  onToggle = { onToggleWatched(epNum) }
+              )
+              if (onDownload != null) {
+                  PhoneEpisodeDownloadButton(
+                      item = downloadItem,
+                      onDownload = { onDownload(epNum) }
+                  )
+              }
+          }
+      }
+    }
+}
+
+/**
+ * Episode synopsis (1.18.3, owner: cut at two lines with
+ * no way to read the rest). Phone: two lines + a plain
+ * "More" tap that opens the full text in place ("Less"
+ * folds it). TV keeps the shipped two-line clamp — a
+ * nested tap target inside the row's content stop would
+ * be a focus trap there.
+ */
+@Composable
+internal fun EpisodeSynopsis(text: String, isTv: Boolean) {
+    var expanded by remember(text) { mutableStateOf(false) }
+    val longEnough = text.length > 90
+    Column {
+        Text(
+            text,
+            color = TextSecondary,
+            fontSize = 14.sp,
+            maxLines = if (!isTv && expanded) Int.MAX_VALUE else 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .padding(top = 3.dp)
+                .then(
+                    if (!isTv && longEnough) {
+                        Modifier.clickable { expanded = !expanded }
+                    } else {
+                        Modifier
+                    }
+                )
+        )
+        if (!isTv && longEnough) {
+            Text(
+                if (expanded) "Less" else "More",
+                color = MaterialTheme.colorScheme.primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 4.dp, horizontal = 2.dp)
+            )
+        }
+    }
+}
+
+/**
+ * The phone episode row's download door (1.18.3): state
+ * from the engine, in the eye button's own 40dp round
+ * shape. Not downloaded / failed → tap downloads (or
+ * retries); queued/downloading → progress ring, tap
+ * cancels; downloaded → check, tap deletes. Plain
+ * streams only is the engine's rule — a protected
+ * stream lands as a FAILED item with plain words on
+ * the Downloads screen, exactly as the TV road does.
+ */
+@Composable
+internal fun PhoneEpisodeDownloadButton(
+    item: DownloadItem?,
+    onDownload: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val state = item?.state
+    val label = when (state) {
+        DownloadState.DONE -> "Downloaded — tap to delete"
+        DownloadState.DOWNLOADING -> "Downloading — tap to cancel"
+        DownloadState.QUEUED -> "Queued — tap to cancel"
+        DownloadState.FAILED -> "Download failed — tap to retry"
+        null -> "Download episode"
+    }
+    androidx.compose.material3.IconButton(
+        onClick = {
+            when (state) {
+                DownloadState.DONE ->
+                    item?.let { DownloadEngine.deleteItem(context, it.id) }
+                DownloadState.DOWNLOADING, DownloadState.QUEUED ->
+                    item?.let { DownloadEngine.cancel(it.id) }
+                else -> onDownload()
+            }
+        },
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                if (state == DownloadState.DONE) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    SurfaceVariantDark
+                }
+            )
+    ) {
+        when (state) {
+            DownloadState.DONE -> Icon(
+                Icons.Filled.Check,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+            DownloadState.DOWNLOADING, DownloadState.QUEUED ->
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(20.dp)
+                )
+            else -> Icon(
+                Icons.Filled.Download,
+                contentDescription = label,
+                tint = if (state == DownloadState.FAILED) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    Color.White
+                },
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
@@ -5085,7 +5270,6 @@ internal fun DetailsWatchedToggle(
     androidx.compose.material3.IconButton(
         onClick = onToggle,
         modifier = Modifier
-            .padding(start = 8.dp)
             .size(40.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(

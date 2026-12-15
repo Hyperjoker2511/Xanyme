@@ -896,7 +896,8 @@ internal fun SourceResultsGrid(
             )
             Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
         } else {
-            Triple(GridCells.Fixed(3), 112.dp, 168.dp)
+            val w = (viewportWDp - sidePad.value.toInt() * 2 - 24) / 3
+            Triple(GridCells.Fixed(3), w.dp, (w * 1.5f).dp)
         }
     LazyVerticalGrid(
         columns = gridColumns,
@@ -904,7 +905,10 @@ internal fun SourceResultsGrid(
         // TV safe margins on the sides (1.2.0): the
         // grid previously padded 16dp all round, which
         // put the outer columns under the TV's crop.
-        contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
+        contentPadding = PaddingValues(
+            start = sidePad, end = sidePad, top = 16.dp,
+            bottom = if (isTv) 16.dp else 104.dp
+        ),
         horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
         modifier = Modifier.fillMaxSize().testTag("source_grid")

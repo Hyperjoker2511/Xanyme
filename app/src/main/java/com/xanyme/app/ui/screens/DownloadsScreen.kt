@@ -124,12 +124,16 @@ fun DownloadsScreen(
     val usedBytes = DownloadStore.totalDownloadedBytes(context)
     val freeBytes = File(context.filesDir.absolutePath).usableSpace
     val storageLine = "$doneCount episode${if (doneCount == 1) "" else "s"} downloaded · " +
-        "${humanBytes(usedBytes)} used · ${humanBytes(freeBytes)} free on this box"
+        "${humanBytes(usedBytes)} used · ${humanBytes(freeBytes)} free on this ${if (isTv) "box" else "device"}"
 
     if (isTv) {
         DownloadsTv(items, storageLine, onPlay = { play(it) }, onBrowseHome = onBrowseHome)
     } else {
-        DownloadsPhone(items, storageLine, onPlay = { play(it) })
+        DownloadsPhone(
+            items, storageLine,
+            onPlay = { play(it) },
+            onBrowseHome = onBrowseHome
+        )
     }
 }
 
@@ -358,7 +362,8 @@ private fun TvActionButton(
 private fun DownloadsPhone(
     items: List<DownloadItem>,
     storageLine: String,
-    onPlay: (DownloadItem) -> Unit
+    onPlay: (DownloadItem) -> Unit,
+    onBrowseHome: () -> Unit = {}
 ) {
     val context = LocalContext.current
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -380,13 +385,22 @@ private fun DownloadsPhone(
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(onClick = onBrowseHome) { Text("Go to Home") }
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout
+                    .PaddingValues(bottom = 104.dp)
+            ) {
                 itemsIndexed(items, key = { _, item -> item.id }) { _, item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AsyncImage(
@@ -403,7 +417,9 @@ private fun DownloadsPhone(
                             Text(
                                 text = item.title,
                                 style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style
+                                    .TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "Episode ${item.episodeNumber}",

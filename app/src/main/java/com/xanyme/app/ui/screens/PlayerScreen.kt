@@ -1570,7 +1570,13 @@ private fun PlayerCore(
     // only way, and the owner called that "very bad".
     // 1.18.2 (owner): Play goes straight to fullscreen
     // video on phone. TV unaffected (effect gates !isTv).
-    var fullScreen by remember { mutableStateOf(!context.isTv()) }
+    // 1.18.3: keyed on the episode — every play starts
+    // fullscreen again, even when this core is reused for
+    // the next episode (local road) or a fresh play after
+    // backing out of one the viewer had un-fullscreened.
+    var fullScreen by remember(mediaId, episodeNumber) {
+        mutableStateOf(!context.isTv())
+    }
     // Player settings + tracks (1.1.6): the stream's real track
     // list, refreshed on every onTracksChanged; the separate-file
     // audio pick (-1 = the video's own audio, >= 0 = an index into
@@ -1739,9 +1745,17 @@ private fun PlayerCore(
         PlayerFullscreenOwner.token = fullscreenToken
         val activity = context.findActivity() ?: return@LaunchedEffect
         activity.requestedOrientation = if (fullScreen) {
-            // 1.18.2: portrait allowed too — full sensor,
-            // rotation respected, never forced landscape.
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            // 1.18.3 (owner regression): 1.18.2's plain
+            // SENSOR never turned the phone — held in
+            // portrait it stayed portrait, the video a
+            // strip over the poster art, and the toggle
+            // could not fix it (both states were portrait).
+            // Restore the pre-1.18.2 working behaviour:
+            // fullscreen IS sensor landscape (both
+            // landscape sides); the exit button returns
+            // to portrait/unspecified, and entering again
+            // goes landscape again, every time.
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
@@ -1755,11 +1769,15 @@ private fun PlayerCore(
         }
     }
     // Leaving the player must never strand the phone sideways
-    // (1.12.0): if the core goes away with full screen on, the
-    // orientation and the bars are restored on dispose.
+    // (1.12.0): the OWNING core restores orientation + bars on
+    // dispose, whatever state it leaves in (1.18.3: the old
+    // fullScreen-only guard left a stale owner token behind
+    // after an exit-then-back).
+    // A non-owner (the next episode's core already took over)
+    // touches nothing, so next-episode stays fullscreen.
     DisposableEffect(Unit) {
         onDispose {
-            if (fullScreen && !isTv &&
+            if (!isTv &&
                 PlayerFullscreenOwner.token === fullscreenToken
             ) {
                 PlayerFullscreenOwner.token = null
@@ -3861,9 +3879,20 @@ private fun PlayerCore(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     if (title.isNotBlank()) {
-                        Text(title, color = Color.White, fontSize = 15.sp, maxLines = 1)
+                        Text(
+                            title, color = Color.White, fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style
+                                .TextOverflow.Ellipsis
+                        )
                     }
-                    Text(episodeLabel, color = Color.White, fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
+                    Text(
+                        episodeLabel, color = Color.White, fontSize = 18.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style
+                            .TextOverflow.Ellipsis
+                    )
                 }
                 // Next episode's ONE home is the centre cluster
                 // (1.5.0): the unlabelled top-bar icon the audit
@@ -3878,6 +3907,62 @@ private fun PlayerCore(
                     Icon(Icons.Filled.Settings, contentDescription = "Playback settings", tint = Color.White)
                 }
             }
+            // Quick doors (audio / subtitles / source / full
+            // screen), one block both faces compose: TV keeps
+            // them in the seek row; the phone gets its own row
+            // under a full-width seek bar (1.18.3 audit: in one
+            // row the seek slider was crushed to ~100dp).
+            val quickDoors: @Composable () -> Unit = {
+                // Audio / Subtitles quick doors (1.5.0): the two
+                // choices a viewer reaches for mid-episode open
+                // the SAME settings panel, pre-expanded to that
+                // section — the panel, its focus restore and its
+                // track logic are reused verbatim; these are
+                // doors, not a second implementation.
+                IconButton(
+                    onClick = { settingsSection = "audio"; settingsOpen = true },
+                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                ) {
+                    Icon(Icons.Filled.Audiotrack, contentDescription = "Audio tracks", tint = Color.White)
+                }
+                IconButton(
+                    onClick = { settingsSection = "subs"; settingsOpen = true },
+                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                ) {
+                    Icon(Icons.Filled.Subtitles, contentDescription = "Subtitles", tint = Color.White)
+                }
+                // Source quick door (1.17.0, spec §4): the phone
+                // bottom bar's quick-door row (Audio / Subtitles /
+                // Full screen) has a natural slot for the same
+                // door — it opens the same sources panel; no bar
+                // restructuring was needed, so the switcher is
+                // NOT TV-only.
+                if (switchLoader != null && sourceOptions.size > 1) {
+                    IconButton(
+                        onClick = { sourcesOpen = true },
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                    ) {
+                        Icon(Icons.Filled.SwapHoriz, contentDescription = "Source", tint = Color.White)
+                    }
+                }
+                // Full screen (1.12.0, phone only): the button
+                // beside Subtitles in the bottom bar — see the
+                // fullScreen effect at the core's head for what
+                // it drives. TV never composes it (a TV is
+                // already the whole screen).
+                if (!isTv) {
+                    IconButton(
+                        onClick = { fullScreen = !fullScreen },
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                    ) {
+                        Icon(
+                            if (fullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                            contentDescription = if (fullScreen) "Exit full screen" else "Full screen",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
             // Bottom bar — ONE full-width seek bar with the times
             // at both ends, on a bottom gradient scrim (Crunchyroll
             // study A8/A12, 1.1.9; 1.5.0 adds the Audio/Subtitles
@@ -3885,7 +3970,7 @@ private fun PlayerCore(
             // ProgressSlider role: the seek-to-any-part control.
             // Play, ±10s and Next live in the centre cluster;
             // speed + previous episode stay in the settings panel.
-            Row(
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -3901,9 +3986,12 @@ private fun PlayerCore(
                             )
                         )
                     )
-                    .padding(horizontal = sidePad, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = sidePad, vertical = 12.dp)
             ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
                 Text(fmt(positionMs), color = Color.White, fontSize = 15.sp)
                 Box(modifier = Modifier.weight(1f).padding(horizontal = 16.dp)) {
                     Slider(
@@ -3960,55 +4048,15 @@ private fun PlayerCore(
                     }
                 }
                 Text(fmt(durationMs), color = Color.White, fontSize = 15.sp)
-                // Audio / Subtitles quick doors (1.5.0): the two
-                // choices a viewer reaches for mid-episode open
-                // the SAME settings panel, pre-expanded to that
-                // section — the panel, its focus restore and its
-                // track logic are reused verbatim; these are
-                // doors, not a second implementation.
-                IconButton(
-                    onClick = { settingsSection = "audio"; settingsOpen = true },
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                ) {
-                    Icon(Icons.Filled.Audiotrack, contentDescription = "Audio tracks", tint = Color.White)
-                }
-                IconButton(
-                    onClick = { settingsSection = "subs"; settingsOpen = true },
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                ) {
-                    Icon(Icons.Filled.Subtitles, contentDescription = "Subtitles", tint = Color.White)
-                }
-                // Source quick door (1.17.0, spec §4): the phone
-                // bottom bar's quick-door row (Audio / Subtitles /
-                // Full screen) has a natural slot for the same
-                // door — it opens the same sources panel; no bar
-                // restructuring was needed, so the switcher is
-                // NOT TV-only.
-                if (switchLoader != null && sourceOptions.size > 1) {
-                    IconButton(
-                        onClick = { sourcesOpen = true },
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(Icons.Filled.SwapHoriz, contentDescription = "Source", tint = Color.White)
-                    }
-                }
-                // Full screen (1.12.0, phone only): the button
-                // beside Subtitles in the bottom bar — see the
-                // fullScreen effect at the core's head for what
-                // it drives. TV never composes it (a TV is
-                // already the whole screen).
-                if (!isTv) {
-                    IconButton(
-                        onClick = { fullScreen = !fullScreen },
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(
-                            if (fullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                            contentDescription = if (fullScreen) "Exit full screen" else "Full screen",
-                            tint = Color.White
-                        )
-                    }
-                }
+                if (isTv) quickDoors()
+              }
+              if (!isTv) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) { quickDoors() }
+              }
             }
             // Centre cluster (1.5.0, Material 3 player): the
             // M3 centreControls shape — SeekBack · PlayPause ·
@@ -4031,6 +4079,8 @@ private fun PlayerCore(
             // the buttons seek by it and their icons carry no
             // baked-in number (the old Replay10/Forward10 pair
             // hard-coded 10 s in both the step and the glyph).
+            // 1.18.3 audit: phone sizes shrink so the whole
+            // cluster + Next fits 411dp (Next was cut off).
             Row(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -4041,7 +4091,7 @@ private fun PlayerCore(
                         scaleY = s
                     },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (isTv) 16.dp else 8.dp)
             ) {
                 IconButton(
                     onClick = {
@@ -4051,18 +4101,18 @@ private fun PlayerCore(
                         positionMs = target
                     },
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(if (isTv) 72.dp else 56.dp)
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(
                         Icons.Filled.FastRewind,
                         contentDescription = "Back $skipAmountSec seconds",
                         tint = Color.White,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(if (isTv) 40.dp else 32.dp)
                     )
                 }
                 Box(
-                    modifier = Modifier.size(96.dp),
+                    modifier = Modifier.size(if (isTv) 96.dp else 76.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedContent(
@@ -4078,13 +4128,13 @@ private fun PlayerCore(
                         if (isBuffering) {
                             CircularProgressIndicator(
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(52.dp)
+                                modifier = Modifier.size(if (isTv) 52.dp else 44.dp)
                             )
                         } else {
                             IconButton(
                                 onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
                                 modifier = Modifier
-                                    .size(96.dp)
+                                    .size(if (isTv) 96.dp else 76.dp)
                                     .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                             ) {
                                 AnimatedContent(
@@ -4101,7 +4151,7 @@ private fun PlayerCore(
                                         if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                         contentDescription = if (playing) "Pause" else "Play",
                                         tint = Color.White,
-                                        modifier = Modifier.size(72.dp)
+                                        modifier = Modifier.size(if (isTv) 72.dp else 56.dp)
                                     )
                                 }
                             }
@@ -4116,14 +4166,14 @@ private fun PlayerCore(
                         positionMs = target
                     },
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(if (isTv) 72.dp else 56.dp)
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(
                         Icons.Filled.FastForward,
                         contentDescription = "Forward $skipAmountSec seconds",
                         tint = Color.White,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(if (isTv) 40.dp else 32.dp)
                     )
                 }
                 if (onNext != null) {
@@ -4135,7 +4185,7 @@ private fun PlayerCore(
                         ),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                         modifier = Modifier
-                            .height(56.dp)
+                            .height(if (isTv) 56.dp else 48.dp)
                             .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     ) {
                         Icon(
@@ -4146,7 +4196,7 @@ private fun PlayerCore(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             "Next",
-                            fontSize = 17.sp,
+                            fontSize = if (isTv) 17.sp else 15.sp,
                             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                         )
                     }

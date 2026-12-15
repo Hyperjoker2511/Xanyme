@@ -13,6 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -85,6 +87,7 @@ import kotlinx.coroutines.launch
  * proves the tokens with `GET /users/@me` before saving. The
  * code and tokens are never logged or written to Diagnostics.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MalSignInPanel(
     isTv: Boolean,
@@ -243,10 +246,10 @@ fun MalSignInPanel(
         } catch (t: Throwable) {
             webViewFailed = true
             manualVisible = true
-            statusLine = "This TV can't show the MyAnimeList sign-in page — " +
+            statusLine = This device can't show the MyAnimeList sign-in page — " +
                 "use the code option below"
             recordFailure(
-                "This TV can't show the MyAnimeList sign-in page",
+                "This device can't show the MyAnimeList sign-in page",
                 plainReason(t)
             )
         }
@@ -387,7 +390,7 @@ fun MalSignInPanel(
                 }
                 if (webViewFailed) {
                     Text(
-                        "This TV can't show the MyAnimeList sign-in page",
+                        "This device can't show the MyAnimeList sign-in page",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyLarge
                     )
@@ -453,7 +456,10 @@ fun MalSignInPanel(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = {
                                 copyText(

@@ -116,7 +116,10 @@ fun HistoryScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = sidePad)
+            .padding(horizontal = sidePad),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            bottom = if (isTv) 0.dp else 104.dp
+        )
     ) {
         item {
             Column(modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)) {
@@ -147,7 +150,9 @@ fun HistoryScreen(
                     // had NO focusable element at all): a
                     // real button, in plain words — it is
                     // also the page host's fallback anchor.
-                    if (isTv) {
+                    // 1.18.3: the phone gets the same door
+                    // (its empty page was a dead end).
+                    run {
                         Button(
                             onClick = onBrowse,
                             colors = ButtonDefaults.buttonColors(
@@ -277,7 +282,10 @@ private fun HistoryRow(
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(if (isTv) du(180f) else 180.dp)
+                            .then(
+                                if (isTv) Modifier.width(du(180f))
+                                else Modifier.weight(1f)
+                            )
                             .height(if (isTv) du(5f) else 5.dp)
                             .clip(RoundedCornerShape(50))
                             .background(Color.Black.copy(alpha = 0.55f))

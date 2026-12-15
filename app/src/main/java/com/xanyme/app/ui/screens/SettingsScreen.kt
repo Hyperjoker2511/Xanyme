@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +61,8 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -184,10 +189,6 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     }
     var subLang by remember {
         mutableStateOf(playerPrefs.getString(PlayerPrefs.KEY_SUB_LANG, "") ?: "")
-    }
-    fun cycleLanguage(current: String): String {
-        val idx = languageOptions.indexOf(current)
-        return languageOptions[(idx + 1) % languageOptions.size]
     }
     val sidePad = SafeMargins.margin(context, isTv)
     // Screen edges check (1.2.0, R3): the overlay draws a frame at
@@ -398,7 +399,10 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             .fillMaxHeight()
             .then(if (isTv) Modifier.fillMaxWidth(0.6f) else Modifier.fillMaxWidth())
             .padding(horizontal = sidePad),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            bottom = 104.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             Text(
@@ -408,6 +412,35 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     fontSize = if (isTv) 32.sp else 28.sp
                 ),
                 modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
+            )
+        }
+        // Accounts first (1.18.3, owner: sign-in was "way
+        // bottom can't find"): AniList + MyAnimeList cards
+        // sit directly under the title, sign-in state and
+        // the Primary tracker choice with them. Same doors,
+        // same stores — only the position changed.
+        item { SettingGroup("Accounts & sync") }
+        item {
+            AniListDoor(
+                isTv = isTv,
+                authTick = aniListAuthTick,
+                showGroup = false,
+                onOpenSignIn = { aniListPanelOpen = true },
+                onAuthChanged = { aniListAuthTick++ }
+            )
+        }
+        item {
+            MalDoor(
+                isTv = isTv,
+                authTick = malAuthTick,
+                primaryTracker = primaryTracker,
+                showGroup = false,
+                onOpenSignIn = { malPanelOpen = true },
+                onAuthChanged = { malAuthTick++ },
+                onPrimaryTrackerChange = {
+                    primaryTracker = it
+                    MalAuth.setPrimaryTracker(context, it)
+                }
             )
         }
         item { SettingGroup("Playback") }
@@ -448,29 +481,30 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         }
         item {
-            SettingRow(
+            SettingChoiceRow(
                 "Buffer",
                 "How much video is kept ready ahead of the picture",
-                tvBufferLabel(phoneBufferPreset),
-                isTv = isTv
-            ) {
-                val order = listOf(
-                    PlaybackSettings.BufferPreset.LIGHT,
-                    PlaybackSettings.BufferPreset.STANDARD,
-                    PlaybackSettings.BufferPreset.GENEROUS
+                options = listOf(
+                    PlaybackSettings.BufferPreset.LIGHT.name to "Light",
+                    PlaybackSettings.BufferPreset.STANDARD.name to "Standard",
+                    PlaybackSettings.BufferPreset.GENEROUS.name to "Generous"
+                ),
+                selected = phoneBufferPreset
+            ) { name ->
+                phoneBufferPreset = name
+                PlaybackSettings.setPreset(
+                    context,
+                    PlaybackSettings.BufferPreset.valueOf(name)
                 )
-                val current = PlaybackSettings.BufferPreset.valueOf(phoneBufferPreset)
-                val next = order[(order.indexOf(current) + 1) % order.size]
-                phoneBufferPreset = next.name
-                PlaybackSettings.setPreset(context, next)
             }
         }
         item {
             SettingRow(
                 "Playback cache",
-                "Video kept on this device for smoother replay — tap to clear it",
+                "Video kept on this device for smoother replay",
                 tvFormatBytes(phoneCacheBytes),
-                isTv = isTv
+                isTv = isTv,
+                trailingButton = "Clear"
             ) {
                 settingsScope.launch {
                     withContext(Dispatchers.IO) { PlaybackCache.clear(context) }
@@ -479,14 +513,16 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         }
         item {
-            SettingRow(
+            SettingChoiceRow(
                 "Audio language",
                 "The dub language new episodes try first, when the source offers it",
-                audioLang.ifBlank { "Any" },
-                isTv = isTv
+                options = languageOptions.map {
+                    it to it.ifBlank { "Any" }
+                },
+                selected = audioLang
             ) {
-                audioLang = cycleLanguage(audioLang)
-                playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, audioLang).apply()
+                audioLang = it
+                playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, it).apply()
             }
         }
         item { SettingGroup("Subtitles") }
@@ -498,43 +534,44 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         }
         item {
-            SettingRow(
+            SettingChoiceRow(
                 "Subtitle language",
                 "The subtitle language new episodes try first, when the source offers it",
-                subLang.ifBlank { "Any" },
-                isTv = isTv
+                options = languageOptions.map {
+                    it to it.ifBlank { "Any" }
+                },
+                selected = subLang
             ) {
-                subLang = cycleLanguage(subLang)
-                playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, subLang).apply()
+                subLang = it
+                playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, it).apply()
             }
         }
         item { SettingGroup("Connection — DNS") }
         item {
-            SettingRow(
+            SettingChoiceRow(
                 "DNS-over-HTTPS",
-                "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites",
-                when (dnsMode) {
-                    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE -> "Google"
-                    eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM -> "Custom"
-                    eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Off"
-                    else -> "Cloudflare"
-                },
-                isTv = isTv
-            ) {
-                val next = when (dnsMode) {
-                    eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE ->
-                        eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE
-                    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE ->
-                        eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM
-                    eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM ->
-                        eu.kanade.tachiyomi.network.DNS_MODE_OFF
-                    else -> eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE
-                }
-                if (next == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM) {
+                "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites. Default uses your network's DNS; Cloudflare is Xanyme's shipped choice.",
+                options = listOf(
+                    eu.kanade.tachiyomi.network.DNS_MODE_OFF to "Default",
+                    eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE to "Cloudflare",
+                    eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE to "Google",
+                    eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM to "Custom"
+                ),
+                selected = dnsMode
+            ) { mode ->
+                // Every choice directly reachable, any time
+                // (1.18.3: the old cycle trapped the viewer —
+                // Google's next step was the Custom dialog,
+                // and cancelling it looped back to Google,
+                // so Default/Off could not be reached).
+                if (mode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM) {
                     dnsDialogOpen = true
                 } else {
-                    dnsMode = next
-                    runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(next) }
+                    dnsMode = mode
+                    runCatching {
+                        eu.kanade.tachiyomi.network.NetworkHelper.get()
+                            .setDnsMode(mode)
+                    }
                 }
             }
         }
@@ -544,33 +581,37 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Screen edges",
                 "Show a test frame and set the margin your TV actually displays — it applies across the app",
                 "${SafeMargins.storedDp(context)}dp",
-                isTv = isTv
+                isTv = isTv,
+                trailingButton = "Adjust"
             ) {
                 edgesCandidate = SafeMargins.storedDp(context)
                 edgesOpen = true
             }
         }
         item {
-            SettingRow(
+            SettingChoiceRow(
                 "Poster size",
                 "How big posters are on Home and in your library",
-                PosterSizeSetting.label(phonePosterSize),
-                isTv = isTv
+                options = PosterSizeSetting.values.map {
+                    it to PosterSizeSetting.label(it)
+                },
+                selected = phonePosterSize
             ) {
-                val values = PosterSizeSetting.values
-                val next = values[(values.indexOf(phonePosterSize) + 1) % values.size]
-                phonePosterSize = next
-                PosterSizeSetting.select(context, next)
+                phonePosterSize = it
+                PosterSizeSetting.select(context, it)
             }
         }
         item { SettingGroup("Theme") }
         item {
-            SettingRow(
+            SettingChoiceRow(
                 "Accent colour",
                 "The colour used for buttons, focus and progress",
-                AccentStore.current.name,
-                isTv = isTv
-            ) { accentOpen = true }
+                options = AccentStore.presets.map { it.name to it.name },
+                selected = AccentStore.current.name
+            ) { name ->
+                AccentStore.presets.firstOrNull { it.name == name }
+                    ?.let { AccentStore.select(context, it) }
+            }
         }
         item { SettingGroup("Help") }
         item {
@@ -578,7 +619,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Diagnostics",
                 "Saved details of source and playback problems — the app keeps the evidence itself",
                 "View",
-                isTv = isTv
+                isTv = isTv,
+                trailingButton = "View"
             ) { onOpenDiagnostics() }
         }
         item {
@@ -586,7 +628,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Install self-test",
                 "Runs the four-leg check — search, episodes, video links, play link — on every switched-on source",
                 phoneSelfTestStatus ?: "Run",
-                isTv = isTv
+                isTv = isTv,
+                trailingButton = "Run"
             ) {
                 if (phoneSelfTestStatus != "Checking…") {
                     phoneSelfTestStatus = "Checking…"
@@ -619,7 +662,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Back up my data",
                 "Library, progress, source picks and settings in one file, at ${com.xanyme.app.data.BackupStore.displayPath(context)}",
                 "Back up",
-                isTv = isTv
+                isTv = isTv,
+                trailingButton = "Back up"
             ) {
                 settingsScope.launch {
                     backupStatus = try {
@@ -641,7 +685,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Restore from backup",
                 "Restoring adds what's in the backup and overwrites the same shows here — it never deletes anything",
                 "Restore",
-                isTv = isTv
+                isTv = isTv,
+                trailingButton = "Restore"
             ) {
                 settingsScope.launch {
                     backupStatus = try {
@@ -682,34 +727,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
-        item {
-            AniListDoor(
-                isTv = isTv,
-                authTick = aniListAuthTick,
-                onOpenSignIn = { aniListPanelOpen = true },
-                onAuthChanged = { aniListAuthTick++ }
-            )
-        }
-        item {
-            MalDoor(
-                isTv = isTv,
-                authTick = malAuthTick,
-                primaryTracker = primaryTracker,
-                onOpenSignIn = { malPanelOpen = true },
-                onAuthChanged = { malAuthTick++ },
-                onPrimaryTrackerChange = {
-                    primaryTracker = it
-                    MalAuth.setPrimaryTracker(context, it)
-                }
-            )
-        }
         item { SettingGroup("About") }
         item {
             SettingRow(
                 "Update",
-                "Xanyme checks GitHub for a newer version, at most once a day — tap to check now",
+                "Xanyme checks GitHub for a newer version, at most once a day",
                 phoneUpdateStatus ?: "Check",
-                isTv = isTv
+                isTv = isTv,
+                trailingButton = "Check"
             ) {
                 settingsScope.launch {
                     // checkDetailed (audit D5): a failed check
@@ -722,7 +747,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     ) {
                         is UpdateNotice.CheckResult.Available -> "${result.version} available"
                         UpdateNotice.CheckResult.UpToDate -> "Up to date"
-                        else -> "Couldn't check — tap to try again"
+                        else -> "Couldn't check — try again"
                     }
                 }
             }
@@ -732,7 +757,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Telegram group",
                 "News, help and suggestions with other Xanyme viewers — t.me/xreader_xanyme",
                 "Open",
-                isTv = isTv
+                isTv = isTv,
+                trailingButton = "Open"
             ) { openTelegramGroup(context) }
         }
         item {
@@ -753,7 +779,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Data from AniList",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp, bottom = 48.dp)
+                modifier = Modifier.padding(top = 8.dp, bottom = 16.dp)
             )
         }
     }
@@ -773,7 +799,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     Text(
                         "Paste a DNS-over-HTTPS address, like https://dns.example.com/dns-query. " +
                             "If it can't be reached, the app falls back to system DNS — nothing breaks. " +
-                            "Pick Cloudflare, Google or Off any time to leave it.",
+                            "Pick Default, Cloudflare or Google any time to leave it.",
                         fontSize = 14.sp
                     )
                     androidx.compose.material3.OutlinedTextField(
@@ -1126,6 +1152,7 @@ private fun AccentPickerDialog(
 internal fun AniListDoor(
     isTv: Boolean,
     authTick: Int = 0,
+    showGroup: Boolean = true,
     onOpenSignIn: () -> Unit,
     onAuthChanged: () -> Unit
 ) {
@@ -1141,14 +1168,15 @@ internal fun AniListDoor(
     val expired = signedIn && AniListAuth.isExpired(context)
     val username = AniListAuth.username(context).orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SettingGroup("AniList")
+        if (showGroup) SettingGroup("AniList")
         when {
             !signedIn -> {
                 SettingRow(
                     "AniList",
-                    "Sync your library with your AniList list",
+                    "Not signed in — sync your library with your AniList list",
                     "Sign in",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sign in"
                 ) { onOpenSignIn() }
             }
             expired -> {
@@ -1162,13 +1190,15 @@ internal fun AniListDoor(
                     "Sign in again",
                     "Your AniList sign-in has expired",
                     "Sign in",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sign in"
                 ) { onOpenSignIn() }
                 SettingRow(
                     "Sign out",
-                    "Stop syncing with AniList — your library stays on this TV",
+                    "Stop syncing with AniList — your library stays on this device",
                     "Sign out",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sign out"
                 ) { signOutConfirmOpen = true }
             }
             else -> {
@@ -1185,7 +1215,8 @@ internal fun AniListDoor(
                         ?: AniListAuth.lastSyncSummary(context)
                         ?: "Not synced yet",
                     "Sync",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sync"
                 ) {
                     // A run already in flight is not re-entered:
                     // the facade's uiState is the guard.
@@ -1198,9 +1229,10 @@ internal fun AniListDoor(
                 }
                 SettingRow(
                     "Sign out",
-                    "Stop syncing with AniList — your library stays on this TV",
+                    "Stop syncing with AniList — your library stays on this device",
                     "Sign out",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sign out"
                 ) { signOutConfirmOpen = true }
             }
         }
@@ -1220,7 +1252,7 @@ internal fun AniListDoor(
             },
             text = {
                 Text(
-                    "Your library stays on this TV. Xanyme will stop reading and updating your AniList list.",
+                    "Your library stays on this device. Xanyme will stop reading and updating your AniList list.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge
                 )
@@ -1276,6 +1308,7 @@ internal fun MalDoor(
     isTv: Boolean,
     authTick: Int = 0,
     primaryTracker: String,
+    showGroup: Boolean = true,
     onOpenSignIn: () -> Unit,
     onAuthChanged: () -> Unit,
     onPrimaryTrackerChange: (String) -> Unit
@@ -1290,14 +1323,15 @@ internal fun MalDoor(
     val expired = signedIn && MalAuth.isExpired(context)
     val username = MalAuth.username(context).orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SettingGroup("MyAnimeList")
+        if (showGroup) SettingGroup("MyAnimeList")
         when {
             !signedIn -> {
                 SettingRow(
                     "MyAnimeList",
-                    "Optional second list — sync your library with MyAnimeList too",
+                    "Not signed in — optional second list, sync your library with MyAnimeList too",
                     "Sign in",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sign in"
                 ) { onOpenSignIn() }
             }
             expired -> {
@@ -1311,13 +1345,15 @@ internal fun MalDoor(
                     "Sign in again",
                     "Your MyAnimeList sign-in has expired",
                     "Sign in",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sign in"
                 ) { onOpenSignIn() }
                 SettingRow(
                     "Sign out",
                     "Stop syncing with MyAnimeList — your library stays on this device",
                     "Sign out",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sign out"
                 ) { signOutConfirmOpen = true }
             }
             else -> {
@@ -1334,7 +1370,8 @@ internal fun MalDoor(
                         ?: MalAuth.lastSyncSummary(context)
                         ?: "Not synced yet",
                     "Sync",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sync"
                 ) {
                     if (syncUiState !is SyncUiState.Running) {
                         doorScope.launch {
@@ -1347,22 +1384,36 @@ internal fun MalDoor(
                     "Sign out",
                     "Stop syncing with MyAnimeList — your library stays on this device",
                     "Sign out",
-                    isTv = isTv
+                    isTv = isTv,
+                    trailingButton = "Sign out"
                 ) { signOutConfirmOpen = true }
             }
         }
-        SettingRow(
-            "Primary tracker",
-            "Your main list — progress still goes to both when both are connected, and the higher episode count wins",
-            if (primaryTracker == MalAuth.TRACKER_MAL) "MyAnimeList" else "AniList",
-            isTv = isTv
-        ) {
-            onPrimaryTrackerChange(
-                if (primaryTracker == MalAuth.TRACKER_MAL) {
-                    MalAuth.TRACKER_ANILIST
-                } else {
-                    MalAuth.TRACKER_MAL
-                }
+        if (isTv) {
+            SettingRow(
+                "Primary tracker",
+                "Your main list — progress still goes to both when both are connected, and the higher episode count wins",
+                if (primaryTracker == MalAuth.TRACKER_MAL) "MyAnimeList" else "AniList",
+                isTv = isTv
+            ) {
+                onPrimaryTrackerChange(
+                    if (primaryTracker == MalAuth.TRACKER_MAL) {
+                        MalAuth.TRACKER_ANILIST
+                    } else {
+                        MalAuth.TRACKER_MAL
+                    }
+                )
+            }
+        } else {
+            SettingChoiceRow(
+                "Primary tracker",
+                "Your main list — progress still goes to both when both are connected, and the higher episode count wins",
+                options = listOf(
+                    MalAuth.TRACKER_ANILIST to "AniList",
+                    MalAuth.TRACKER_MAL to "MyAnimeList"
+                ),
+                selected = primaryTracker,
+                onSelect = onPrimaryTrackerChange
             )
         }
     }
@@ -1443,6 +1494,10 @@ internal fun SettingRow(
     value: String,
     isTv: Boolean,
     modifier: Modifier = Modifier,
+    // 1.18.3 M3 phone rebuild: a real button tapped
+    // directly, instead of hunting the whole row. TV
+    // keeps the value text + row select (D-pad).
+    trailingButton: String? = null,
     onClick: () -> Unit
 ) {
     val rowShape = RoundedCornerShape(12.dp)
@@ -1479,14 +1534,120 @@ internal fun SettingRow(
                     )
                 )
             }
-            Text(
-                value,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = if (isTv) 16.sp else 15.sp,
-                    fontWeight = FontWeight.Medium
+            if (!isTv && trailingButton != null) {
+                if (value.isNotBlank() && value != trailingButton) {
+                    Text(
+                        value,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 12.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                OutlinedButton(
+                    onClick = onClick,
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Text(trailingButton, maxLines = 1, softWrap = false)
+                }
+            } else {
+                // Gap so the description never runs into the
+                // value (owner photo: "TV48dp", "your Standard").
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    value,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = if (isTv) 16.sp else 15.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+/**
+ * M3 choice row (1.18.3 phone Settings rebuild): headline
+ * + supporting text + inline FilterChips tapped directly
+ * — no cycle-on-row-tap, every option visible, the
+ * current one filled. Phone only; TV keeps its picker.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingChoiceRow(
+    label: String,
+    description: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    val rowShape = RoundedCornerShape(16.dp)
+    Surface(
+        shape = rowShape,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text(
+                label,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp)
             )
+            Text(
+                description,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp)
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for ((value, optionLabel) in options) {
+                    val isSelected = value == selected
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelect(value) },
+                        label = {
+                            Text(
+                                optionLabel,
+                                fontSize = 14.sp,
+                                fontWeight = if (isSelected) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Medium
+                                },
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        leadingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    )
+                }
+            }
         }
     }
 }
@@ -1529,13 +1690,16 @@ private fun SettingInfoRow(
                     )
                 )
             }
+            Spacer(modifier = Modifier.width(12.dp))
             Text(
                 value,
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = if (isTv) 16.sp else 15.sp,
                     fontWeight = FontWeight.Medium
-                )
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -1568,6 +1732,13 @@ internal fun SettingSwitch(
         Row(
             modifier = Modifier
                 .tvRowFocus(isTv, rowShape)
+                // Phone: the whole row toggles AND the Switch
+                // itself is tapped directly (M3). TV keeps
+                // the Switch as the one focus stop.
+                .then(
+                    if (isTv) Modifier
+                    else Modifier.clickable { onChange(!checked) }
+                )
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1587,6 +1758,7 @@ internal fun SettingSwitch(
                     )
                 )
             }
+            Spacer(modifier = Modifier.width(12.dp))
             Switch(
                 checked = checked,
                 onCheckedChange = onChange,
@@ -1793,11 +1965,92 @@ private fun TvSettingsHub(
                         )
                     )
                 }
+                // Both trackers at the top (1.18.3, owner:
+                // sign-in was buried): AniList + MyAnimeList
+                // cards with sign-in state, then the Primary
+                // tracker choice with them. A signed-out card
+                // opens its sign-in panel directly; a signed-in
+                // card opens Account & sync (sync / sign out).
+                // The hub gate rides the FIRST card now — the
+                // counted FocusGate, no raw requestFocus.
+                item { TvGroupLabel("Accounts & sync") }
                 item {
                     TvAccountCard(
-                        authTick = aniListAuthTick,
-                        onClick = { page = TvSettingsPage.ACCOUNT }
+                        trackerName = "AniList",
+                        signedIn = aniListAuthTick.let {
+                            AniListAuth.isSignedIn(context)
+                        },
+                        expired = AniListAuth.isSignedIn(context) &&
+                            AniListAuth.isExpired(context),
+                        username = AniListAuth.username(context).orEmpty(),
+                        signedOutText =
+                            "Not signed in — sign in to sync your library",
+                        lastSync = AniListAuth.lastSyncSummary(context),
+                        modifier = Modifier.focusGate(hubGate)
+                            .onFocusChanged { state ->
+                                if (state.isFocused) focusReporter?.invoke(hubGate)
+                            },
+                        onClick = {
+                            if (AniListAuth.isSignedIn(context) &&
+                                !AniListAuth.isExpired(context)
+                            ) {
+                                page = TvSettingsPage.ACCOUNT
+                            } else {
+                                onOpenAniListPanel()
+                            }
+                        }
                     )
+                }
+                item { Box(modifier = Modifier.height(du(10f))) }
+                item {
+                    TvAccountCard(
+                        trackerName = "MyAnimeList",
+                        signedIn = malAuthTick.let {
+                            MalAuth.isSignedIn(context)
+                        },
+                        expired = MalAuth.isSignedIn(context) &&
+                            MalAuth.isExpired(context),
+                        username = MalAuth.username(context).orEmpty(),
+                        signedOutText =
+                            "Not signed in — optional second list",
+                        lastSync = MalAuth.lastSyncSummary(context),
+                        onClick = {
+                            if (MalAuth.isSignedIn(context) &&
+                                !MalAuth.isExpired(context)
+                            ) {
+                                page = TvSettingsPage.ACCOUNT
+                            } else {
+                                onOpenMalPanel()
+                            }
+                        }
+                    )
+                }
+                item { Box(modifier = Modifier.height(du(10f))) }
+                item {
+                    TvSettingsCard {
+                        TvSettingRow(
+                            icon = Icons.Filled.Sync,
+                            title = "Primary tracker",
+                            subtitle = "Your main list — progress still goes to both when both are connected",
+                            value = if (primaryTracker == MalAuth.TRACKER_MAL) {
+                                "MyAnimeList"
+                            } else {
+                                "AniList"
+                            }
+                        ) {
+                            openPicker(
+                                TvPickerRequest(
+                                    title = "Primary tracker",
+                                    options = listOf(
+                                        MalAuth.TRACKER_ANILIST to "AniList",
+                                        MalAuth.TRACKER_MAL to "MyAnimeList"
+                                    ),
+                                    current = primaryTracker,
+                                    onPick = { onPrimaryTrackerChange(it) }
+                                )
+                            )
+                        }
+                    }
                 }
                 item { TvGroupLabel("Settings") }
                 item {
@@ -1805,11 +2058,7 @@ private fun TvSettingsHub(
                         TvSettingRow(
                             icon = Icons.Filled.Sync,
                             title = "Account & sync",
-                            subtitle = "AniList sign-in, sync and your backup",
-                            modifier = Modifier.focusGate(hubGate)
-                                .onFocusChanged { state ->
-                                    if (state.isFocused) focusReporter?.invoke(hubGate)
-                                }
+                            subtitle = "AniList and MyAnimeList sign-in, sync and your backup"
                         ) { page = TvSettingsPage.ACCOUNT }
                         TvSettingDivider()
                         TvSettingRow(
@@ -1859,8 +2108,7 @@ private fun TvSettingsHub(
                             item {
                                 TvSettingsCard {
                                     TvAniListRows(
-                                        authTick = aniListAuthTick,
-                                        firstRowModifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                                        firstRowModifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
                                     if (state.isFocused) focusReporter?.invoke(pageGate)
                                 },
                                         onOpenSignIn = onOpenAniListPanel,
@@ -1872,8 +2120,7 @@ private fun TvSettingsHub(
                             item {
                                 TvSettingsCard {
                                     TvMalRows(
-                                        authTick = malAuthTick,
-                                        onOpenSignIn = onOpenMalPanel,
+                                                        onOpenSignIn = onOpenMalPanel,
                                         onAuthChanged = onMalAuthChanged
                                     )
                                 }
@@ -2185,7 +2432,7 @@ private fun TvSettingsHub(
                                                     eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE to "Cloudflare",
                                                     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE to "Google",
                                                     eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM to "Custom (your own)",
-                                                    eu.kanade.tachiyomi.network.DNS_MODE_OFF to "Off"
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_OFF to "Default (system)"
                                                 ),
                                                 current = dnsMode,
                                                 onPick = { value ->
@@ -2257,7 +2504,7 @@ private fun TvSettingsHub(
                                         title = "Update",
                                         subtitle = "Xanyme checks GitHub for a newer version, at most once a day",
                                         value = when {
-                                            updateFailed -> "Couldn't check — tap to try again"
+                                            updateFailed -> "Couldn't check — try again"
                                             else -> updateAvailable?.let { version -> "$version available" }
                                                 ?: "Up to date"
                                         },
@@ -2353,7 +2600,7 @@ private fun TvSettingsHub(
 private fun tvDnsLabel(dnsMode: String): String = when (dnsMode) {
     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE -> "Google"
     eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM -> "Custom"
-    eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Off"
+    eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Default (system)"
     else -> "Cloudflare"
 }
 
@@ -2389,19 +2636,24 @@ private fun tvFormatBytes(bytes: Long): String = when {
  * words. Selecting it opens the Account & sync page.
  */
 @Composable
-private fun TvAccountCard(authTick: Int, onClick: () -> Unit) {
-    val context = LocalContext.current
+private fun TvAccountCard(
+    trackerName: String,
+    signedIn: Boolean,
+    expired: Boolean,
+    username: String,
+    signedOutText: String,
+    lastSync: String?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     val accent = AccentStore.current.color
-    // authTick is read so a sign-in / sign-out re-reads the store.
-    val signedIn = authTick.let { AniListAuth.isSignedIn(context) }
-    val expired = signedIn && AniListAuth.isExpired(context)
-    val username = AniListAuth.username(context).orEmpty()
     Row(
         modifier = Modifier
             .padding(start = du(28f), end = du(20f))
             .fillMaxWidth()
             .clip(RoundedCornerShape(du(16f)))
             .background(TvColors.Card)
+            .then(modifier)
             .tvFrameRowFocus(accent)
             .clickable { onClick() }
             .padding(horizontal = du(15f), vertical = du(12f)),
@@ -2436,7 +2688,11 @@ private fun TvAccountCard(authTick: Int, onClick: () -> Unit) {
                 .weight(1f)
         ) {
             Text(
-                if (signedIn) username.ifBlank { "AniList" } else "AniList",
+                if (signedIn && username.isNotBlank()) {
+                    "$trackerName — $username"
+                } else {
+                    trackerName
+                },
                 color = TvColors.Text,
                 fontSize = su(15.5f),
                 fontWeight = FontWeight.SemiBold,
@@ -2445,9 +2701,9 @@ private fun TvAccountCard(authTick: Int, onClick: () -> Unit) {
             )
             Text(
                 when {
-                    !signedIn -> "Sign in to sync your library with your AniList list"
+                    !signedIn -> signedOutText
                     expired -> "Sign-in expired — sign in again to keep syncing"
-                    else -> AniListAuth.lastSyncSummary(context) ?: "Signed in — not synced yet"
+                    else -> lastSync ?: "Signed in — not synced yet"
                 },
                 color = TvColors.Secondary,
                 fontSize = su(12.8f),
@@ -2455,12 +2711,23 @@ private fun TvAccountCard(authTick: Int, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
         }
+        Text(
+            when {
+                !signedIn -> "Sign in"
+                expired -> "Sign in again"
+                else -> "Signed in"
+            },
+            color = TvColors.Text,
+            fontSize = su(13f),
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = du(12f))
+        )
         Icon(
             Icons.Filled.ChevronRight,
             contentDescription = null,
             tint = TvColors.Tertiary,
             modifier = Modifier
-                .padding(start = du(12f))
+                .padding(start = du(6f))
                 .size(du(20f))
         )
     }

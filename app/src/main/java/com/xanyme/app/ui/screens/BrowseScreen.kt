@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -299,12 +300,16 @@ internal fun BrowseBody(
                         )
                         Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
                     } else {
-                        Triple(GridCells.Fixed(3), 112.dp, 168.dp)
+                        val w = (viewportWDp - sidePad.value.toInt() * 2 - 24) / 3
+                        Triple(GridCells.Fixed(3), w.dp, (w * 1.5f).dp)
                     }
                 LazyVerticalGrid(
                     columns = gridColumns,
                     state = gridState,
-                    contentPadding = PaddingValues(horizontal = sidePad, vertical = 16.dp),
+                    contentPadding = PaddingValues(
+                        start = sidePad, end = sidePad, top = 16.dp,
+                        bottom = if (isTv) 16.dp else 104.dp
+                    ),
                     horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
                     modifier = Modifier.fillMaxSize().testTag("browse_grid")
@@ -399,7 +404,7 @@ private fun BrowsePickerOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 48.dp)
+                .padding(horizontal = if (isTv) 48.dp else 16.dp)
                 .widthIn(max = 680.dp)
                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
                 .background(com.xanyme.app.ui.theme.SurfaceDark)
@@ -422,7 +427,12 @@ private fun BrowsePickerOverlay(
                 modifier = Modifier.padding(bottom = 16.dp)
             )
             LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
+                columns = GridCells.Fixed(
+                    if (isTv) columns else minOf(columns, 2)
+                ),
+                modifier = Modifier.heightIn(
+                    max = if (isTv) 560.dp else 440.dp
+                ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {

@@ -448,7 +448,10 @@ fun SourcesScreen(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = sidePad)
+        modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            bottom = if (isTv) 0.dp else 104.dp
+        )
     ) {
         item {
             Row(
@@ -883,17 +886,28 @@ fun SourcesScreen(
                             val tabLabel = "${repoDisplayName(repoUrl)}  •  ${repoSources.size}"
                             if (repoUrl == selectedRepoUrl) {
                                 Button(
-                                    onClick = { },
+                                    onClick = { selectedRepo = repoUrl },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.primary,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
                                     shape = RoundedCornerShape(24.dp),
                                     modifier = Modifier
+                                        .then(
+                                            if (isTv) Modifier
+                                            else Modifier.weight(1f)
+                                        )
                                         .height(52.dp)
                                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                                 ) {
-                                    Text(tabLabel, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    Text(
+                                        tabLabel,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text
+                                            .style.TextOverflow.Ellipsis
+                                    )
                                 }
                             } else {
                                 OutlinedButton(
@@ -905,10 +919,21 @@ fun SourcesScreen(
                                     },
                                     shape = RoundedCornerShape(24.dp),
                                     modifier = Modifier
+                                        .then(
+                                            if (isTv) Modifier
+                                            else Modifier.weight(1f)
+                                        )
                                         .height(52.dp)
                                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                                 ) {
-                                    Text(tabLabel, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    Text(
+                                        tabLabel,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text
+                                            .style.TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
