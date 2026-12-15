@@ -762,7 +762,7 @@ internal fun compactGridSizing(
 }
 
 @Composable
-fun ErrorView(message: String, onRetry: () -> Unit, retryGate: FocusGate? = null) {
+fun ErrorView(message: String, retryGate: FocusGate? = null, onRetry: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()

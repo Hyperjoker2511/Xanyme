@@ -15,6 +15,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2106,7 +2108,7 @@ private fun TvHomeScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
-                            ErrorView("Couldn't load anime. Check your connection.", { onRetry() }, errorRetryGate)
+                            ErrorView("Couldn't load anime. Check your connection.", errorRetryGate) { onRetry() }
                         }
                         TvHomeHeader(
                             selected = tab,
@@ -4727,9 +4729,7 @@ fun HeroBanner(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(bottom = 12.dp)
                         .fillMaxWidth()
-                        .androidx.compose.foundation.horizontalScroll(
-                            androidx.compose.foundation.rememberScrollState()
-                        )
+                        .horizontalScroll(rememberScrollState())
                 ) {
                     media.genres.take(3).forEach { g ->
                         Box(
