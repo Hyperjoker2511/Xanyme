@@ -465,7 +465,7 @@ private fun TvScheduleContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = du(48f), top = du(16f), end = du(48f))
+                .padding(start = du(0f), top = du(4f), end = du(0f))
                 .height(du(48f)),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -481,7 +481,7 @@ private fun TvScheduleContent(
         // selected = accent 18% fill + accent border + accent
         // text; rest Surface2 + Secondary; label 15u.
         Row(
-            modifier = Modifier.padding(start = du(48f), top = du(4f)),
+            modifier = Modifier.padding(start = du(0f), top = du(4f)),
             horizontalArrangement = Arrangement.spacedBy(du(12f))
         ) {
             for ((label, mine) in listOf("Anime" to false, "My List" to true)) {
@@ -592,11 +592,11 @@ private fun TvScheduleContent(
                         color = TvColors.Text,
                         fontSize = su(20f),
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = du(48f), top = du(20f), bottom = du(10f))
+                        modifier = Modifier.padding(start = du(0f), top = du(20f), bottom = du(10f))
                     )
                     LazyRow(
                         modifier = Modifier.height(du(264f)),
-                        contentPadding = PaddingValues(start = du(48f), end = du(24f)),
+                        contentPadding = PaddingValues(start = du(0f), end = du(24f)),
                         horizontalArrangement = Arrangement.spacedBy(du(16f))
                     ) {
                         items(
@@ -647,12 +647,12 @@ private fun TvScheduleContent(
                         else "Nothing airing this day.",
                         color = TvColors.Secondary,
                         fontSize = su(15f),
-                        modifier = Modifier.padding(start = du(48f), top = du(16f))
+                        modifier = Modifier.padding(start = du(0f), top = du(16f))
                     )
                 } else {
                     LazyRow(
                         modifier = Modifier.height(du(264f)),
-                        contentPadding = PaddingValues(start = du(40f), end = du(24f)),
+                        contentPadding = PaddingValues(start = du(0f), end = du(24f)),
                         horizontalArrangement = Arrangement.spacedBy(du(16f))
                     ) {
                         items(

@@ -201,7 +201,13 @@ fun Modifier.tvPillFocus(
  */
 @Composable
 fun Modifier.tvBoxFocus(
-    shape: Shape = BoxShape
+    shape: Shape = BoxShape,
+    // 1.22.2: white-filled buttons (Details Resume) pass a
+    // black border + no wash — the default white border and
+    // white 8% fill on a white button washed its text out
+    // and hid focus entirely (owner TV photo).
+    focusedBorder: Color = Color.White,
+    focusedFill: Color = Color.White.copy(alpha = 0.08f)
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
@@ -221,8 +227,8 @@ fun Modifier.tvBoxFocus(
         .then(
             if (focused) {
                 Modifier
-                    .background(Color.White.copy(alpha = 0.08f), shape)
-                    .border(2.5.dp, Color.White, shape)
+                    .background(focusedFill, shape)
+                    .border(2.5.dp, focusedBorder, shape)
             } else {
                 Modifier
             }

@@ -160,7 +160,11 @@ fun TvShell(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
-        val scale = maxHeight.value / 540f
+        // 1.22.2: scale by BOTH axes — height-only scaling
+        // overflowed the right edge on any window narrower
+        // than 16:9 (design widths assumed 960 at 540 tall).
+        // At 960x540 and 1280x720 this is unchanged.
+        val scale = minOf(maxHeight.value / 540f, maxWidth.value / 960f)
         // The real window (1.16.0 contract): dp from this box,
         // density from LocalDensity, physical px from the window
         // metrics — WindowManager.currentWindowMetrics on

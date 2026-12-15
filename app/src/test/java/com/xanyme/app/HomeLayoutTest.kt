@@ -68,10 +68,10 @@ class HomeLayoutTest {
         // window); tab text is the mockup's 13u.
         assertEquals(12f, TvHomeSpec.SWITCH_TOP, 0.001f)
         assertEquals(12f, TvHomeSpec.SWITCH_END, 0.001f)
-        assertEquals(3f, TvHomeSpec.SWITCH_PAD, 0.001f)
-        assertEquals(13f, TvHomeSpec.TAB_TEXT, 0.001f)
-        assertEquals(15f, TvHomeSpec.TAB_PAD_H, 0.001f)
-        assertEquals(6.5f, TvHomeSpec.TAB_PAD_V, 0.001f)
+        assertEquals(6f, TvHomeSpec.SWITCH_PAD, 0.001f)
+        assertEquals(15f, TvHomeSpec.TAB_TEXT, 0.001f)
+        assertEquals(18f, TvHomeSpec.TAB_PAD_H, 0.001f)
+        assertEquals(9f, TvHomeSpec.TAB_PAD_V, 0.001f)
     }
 
     @Test fun `hero numbers - 1-17-2 hero-fix mockup full-bleed`() {

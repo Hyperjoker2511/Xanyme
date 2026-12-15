@@ -93,7 +93,9 @@ fun HistoryScreen(
     val context = LocalContext.current
     val history by db.history().all().collectAsState(initial = emptyList())
     val progressRows by db.progress().recentFlow().collectAsState(initial = emptyList())
-    val sidePad = SafeMargins.margin(context, isTv)
+    // 1.22.2: TvShell already insets tab content inside the
+    // safe frame; adding sidePad again shrank TV History.
+    val sidePad = if (isTv) 0.dp else SafeMargins.margin(context, isTv)
     val timeFormat = remember { SimpleDateFormat("d MMM, HH:mm", Locale.ENGLISH) }
 
     // One row per anime: its newest history entry, newest

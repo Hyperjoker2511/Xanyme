@@ -895,7 +895,7 @@ private fun TvLibraryContent(
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = du(48f), top = du(24f), end = du(48f), bottom = du(16f)),
+                .padding(start = du(0f), top = du(8f), end = du(0f), bottom = du(16f)),
             horizontalArrangement = Arrangement.spacedBy(du(12f))
         ) {
             itemsIndexed(statusGroups, key = { _, g -> g.first }) { index, (status, label, group) ->
@@ -939,13 +939,13 @@ private fun TvLibraryContent(
         // spacing 22u; columns by the one column rule.
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val scale = LocalTvScale.current
-            val gridWidthU = maxWidth.value / scale - 80f
+            val gridWidthU = maxWidth.value / scale
             val columns = tvGridColumns(posterSizeSettingCount(context), gridWidthU)
             val cellWidthU = (gridWidthU - (columns - 1) * 18f) / columns
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 contentPadding = PaddingValues(
-                    start = du(40f), top = du(12f), end = du(40f), bottom = du(40f)
+                    start = du(0f), top = du(12f), end = du(0f), bottom = du(40f)
                 ),
                 horizontalArrangement = Arrangement.spacedBy(du(18f)),
                 verticalArrangement = Arrangement.spacedBy(du(22f)),

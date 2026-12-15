@@ -86,7 +86,7 @@ private fun TvKey(
     val shape = RoundedCornerShape(du(8f))
     Box(
         modifier = modifier
-            .height(du(44f))
+            .height(du(38f))
             .clip(shape)
             .background(TvColors.Surface2)
             .tvFloatFocus(1.04f)

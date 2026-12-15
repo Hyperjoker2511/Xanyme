@@ -150,7 +150,9 @@ import com.xanyme.app.ui.tv.tvImageReveal
 import com.xanyme.app.ui.tv.tvBoxFocus
 import com.xanyme.app.ui.tv.tvFloatFocus
 import com.xanyme.app.ui.tv.tvPillFocus
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.CancellationException
@@ -955,10 +957,10 @@ internal object TvHomeSpec {
     // container padding 3u.
     const val SWITCH_TOP = 12f
     const val SWITCH_END = 12f
-    const val SWITCH_PAD = 3f
-    const val TAB_TEXT = 13f
-    const val TAB_PAD_H = 15f
-    const val TAB_PAD_V = 6.5f
+    const val SWITCH_PAD = 6f
+    const val TAB_TEXT = 15f
+    const val TAB_PAD_H = 18f
+    const val TAB_PAD_V = 9f
 
     /** Hero height as a fraction of the WINDOW height
      *  (1.17.2 — the approved hero-fix mockup: the
@@ -1482,26 +1484,34 @@ private fun TvHomeScreen(
     // scroll request.
     var heroFocusForSpec by remember { mutableStateOf(false) }
 
+    // 1.22.2: any focus gain is interaction — it restarts
+    // the hero clock (pause while navigating, resume after
+    // 9 s idle). Declared above the funnel that bumps it.
+    var heroResetKey by remember { mutableStateOf(0) }
     fun onAnyFocusGain() {
-        // 1.17.10: the claim stand-down this used to do is
-        // the page host's job now (its claim observes the
-        // page's focus itself). The hooks keep reporting
-        // through here so the page's focus life stays in
-        // one funnel.
         pageFocusSeen = true
+        heroResetKey++
     }
 
 
-    // Rotation (C-B9 — the only rule): every 9 s, only while
-    // focus is inside the hero. Manual Prev/Next bumps
-    // [heroResetKey], which restarts this effect and with it
-    // the 9 s clock.
-    var heroResetKey by remember { mutableStateOf(0) }
-    LaunchedEffect(heroFocusInside, heroList, heroResetKey) {
-        if (!heroFocusInside || heroList.size <= 1) return@LaunchedEffect
+    // Rotation (1.22.2 regression fix): every 9 s on the
+    // Anime tab, wherever focus sits — the old rule (only
+    // while focus inside the hero) plus an effect keyed on
+    // the heroList INSTANCE meant staged-load republishes
+    // and any focus move to rail/pill/posters starved the
+    // timer indefinitely (owner: waited long, no change).
+    // Now: keyed on the stable hero ids, paused only by
+    // interaction (any focus gain / manual step restarts
+    // the 9 s clock via heroResetKey), a dialog, or the
+    // Source Catalogue tab; resumes by itself after.
+    val heroIdsKey = heroList.joinToString(",") { it.id.toString() }
+    LaunchedEffect(tab, dialogOpen, heroIdsKey, heroResetKey) {
+        if (tab != 0 || dialogOpen || heroList.size <= 1) return@LaunchedEffect
         while (true) {
             delay(TvHomeSpec.ROTATE_MS)
-            heroIndex = (heroIndex + 1) % heroList.size
+            if (heroList.size > 1) {
+                heroIndex = (heroIndex + 1) % heroList.size
+            }
         }
     }
     fun stepHero(delta: Int) {
@@ -1952,7 +1962,7 @@ private fun TvHomeScreen(
                                 // frame), so nothing here can
                                 // run under the rail.
                                 .padding(
-                                    start = du(78f) + safeFrame.insetHDp.dp,
+                                    start = du(78f),
                                     top = du(64f) + safeFrame.insetVDp.dp
                                 )
                         ) {
@@ -2511,36 +2521,50 @@ private fun TvHomeHeader(
     onFocusGain: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // 1.22.2: NO clip on this Row — the clip was cutting
+    // the focused segment's halo ring and 1.25 scale jump
+    // at the pill's edge, so focus read as nothing (owner:
+    // "can't see focus"). Background carries the shape;
+    // SWITCH_PAD room lets the halo draw inside the row.
+    val scope = rememberCoroutineScope()
+    fun switchTo(index: Int) {
+        onSelect(index)
+        scope.launch { tabTargets[index].claim() }
+    }
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(percent = 50))
-            // 1.17.9: deepened from 0.55 — the scrim half of
-            // the pill-legibility fix (see TvHeaderTab).
-            .background(Color.Black.copy(alpha = 0.68f))
+            .background(
+                Color.Black.copy(alpha = 0.78f),
+                RoundedCornerShape(percent = 50)
+            )
             .border(
-                1.dp,
-                Color.White.copy(alpha = 0.22f),
+                2.dp,
+                Color.White.copy(alpha = 0.35f),
                 RoundedCornerShape(percent = 50)
             )
             .padding(du(TvHomeSpec.SWITCH_PAD)),
-        horizontalArrangement = Arrangement.spacedBy(du(2f)),
+        horizontalArrangement = Arrangement.spacedBy(du(4f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
         TvHeaderTab(
             label = "Anime",
             selected = selected == 0,
             target = tabTargets[0],
+            otherTarget = tabTargets[1],
             downTarget = downTarget,
             onFocusGain = onFocusGain,
-            onClick = { onSelect(0) }
+            onClick = { onSelect(0) },
+            onSwitchToOther = { switchTo(1) }
         )
         TvHeaderTab(
             label = "Source Catalogue",
             selected = selected == 1,
             target = tabTargets[1],
+            otherTarget = tabTargets[0],
             downTarget = downTarget,
             onFocusGain = onFocusGain,
-            onClick = { onSelect(1) }
+            onClick = { onSelect(1) },
+            onSwitchToOther = { switchTo(0) }
         )
     }
 }
@@ -2550,9 +2574,11 @@ private fun TvHeaderTab(
     label: String,
     selected: Boolean,
     target: FocusGate,
+    otherTarget: FocusGate,
     downTarget: FocusGate?,
     onFocusGain: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onSwitchToOther: () -> Unit
 ) {
     val focusReporter = LocalTvFocusReporter.current
     // ONE focus signal (1.17.7): the segment's fill and its
@@ -2628,7 +2654,7 @@ private fun TvHeaderTab(
                     // the scaling layer, so it grows with
                     // the pill and is never clipped by the
                     // pill's own shape.
-                    val gap = 5.dp.toPx()
+                    val gap = 6.dp.toPx()
                     drawRoundRect(
                         color = Color.White,
                         topLeft = androidx.compose.ui.geometry.Offset(-gap, -gap),
@@ -2641,7 +2667,7 @@ private fun TvHeaderTab(
                             size.height / 2f + gap
                         ),
                         style = androidx.compose.ui.graphics.drawscope.Stroke(
-                            width = 3.5.dp.toPx()
+                            width = 4.5.dp.toPx()
                         )
                     )
                 }
@@ -2651,7 +2677,7 @@ private fun TvHeaderTab(
             .then(
                 if (focused) {
                     Modifier.border(
-                        3.5.dp,
+                        4.dp,
                         Color.Black,
                         RoundedCornerShape(percent = 50)
                     )
@@ -2661,6 +2687,25 @@ private fun TvHeaderTab(
             )
             .focusGate(target)
             .focusLink(downTarget = downTarget)
+            .focusProperties {
+                left = otherTarget.requesterOrDefault()
+                right = otherTarget.requesterOrDefault()
+            }
+            .onPreviewKeyEvent { event ->
+                // 1.22.2: D-pad Left/Right SWITCHES the pill
+                // (selects the other side and lands focus on
+                // it through its counted gate), not just a
+                // focus move the viewer then has to confirm.
+                if (event.type == KeyEventType.KeyDown &&
+                    (event.key == Key.DirectionLeft ||
+                        event.key == Key.DirectionRight)
+                ) {
+                    onSwitchToOther()
+                    true
+                } else {
+                    false
+                }
+            }
             .clickable(onClick = onClick)
             .onFocusChanged { state ->
                 focused = state.isFocused

@@ -4499,7 +4499,7 @@ private fun PlayerCore(
             Column(
                 modifier = if (isTv) {
                     Modifier
-                        .width(du(420f))
+                        .width(minOf(du(420f), (LocalTvSafeFrame.current.widthDp * 0.6f).dp))
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))
                         .background(Color.Black.copy(alpha = 0.85f))
                         .border(du(2f), AccentStore.current.color, androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))

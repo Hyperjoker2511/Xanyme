@@ -6,6 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -866,7 +869,7 @@ private fun TvSearchContent(
                 }
         ) {
             if (keyboardVisible) {
-                Column(modifier = Modifier.width(du(300f))) {
+                Column(modifier = Modifier.width(du(300f)).fillMaxHeight().verticalScroll(rememberScrollState())) {
                     // Query readout: 22u above the keyboard.
                     Text(
                         text = query.ifBlank { "Search anime…" },
