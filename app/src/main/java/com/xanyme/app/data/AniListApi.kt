@@ -374,10 +374,23 @@ object AniListApi {
      * (AniList unreachable) and absent from the map, so callers
      * never cache a failure as "no MAL id".
      */
-    suspend fun malIdsByAniListIds(ids: List<Int>): Map<Int, Int?> {
+    /** [ids] holds only shows AniList actually answered for
+     *  (null value = answered, no MAL cross-listing).
+     *  [lookupFailed] is true when any chunk never got a
+     *  usable answer (offline, 429, GraphQL errors): those
+     *  shows are UNKNOWN, and the caller must not report the
+     *  run as a clean success — 1.20.0 folded this into a
+     *  silent "0 updated, 0 added, 0 sent". */
+    data class MalIdLookup(
+        val ids: Map<Int, Int?>,
+        val lookupFailed: Boolean
+    )
+
+    suspend fun malIdsByAniListIds(ids: List<Int>): MalIdLookup {
         val wanted = ids.filter { it > 0 }.distinct()
-        if (wanted.isEmpty()) return emptyMap()
+        if (wanted.isEmpty()) return MalIdLookup(emptyMap(), false)
         val out = mutableMapOf<Int, Int?>()
+        var failed = false
         for (chunk in wanted.chunked(50)) {
             val q = """query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}ids: [Int]) {
                 Page(page: ${'$'}page, perPage: ${'$'}perPage) {
@@ -389,12 +402,25 @@ object AniListApi {
                 service.query(
                     GraphQlRequest(q, mapOf("page" to 1, "perPage" to 50, "ids" to chunk))
                 )
-            }.getOrNull() ?: continue
-            for (m in res.data?.Page?.media.orEmpty()) {
+            }.onFailure { notePublicFailure(it) }.getOrNull()
+            val media = res?.data?.Page?.media
+            if (media == null) {
+                failed = true
+                continue
+            }
+            for (m in media) {
                 out[m.id] = m.idMal?.takeIf { it > 0 }
             }
         }
-        return out
+        return MalIdLookup(out, failed)
+    }
+
+    /** A 429 on the public road still feeds the shared gate's
+     *  backoff, exactly like the authenticated road does. */
+    private fun notePublicFailure(t: Throwable) {
+        if (t is retrofit2.HttpException && t.code() == 429) {
+            AniListRateGate.shared.noteRateLimited(null, null)
+        }
     }
 
     /**
@@ -404,10 +430,19 @@ object AniListApi {
      * local library with its real title/cover. Shows AniList
      * does not cross-list are simply absent.
      */
-    suspend fun mediaByMalIds(malIds: List<Int>): List<Media> {
+    /** [lookupFailed] mirrors [MalIdLookup.lookupFailed]:
+     *  an empty [media] with it set means "couldn't ask",
+     *  never "AniList has none of these". */
+    data class MalMediaLookup(
+        val media: List<Media>,
+        val lookupFailed: Boolean
+    )
+
+    suspend fun mediaByMalIds(malIds: List<Int>): MalMediaLookup {
         val wanted = malIds.filter { it > 0 }.distinct()
-        if (wanted.isEmpty()) return emptyList()
+        if (wanted.isEmpty()) return MalMediaLookup(emptyList(), false)
         val out = mutableListOf<Media>()
+        var failed = false
         for (chunk in wanted.chunked(50)) {
             val q = """query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}ids: [Int]) {
                 Page(page: ${'$'}page, perPage: ${'$'}perPage) {
@@ -419,10 +454,15 @@ object AniListApi {
                 service.query(
                     GraphQlRequest(q, mapOf("page" to 1, "perPage" to 50, "ids" to chunk))
                 )
-            }.getOrNull() ?: continue
-            out += res.data?.Page?.media.orEmpty()
+            }.onFailure { notePublicFailure(it) }.getOrNull()
+            val media = res?.data?.Page?.media
+            if (media == null) {
+                failed = true
+                continue
+            }
+            out += media
         }
-        return out
+        return MalMediaLookup(out, failed)
     }
 
     suspend fun mediaById(id: Int): Media? {

@@ -122,18 +122,28 @@ fun HistoryScreen(
         )
     ) {
         item {
-            Column(modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)) {
-                Text(
-                    "History",
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = if (isTv) su(32f) else 28.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    "Everything you've watched, newest first",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = if (isTv) su(15f) else 15.sp,
-                    modifier = Modifier.padding(top = 4.dp)
+            if (isTv) {
+                Column(modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)) {
+                    Text(
+                        "History",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = su(32f),
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Everything you've watched, newest first",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = su(15f),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            } else {
+                // Mobile redesign (1.21.0).
+                com.xanyme.app.ui.components.MobileHeader(
+                    title = "History",
+                    subtitle = "Everything you've watched, newest first",
+                    chip = "${animeRows.size} shows",
+                    modifier = Modifier.padding(top = 20.dp, bottom = 12.dp)
                 )
             }
         }
@@ -217,9 +227,9 @@ private fun HistoryRow(
     gate: FocusGate? = null
 ) {
     val focusReporter = LocalTvFocusReporter.current
-    val posterW = if (isTv) du(54f) else 54.dp
-    val posterH = if (isTv) du(81f) else 81.dp
-    val shape = RoundedCornerShape(if (isTv) du(10f) else 10.dp)
+    val posterW = if (isTv) du(54f) else 62.dp
+    val posterH = if (isTv) du(81f) else 93.dp
+    val shape = RoundedCornerShape(if (isTv) du(10f) else 20.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()

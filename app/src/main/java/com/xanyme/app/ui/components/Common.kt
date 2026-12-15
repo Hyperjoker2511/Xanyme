@@ -139,13 +139,18 @@ fun cleanSynopsisText(raw: String?): String {
  */
 @Composable
 fun SectionTitle(text: String, isTv: Boolean, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        color = androidx.compose.ui.graphics.Color.White,
-        fontSize = if (isTv) 26.sp else 21.sp,
-        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-        modifier = modifier
-    )
+    if (isTv) {
+        Text(
+            text = text,
+            color = androidx.compose.ui.graphics.Color.White,
+            fontSize = 26.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            modifier = modifier
+        )
+    } else {
+        // Phone redesign (1.21.0): accent-bar section title.
+        MobileSectionTitle(text, modifier)
+    }
 }
 
 /**

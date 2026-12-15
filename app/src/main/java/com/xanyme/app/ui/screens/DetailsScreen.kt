@@ -2609,6 +2609,10 @@ fun DetailsScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
+                        // Mobile redesign (1.21.0): Play is the
+                        // full-width primary on phone; Library
+                        // and Trailer share the line below.
+                        .then(if (!isTv) Modifier.fillMaxWidth() else Modifier)
                         .height(56.dp)
                         .then(if (isTv) Modifier.focusGate(detailsPlayGate) else Modifier)
                         .onFocusChanged { playFocused = it.isFocused || it.hasFocus }
@@ -2685,7 +2689,7 @@ fun DetailsScreen(
                         }
                     },
                     shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                    modifier = Modifier.then(if (!isTv) Modifier.fillMaxWidth(0.48f) else Modifier).height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
                     Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp, maxLines = 1, softWrap = false)
                 }
@@ -2696,7 +2700,7 @@ fun DetailsScreen(
                         colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
                         onClick = { trailerOpen = true },
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                        modifier = Modifier.then(if (!isTv) Modifier.fillMaxWidth(0.48f) else Modifier).height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                     ) {
                         Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))

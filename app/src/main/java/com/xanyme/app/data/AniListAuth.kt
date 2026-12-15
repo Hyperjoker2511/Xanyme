@@ -95,11 +95,22 @@ object AniListAuth {
 
     /** The implicit-flow authorize URL (owner amendment): the
      *  panel opens AniList's own sign-in/approval page at this
-     *  URL in an in-app WebView; after approval AniList lands
-     *  on the PIN page, which displays the access token. */
+     *  URL (phone browser, or in-app WebView on TV); after
+     *  approval AniList lands on the PIN page, which displays
+     *  the access token. The redirect_uri value is percent-
+     *  encoded (1.20.1 hardening): unencoded, its `://` and
+     *  slashes ride raw inside the query string, where a
+     *  browser or redirect hop that re-parses the URL can
+     *  mangle neighbouring parameters — the owner saw
+     *  a mangled response_type value + unsupported_grant_type in the
+     *  browser on 1.20.0 even though the shipped string ends
+     *  in plain `token` (dex-checked; no such typo exists in
+     *  code or APK). Encoded, every parameter boundary is
+     *  unambiguous. A unit test pins this exact string. */
     const val AUTHORIZE_URL =
         "https://anilist.co/api/v2/oauth/authorize?client_id=58835" +
-            "&redirect_uri=https://anilist.co/api/v2/oauth/pin&response_type=token"
+            "&redirect_uri=https%3A%2F%2Fanilist.co%2Fapi%2Fv2%2Foauth%2Fpin" +
+            "&response_type=token"
 
     const val PIN_PAGE_URL = "https://anilist.co/api/v2/oauth/pin"
 

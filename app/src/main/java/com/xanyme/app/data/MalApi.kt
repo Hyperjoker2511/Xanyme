@@ -52,6 +52,10 @@ const val MAL_NO_CONNECTION_LINE =
     "Couldn't reach MyAnimeList — your changes are saved here and will sync later"
 const val MAL_PARTIAL_PUSH_LINE =
     "Some shows couldn't be updated on MyAnimeList — they're saved here and will be tried again"
+const val MAL_RATE_LIMIT_LINE =
+    "MyAnimeList asked the app to slow down — sync paused and will try again later"
+const val MAL_ID_LOOKUP_LINE =
+    "Couldn't match your shows to MyAnimeList just now — nothing was sent; it will try again"
 
 /** Local status → MAL `my_list_status` status. */
 fun mapLocalStatusToMal(local: String): String? = when (local) {
@@ -330,10 +334,10 @@ object MalApi {
             }
             if (result.httpStatus !in 200..299 || result.bodyText == null) {
                 return ListResult.Failed(
-                    plainLine = if (result.httpStatus == 401) {
-                        MAL_EXPIRED_LINE
-                    } else {
-                        MAL_NO_CONNECTION_LINE
+                    plainLine = when (result.httpStatus) {
+                        401 -> MAL_EXPIRED_LINE
+                        429 -> MAL_RATE_LIMIT_LINE
+                        else -> MAL_NO_CONNECTION_LINE
                     },
                     detail = "GET animelist answered HTTP ${result.httpStatus ?: "none"}"
                 )
@@ -364,19 +368,24 @@ object MalApi {
         return ListResult.Ok(entries)
     }
 
+    /** One push's outcome. [RateLimited] is separate so the
+     *  sync loop stops pushing the rest of the library into
+     *  a 429 instead of hammering MAL show after show. */
+    enum class PushResult { Ok, Failed, RateLimited }
+
     /**
      * Push one show's status + progress to MAL
      * (`PUT /anime/{id}/my_list_status`, which also adds the
-     * show to the list when absent). True on success.
+     * show to the list when absent).
      */
     suspend fun pushStatus(
         context: Context,
         malId: Int,
         localStatus: String,
         progress: Int
-    ): Boolean {
-        val malStatus = mapLocalStatusToMal(localStatus) ?: return false
-        var token = freshAccessToken(context) ?: return false
+    ): PushResult {
+        val malStatus = mapLocalStatusToMal(localStatus) ?: return PushResult.Failed
+        var token = freshAccessToken(context) ?: return PushResult.Failed
         var retriedAfterRefresh = false
         while (true) {
             val status = withContext(Dispatchers.IO) {
@@ -399,10 +408,15 @@ object MalApi {
             }
             if (status == 401 && !retriedAfterRefresh) {
                 retriedAfterRefresh = true
-                token = freshAccessToken(context, forceRefresh = true) ?: return false
+                token = freshAccessToken(context, forceRefresh = true)
+                    ?: return PushResult.Failed
                 continue
             }
-            return status != null && status in 200..299
+            return when {
+                status == 429 -> PushResult.RateLimited
+                status != null && status in 200..299 -> PushResult.Ok
+                else -> PushResult.Failed
+            }
         }
     }
 }
@@ -428,15 +442,49 @@ object MalSync {
     private val watcherStarted = AtomicBoolean(false)
 
     @Volatile private var followUpFull: Boolean? = null
+    @Volatile private var pushJob: kotlinx.coroutines.Job? = null
+
+    // Auto-sync backoff (1.20.1): a failed auto run waits
+    // 30 s, doubling to a 15 min cap, instead of retrying on
+    // every library write / app open. A manual Sync now (and
+    // the sign-in first sync) always runs at once. Success
+    // resets the ladder. 429s start at 60 s.
+    @Volatile private var nextAutoAttemptMs = 0L
+    @Volatile private var consecutiveFailures = 0
 
     private const val FULL_PULL_THROTTLE_MS = 6L * 60L * 60L * 1000L
+    private const val LIBRARY_PULL_THROTTLE_MS = 15L * 60L * 1000L
     private const val WATCH_DEBOUNCE_MS = 10_000L
+    private const val PUSH_DEBOUNCE_MS = 5_000L
     private const val PUSH_GAP_MS = 250L
+    private const val BACKOFF_BASE_MS = 30_000L
+    private const val BACKOFF_CAP_MS = 15L * 60L * 1000L
 
+    private fun noteFailure(rateLimited: Boolean = false) {
+        consecutiveFailures++
+        val shift = (consecutiveFailures - 1).coerceAtMost(5)
+        var wait = BACKOFF_BASE_MS shl shift
+        if (rateLimited) wait = maxOf(wait, 60_000L)
+        nextAutoAttemptMs = System.currentTimeMillis() +
+            wait.coerceAtMost(BACKOFF_CAP_MS)
+    }
+
+    private fun noteSuccess() {
+        consecutiveFailures = 0
+        nextAutoAttemptMs = 0L
+    }
+
+    private fun autoAllowed(): Boolean =
+        System.currentTimeMillis() >= nextAutoAttemptMs
+
+    /** App start: watcher for the process's life + one sync
+     *  (full pull if the last success is 6 h old, else a
+     *  push-flush). Works MAL-only; no-ops signed out. */
     fun onAppOpen(context: Context) {
         val appContext = context.applicationContext
         if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) return
         startWatcher(appContext)
+        if (!autoAllowed()) return
         appScope.launch {
             val since = System.currentTimeMillis() - MalAuth.lastSyncAt(appContext)
             runCatching {
@@ -445,16 +493,46 @@ object MalSync {
         }
     }
 
+    /** Sign-in just completed in this process: start the
+     *  watcher now (the caller runs the first full sync
+     *  itself, so no second initial sync is launched here). */
+    fun onSignedIn(context: Context) {
+        val appContext = context.applicationContext
+        if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) return
+        noteSuccess()
+        startWatcher(appContext)
+    }
+
+    /** Library opened: pull if the last successful sync is
+     *  over 15 min old — fresh enough to feel automatic,
+     *  throttled enough to never hammer MAL by tab-hopping.
+     *  Focus-safe: no UI, no focus work, IO scope only. */
+    fun onLibraryOpen(context: Context) {
+        val appContext = context.applicationContext
+        if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) return
+        startWatcher(appContext)
+        if (!autoAllowed()) return
+        val since = System.currentTimeMillis() - MalAuth.lastSyncAt(appContext)
+        if (since < LIBRARY_PULL_THROTTLE_MS) return
+        appScope.launch {
+            runCatching { syncNow(appContext, full = true) }
+        }
+    }
+
     /** Debounced push-flush, for callers that just wrote
-     *  progress (the AniList push phase). Coalesces freely —
-     *  the snapshot diff makes an extra run a no-op. */
+     *  progress (the AniList push phase). Bursts coalesce:
+     *  each call restarts the 5 s timer, so a run of episode
+     *  marks becomes ONE push after the last of them. */
     fun requestPush(context: Context) {
         val appContext = context.applicationContext
         if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) return
         startWatcher(appContext)
-        appScope.launch {
-            delay(3_000L)
-            runCatching { syncNow(appContext, full = false) }
+        pushJob?.cancel()
+        pushJob = appScope.launch {
+            delay(PUSH_DEBOUNCE_MS)
+            if (autoAllowed()) {
+                runCatching { syncNow(appContext, full = false) }
+            }
         }
     }
 
@@ -468,19 +546,35 @@ object MalSync {
             // AniList watcher's own interval). Our own pull
             // writes emit too, but the snapshot already agrees
             // with MAL by then, so that run pushes nothing.
+            // This is the after-watching / mark-watched auto
+            // push: those writes all land in this table.
             AppDatabase.get(appContext).library().all().collectLatest {
                 delay(WATCH_DEBOUNCE_MS)
-                if (MalAuth.isSignedIn(appContext) && !MalAuth.isExpired(appContext)) {
+                if (MalAuth.isSignedIn(appContext) &&
+                    !MalAuth.isExpired(appContext) && autoAllowed()
+                ) {
                     runCatching { syncNow(appContext, full = false) }
                 }
             }
         }
     }
 
-    suspend fun syncNow(context: Context, full: Boolean): String {
+    /** [manual] = the viewer tapped Sync now (or just signed
+     *  in): bypasses the auto backoff. Auto callers leave it
+     *  false and are turned away quietly during backoff —
+     *  the recorded summary is left untouched, so the door
+     *  keeps showing the real last result. */
+    suspend fun syncNow(
+        context: Context,
+        full: Boolean,
+        manual: Boolean = false
+    ): String {
         val appContext = context.applicationContext
         if (!MalAuth.isSignedIn(appContext)) return "Not signed in to MyAnimeList"
         if (MalAuth.isExpired(appContext)) return MAL_EXPIRED_LINE
+        if (!manual && !autoAllowed()) {
+            return MalAuth.lastSyncSummary(appContext) ?: MAL_RATE_LIMIT_LINE
+        }
         if (!runMutex.tryLock()) {
             val prev = followUpFull
             followUpFull = (prev == true) || full
@@ -493,7 +587,7 @@ object MalSync {
             runMutex.unlock()
             val follow = followUpFull
             followUpFull = null
-            if (follow != null) {
+            if (follow != null && (manual || autoAllowed())) {
                 appScope.launch { runCatching { syncNow(appContext, follow) } }
             }
         }
@@ -509,10 +603,11 @@ object MalSync {
         val malList = when (val result = MalApi.fetchMyList(context)) {
             is MalApi.ListResult.Ok -> result.entries
             is MalApi.ListResult.Failed -> {
+                noteFailure(rateLimited = result.plainLine == MAL_RATE_LIMIT_LINE)
                 Diagnostics.record(
                     db, "MyAnimeList", "mal", "Sync", result.plainLine, result.detail
                 )
-                // Failure line for the door; the 6 h throttle
+                // Failure line for the door; the pull throttle
                 // keys off the last SUCCESS, so preserve it.
                 MalAuth.recordSync(context, result.plainLine, MalAuth.lastSyncAt(context))
                 _uiState.value = SyncUiState.Done(result.plainLine)
@@ -520,20 +615,75 @@ object MalSync {
             }
         }
 
-        val localEntries = db.library().all().first().filter { it.mediaId > 0 }
+        val allLocal = db.library().all().first()
+        val localEntries = allLocal.filter { it.mediaId > 0 }
+        // Shows the sync can never touch, counted so the
+        // summary can say so instead of a silent zero
+        // (owner proof 2026-12-15: "0 updated, 0 added,
+        // 0 sent" with watched shows present).
+        val unmatchedLocal = allLocal.count { it.mediaId < 0 }
+        val libraryIds = localEntries.map { it.mediaId }.toSet()
+        val historyOnly = runCatching {
+            db.history().all().first()
+                .map { it.mediaId }
+                .filter { it > 0 && it !in libraryIds }
+                .distinct().size
+        }.getOrDefault(0)
+
         val idMap = loadIdMap(context).toMutableMap()
-        resolveIdMap(context, localEntries.map { it.mediaId }, idMap, full)
+        val lookupFailed = resolveIdMap(
+            context, localEntries.map { it.mediaId }, idMap, full
+        )
         val snapshot = loadSnapshot(context).toMutableMap()
         val primaryIsMal = MalAuth.primaryTracker(context) == MalAuth.TRACKER_MAL
+        val aniListConnected = AniListAuth.isSignedIn(context) &&
+            !AniListAuth.isExpired(context)
 
         var updated = 0
         var added = 0
         var pushed = 0
         var failed = 0
+        var alreadyAgree = 0
+        var noMalId = 0
+        var unchecked = 0
+        var removedOnMal = 0
+        var rateLimited = false
         val localMalIds = mutableSetOf<Int>()
 
+        // One push, honouring the rate-limit stop: after a
+        // 429 nothing else is pushed this run.
+        suspend fun tryPush(malId: Int, local: LibraryEntry): Boolean {
+            if (rateLimited) {
+                failed++
+                return false
+            }
+            return when (pushOne(context, malId, local)) {
+                MalApi.PushResult.Ok -> {
+                    pushed++
+                    true
+                }
+                MalApi.PushResult.RateLimited -> {
+                    rateLimited = true
+                    failed++
+                    false
+                }
+                MalApi.PushResult.Failed -> {
+                    failed++
+                    false
+                }
+            }
+        }
+
         for (local in localEntries) {
-            val malId = idMap[local.mediaId]?.takeIf { it > 0 } ?: continue
+            val malId = idMap[local.mediaId]?.takeIf { it > 0 }
+            if (malId == null) {
+                // Distinguish "AniList says no MAL listing"
+                // (cached 0) from "couldn't ask this run"
+                // (absent) — different plain words, and the
+                // second must never read as a clean success.
+                if (idMap[local.mediaId] == 0) noMalId++ else unchecked++
+                continue
+            }
             localMalIds += malId
             val remote = malList[malId]
             val localState = stateOf(local.status, local.watchedEpisode)
@@ -544,32 +694,38 @@ object MalSync {
                     // this state, meaning it was removed on MAL
                     // since: respect that, keep the local row,
                     // and only re-add after a local change.
-                    if (snapshot[local.mediaId] == localState) continue
-                    if (pushOne(context, malId, local)) {
+                    if (snapshot[local.mediaId] == localState) {
+                        removedOnMal++
+                        continue
+                    }
+                    if (tryPush(malId, local)) {
                         snapshot[local.mediaId] = localState
-                        pushed++
-                    } else {
-                        failed++
                     }
                 }
                 remote.progress > local.watchedEpisode -> {
-                    // Higher progress wins: MAL's number (and
-                    // status) land locally through the choke
-                    // point, which also marks AniList dirty.
+                    // Higher progress wins: MAL's number lands
+                    // locally through the choke point, which
+                    // also marks AniList dirty. Status is the
+                    // primary's call: MAL's status only when
+                    // MAL is primary (or AniList is absent, so
+                    // there is no other authority).
+                    val takeStatus = primaryIsMal || !aniListConnected
                     val merged = local.copy(
-                        status = remote.localStatus ?: local.status,
+                        status = if (takeStatus) {
+                            remote.localStatus ?: local.status
+                        } else {
+                            local.status
+                        },
                         watchedEpisode = remote.progress
                     )
                     LibraryStore(db).upsert(merged)
-                    snapshot[local.mediaId] = stateOf(merged.status, merged.watchedEpisode)
+                    snapshot[local.mediaId] =
+                        stateOf(merged.status, merged.watchedEpisode)
                     updated++
                 }
                 local.watchedEpisode > remote.progress -> {
-                    if (pushOne(context, malId, local)) {
+                    if (tryPush(malId, local)) {
                         snapshot[local.mediaId] = localState
-                        pushed++
-                    } else {
-                        failed++
                     }
                 }
                 else -> {
@@ -578,9 +734,11 @@ object MalSync {
                     // refreshes the snapshot.
                     val remoteStatus = remote.localStatus
                     when {
-                        remoteStatus == null || remoteStatus == local.status ->
+                        remoteStatus == null || remoteStatus == local.status -> {
                             snapshot[local.mediaId] = localState
-                        primaryIsMal -> {
+                            alreadyAgree++
+                        }
+                        primaryIsMal || !aniListConnected -> {
                             val merged = local.copy(status = remoteStatus)
                             LibraryStore(db).upsert(merged)
                             snapshot[local.mediaId] =
@@ -588,11 +746,8 @@ object MalSync {
                             updated++
                         }
                         else -> {
-                            if (pushOne(context, malId, local)) {
+                            if (tryPush(malId, local)) {
                                 snapshot[local.mediaId] = localState
-                                pushed++
-                            } else {
-                                failed++
                             }
                         }
                     }
@@ -600,16 +755,21 @@ object MalSync {
             }
         }
 
+        var malOnlyUnmatched = 0
+        var importLookupFailed = false
         if (full) {
             // Import shows that are only on MAL (never the
             // reverse-delete: absence here deletes nothing).
-            val localAniListIds = localEntries.map { it.mediaId }.toSet()
             val malOnlyIds = malList.keys.filter { it !in localMalIds }
             if (malOnlyIds.isNotEmpty()) {
-                for (media in AniListApi.mediaByMalIds(malOnlyIds)) {
+                val lookup = AniListApi.mediaByMalIds(malOnlyIds)
+                importLookupFailed = lookup.lookupFailed
+                val seenMalIds = mutableSetOf<Int>()
+                for (media in lookup.media) {
                     val malId = media.idMal?.takeIf { it > 0 } ?: continue
                     val remote = malList[malId] ?: continue
-                    if (media.id <= 0 || media.id in localAniListIds) continue
+                    if (media.id <= 0 || media.id in libraryIds) continue
+                    seenMalIds += malId
                     idMap[media.id] = malId
                     val entry = LibraryEntry(
                         mediaId = media.id,
@@ -639,28 +799,50 @@ object MalSync {
                     snapshot[media.id] = stateOf(entry.status, entry.watchedEpisode)
                     added++
                 }
+                // MAL shows AniList could not cross-list (or
+                // the lookup failed): counted, never silent.
+                malOnlyUnmatched = malOnlyIds.count { it !in seenMalIds }
             }
         }
 
         saveIdMap(context, idMap)
         saveSnapshot(context, snapshot)
 
-        val summary = if (failed > 0) {
-            Diagnostics.record(
-                db, "MyAnimeList", "mal", "Sync push", MAL_PARTIAL_PUSH_LINE,
-                "$failed entr${if (failed == 1) "y" else "ies"} failed to push to MAL"
-            )
-            MalAuth.recordSync(context, MAL_PARTIAL_PUSH_LINE, MalAuth.lastSyncAt(context))
-            MAL_PARTIAL_PUSH_LINE
+        val incomplete = failed > 0 || unchecked > 0 || importLookupFailed
+        val summary = malSyncSummary(
+            updated = updated,
+            added = added,
+            pushed = pushed,
+            alreadyAgree = alreadyAgree,
+            libraryShows = localEntries.size,
+            noMalId = noMalId,
+            unchecked = unchecked,
+            unmatchedLocal = unmatchedLocal,
+            historyOnly = historyOnly,
+            malOnlyUnmatched = malOnlyUnmatched,
+            importLookupFailed = importLookupFailed,
+            failed = failed,
+            rateLimited = rateLimited
+        )
+        Diagnostics.record(
+            db, "MyAnimeList", "mal", "Sync", summary,
+            "full=$full library=${localEntries.size} synthetic=$unmatchedLocal " +
+                "historyOnly=$historyOnly malList=${malList.size} " +
+                "updated=$updated added=$added pushed=$pushed agree=$alreadyAgree " +
+                "noMalId=$noMalId unchecked=$unchecked removedOnMal=$removedOnMal " +
+                "malOnlyUnmatched=$malOnlyUnmatched failed=$failed " +
+                "rateLimited=$rateLimited lookupFailed=$lookupFailed " +
+                "importLookupFailed=$importLookupFailed primaryIsMal=$primaryIsMal"
+        )
+        if (incomplete) {
+            // Not a clean success: keep the last-success
+            // stamp so the next app-open / library-open pull
+            // retries, and back auto runs off.
+            noteFailure(rateLimited = rateLimited)
+            MalAuth.recordSync(context, summary, MalAuth.lastSyncAt(context))
         } else {
-            val text = buildString {
-                append("Last synced with MyAnimeList — ")
-                append(updated).append(" shows updated, ")
-                append(added).append(" added, ")
-                append(pushed).append(" sent to MyAnimeList")
-            }
-            MalAuth.recordSync(context, text, System.currentTimeMillis())
-            text
+            noteSuccess()
+            MalAuth.recordSync(context, summary, System.currentTimeMillis())
         }
         _uiState.value = SyncUiState.Done(summary)
         return summary
@@ -672,10 +854,12 @@ object MalSync {
         context: Context,
         malId: Int,
         local: LibraryEntry
-    ): Boolean {
-        val ok = MalApi.pushStatus(context, malId, local.status, local.watchedEpisode)
+    ): MalApi.PushResult {
+        val result = MalApi.pushStatus(
+            context, malId, local.status, local.watchedEpisode
+        )
         delay(PUSH_GAP_MS)
-        return ok
+        return result
     }
 
     private fun stateOf(status: String, progress: Int): String = "$status:$progress"
@@ -705,21 +889,24 @@ object MalSync {
     /** Fill [idMap] for [aniListIds] from AniList's idMal.
      *  Cached positives are trusted; cached zeros ("AniList
      *  lists no MAL id") are rechecked on full syncs only, and
-     *  an AniList failure caches nothing. */
+     *  an AniList failure caches nothing. Returns true when
+     *  the lookup itself failed (some shows stay unchecked). */
     private suspend fun resolveIdMap(
         context: Context,
         aniListIds: List<Int>,
         idMap: MutableMap<Int, Int>,
         full: Boolean
-    ) {
+    ): Boolean {
         val missing = aniListIds.distinct().filter { id ->
             val cached = idMap[id]
             cached == null || (full && cached == 0)
         }
-        if (missing.isEmpty()) return
-        for ((aniListId, malId) in AniListApi.malIdsByAniListIds(missing)) {
+        if (missing.isEmpty()) return false
+        val lookup = AniListApi.malIdsByAniListIds(missing)
+        for ((aniListId, malId) in lookup.ids) {
             idMap[aniListId] = malId ?: 0
         }
+        return lookup.lookupFailed
     }
 
     private fun loadSnapshot(context: Context): Map<Int, String> {
@@ -741,4 +928,82 @@ object MalSync {
         for ((aniListId, state) in snapshot) obj.put(aniListId.toString(), state)
         MalAuth.savePushedSnapshotJson(context, obj.toString())
     }
+}
+
+/**
+ * The MAL sync summary in plain words (1.20.1). Every skip
+ * reason is counted out loud: a run that changed nothing
+ * says WHY (already matching / empty library / unmatched /
+ * couldn't check), never a bare silent zero. Pure, so unit
+ * tests pin the wording.
+ */
+fun malSyncSummary(
+    updated: Int,
+    added: Int,
+    pushed: Int,
+    alreadyAgree: Int,
+    libraryShows: Int,
+    noMalId: Int,
+    unchecked: Int,
+    unmatchedLocal: Int,
+    historyOnly: Int,
+    malOnlyUnmatched: Int,
+    importLookupFailed: Boolean,
+    failed: Int,
+    rateLimited: Boolean
+): String {
+    fun shows(n: Int): String = if (n == 1) "1 show" else "$n shows"
+    val parts = mutableListOf<String>()
+    if (updated == 0 && added == 0 && pushed == 0) {
+        when {
+            libraryShows == 0 && malOnlyUnmatched == 0 ->
+                parts += "your library is empty, so there was nothing to send"
+            alreadyAgree > 0 ->
+                parts += "everything already matches MyAnimeList " +
+                    "(${shows(alreadyAgree)} checked)"
+            else ->
+                parts += "nothing changed"
+        }
+    } else {
+        parts += "$updated updated here, $added added from " +
+            "MyAnimeList, $pushed sent to MyAnimeList"
+    }
+    if (noMalId > 0) {
+        parts += "${shows(noMalId)} couldn't be matched to " +
+            "MyAnimeList, so ${if (noMalId == 1) "it was" else "they were"} skipped"
+    }
+    if (unchecked > 0) {
+        parts += "${shows(unchecked)} couldn't be checked " +
+            "just now — will try again"
+    }
+    if (unmatchedLocal > 0) {
+        parts += "${shows(unmatchedLocal)} in your library " +
+            "${if (unmatchedLocal == 1) "isn't" else "aren't"} matched " +
+            "to AniList yet, so ${if (unmatchedLocal == 1) "it" else "they"} " +
+            "can't sync to MyAnimeList"
+    }
+    if (historyOnly > 0) {
+        parts += "${shows(historyOnly)} you've watched " +
+            "${if (historyOnly == 1) "isn't" else "aren't"} in your " +
+            "library, so ${if (historyOnly == 1) "it wasn't" else "they weren't"} sent"
+    }
+    if (malOnlyUnmatched > 0) {
+        parts += if (importLookupFailed) {
+            "${shows(malOnlyUnmatched)} on MyAnimeList couldn't " +
+                "be checked just now — will try again"
+        } else {
+            "${shows(malOnlyUnmatched)} on MyAnimeList couldn't " +
+                "be matched here, so ${if (malOnlyUnmatched == 1) "it was" else "they were"} skipped"
+        }
+    }
+    if (failed > 0) {
+        parts += if (rateLimited) {
+            "MyAnimeList asked the app to slow down — " +
+                "${shows(failed)} saved here and will be sent later"
+        } else {
+            "${shows(failed)} couldn't be sent — saved here " +
+                "and will be tried again"
+        }
+    }
+    return "Last synced with MyAnimeList — " + parts.joinToString("; ")
 }

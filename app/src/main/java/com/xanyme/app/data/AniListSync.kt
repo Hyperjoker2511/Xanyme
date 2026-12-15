@@ -8,6 +8,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import java.text.SimpleDateFormat
@@ -70,6 +71,7 @@ const val COLLECTION_MAX_CHUNKS = 25
 private const val ABSENCE_CAP_ENTRIES = 11_000
 private const val SKEW_LIMIT_MS = 120_000L
 private const val FULL_PULL_THROTTLE_MS = 6L * 60L * 60L * 1000L
+private const val LIBRARY_PULL_THROTTLE_MS = 15L * 60L * 1000L
 private const val PUSH_DEBOUNCE_MS = 10_000L
 
 /** Remote → local status (§5.2). REPEATING maps to WATCHING;
@@ -128,6 +130,28 @@ object AniListSync {
 
     @Volatile private var followUpFull: Boolean? = null
 
+    // Auto-sync backoff (1.20.1), MalSync's ladder: a failed
+    // auto run waits 30 s doubling to 15 min (429 starts at
+    // 60 s) instead of the supervisor retrying a dirty push
+    // every 5 s forever. Manual Sync now bypasses it.
+    @Volatile private var nextAutoAttemptMs = 0L
+    @Volatile private var consecutiveFailures = 0
+
+    private fun noteFailure(rateLimited: Boolean = false) {
+        consecutiveFailures++
+        val shift = (consecutiveFailures - 1).coerceAtMost(5)
+        var wait = 30_000L shl shift
+        if (rateLimited) wait = maxOf(wait, 60_000L)
+        nextAutoAttemptMs = nowMs() + wait.coerceAtMost(15L * 60L * 1000L)
+    }
+
+    private fun noteSuccess() {
+        consecutiveFailures = 0
+        nextAutoAttemptMs = 0L
+    }
+
+    private fun autoAllowed(): Boolean = nowMs() >= nextAutoAttemptMs
+
     // ---- Test seams (production: always null / real clock) ----
     internal var dbOverride: AppDatabase? = null
     internal var authClientOverride: AniListAuthClient? = null
@@ -170,21 +194,69 @@ object AniListSync {
         // Round 1: MAL is an optional second tracker with its
         // own watcher/sync (MalSync); it starts here so a
         // MAL-only viewer syncs too, and no-ops when MAL is
-        // signed out. AniList behaviour below is unchanged.
+        // signed out.
         MalSync.onAppOpen(appContext)
         if (!AniListAuth.isSignedIn(appContext)) return
-        if (!supervisorStarted.compareAndSet(false, true)) return
+        startSupervisor(appContext, initialSync = true)
+    }
+
+    /** Sign-in just completed in this process (1.20.1): the
+     *  supervisor must start NOW — before, it only started
+     *  at app open, so signing in during a session meant no
+     *  auto push after watching until the next cold start.
+     *  The caller runs the first full sync itself. */
+    fun onSignedIn(context: Context) {
+        val appContext = context.applicationContext
+        if (!AniListAuth.isSignedIn(appContext)) return
+        noteSuccess()
+        startSupervisor(appContext, initialSync = false)
+    }
+
+    /** Library opened (1.20.1): pull if the last successful
+     *  sync is over 15 min old; also a safety net that
+     *  starts the supervisor if sign-in happened without
+     *  [onSignedIn]. Focus-safe: IO scope only, no UI. */
+    fun onLibraryOpen(context: Context) {
+        val appContext = context.applicationContext
+        MalSync.onLibraryOpen(appContext)
+        if (!AniListAuth.isSignedIn(appContext) ||
+            AniListAuth.isExpired(appContext)
+        ) {
+            return
+        }
+        startSupervisor(appContext, initialSync = false)
+        if (!autoAllowed()) return
+        val since = nowMs() - AniListAuth.lastSyncAt(appContext)
+        if (since < LIBRARY_PULL_THROTTLE_MS) return
         appScope.launch {
-            // App open (§5.5): push-flush always; full pull
-            // only if >= 6 h since the last successful sync.
-            val since = nowMs() - AniListAuth.lastSyncAt(appContext)
-            runCatching { syncNow(appContext, full = since >= FULL_PULL_THROTTLE_MS) }
+            runCatching { syncNow(appContext, full = true) }
+        }
+    }
+
+    private fun startSupervisor(context: Context, initialSync: Boolean) {
+        if (!supervisorStarted.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        appScope.launch {
+            if (initialSync && autoAllowed()) {
+                // App open (§5.5): push-flush always; full
+                // pull only if >= 6 h since last success.
+                val since = nowMs() - AniListAuth.lastSyncAt(appContext)
+                runCatching {
+                    syncNow(appContext, full = since >= FULL_PULL_THROTTLE_MS)
+                }
+            }
             // Debounced push watch (§5.5): while the process
             // lives, when dirty rows exist whose latest change
             // is >= 10 s old and no run is active, push-flush.
+            // This is the after-watching / mark-watched auto
+            // push (those writes mark rows dirty via
+            // LibraryStore). Backoff-gated (1.20.1) so a
+            // failing push is not retried every 5 s.
             while (true) {
                 delay(5_000L)
                 if (!AniListAuth.isSignedIn(appContext)) continue
+                if (AniListAuth.isExpired(appContext)) continue
+                if (!autoAllowed()) continue
                 if (_uiState.value is SyncUiState.Running) continue
                 runCatching {
                     val database = db(appContext)
@@ -303,6 +375,20 @@ object AniListSync {
 
                 val statesSnapshot = database.anilistSync().all().associateBy { it.mediaId }
                 isFirstSync = statesSnapshot.values.none { it.lastSyncedAt != 0L }
+                // Primary tracker (1.20.1): when MAL is primary
+                // AND connected, status is MAL's call — an
+                // AniList pull must not overwrite the local
+                // (MAL-aligned) status, or the two trackers
+                // flip it back and forth. Progress still
+                // merges by higher-wins, and a local status
+                // that differs from AniList is pushed to
+                // AniList (both-push convergence). MAL primary
+                // but signed out: AniList is the only
+                // authority present, so it decides as before.
+                val primaryIsMalConnected =
+                    MalAuth.primaryTracker(context) == MalAuth.TRACKER_MAL &&
+                        MalAuth.isSignedIn(context) &&
+                        !MalAuth.isExpired(context)
 
                 // ----- Tombstones (rule 6, local deletes) -----
                 val tombstoneIds = statesSnapshot.values
@@ -406,16 +492,33 @@ object AniListSync {
                             if (currentLocal != null && currentState?.dirty != true &&
                                 currentState?.deletedLocally != true
                             ) {
-                                database.library().upsert(
-                                    remoteToLibrary(remote, mediaId, mapped, existing = currentLocal)
+                                val pulled = remoteToLibrary(
+                                    remote, mediaId, mapped, existing = currentLocal
                                 )
+                                // Primary-MAL guard (above): keep
+                                // local status, higher progress.
+                                val merged = if (primaryIsMalConnected) {
+                                    pulled.copy(
+                                        status = currentLocal.status,
+                                        watchedEpisode = maxOf(
+                                            currentLocal.watchedEpisode,
+                                            remote.progress ?: 0
+                                        )
+                                    )
+                                } else {
+                                    pulled
+                                }
+                                database.library().upsert(merged)
                                 database.anilistSync().upsert(
                                     (currentState ?: AniListSyncState(mediaId = mediaId)).copy(
                                         anilistEntryId = remote.id ?: currentState?.anilistEntryId,
                                         remoteStatus = remoteStatus,
                                         remoteUpdatedAt = remoteStamp,
                                         lastSyncedAt = nowMs(),
-                                        dirty = false,
+                                        dirty = primaryIsMalConnected &&
+                                            (merged.status != mapped ||
+                                                merged.watchedEpisode !=
+                                                (remote.progress ?: 0)),
                                         deletedLocally = false,
                                         deletedAt = null
                                     )
@@ -445,6 +548,9 @@ object AniListSync {
                     val remoteStatusChanged = hasBaseline && mapped != baselineMapped
                     val resultProgress = maxOf(local.watchedEpisode, remote.progress ?: 0)
                     val resultStatus = when {
+                        // Primary MAL connected: local status
+                        // (MAL's call) wins over AniList's.
+                        primaryIsMalConnected -> local.status
                         localStatusChanged && remoteStatusChanged && local.status != mapped -> {
                             conflicts++
                             mapped // both changed differently: remote wins
@@ -519,13 +625,22 @@ object AniListSync {
             // ---------- Push phase (rules 3/6; the whole of a
             // push-flush run) ----------
             val pushResult = pushPhase(context, database, authClient, isFirstSync)
-            updated += pushResult.updated
             if (pushResult.failed > 0) {
                 return failRun(context, database, "Sync push", SYNC_PARTIAL_PUSH_LINE,
                     "${pushResult.failed} entr${if (pushResult.failed == 1) "y" else "ies"} failed to push and stayed dirty")
             }
 
-            val summary = buildSuccessSummary(now, updated, added, conflicts, restored, stamp0Merged)
+            // Shows with no AniList identity can never sync;
+            // counted out loud (1.20.1) instead of silently
+            // absent from the numbers.
+            val unmatchedLocal = runCatching {
+                database.library().all().first().count { it.mediaId < 0 }
+            }.getOrDefault(0)
+            val summary = buildSuccessSummary(
+                now, updated, added, pushResult.updated,
+                conflicts, restored, stamp0Merged, unmatchedLocal
+            )
+            noteSuccess()
             AniListAuth.recordSync(context, summary, nowMs())
             _uiState.value = SyncUiState.Done(summary)
             return summary
@@ -598,10 +713,6 @@ object AniListSync {
                     }
                 }
                 pushed++
-                // Round 1: the same change goes to MAL too when
-                // it is connected (debounced + snapshot-diffed
-                // inside MalSync; a no-op when signed out).
-                MalSync.requestPush(context)
             }
             done++
             if (total > 0) {
@@ -639,6 +750,10 @@ object AniListSync {
                 failed++
             }
         }
+        // Both-push: the same changes go to MAL too when it
+        // is connected — once per phase, debounced inside
+        // MalSync; a no-op when MAL is signed out.
+        if (pushed > 0) MalSync.requestPush(context)
         return PushOutcome(pushed, failed)
     }
 
@@ -670,6 +785,7 @@ object AniListSync {
         summary: String,
         detail: String
     ): String {
+        noteFailure(rateLimited = summary == SYNC_RATE_LIMIT_LINE)
         Diagnostics.record(database, "AniList", "anilist", stage, summary, detail)
         // The door shows the failure line, but the 6 h pull
         // throttle keys off the last SUCCESS — preserve it.
@@ -735,9 +851,11 @@ object AniListSync {
         atMs: Long,
         updated: Int,
         added: Int,
+        sent: Int,
         conflicts: Int,
         restored: Int,
-        stamp0Merged: Int
+        stamp0Merged: Int,
+        unmatchedLocal: Int
     ): String {
         val date = Date(atMs)
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date) ==
@@ -750,8 +868,17 @@ object AniListSync {
         }
         return buildString {
             append("Last synced ").append(whenText)
-            append(" — ").append(updated).append(" shows updated, ")
-            append(added).append(" added")
+            if (updated == 0 && added == 0 && sent == 0) {
+                append(" — everything already matches AniList")
+            } else {
+                append(" — ").append(updated).append(" shows updated here, ")
+                append(added).append(" added from AniList, ")
+                append(sent).append(" sent to AniList")
+            }
+            if (unmatchedLocal > 0) {
+                append(" — ").append(unmatchedLocal)
+                    .append(" shows in your library aren't matched to AniList yet, so they can't sync")
+            }
             if (conflicts > 0) {
                 append(" — ").append(conflicts)
                     .append(" show's status was set on AniList and here — AniList's was kept")

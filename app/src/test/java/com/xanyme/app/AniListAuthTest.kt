@@ -105,9 +105,13 @@ class AniListAuthTest {
 
     @Test
     fun authorizeUrl_isTheImplicitPinUrlWithThePublicClientId() {
+        // Exact string, character-level (1.20.1): redirect_uri
+        // percent-encoded, response_type exactly "token" —
+        // nothing appended, nothing raw in the query.
         assertEquals(
             "https://anilist.co/api/v2/oauth/authorize?client_id=58835" +
-                "&redirect_uri=https://anilist.co/api/v2/oauth/pin&response_type=token",
+                "&redirect_uri=https%3A%2F%2Fanilist.co%2Fapi%2Fv2%2Foauth%2Fpin" +
+                "&response_type=token",
             AniListAuth.AUTHORIZE_URL
         )
         assertEquals(58835, AniListAuth.CLIENT_ID)

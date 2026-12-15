@@ -454,18 +454,39 @@ fun SourcesScreen(
         )
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 32.sp else 28.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.weight(1f))
-                OutlinedButton(
-                    onClick = { refresh() },
-                    modifier = Modifier
-                        .tvInitialFocusIf(isTv && !installClaimsFocus)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
-                ) { Text("Refresh") }
+            if (isTv) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = { refresh() },
+                        modifier = Modifier
+                            .tvInitialFocusIf(!installClaimsFocus)
+                            .tvFocus(true, RoundedCornerShape(24.dp))
+                    ) { Text("Refresh") }
+                }
+            } else {
+                // Mobile redesign (1.21.0): header + count,
+                // Refresh as a plain secondary action.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        com.xanyme.app.ui.components.MobileHeader(
+                            title = "Sources",
+                            subtitle = "Where your episodes come from",
+                            chip = "${installed.size} installed"
+                        )
+                    }
+                    com.xanyme.app.ui.components.MobileSecondaryAction(
+                        label = "Refresh",
+                        onClick = { refresh() }
+                    )
+                }
             }
         }
         // Catalogue search (1.2.0, item 6c): a standard text

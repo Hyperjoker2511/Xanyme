@@ -10,6 +10,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -247,6 +251,10 @@ fun AniListSignInPanel(
                     // The first full sync runs in the app scope,
                     // non-blocking (spec §3.3 step 5 as amended):
                     // the panel has already returned to Settings.
+                    // Start auto-sync now (1.20.1): without
+                    // this, signing in mid-session meant no
+                    // auto push after watching until restart.
+                    AniListSync.onSignedIn(context)
                     CoroutineScope(Dispatchers.IO).launch {
                         runCatching { AniListSync.syncNow(context, full = true) }
                     }
@@ -508,30 +516,37 @@ fun AniListSignInPanel(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = if (isTv) 64.dp else 24.dp, vertical = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Login redesign (1.21.0, AnymeX-shaped): one
+                // clear button, one plain line, fallbacks
+                // small underneath. No instruction wall.
+                Spacer(modifier = Modifier.height(24.dp))
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("A", color = Color.Black, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                }
                 Text(
-                    "Sign in to AniList",
+                    "AniList",
                     color = MaterialTheme.colorScheme.onBackground,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = if (isTv) 28.sp else 24.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    fontSize = if (isTv) 34.sp else 30.sp,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     if (isTv) {
-                        "1. Tap Sign in with AniList. 2. Log in to AniList and tap Approve. " +
-                            "3. Xanyme finishes on its own — there's nothing to type."
+                        "Sign in here in the app. Nothing to type — Xanyme finishes on its own."
                     } else {
-                        "Opens AniList in your browser — if you're already " +
-                            "logged in there, tap Approve, copy the token " +
-                            "AniList shows, and come back. Xanyme finishes " +
-                            "on its own."
+                        "Approve in your browser, copy the token AniList shows, come back — done."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = if (isTv) 18.sp else 16.sp
-                    )
+                    fontSize = if (isTv) 18.sp else 16.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
                 if (webViewFailed) {
                     Text(
@@ -553,13 +568,14 @@ fun AniListSignInPanel(
                     onClick = { if (isTv) openWebView() else openBrowser() },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = Color.White,
+                        contentColor = Color.Black
                     ),
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(50.dp),
                     modifier = Modifier
-                        .height(52.dp)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        .fillMaxWidth()
+                        .height(60.dp)
+                        .tvFocus(isTv, RoundedCornerShape(50.dp))
                         .then(if (isTv) Modifier.tvInitialFocusIf(true) else Modifier)
                 ) {
                     Text(

@@ -757,27 +757,39 @@ fun HomeScreen(
                 // v2 details): no Search tab — search and
                 // browsing rows both live on Home, search
                 // first, hero and rows below.
+                item(key = "home-header") {
+                    // Mobile redesign (1.21.0): brand header +
+                    // plain question, then search. Phone only —
+                    // this whole branch is the phone face.
+                    com.xanyme.app.ui.components.MobileHeader(
+                        title = "Xanyme",
+                        subtitle = "What will you watch today?",
+                        modifier = Modifier.padding(
+                            start = sidePad, end = sidePad, top = 56.dp
+                        )
+                    )
+                }
                 item(key = "home-search-entry") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = sidePad, end = sidePad, top = 64.dp, bottom = 14.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(com.xanyme.app.ui.theme.SurfaceFill)
+                            .padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 16.dp)
+                            .clip(RoundedCornerShape(50.dp))
+                            .background(Color.White)
                             .clickable { onOpenSearch() }
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Filled.Search,
                             contentDescription = "Search",
-                            tint = Color.White.copy(alpha = 0.8f),
-                            modifier = Modifier.size(20.dp)
+                            tint = Color.Black,
+                            modifier = Modifier.size(22.dp)
                         )
                         Text(
                             "Search anime…",
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 15.sp,
+                            color = Color.Black.copy(alpha = 0.6f),
+                            fontSize = 16.sp,
                             modifier = Modifier.padding(start = 12.dp)
                         )
                     }
@@ -806,7 +818,12 @@ fun HomeScreen(
                         }
                         androidx.compose.foundation.pager.HorizontalPager(
                             state = pagerState,
-                            modifier = Modifier.fillMaxWidth()
+                            // Mobile redesign: hero is an inset
+                            // rounded card, not full-bleed.
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = sidePad)
+                                .clip(RoundedCornerShape(28.dp))
                         ) { page ->
                             val pageMedia = trending[page]
                             HeroBanner(

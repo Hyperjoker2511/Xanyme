@@ -12,6 +12,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -195,9 +199,9 @@ fun MalSignInPanel(
                     // First full sync + the library watcher, in
                     // the app scope, non-blocking — the panel has
                     // already returned to Settings.
-                    MalSync.onAppOpen(context)
+                    MalSync.onSignedIn(context)
                     CoroutineScope(Dispatchers.IO).launch {
-                        runCatching { MalSync.syncNow(context, full = true) }
+                        runCatching { MalSync.syncNow(context, full = true, manual = true) }
                     }
                 }
                 is MalApi.SignInResult.Failed -> {
@@ -380,29 +384,37 @@ fun MalSignInPanel(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = if (isTv) 64.dp else 24.dp, vertical = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Login redesign (1.21.0, AnymeX-shaped): one
+                // clear button, one plain line, code fallback
+                // small underneath.
+                Spacer(modifier = Modifier.height(24.dp))
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("M", color = Color.Black, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                }
                 Text(
-                    "Sign in to MyAnimeList",
+                    "MyAnimeList",
                     color = MaterialTheme.colorScheme.onBackground,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = if (isTv) 28.sp else 24.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    fontSize = if (isTv) 34.sp else 30.sp,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     if (isTv) {
-                        "Sign in with your MyAnimeList username and password. " +
-                            "AniList stays your main tracker unless you change it."
+                        "Sign in here in the app with your MyAnimeList account."
                     } else {
-                        "Opens MyAnimeList in your browser — if you're already " +
-                            "logged in there, it's one tap. Xanyme finishes " +
-                            "on its own when you come back."
+                        "Approve in your browser and come back — Xanyme finishes on its own."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = if (isTv) 18.sp else 16.sp
-                    )
+                    fontSize = if (isTv) 18.sp else 16.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
                 if (isTv && receivedCode != null) {
                     Text(
@@ -474,14 +486,14 @@ fun MalSignInPanel(
                     onClick = { if (isTv) openWebView() else openBrowser() },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = Color.White,
+                        contentColor = Color.Black
                     ),
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(50.dp),
                     modifier = Modifier
-                        .height(56.dp)
+                        .height(60.dp)
                         .fillMaxWidth()
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        .tvFocus(isTv, RoundedCornerShape(50.dp))
                         .then(if (isTv) Modifier.tvInitialFocusIf(true) else Modifier)
                 ) {
                     Text(

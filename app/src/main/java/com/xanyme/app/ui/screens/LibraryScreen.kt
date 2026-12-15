@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -95,6 +96,13 @@ fun LibraryScreen(
 ) {
     val library by db.library().all().collectAsState(initial = emptyList())
     val history by db.history().all().collectAsState(initial = emptyList())
+    // Auto tracker pull on library open (1.20.1): throttled
+    // + backoff-gated inside the sync facades, IO only —
+    // no UI, no focus work, never blocks the screen.
+    val libraryContext = LocalContext.current
+    LaunchedEffect(Unit) {
+        com.xanyme.app.data.AniListSync.onLibraryOpen(libraryContext)
+    }
     // TV ambient backdrop follows the focused poster (debounced).
     var focusedEntry by remember { mutableStateOf<LibraryEntry?>(null) }
     var backdropUrl by remember { mutableStateOf<String?>(null) }
@@ -192,6 +200,8 @@ fun LibraryScreen(
     // latched focus claim below keys on the visible grid's cards.
     // Phone ignores it — its rows are unchanged.
     var selectedStatus by remember { mutableStateOf("WATCHING") }
+    // Phone status filter (1.21.0 redesign chips).
+    var phoneFilter by remember { mutableStateOf("ALL") }
     val statusGroups = listOf(
         Triple("WATCHING", "Watching", watching),
         Triple("PLANNING", "Watchlist", watchlist),
@@ -383,18 +393,48 @@ fun LibraryScreen(
         // latched card claim below still owns first focus, and
         // the door is reached by steering up to it.
         item {
-            Button(
-                onClick = { onOpenSchedule() },
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onBackground),
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier
-                    .padding(start = sidePad, top = 16.dp)
-                    .height(if (isTv) 52.dp else 44.dp)
-                    .tvFocus(isTv, RoundedCornerShape(24.dp))
-            ) { Text("Airing this week", fontSize = if (isTv) 17.sp else 15.sp, fontWeight = FontWeight.SemiBold) }
+            // Mobile redesign (1.21.0): big header, count
+            // chip, status filter chips, schedule door.
+            Column(modifier = Modifier.padding(horizontal = sidePad)) {
+                com.xanyme.app.ui.components.MobileHeader(
+                    title = "My Library",
+                    subtitle = "Your shows, by where you left them",
+                    chip = "${library.size} shows",
+                    modifier = Modifier.padding(top = 20.dp)
+                )
+                LazyRow(
+                    modifier = Modifier.padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val filters = listOf(
+                        "ALL" to "All",
+                        "WATCHING" to "Watching",
+                        "PLANNING" to "Watchlist",
+                        "COMPLETED" to "Completed",
+                        "ON_HOLD" to "On hold",
+                        "DROPPED" to "Dropped"
+                    )
+                    items(filters.size) { i ->
+                        val (key, label) = filters[i]
+                        com.xanyme.app.ui.components.MobileChip(
+                            label = label,
+                            selected = phoneFilter == key,
+                            onClick = { phoneFilter = key }
+                        )
+                    }
+                }
+                Button(
+                    onClick = { onOpenSchedule() },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onBackground),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .padding(top = 14.dp)
+                        .height(44.dp)
+                ) { Text("Airing this week", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+            }
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }
-        if (continueWatching.isNotEmpty()) {
+        if (continueWatching.isNotEmpty() && phoneFilter in listOf("ALL", "WATCHING")) {
             item {
                 LibraryRow(
                     title = "Continue Watching",
@@ -419,31 +459,31 @@ fun LibraryScreen(
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
-        if (watchlist.isNotEmpty()) {
+        if (watchlist.isNotEmpty() && phoneFilter in listOf("ALL", "PLANNING")) {
             item {
                 LibraryRow("Watchlist", watchlist, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
-        if (watching.isNotEmpty()) {
+        if (watching.isNotEmpty() && phoneFilter in listOf("ALL", "WATCHING")) {
             item {
                 LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
-        if (completed.isNotEmpty()) {
+        if (completed.isNotEmpty() && phoneFilter in listOf("ALL", "COMPLETED")) {
             item {
                 LibraryRow("Completed", completed, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
-        if (onHold.isNotEmpty()) {
+        if (onHold.isNotEmpty() && phoneFilter in listOf("ALL", "ON_HOLD")) {
             item {
                 LibraryRow("On hold", onHold, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
-        if (dropped.isNotEmpty()) {
+        if (dropped.isNotEmpty() && phoneFilter in listOf("ALL", "DROPPED")) {
             item {
                 LibraryRow("Dropped", dropped, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
             }

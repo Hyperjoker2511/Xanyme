@@ -428,14 +428,23 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
-            Text(
-                "Settings",
-                color = MaterialTheme.colorScheme.onBackground,
-                style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = if (isTv) 32.sp else 28.sp
-                ),
-                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
-            )
+            if (isTv) {
+                Text(
+                    "Settings",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontSize = 32.sp
+                    ),
+                    modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
+                )
+            } else {
+                // Mobile redesign (1.21.0).
+                com.xanyme.app.ui.components.MobileHeader(
+                    title = "Settings",
+                    subtitle = "Accounts, playback and how Xanyme looks",
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)
+                )
+            }
         }
         // Accounts first (1.18.3, owner: sign-in was "way
         // bottom can't find"): AniList + MyAnimeList cards
@@ -1398,7 +1407,7 @@ internal fun MalDoor(
                 ) {
                     if (syncUiState !is SyncUiState.Running) {
                         doorScope.launch {
-                            MalSync.syncNow(context, full = true)
+                            MalSync.syncNow(context, full = true, manual = true)
                             localTick++
                         }
                     }
@@ -3391,7 +3400,7 @@ private fun TvMalRows(
                 ) {
                     if (syncUiState !is SyncUiState.Running) {
                         doorScope.launch {
-                            MalSync.syncNow(context, full = true)
+                            MalSync.syncNow(context, full = true, manual = true)
                             localTick++
                         }
                     }

@@ -402,19 +402,28 @@ private fun DownloadsPhone(
     onBrowseHome: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text(
-            text = "Downloads",
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(top = 8.dp)
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        // Mobile redesign (1.21.0): header + storage card.
+        com.xanyme.app.ui.components.MobileHeader(
+            title = "Downloads",
+            subtitle = "Episodes saved on this phone",
+            chip = "${items.size} episodes",
+            modifier = Modifier.padding(top = 20.dp)
         )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = storageLine,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(16.dp)
+        ) {
+            Text(
+                text = storageLine,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Spacer(modifier = Modifier.height(16.dp))
         if (items.isEmpty()) {
             Text(
@@ -435,7 +444,7 @@ private fun DownloadsPhone(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(22.dp))
                             .background(MaterialTheme.colorScheme.surface)
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
