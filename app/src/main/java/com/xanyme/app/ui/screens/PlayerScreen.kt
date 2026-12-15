@@ -319,7 +319,7 @@ object VideoResolver {
                 // of holding playback (and every later source)
                 // behind it forever.
                 val match = when (val out = withTimeoutOrNull(45_000L) {
-                    com.xanyme.app.data.TitleMatcher.match(source, media, db)
+                    com.xanyme.app.data.TitleMatcher.match(source, media, db, manual = manual)
                 } ?: throw java.util.concurrent.TimeoutException()) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out
                     is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->

@@ -477,7 +477,9 @@ fun XanymeApp(db: AppDatabase) {
     }
 
     fun guardedPlay(route: String) {
-        if (com.xanyme.app.data.SourceHealth.hasWorkingSource()) {
+        // Manual Play is never blocked by background health: only
+        // route to Sources when no source is installed/enabled at all.
+        if (com.xanyme.app.data.LoadedExtensions.enabled().isNotEmpty()) {
             navController.navigate(route)
         } else {
             openSourcesGuided()

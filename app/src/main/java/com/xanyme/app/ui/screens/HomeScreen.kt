@@ -2471,7 +2471,7 @@ private fun TvHomeScreen(
                 } else {
                     null
                 },
-                fallbackAnchorGate = tabTargets[0],
+                fallbackAnchorGate = tabTargets[tab.coerceIn(0, tabTargets.lastIndex)],
                 onClaimOutcome = onHomeClaimOutcome,
                 modifier = Modifier.fillMaxSize()
             ) { _ ->

@@ -302,7 +302,8 @@ fun SearchScreen(
         val hits = mutableListOf<Pair<AnimeCatalogueSource, List<SAnime>>>()
         val failures = mutableListOf<Pair<String, String>>()
         for (source in LoadedExtensions.enabled()) {
-            if (SourceHealth.statusOf(source.id) is SourceStatus.Failed) continue
+            // Manual search tries every enabled source, even one whose
+            // background self-test failed (Aniyomi shape).
             try {
                 // Manual: the viewer's own search goes straight
                 // to the source (Aniyomi shape), never gated.

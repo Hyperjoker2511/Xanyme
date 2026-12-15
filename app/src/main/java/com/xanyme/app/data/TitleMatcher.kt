@@ -91,7 +91,8 @@ object TitleMatcher {
     suspend fun match(
         source: AnimeCatalogueSource,
         media: Media,
-        db: AppDatabase?
+        db: AppDatabase?,
+        manual: Boolean = false
     ): Outcome {
         // 1. A stored pairing wins outright.
         if (db != null) {
@@ -108,7 +109,7 @@ object TitleMatcher {
                     title = ref.animeTitle
                 }
                 return try {
-                    val eps = ExtensionBridge.episodes(source, anime)
+                    val eps = ExtensionBridge.episodes(source, anime, manual)
                         .sortedBy { it.episode_number }
                     if (eps.isEmpty()) {
                         Outcome.NotFound
@@ -141,13 +142,13 @@ object TitleMatcher {
             for ((index, variant) in variants.withIndex()) {
                 if (index >= 3) break
                 if (weak != null && index >= 2) break
-                val results = ExtensionBridge.search(source, variant)
+                val results = ExtensionBridge.search(source, variant, manual)
                 if (results.isEmpty()) continue
                 val exact = results.firstOrNull { r ->
                     variants.any { it.equals(r.title.trim(), ignoreCase = true) }
                 }
                 if (exact != null) {
-                    val eps = ExtensionBridge.episodes(source, exact)
+                    val eps = ExtensionBridge.episodes(source, exact, manual)
                         .sortedBy { it.episode_number }
                     if (eps.isNotEmpty()) {
                         return store(cacheKey, Outcome.Found(exact, eps, matchedVariant = variant, paired = false))
@@ -162,7 +163,7 @@ object TitleMatcher {
                 }
             }
             val candidate = weak ?: return store(cacheKey, Outcome.NotFound)
-            val eps = ExtensionBridge.episodes(source, candidate)
+            val eps = ExtensionBridge.episodes(source, candidate, manual)
                 .sortedBy { it.episode_number }
             return store(
                 cacheKey,
