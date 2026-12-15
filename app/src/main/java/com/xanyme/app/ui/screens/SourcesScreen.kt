@@ -442,15 +442,24 @@ fun SourcesScreen(
     // Start-here guidance leads the screen whenever nothing is
     // installed yet, and whenever the viewer was routed here because
     // playback had no working source.
-    // 1.22.4: guidance (and its "no source working" line)
-    // only when NOTHING is installed. A highlight flag on a
-    // device with installed sources must not claim failure.
-    val guidanceVisible = installedOrNull != null && installed.isEmpty()
+    // Guidance follows loaded/installed TRUTH, never Room
+    // alone: an extension loaded from disk whose record is
+    // still being healed (no Room row yet) IS installed, so
+    // "install a source" must not show. All-disabled is its
+    // own explanation, not "none installed". Before Room
+    // first emits, neither shows (loading state below).
+    val loadedCount = LoadedExtensions.all().size
+    val nothingInstalled = installed.isEmpty() && loadedCount == 0
+    val allDisabled = installed.isNotEmpty() &&
+        installed.none { it.enabled } &&
+        LoadedExtensions.enabled().isEmpty()
+    val guidanceVisible = installedOrNull != null &&
+        (nothingInstalled || allDisabled)
     val firstStartHereId = visibleRepoSources.firstOrNull { isStartHere(it) }?.id
     // First focus: on a guidance visit, the first start-here Install
     // is the primary action and claims it; otherwise Refresh does
     // (the behaviour the screen shipped with).
-    val installClaimsFocus = isTv && guidanceVisible && firstStartHereId != null
+    val installClaimsFocus = isTv && guidanceVisible && nothingInstalled && firstStartHereId != null
 
     LazyColumn(
         state = listState,
@@ -485,7 +494,7 @@ fun SourcesScreen(
                         com.xanyme.app.ui.components.MobileHeader(
                             title = "Sources",
                             subtitle = "Where your episodes come from",
-                            chip = "${installed.size} installed"
+                            chip = if (installedOrNull == null) "Loading sources…" else "${installed.size} installed"
                         )
                     }
                     com.xanyme.app.ui.components.MobileSecondaryAction(
@@ -573,7 +582,7 @@ fun SourcesScreen(
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    if (highlightGuidance && installed.isEmpty()) {
+                    if (highlightGuidance && nothingInstalled) {
                         Text(
                             "You were sent here because no source is installed yet.",
                             color = MaterialTheme.colorScheme.onBackground,
@@ -582,7 +591,11 @@ fun SourcesScreen(
                         )
                     }
                     Text(
-                        "Sources are where the anime comes from. Install one to start watching — 123Anime is a good first source.",
+                        if (allDisabled) {
+                            "Every installed source is switched off, so nothing can play. Turn one on below to start watching."
+                        } else {
+                            "Sources are where the anime comes from. Install one to start watching — 123Anime is a good first source."
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 8.dp)
@@ -598,10 +611,14 @@ fun SourcesScreen(
         // read as a contradiction because neither named its unit.
         item {
             Text(
-                "Installed  •  " + installedCountText(
+                if (installedOrNull == null) {
+                    "Installed  •  loading…"
+                } else {
+                    "Installed  •  " + installedCountText(
                     installed.map { it.pkg.ifBlank { "row:${it.id}" } }.distinct().size,
-                    LoadedExtensions.all().size
-                ),
+                        LoadedExtensions.all().size
+                    )
+                },
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Medium,
@@ -655,10 +672,13 @@ fun SourcesScreen(
         if (installedShown.isEmpty()) {
             item {
                 Text(
-                    if (searching) {
-                        "No installed source matches '$query'."
-                    } else {
-                        "No sources installed yet. Pick one below to start watching."
+                    when {
+                        installedOrNull == null -> "Loading your sources…"
+                        searching -> "No installed source matches '$query'."
+                        loadedCount > 0 ->
+                            "Your sources are loaded — their records are still being restored."
+                        else ->
+                            "No sources installed yet. Pick one below to start watching."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 14.sp,
@@ -734,7 +754,10 @@ fun SourcesScreen(
                                 coroutineScope {
                                     toTest.map { s ->
                                         async(Dispatchers.IO) {
-                                            SourceHealth.selfTest(s, db)
+                                            // "Test again" is the
+                                            // viewer's own tap:
+                                            // manual, never gated.
+                                            SourceHealth.selfTest(s, db, manual = true)
                                         }
                                     }.awaitAll()
                                 }

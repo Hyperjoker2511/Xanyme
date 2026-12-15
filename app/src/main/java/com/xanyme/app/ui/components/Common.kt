@@ -845,9 +845,9 @@ object TvFocusMemory {
  * onAttach/onDetach (the pair that truly brackets a node's
  * life): the count reaches zero only when the last
  * placement detaches, and [requesterOrDefault] gives links
- * the 1.17.7 answer on the counted signal — the real
- * requester while attached, else [FocusRequester.Default],
- * ordinary geometric search, which cannot throw.
+ * the counted-signal answer — the real requester while
+ * attached, else [FocusRequester.Cancel]: a detached
+ * target means STAY, never geometric search.
  *
  * ORDERING LAW: the tracking node ([trackFocusGate] /
  * [focusGate]) sits AFTER the focusRequester in the
@@ -867,9 +867,10 @@ class FocusGate {
     /** True while at least one placement of the target node is attached. */
     val isAttached: Boolean get() = attachCount.value > 0
 
-    /** What a focusProperties link may point at right now. */
+    /** What a focusProperties link may point at right now:
+     *  the real requester, or Cancel (stay) when detached. */
     fun requesterOrDefault(): FocusRequester =
-        if (isAttached) requester else FocusRequester.Default
+        if (isAttached) requester else FocusRequester.Cancel
 
     internal fun nodeAttached() {
         attachCount.value += 1

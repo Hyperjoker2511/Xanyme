@@ -200,7 +200,9 @@ object DownloadEngine {
             try {
                 val videos = try {
                     withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
-                        ExtensionBridge.videos(source, episode, manual = false)
+                        // The viewer's Download tap: manual resolve,
+                        // never gate-blocked.
+                        ExtensionBridge.videos(source, episode, manual = true)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -283,7 +285,7 @@ object DownloadEngine {
                 }
                 val out = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
                     com.xanyme.app.ui.screens.VideoResolver.resolveDetailed(
-                        mediaId, episodeNumber, pref, database, manual = false
+                        mediaId, episodeNumber, pref, database, manual = true
                     )
                 }
                 if (out == null) {

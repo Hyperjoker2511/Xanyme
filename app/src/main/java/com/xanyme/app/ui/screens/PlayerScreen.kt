@@ -21,6 +21,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
@@ -320,7 +321,10 @@ object VideoResolver {
                 // a hanging source fails over to the next instead
                 // of holding playback (and every later source)
                 // behind it forever.
-                val match = when (val out = withTimeoutOrNull(45_000L) {
+                // Manual attempts may wait out a server 429
+                // wait (cap 60 s) + one retry; don't cut it.
+                val attemptTimeout = if (manual) 110_000L else 45_000L
+                val match = when (val out = withTimeoutOrNull(attemptTimeout) {
                     com.xanyme.app.data.TitleMatcher.match(source, media, db, manual = manual)
                 } ?: throw java.util.concurrent.TimeoutException()) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out
@@ -334,7 +338,7 @@ object VideoResolver {
                     ?: match.episodes.getOrNull(episode - 1)
                     ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
-                val videos = withTimeoutOrNull(45_000L) {
+                val videos = withTimeoutOrNull(attemptTimeout) {
                     ExtensionBridge.videos(source, ep, manual)
                 } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
@@ -798,8 +802,80 @@ private data class TrackOption(
     val group: Tracks.Group? = null,
     val trackIndex: Int = -1,
     val format: Format? = null,
-    val externalAudioIndex: Int = -2
+    val externalAudioIndex: Int = -2,
+    // Stable unique identity for list/focus keys — never the
+    // label (same-label distinct tracks are real choices).
+    val key: String = label
 )
+
+/** Dedupe ONLY exact same-track identity (same format id +
+ *  language/label/codec/shape). Same-label DISTINCT tracks
+ *  stay selectable, disambiguated "English", "English (2)".
+ *  A track with no format id cannot prove exact sameness,
+ *  so it is never deleted. Selected occurrence wins an
+ *  exact-duplicate group; at most one row stays selected. */
+private fun dedupeTrackOptions(options: List<TrackOption>): List<TrackOption> {
+    val deduped = options.groupBy { option ->
+        val f = option.format
+        val id = f?.id?.takeIf { it.isNotBlank() }
+        if (f != null && id != null) {
+            listOf(
+                id, f.language, f.label, f.codecs, f.sampleMimeType,
+                f.channelCount, f.bitrate, f.selectionFlags, f.roleFlags
+            ).joinToString("|")
+        } else {
+            "unique:" + option.key
+        }
+    }.values.map { dupes -> dupes.firstOrNull { it.selected } ?: dupes.first() }
+    var seenSelected = false
+    val singleSelected = deduped.map { option ->
+        if (option.selected && seenSelected) {
+            option.copy(selected = false)
+        } else {
+            if (option.selected) seenSelected = true
+            option
+        }
+    }
+    val labelCounts = singleSelected.groupingBy { it.label }.eachCount()
+    val labelSeen = mutableMapOf<String, Int>()
+    return singleSelected.map { option ->
+        if ((labelCounts[option.label] ?: 0) > 1) {
+            val n = (labelSeen[option.label] ?: 0) + 1
+            labelSeen[option.label] = n
+            if (n > 1) option.copy(label = "${option.label} ($n)") else option
+        } else {
+            option
+        }
+    }
+}
+
+/** Input off for an EXITING layer: taps/keys/focus-entry are
+ *  consumed while it fades, so a half-gone Next/skip/chrome
+ *  can never be pressed (transition duplicates). */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.inputDisabled(disabled: Boolean): Modifier =
+    if (!disabled) {
+        this
+    } else {
+        this
+            .focusProperties { onEnter = { cancelFocusChange() } }
+            .onPreviewKeyEvent { true }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            }
+    }
+
+/** Panel focus containment: D-pad focus cannot leave the
+ *  open panel's rows for the chrome/video behind it. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.focusTrap(): Modifier =
+    this.focusGroup().focusProperties {
+        onExit = { cancelFocusChange() }
+    }
 
 /** AniList road: resolve by AniList id + episode number. */
 /** Which player core currently owns fullscreen state
@@ -1840,14 +1916,18 @@ private fun PlayerCore(
     var nextCardVisible by remember { mutableStateOf(false) }
     var nextCardStopped by remember { mutableStateOf(false) }
     var nextCountdown by remember { mutableStateOf(10) }
-    LaunchedEffect(nextCardVisible, nextCardStopped) {
-        if (nextCardVisible && !nextCardStopped) {
-            nextCountdown = 10
+    // The card is hidden AND its countdown paused while
+    // settings/episodes/sources is open — one Next surface
+    // at a time, and no auto-play firing under a panel.
+    val nextCardEffective = nextCardVisible && !settingsOpen &&
+        !episodesOpen && !sourcesOpen
+    LaunchedEffect(nextCardEffective, nextCardStopped) {
+        if (nextCardEffective && !nextCardStopped) {
             while (nextCountdown > 0) {
                 kotlinx.coroutines.delay(1000L)
                 nextCountdown -= 1
             }
-            if (nextCardVisible && !nextCardStopped) {
+            if (nextCardEffective && !nextCardStopped) {
                 nextCardVisible = false
                 onNext?.invoke()
             }
@@ -2647,6 +2727,7 @@ private fun PlayerCore(
                         // dismiss it exactly as when a keypress
                         // stops a live countdown.
                         nextCardStopped = !prefAutoplayNext
+                        nextCountdown = 10
                         nextCardVisible = true
                     }
                 }
@@ -3092,51 +3173,81 @@ private fun PlayerCore(
     // the same language in several groups/renditions, which
     // listed "English" two/three times (owner proof). Dedupe
     // by label, keeping the selected track when one is.
-    val subtitleOptions = (tracks?.groups
-        ?.filter { it.type == C.TRACK_TYPE_TEXT }
-        ?.flatMap { g ->
-            (0 until g.length)
-                .filter { g.isTrackSupported(it) }
-                .map { i ->
-                    val format = g.getTrackFormat(i)
-                    TrackOption(subtitleTrackLabel(format), g.isTrackSelected(i), g, i, format)
-                }
-        } ?: emptyList())
-        .groupBy { it.label.trim().lowercase() }
-        .values.map { dupes -> dupes.firstOrNull { it.selected } ?: dupes.first() }
+    val subtitleOptions = dedupeTrackOptions(
+        tracks?.groups
+            ?.filter { it.type == C.TRACK_TYPE_TEXT }
+            ?.flatMapIndexed { gi, g ->
+                (0 until g.length)
+                    .filter { g.isTrackSupported(it) }
+                    .map { i ->
+                        val format = g.getTrackFormat(i)
+                        TrackOption(
+                            subtitleTrackLabel(format), g.isTrackSelected(i),
+                            g, i, format, key = "sub:$gi:$i:${format.id ?: ""}"
+                        )
+                    }
+            } ?: emptyList()
+    )
     // While a separate audio file is merged in, IT is the audio —
     // listing the embedded tracks would just describe that same
     // file back, so the embedded list only shows for native audio.
     val embeddedAudioOptions = if (audioPick >= 0) {
         emptyList()
     } else {
-        (tracks?.groups
-            ?.filter { it.type == C.TRACK_TYPE_AUDIO }
-            ?.flatMap { g ->
-                (0 until g.length)
-                    .filter { g.isTrackSupported(it) }
-                    .map { i ->
-                        val format = g.getTrackFormat(i)
-                        TrackOption(audioTrackLabel(format), g.isTrackSelected(i), g, i, format)
-                    }
-            } ?: emptyList())
-            .groupBy { it.label.trim().lowercase() }
-            .values.map { dupes -> dupes.firstOrNull { it.selected } ?: dupes.first() }
-    }
-    val externalAudioOptions = currentLink?.audioUrls?.entries?.mapIndexed { idx, entry ->
-        TrackOption(
-            label = "Dub • ${displayLanguageName(entry.key)}",
-            selected = audioPick == idx,
-            externalAudioIndex = idx
+        dedupeTrackOptions(
+            tracks?.groups
+                ?.filter { it.type == C.TRACK_TYPE_AUDIO }
+                ?.flatMapIndexed { gi, g ->
+                    (0 until g.length)
+                        .filter { g.isTrackSupported(it) }
+                        .map { i ->
+                            val format = g.getTrackFormat(i)
+                            TrackOption(
+                                audioTrackLabel(format), g.isTrackSelected(i),
+                                g, i, format, key = "aud:$gi:$i:${format.id ?: ""}"
+                            )
+                        }
+                } ?: emptyList()
         )
-    } ?: emptyList()
+    }
+    // External audio: dedupe only the exact same file (same
+    // URL); same-language distinct files stay, disambiguated.
+    val externalAudioOptions = run {
+        val all = currentLink?.audioUrls?.entries?.mapIndexed { idx, entry ->
+            TrackOption(
+                label = "Dub • ${displayLanguageName(entry.key)}",
+                selected = audioPick == idx,
+                externalAudioIndex = idx,
+                key = "ext:$idx:${entry.key}"
+            ) to entry.value
+        } ?: emptyList()
+        val deduped = all.groupBy { it.second }.values
+            .map { dupes -> dupes.firstOrNull { it.first.selected } ?: dupes.first() }
+            .map { it.first }
+        val counts = deduped.groupingBy { it.label }.eachCount()
+        val seen = mutableMapOf<String, Int>()
+        deduped.map { option ->
+            if ((counts[option.label] ?: 0) > 1) {
+                val n = (seen[option.label] ?: 0) + 1
+                seen[option.label] = n
+                if (n > 1) option.copy(label = "${option.label} ($n)") else option
+            } else {
+                option
+            }
+        }
+    }
     val audioOptions = buildList {
         if (currentLink?.audioUrls?.isNotEmpty() == true) {
             add(
                 TrackOption(
                     label = "Original audio (in the video)",
-                    selected = audioPick == -1,
-                    externalAudioIndex = -1
+                    // Single selected state: when an embedded
+                    // track row is the selected one, Original
+                    // does not also claim selected.
+                    selected = audioPick == -1 &&
+                        embeddedAudioOptions.none { it.selected },
+                    externalAudioIndex = -1,
+                    key = "ext:-1:original"
                 )
             )
             addAll(externalAudioOptions)
@@ -3148,7 +3259,8 @@ private fun PlayerCore(
     // "Audio — {what's playing}" and "Subtitles — {what's chosen}",
     // each naming its current value before it is opened.
     val currentAudioLabel = when {
-        audioPick >= 0 -> externalAudioOptions.getOrNull(audioPick)?.label
+        audioPick >= 0 -> externalAudioOptions
+            .firstOrNull { it.externalAudioIndex == audioPick }?.label
             ?: "Separate audio file"
         else -> embeddedAudioOptions.firstOrNull { it.selected }?.label
             ?: if (currentLink?.audioUrls?.isNotEmpty() == true) {
@@ -3858,7 +3970,19 @@ private fun PlayerCore(
                             settingsOpen = true
                         },
                         onAudioSubs = { settingsSection = "audio"; settingsOpen = true },
-                        onNextEpisode = if (nextCardVisible || settingsOpen) null else onNext,
+                        // ONE Next: pill suppressed while the
+                        // card/settings/episodes/sources/skip
+                        // surface owns the corner. Auto-skip
+                        // (no skip pill) keeps Next visible.
+                        onNextEpisode = if (
+                            nextCardVisible || settingsOpen ||
+                            episodesOpen || sourcesOpen ||
+                            (activeSkip != null && !prefAutoSkip)
+                        ) {
+                            null
+                        } else {
+                            onNext
+                        },
                         // Source pill (1.17.0): appended AFTER the
                         // existing pills, and only when a switcher
                         // exists with a real choice to offer.
@@ -3931,9 +4055,7 @@ private fun PlayerCore(
                             currentAudioLabel = currentAudioLabel,
                             currentSubLabel = currentSubLabel,
                             hasPrev = onPrev != null,
-                            hasNext = onNext != null,
                             onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
-                            onNextEpisode = { settingsOpen = false; onNext?.invoke() },
                             qualities = videos.map { it.quality },
                             currentQuality = currentIndex,
                             onQuality = { idx ->
@@ -3972,6 +4094,8 @@ private fun PlayerCore(
                                 prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
                             },
                             onDismiss = { settingsOpen = false },
+                    exiting = !settingsOpen,
+                            exiting = !settingsOpen,
                             sourceName = activeSourceName,
                             onOpenSources = onOpenSources,
                             volumeLevel = volumeLevel,
@@ -4336,8 +4460,13 @@ private fun PlayerCore(
             // settings, or the skip pill owns that corner, and
             // never composed as an invisible tap layer while
             // chrome is fading/hidden (owner: two Next layers).
+            // Contract: exactly one visible/tappable Next
+            // while controls are shown; zero while chrome is
+            // hidden is intended. Auto-skip segment (skip pill
+            // hidden) still shows Next.
             if (onNext != null && chromeWanted && !nextCardVisible &&
-                !settingsOpen && activeSkip == null
+                !settingsOpen && !episodesOpen && !sourcesOpen &&
+                (activeSkip == null || prefAutoSkip)
             ) {
                 Box(
                     modifier = Modifier.align(Alignment.BottomEnd)
@@ -4407,9 +4536,7 @@ private fun PlayerCore(
                     currentAudioLabel = currentAudioLabel,
                     currentSubLabel = currentSubLabel,
                     hasPrev = onPrev != null,
-                    hasNext = onNext != null,
                     onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
-                    onNextEpisode = { settingsOpen = false; onNext?.invoke() },
                     qualities = videos.map { it.quality },
                     currentQuality = currentIndex,
                     onQuality = { idx ->
@@ -4448,6 +4575,7 @@ private fun PlayerCore(
                         prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
                     },
                     onDismiss = { settingsOpen = false },
+                    exiting = !settingsOpen,
                     sourceName = activeSourceName,
                     onOpenSources = onOpenSources,
                     volumeLevel = volumeLevel,
@@ -4489,6 +4617,14 @@ private fun PlayerCore(
                 )
             }
         }
+        // Exiting phone chrome: input off while it fades, so
+        // a half-gone Next/control cannot be tapped.
+        if (!isTv && chromeMounted && !chromeWanted) {
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .inputDisabled(true)
+            )
+        }
         // Skip pill (1.3.0, Part B; OWN LAYER since 1.5.0):
         // while the play head is inside a length-matched skip
         // interval, this focusable pill offers the jump to the
@@ -4521,6 +4657,7 @@ private fun PlayerCore(
         AnimatedVisibility(
             visible = activeSkip != null && !prefAutoSkip &&
                 !nextCardVisible && !settingsOpen &&
+                !episodesOpen && !sourcesOpen &&
                 !loading && streamError == null && resumePrompt == null,
             enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
                 slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
@@ -4542,6 +4679,11 @@ private fun PlayerCore(
                     }
                 )
         ) {
+            Box(
+                modifier = Modifier.inputDisabled(
+                    transition.currentState && !transition.targetState
+                )
+            ) {
             val iv = activeSkip ?: lastSkip
             if (isTv) {
                 // TV song pill (1.17.1): the ONE remaining
@@ -4596,6 +4738,7 @@ private fun PlayerCore(
                     )
                 }
             }
+            }
         }
         // Next-episode card (1.2.0, R1; OWN LAYER since 1.5.0):
         // appears when an episode ends with a next one
@@ -4612,7 +4755,7 @@ private fun PlayerCore(
         // check. Surface colour now comes from the M3 role
         // (this theme's surface IS SurfaceDark).
         AnimatedVisibility(
-            visible = nextCardVisible && onNext != null,
+            visible = nextCardEffective && onNext != null,
             enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
                 slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
             exit = fadeOut(tween(200, easing = M3EmphasizedAccelerate)) +
@@ -4630,6 +4773,11 @@ private fun PlayerCore(
                     }
                 )
         ) {
+            Box(
+                modifier = Modifier.inputDisabled(
+                    transition.currentState && !transition.targetState
+                )
+            ) {
             Column(
                 modifier = if (isTv) {
                     Modifier
@@ -4703,6 +4851,7 @@ private fun PlayerCore(
                     }
                 }
             }
+            }
         }
         // The lights-down layer itself (A7): pure black at full
         // strength the moment the player opens, easing away over
@@ -4739,9 +4888,7 @@ private fun PlayerSettingsPanel(
     currentAudioLabel: String,
     currentSubLabel: String,
     hasPrev: Boolean,
-    hasNext: Boolean,
     onPrevEpisode: () -> Unit,
-    onNextEpisode: () -> Unit,
     qualities: List<String>,
     currentQuality: Int,
     onQuality: (Int) -> Unit,
@@ -4789,7 +4936,10 @@ private fun PlayerSettingsPanel(
     autoSkip: Boolean = false,
     onAutoSkip: (Boolean) -> Unit = {},
     autoplayNext: Boolean = true,
-    onAutoplayNext: (Boolean) -> Unit = {}
+    onAutoplayNext: (Boolean) -> Unit = {},
+    // True while the panel is sliding out: input is off so
+    // the exiting layer cannot be pressed (duplicates).
+    exiting: Boolean = false
 ) {
     // Focus restoration (1.2.0, hygiene item 1): every row click
     // records its key in [focusRestore] BEFORE the selection
@@ -4836,6 +4986,7 @@ private fun PlayerSettingsPanel(
                 .fillMaxHeight()
                 .width(if (isTv) du(380f) else 340.dp)
                 .background(if (isTv) Color.Black else com.xanyme.app.ui.components.Pack.Card)
+                .focusTrap()
                 .focusProperties { canFocus = false }
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -4887,10 +5038,14 @@ private fun PlayerSettingsPanel(
             // every gate below passes.
             var page by remember {
                 mutableStateOf(
-                    if (initialExpanded != null) "episode" else null
+                    if (isTv && initialExpanded != null) "episode" else null
                 )
             }
-            androidx.activity.compose.BackHandler(enabled = page != null) {
+            // Phone = ONE single list (both groups, no doors);
+            // TV = two doors, one group at a time.
+            val showEpisode = !isTv || page == "episode"
+            val showPlayback = !isTv || page == "playback"
+            androidx.activity.compose.BackHandler(enabled = isTv && page != null) {
                 focusRestore.onRowSelected(
                     if (page == "episode") "door:episode" else "door:playback"
                 )
@@ -4918,7 +5073,7 @@ private fun PlayerSettingsPanel(
                 // phone: the header, as shipped. TV doors
                 // view: the DOOR row. TV episode page: the
                 // way back, then the header.
-                if (page == null) {
+                if (isTv && page == null) {
                     item {
                         PlayerSettingsSummaryRow(
                             label = "This episode",
@@ -4935,13 +5090,16 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("door:episode")
                         )
                     }
-                } else if (page == "episode") {
+                } else if (showEpisode) {
+                    if (isTv) {
                     item {
                         PlayerSettingsRow(
                             label = "‹ All settings",
                             selected = false,
                             isTv = isTv,
-                            claimFocus = true,
+                            // Single claimant: back row only
+                            // when no section door brought us in.
+                            claimFocus = initialExpanded == null,
                             onClick = {
                                 focusRestore.onRowSelected("door:episode")
                                 page = null
@@ -4950,6 +5108,7 @@ private fun PlayerSettingsPanel(
                             focusRestore = focusRestore,
                             focusGate = gateFor("back:settings")
                         )
+                    }
                     }
                     item {
                         PlayerSettingsGroupHeader(
@@ -4960,7 +5119,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (page == "episode") {
+                if (showEpisode) {
                     // Playing from: the source feeding this
                     // episode, named, with the door to the
                     // Sources screen beside it (one area, one
@@ -4992,7 +5151,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (page == "episode") {
+                if (showEpisode) {
                     // Audio — the first row, naming its current value.
                     item {
                         PlayerSettingsSummaryRow(
@@ -5000,7 +5159,8 @@ private fun PlayerSettingsPanel(
                             value = currentAudioLabel,
                             expanded = expanded == "audio",
                             isTv = isTv,
-                            claimFocus = initialExpanded != "subs",
+                            claimFocus = initialExpanded == "audio" ||
+                                (initialExpanded == null && !isTv),
                             onClick = {
                                 focusRestore.onRowSelected(PanelFocusRestore.HOME_KEY)
                                 expanded = if (expanded == "audio") null else "audio"
@@ -5011,7 +5171,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (expanded == "audio" && (page == "episode")) {
+                if (expanded == "audio" && showEpisode) {
                     // The playing track's real format (1.1.8): codec,
                     // channels, sample rate, bitrate — read from the
                     // stream's own Format data, so if sound ever
@@ -5039,7 +5199,7 @@ private fun PlayerSettingsPanel(
                             )
                         }
                     }
-                    items(audioOptions.size, key = { "audio:" + audioOptions[it].label }) { i ->
+                    items(audioOptions.size, key = { audioOptions[it].key }) { i ->
                         val option = audioOptions[i]
                         PlayerSettingsRow(
                             label = option.label,
@@ -5047,16 +5207,16 @@ private fun PlayerSettingsPanel(
                             isTv = isTv,
                             claimFocus = false,
                             onClick = {
-                                focusRestore.onRowSelected("audio:$i")
+                                focusRestore.onRowSelected(option.key)
                                 onAudio(option)
                             },
-                            focusKey = "audio:$i",
+                            focusKey = option.key,
                             focusRestore = focusRestore,
-                            focusGate = gateFor("audio:$i")
+                            focusGate = gateFor(option.key)
                         )
                     }
                 }
-                if (page == "episode") {
+                if (showEpisode) {
                     // Subtitles — the second row, naming its choice.
                     item {
                         PlayerSettingsSummaryRow(
@@ -5075,7 +5235,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (expanded == "subs" && (page == "episode")) {
+                if (expanded == "subs" && showEpisode) {
                     item {
                         PlayerSettingsRow(
                             label = "Off",
@@ -5106,20 +5266,24 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("submode:auto")
                         )
                     }
-                    items(subtitleOptions.size, key = { "sub:" + subtitleOptions[it].label }) { i ->
+                    items(subtitleOptions.size, key = { subtitleOptions[it].key }) { i ->
                         val option = subtitleOptions[i]
                         PlayerSettingsRow(
                             label = option.label,
-                            selected = option.selected,
+                            // Single selected state: a track row
+                            // is selected only in track mode —
+                            // Auto/Off own selection otherwise.
+                            selected = option.selected &&
+                                subtitleMode.startsWith("track:"),
                             isTv = isTv,
                             claimFocus = false,
                             onClick = {
-                                focusRestore.onRowSelected("sub:$i")
+                                focusRestore.onRowSelected(option.key)
                                 onSubtitle(option)
                             },
-                            focusKey = "sub:$i",
+                            focusKey = option.key,
                             focusRestore = focusRestore,
-                            focusGate = gateFor("sub:$i")
+                            focusGate = gateFor(option.key)
                         )
                     }
                     item { PlayerSettingsHeader("Subtitle size", isTv = isTv) }
@@ -5155,7 +5319,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (qualities.isNotEmpty() && (page == "episode")) {
+                if (qualities.isNotEmpty() && showEpisode) {
                     item {
                         PlayerSettingsSummaryRow(
                             label = if (isTv) "Servers · Quality" else "Quality",
@@ -5173,15 +5337,28 @@ private fun PlayerSettingsPanel(
                         )
                     }
                     if (expanded == "quality") {
-                    // 1.22.4 compact quality: duplicate labels
-                    // collapse to one row (first index wins,
-                    // current kept), first 6 show, rest behind
-                    // one "Show all" row — never a wall of rows.
-                    val qualityRows = qualities.withIndex()
-                        .groupBy { it.value.trim().lowercase() }
-                        .values.map { dupes ->
-                            dupes.firstOrNull { it.index == currentQuality } ?: dupes.first()
+                    // Compact quality: distinct servers with
+                    // the same label are real choices — kept,
+                    // disambiguated "(2)". First 6 rows show
+                    // (plus the current row if it sits beyond
+                    // them: at most 7), rest behind "Show all".
+                    val qualityLabelCounts =
+                        qualities.groupingBy { it.trim().lowercase() }.eachCount()
+                    val qualityLabelSeen = mutableMapOf<String, Int>()
+                    val qualityRows = qualities.withIndex().map { iv ->
+                        val norm = iv.value.trim().lowercase()
+                        if ((qualityLabelCounts[norm] ?: 0) > 1) {
+                            val n = (qualityLabelSeen[norm] ?: 0) + 1
+                            qualityLabelSeen[norm] = n
+                            if (n > 1) {
+                                IndexedValue(iv.index, "${iv.value} ($n)")
+                            } else {
+                                iv
+                            }
+                        } else {
+                            iv
                         }
+                    }
                     val visibleQuality = if (showAllQuality || qualityRows.size <= 6) {
                         qualityRows
                     } else {
@@ -5192,7 +5369,7 @@ private fun PlayerSettingsPanel(
                     items(visibleQuality.size, key = { "q:" + visibleQuality[it].index }) { vi ->
                         val idx = visibleQuality[vi].index
                         PlayerSettingsRow(
-                            label = qualities[idx],
+                            label = visibleQuality[vi].value,
                             selected = idx == currentQuality,
                             isTv = isTv,
                             claimFocus = false,
@@ -5224,7 +5401,7 @@ private fun PlayerSettingsPanel(
                 // Episode hops close the "This episode"
                 // group (1.17.1 declutter: they sat at the
                 // very bottom under the standing settings).
-                if (hasPrev && (page == "episode")) {
+                if (hasPrev && showEpisode) {
                     item { PlayerSettingsHeader("Episodes", isTv = isTv) }
                     if (hasPrev) {
                         item {
@@ -5249,7 +5426,7 @@ private fun PlayerSettingsPanel(
                 }
                 // 1.17.9: the Playback group's three shapes,
                 // mirroring the This-episode group above.
-                if (page == null) {
+                if (isTv && page == null) {
                     item {
                         PlayerSettingsSummaryRow(
                             label = "Playback",
@@ -5266,13 +5443,16 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("door:playback")
                         )
                     }
-                } else if (page == "playback") {
+                } else if (showPlayback) {
+                    if (isTv) {
                     item {
                         PlayerSettingsRow(
                             label = "‹ All settings",
                             selected = false,
                             isTv = isTv,
-                            claimFocus = true,
+                            // Single claimant on this page is
+                            // the Speed row (first row).
+                            claimFocus = false,
                             onClick = {
                                 focusRestore.onRowSelected("door:playback")
                                 page = null
@@ -5282,6 +5462,7 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("back:settings")
                         )
                     }
+                    }
                     item {
                         PlayerSettingsGroupHeader(
                             "Playback",
@@ -5290,14 +5471,14 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (page == "playback") {
+                if (showPlayback) {
                 item {
                     PlayerSettingsSummaryRow(
                         label = "Speed",
                         value = if (speed == 1f) "Normal (1x)" else "${speed}x",
                         expanded = expanded == "speed",
                         isTv = isTv,
-                        claimFocus = page == "playback",
+                        claimFocus = isTv && page == "playback",
                         onClick = {
                             focusRestore.onRowSelected("sum:speed")
                             expanded = if (expanded == "speed") null else "speed"
@@ -5515,6 +5696,13 @@ private fun PlayerSettingsPanel(
                 }
                 item { Spacer(modifier = Modifier.height(24.dp)) }
             }
+        }
+        // Exiting panel: input off while it slides out.
+        if (exiting) {
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .inputDisabled(true)
+            )
         }
     }
 }
@@ -5907,6 +6095,9 @@ private fun TvChromeBottomBar(
     onSource: (() -> Unit)? = null
 ) {
     val accent = AccentStore.current.color
+    // Seek Down lands on the pill row through its restorer
+    // (last-used pill), never geometric search.
+    val pillRowRequester = remember { FocusRequester() }
     fun fmt(ms: Long): String {
         if (ms <= 0) return "0:00"
         val sec = (ms / 1000).toInt()
@@ -5946,6 +6137,7 @@ private fun TvChromeBottomBar(
                     bufferedMs = bufferedMs,
                     accent = accent,
                     focusGate = seekGate,
+                    downTarget = pillRowRequester,
                     onSeekBy = onSeekBy,
                     skipAmountSec = skipAmountSec,
                     onTogglePlayPause = onTogglePlayPause,
@@ -5961,7 +6153,10 @@ private fun TvChromeBottomBar(
             }
             Spacer(modifier = Modifier.height(du(18f)))
             Row(
-                modifier = Modifier.fillMaxWidth().focusRestorer(),
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(pillRowRequester)
+                    .focusGroup()
+                    .focusRestorer(),
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -6023,6 +6218,7 @@ private fun TvSeekBar(
     onSeekBy: (Long) -> Unit,
     skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
     onTogglePlayPause: () -> Unit = {},
+    downTarget: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -6034,8 +6230,11 @@ private fun TvSeekBar(
         modifier = modifier
             .height(du(28f))
             // Fixed path: Up stays (nothing above in chrome),
-            // Down steps to the pill row below.
-            .focusProperties { up = FocusRequester.Cancel }
+            // Down steps to the pill row's restorer.
+            .focusProperties {
+                up = FocusRequester.Cancel
+                if (downTarget != null) down = downTarget
+            }
             .focusGate(focusGate)
             .tvClaimFocusUntilDelivered(true)
             .onFocusChanged { focused = it.isFocused }
@@ -6240,6 +6439,7 @@ private fun TvEpisodesPanel(
                 .fillMaxHeight()
                 .width(du(520f))
                 .background(Color.Black)
+                .focusTrap()
                 // 1.17.1 (Defect 1): the panel's right and
                 // bottom edges floor at the safe frame —
                 // du(30)/du(34) under-run a 48dp crop.
@@ -6410,6 +6610,7 @@ private fun TvSourcesPanel(
                 .fillMaxHeight()
                 .width(du(520f))
                 .background(Color.Black)
+                .focusTrap()
                 // 1.17.1 (Defect 1): the panel's right and
                 // bottom edges floor at the safe frame —
                 // du(30)/du(34) under-run a 48dp crop.
@@ -6559,6 +6760,7 @@ private fun PhoneSourcesPanel(
                 .fillMaxHeight()
                 .width(300.dp)
                 .background(com.xanyme.app.ui.theme.SurfaceDark)
+                .focusTrap()
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null

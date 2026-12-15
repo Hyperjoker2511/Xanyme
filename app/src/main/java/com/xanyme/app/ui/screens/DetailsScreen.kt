@@ -325,7 +325,7 @@ fun DetailsScreen(
     // a slow source from a stale run can never write into the
     // current list.
     var matchGeneration by remember { mutableStateOf(0) }
-    fun runMatching(mm: Media) {
+    fun runMatching(mm: Media, chosenId: String? = pickChoice) {
         val sources = LoadedExtensions.enabled()
         // Every source starts as Checking — including one whose
         // self-test failed (1.2.0, hygiene item 8): the check is
@@ -348,8 +348,18 @@ fun DetailsScreen(
         for (source in sources) {
             scope.launch {
                 val health = SourceHealth.statusOf(source.id)
-                val out = withTimeoutOrNull(45_000L) {
-                    com.xanyme.app.data.TitleMatcher.match(source, mm, db)
+                val chosenManual = chosenId != null &&
+                    source.id.toString() == chosenId
+                val out = withTimeoutOrNull(
+                    if (chosenManual) 110_000L else 45_000L
+                ) {
+                    // The viewer's CHOSEN source probes as
+                    // manual (never gate-blocked); the rest
+                    // are background and yield to it.
+                    com.xanyme.app.data.TitleMatcher.match(
+                        source, mm, db,
+                        manual = chosenManual
+                    )
                 }
                 if (generation != matchGeneration) return@launch
                 val result: SourceMatch = when (out) {
@@ -401,15 +411,18 @@ fun DetailsScreen(
             emptyMap()
         }
 
+        // Load the pick BEFORE matching so the chosen
+        // source's probe is the manual one.
+        val savedPick = db.source().pick(mediaId)?.sourceId
         // Match every installed source against this title (plan
         // Step 1; 1.1.9 matching rules live in runMatching).
-        runMatching(m)
+        runMatching(m, savedPick)
         // Load the saved Watch-from choice for this title — and ONLY
         // that. The previous shape silently fell back to the first
         // source that had the anime when no pick existed; the owner's
         // rule is that the choice is his tap (Auto included), so an
         // unpicked title stays unpicked until he chooses.
-        pickChoice = db.source().pick(mediaId)?.sourceId
+        pickChoice = savedPick
     }
 
     if (loading) {

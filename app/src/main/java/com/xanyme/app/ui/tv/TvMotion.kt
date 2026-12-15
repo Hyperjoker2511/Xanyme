@@ -180,16 +180,16 @@ object TvMotion {
 
     /**
      * Hero title / meta / buttons (non-focusable content only —
-     * Xanyme's hero carries no synopsis text). Old text leaves
-     * fast (140 ms) so the new text, which rises 8% of its own
-     * height while fading in (380 ms, 160 ms late), has room.
-     * The 160 ms lag lets the backdrop begin to turn first —
-     * art leads, text follows.
+     * Xanyme's hero carries no synopsis text). Timing as
+     * coded: old text fades out in 120 ms; new text fades/
+     * rises in over 340 ms starting after a 190 ms delay.
+     * Claim: no frame has two titles READABLE together.
+     * Between the old title finishing (~120 ms) and the new
+     * one starting (~190 ms) there is a brief zero-title
+     * gap — acceptable, and stated as such. Reduced motion
+     * snaps both, so the swap is a cut with no overlap.
      */
     fun <S> heroText(): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        // 1.22.2 owner: ONE text layer — old title is fully
-        // gone (120 ms) before the new one starts (190 ms
-        // lag); never two titles visible together.
         (fadeIn(enter(340, 190)) + slideInVertically(enter(340, 190)) { it / 16 }) togetherWith
             fadeOut(exit(120)) using SizeTransform(clip = false) { _, _ -> snap() }
     }

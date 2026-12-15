@@ -67,19 +67,26 @@ fun plainReason(t: Throwable): String {
         // which the plain regex missed until the 1.2.0 photo —
         // "code=403", "Invalid response code: 403" from the media
         // data source).
-        // 1.22.4: a Cloudflare check names itself — never
-        // flattened into "rate-limiting" or a bare refusal.
-        if (msg.contains("cf-mitigated", ignoreCase = true) ||
-            msg.contains("cloudflare", ignoreCase = true) &&
-            (msg.contains("challenge", ignoreCase = true) ||
-                msg.contains("just a moment", ignoreCase = true) ||
-                msg.contains("checking your browser", ignoreCase = true))
+        // A Cloudflare check names itself ONLY on the
+        // cf-mitigated: challenge signal — Server: cloudflare
+        // or the word Cloudflare alone is a plain refusal.
+        // The ACTUAL code is shown; none is invented.
+        val http = Regex(
+            """\b(?:HTTP(?:\s+error)?|response\s+code|code)\s*[:=]?\s*(\d{3})(?!\d)""",
+            RegexOption.IGNORE_CASE
+        ).find(msg)?.groupValues?.get(1)
+            ?.takeIf { (it.toIntOrNull() ?: 0) in 100..599 }
+        if (Regex("""cf-mitigated\s*:\s*challenge""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(msg)
         ) {
-            return "The site put up a Cloudflare check (HTTP 403) — " +
-                "the app can't pass it yet"
+            return if (http != null) {
+                "The site put up a Cloudflare check (HTTP $http) — " +
+                    "the app can't pass it yet"
+            } else {
+                "The site put up a Cloudflare check — " +
+                    "the app can't pass it yet"
+            }
         }
-        val http = Regex("""(?:HTTP(?: error)?|code[:=]?|response code:?)\s*(\d{3})""", RegexOption.IGNORE_CASE)
-            .find(msg)?.groupValues?.get(1)
         if (http != null) {
             return when (http) {
                 "403" -> "The site refused the request (HTTP 403)"

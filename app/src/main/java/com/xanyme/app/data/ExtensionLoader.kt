@@ -573,9 +573,18 @@ class SourceRateLimitedException(
 ) : Exception(
     when {
         fromOurGate ->
+            // Truthful gate wording: this binds BACKGROUND
+            // checks only; a server-stated remaining wait is
+            // named when we have one, never invented.
             "Background checks for this source are paused by " +
-                "the app after it rate-limited us — your own " +
-                "tap still goes through"
+                "the app after it rate-limited us" +
+                (if (waitSeconds != null && waitSeconds > 0) {
+                    " — the site asked to wait about " +
+                        "$waitSeconds seconds"
+                } else {
+                    ""
+                }) +
+                "; opening the source yourself still goes through"
         waitSeconds != null && waitSeconds > 0 ->
             "The site is rate-limiting the app (HTTP 429) — " +
                 "wait about $waitSeconds seconds and try again"
@@ -621,7 +630,7 @@ class SourceCloudflareChallengeException(code: Int) : Exception(
  *  - MANUAL calls (browse/search the viewer typed or
  *    tapped, opening a show, Play) bypass the gate
  *    entirely: no queue behind background work, no spacing,
- *    no cooldown check, no automatic retry. They register
+ *    no cooldown check. They register
  *    as active so background yields, then go straight to
  *    the extension, Aniyomi-style. If the server still
  *    answers 429, that real answer is shown plainly.
@@ -663,51 +672,65 @@ object SourceRateGate {
      *  "error nnn" shape. A bare "429" inside some other
      *  number/text is NOT a rate limit (1.22.4: the old
      *  substring match mislabelled other failures). */
-    private fun httpCode(t: Throwable): Int? {
+    internal fun httpCode(t: Throwable): Int? {
         var cur: Throwable? = t
         while (cur != null) {
             if (cur is HttpException) return cur.code
-            val m = Regex(
-                """(?:HTTP(?: error)?|response code:?)\s*(\d{3})""",
-                RegexOption.IGNORE_CASE
-            ).find(cur.message.orEmpty())
-            if (m != null) return m.groupValues[1].toIntOrNull()
+            httpCodeInMessage(cur.message.orEmpty())?.let { return it }
             cur = cur.cause
         }
         return null
     }
 
-    /** Cloudflare check? cf-mitigated: challenge header, or
-     *  Server: cloudflare on a 403/503, or the challenge text
-     *  in the message. Checked BEFORE rate-limit so a CF
-     *  answer is never reported as 429. */
-    private fun cloudflareCode(t: Throwable): Int? {
+    /** Bounded HTTP-code read: the code must stand alone
+     *  (word-boundary HTTP/response-code shape, exactly three
+     *  digits, real status range) — "HTTP 4290", "xHTTP 429"
+     *  and a bare 429 inside other text are NOT a status. */
+    internal fun httpCodeInMessage(msg: String): Int? {
+        val m = Regex(
+            """\b(?:HTTP(?:\s+error)?|response\s+code)\s*[:=]?\s*(\d{3})(?!\d)""",
+            RegexOption.IGNORE_CASE
+        ).find(msg) ?: return null
+        return m.groupValues[1].toIntOrNull()?.takeIf { it in 100..599 }
+    }
+
+    /** Cloudflare check? ONLY the cf-mitigated: challenge
+     *  signal (typed header, or that exact header text in a
+     *  message). Server: cloudflare alone is just the CDN
+     *  answering — a plain 403/503 refusal, named as such.
+     *  Checked BEFORE rate-limit so a CF answer is never
+     *  reported as 429. No code is invented: a message with
+     *  the signal but no status yields null here and the
+     *  plain-words line omits the code. */
+    internal fun cloudflareCode(t: Throwable): Int? {
         var cur: Throwable? = t
         while (cur != null) {
-            if (cur is HttpException) {
-                val cf = cur.cfMitigated?.contains("challenge", ignoreCase = true) == true
-                val cfServer = cur.server?.contains("cloudflare", ignoreCase = true) == true &&
-                    (cur.code == 403 || cur.code == 503)
-                if (cf || cfServer) return cur.code
+            if (cur is HttpException &&
+                cur.cfMitigated?.contains("challenge", ignoreCase = true) == true
+            ) return cur.code
+            if (isCloudflareChallengeSignal(cur.message.orEmpty())) {
+                return httpCode(t)
             }
-            val msg = cur.message.orEmpty()
-            if (msg.contains("cf-mitigated", ignoreCase = true) ||
-                (msg.contains("cloudflare", ignoreCase = true) &&
-                    (msg.contains("challenge", ignoreCase = true) ||
-                        msg.contains("just a moment", ignoreCase = true)))
-            ) return httpCode(t) ?: 403
             cur = cur.cause
         }
         return null
     }
 
-    private fun isRateLimited(t: Throwable): Boolean {
+    internal fun isCloudflareChallengeSignal(msg: String): Boolean =
+        Regex("""cf-mitigated\s*:\s*challenge""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(msg)
+
+    /** Rate-limited only on evidence: a real HTTP 429, or a
+     *  known typed rate-limit exception. "rate limit" /
+     *  "too many requests" TEXT alone (a page title, a 403
+     *  body) never re-labels another failure as 429. */
+    internal fun isRateLimited(t: Throwable): Boolean {
         if (httpCode(t) == 429) return true
         var cur: Throwable? = t
         while (cur != null) {
-            val msg = cur.message.orEmpty()
-            if (msg.contains("too many requests", ignoreCase = true) ||
-                Regex("""\brate[- ]limit""", RegexOption.IGNORE_CASE).containsMatchIn(msg)
+            val name = cur::class.simpleName.orEmpty()
+            if (name.contains("TooManyRequests") ||
+                name.contains("RateLimit")
             ) return true
             cur = cur.cause
         }
@@ -719,6 +742,9 @@ object SourceRateGate {
      *  line via PlainWords — 403 refused, 404 gone, 5xx). */
     private fun classify(gate: Gate, t: Throwable): Throwable? {
         cloudflareCode(t)?.let { return SourceCloudflareChallengeException(it) }
+        // cf-mitigated signal with no status anywhere: still a
+        // Cloudflare check; PlainWords names it without a code
+        // rather than inventing 403 (rethrown as-is here).
         if (isRateLimited(t)) return onRateLimited(gate, t)
         return null
     }
@@ -730,8 +756,8 @@ object SourceRateGate {
         var cur: Throwable? = t
         while (cur != null) {
             if (cur is HttpException) {
-                cur.retryAfter?.trim()?.toLongOrNull()
-                    ?.takeIf { it in 1..3600 }?.let { return it }
+                parseRetryAfterSeconds(cur.retryAfter)
+                    ?.let { return it }
             }
             val msg = cur.message.orEmpty()
             for (pattern in WAIT_PATTERNS) {
@@ -747,6 +773,37 @@ object SourceRateGate {
             cur = cur.cause
         }
         return null
+    }
+
+    /** Retry-After in both its forms: delta-seconds, or an
+     *  HTTP-date (IMF-fixdate / RFC 1123) read against now.
+     *  Bounded 1..3600 s; anything else states no wait. */
+    internal fun parseRetryAfterSeconds(
+        raw: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long? {
+        val v = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        v.toLongOrNull()?.let {
+            return it.takeIf { s -> s in 1..3600 }
+        }
+        val instant = runCatching {
+            java.time.ZonedDateTime.parse(
+                v, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+            ).toInstant().toEpochMilli()
+        }.getOrNull() ?: return null
+        val seconds = (instant - nowMs + 999) / 1000
+        return seconds.takeIf { it in 1..3600 }
+    }
+
+    /** Manual 429 retry delay: retry ONCE after the server's
+     *  stated wait when it is sane (<= 60 s); no stated wait
+     *  retries after 3 s; a longer stated wait is NOT waited
+     *  out in-line — null, and the plain countdown line is
+     *  shown instead (named honestly, no silent hang). */
+    internal fun manualRetryDelayMs(serverWaitSeconds: Long?): Long? = when {
+        serverWaitSeconds == null -> 3_000L
+        serverWaitSeconds in 1..60 -> serverWaitSeconds * 1000L
+        else -> null
     }
 
     private val WAIT_PATTERNS = listOf(
@@ -800,16 +857,17 @@ object SourceRateGate {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    // 1.22.4 (extension behaviour): a REAL 429
-                    // on the viewer's own tap retries ONCE
-                    // after ~3 s — unless the server stated a
-                    // longer wait, which we honour instead.
+                    // A REAL 429 on the viewer's own tap
+                    // retries ONCE after the server's stated
+                    // wait (cap 60 s; no stated wait = 3 s).
+                    // A longer stated wait is not waited out:
+                    // the plain countdown line shows instead.
                     // Cloudflare/other errors never retry.
-                    val wait = serverWaitSeconds(t)
+                    val retryDelay = manualRetryDelayMs(serverWaitSeconds(t))
                     if (cloudflareCode(t) == null && isRateLimited(t) &&
-                        (wait == null || wait <= 3)
+                        retryDelay != null
                     ) {
-                        delay(3_000L)
+                        delay(retryDelay)
                         val result = block()
                         synchronized(gate) {
                             gate.bgQuietUntil = 0L
@@ -885,14 +943,20 @@ object ExtensionBridge {
     /** First page of a source's Popular catalogue. Used by the
      *  self-test's fairness fallback (an empty probe search is not
      *  proof a source is broken) — see SourceSelfTest. */
-    suspend fun popular(source: AnimeCatalogueSource): List<SAnime> =
-        SourceRateGate.run(source) {
+    suspend fun popular(
+        source: AnimeCatalogueSource,
+        manual: Boolean = false
+    ): List<SAnime> =
+        SourceRateGate.run(source, manual) {
             withContext(Dispatchers.IO) { source.getPopularAnime(1).animes }
         }
 
     /** First page of a source's Latest catalogue (same fallback). */
-    suspend fun latest(source: AnimeCatalogueSource): List<SAnime> =
-        SourceRateGate.run(source) {
+    suspend fun latest(
+        source: AnimeCatalogueSource,
+        manual: Boolean = false
+    ): List<SAnime> =
+        SourceRateGate.run(source, manual) {
             withContext(Dispatchers.IO) { source.getLatestUpdates(1).animes }
         }
 

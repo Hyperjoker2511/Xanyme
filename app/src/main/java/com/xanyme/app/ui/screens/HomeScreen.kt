@@ -186,8 +186,8 @@ import kotlin.math.roundToInt
  * threw IllegalStateException on it (the 10 Dec crash,
  * browsing Home). The block now reads the target's LIVE
  * attachment: attached → its requester; detached →
- * FocusRequester.Default, and the press falls back to
- * ordinary geometric search, which cannot throw.
+ * FocusRequester.Cancel, and the press STAYS (never a
+ * geometric jump to whatever lies that way).
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun Modifier.focusLink(
@@ -2471,7 +2471,13 @@ private fun TvHomeScreen(
                 } else {
                     null
                 },
-                fallbackAnchorGate = tabTargets[tab.coerceIn(0, tabTargets.lastIndex)],
+                // Fallback is hero/content — NEVER the
+                // Anime/Source pill (deliberate-only path).
+                fallbackAnchorGate = if (tab == 0) {
+                    heroTargets[0]
+                } else {
+                    firstRowEntryTarget
+                },
                 onClaimOutcome = onHomeClaimOutcome,
                 modifier = Modifier.fillMaxSize()
             ) { _ ->

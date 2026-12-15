@@ -289,7 +289,8 @@ fun InstalledSourcesScreen(
                             coroutineScope {
                                 LoadedExtensions.all().map { source ->
                                     async(Dispatchers.IO) {
-                                        SourceHealth.selfTest(source, db)
+                                        // "Check all" is the viewer's tap: manual.
+                                        SourceHealth.selfTest(source, db, manual = true)
                                     }
                                 }.awaitAll()
                             }

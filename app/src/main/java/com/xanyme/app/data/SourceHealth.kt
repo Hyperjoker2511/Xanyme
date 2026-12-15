@@ -100,8 +100,12 @@ object SourceHealth {
      * persistence and Diagnostics recording; without it the check
      * still runs and the verdict lives in [SourceTestStore].
      */
-    suspend fun selfTest(source: AnimeCatalogueSource, db: AppDatabase? = null): SourceStatus {
-        SourceSelfTest.run(source, db)
+    suspend fun selfTest(
+        source: AnimeCatalogueSource,
+        db: AppDatabase? = null,
+        manual: Boolean = false
+    ): SourceStatus {
+        SourceSelfTest.run(source, db, manual)
         return statusOf(source.id)
     }
 }

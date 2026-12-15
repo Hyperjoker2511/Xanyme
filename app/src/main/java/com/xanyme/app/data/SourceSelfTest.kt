@@ -146,10 +146,13 @@ object SourceSelfTest {
      * failed to answer at all, so the caller can report the most
      * informative error it has.
      */
-    private suspend fun catalogueEvidence(source: AnimeCatalogueSource): Pair<List<SAnime>, String> {
+    private suspend fun catalogueEvidence(
+        source: AnimeCatalogueSource,
+        manual: Boolean = false
+    ): Pair<List<SAnime>, String> {
         var lastError: Throwable? = null
         val popular = try {
-            ExtensionBridge.popular(source)
+            ExtensionBridge.popular(source, manual)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -159,7 +162,7 @@ object SourceSelfTest {
         if (popular.isNotEmpty()) return popular to "Popular"
         if (source.supportsLatest) {
             val latest = try {
-                ExtensionBridge.latest(source)
+                ExtensionBridge.latest(source, manual)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -185,16 +188,30 @@ object SourceSelfTest {
      * grace branch wrote nothing), which is the owner's
      * "source checking never stops".
      */
-    suspend fun run(source: AnimeCatalogueSource, db: AppDatabase?): SourceTestResult {
-        inFlight[source.id]?.let { return it.await() }
+    suspend fun run(
+        source: AnimeCatalogueSource,
+        db: AppDatabase?,
+        // The viewer's own "Test again" / "Check all" tap:
+        // every leg is manual (never gate-blocked, 429 retry
+        // once after the server wait). Startup/install checks
+        // stay background.
+        manual: Boolean = false
+    ): SourceTestResult {
+        // A manual tap never joins (and waits behind) a
+        // background run; it starts its own.
+        if (!manual) inFlight[source.id]?.let { return it.await() }
         // LAZY: the loser of putIfAbsent must never have run
         // (an eager async started both runs, and the loser's
         // cancel could discard the winner's verdict).
         val deferred = checkScope.async(
             start = kotlinx.coroutines.CoroutineStart.LAZY
-        ) { runOnce(source, db) }
-        val existing = inFlight.putIfAbsent(source.id, deferred)
-        if (existing != null) return existing.await()
+        ) { runOnce(source, db, manual) }
+        if (manual) {
+            inFlight[source.id] = deferred
+        } else {
+            val existing = inFlight.putIfAbsent(source.id, deferred)
+            if (existing != null) return existing.await()
+        }
         deferred.invokeOnCompletion {
             inFlight.remove(source.id, deferred)
         }
@@ -202,7 +219,11 @@ object SourceSelfTest {
         return deferred.await()
     }
 
-    private suspend fun runOnce(source: AnimeCatalogueSource, db: AppDatabase?): SourceTestResult {
+    private suspend fun runOnce(
+        source: AnimeCatalogueSource,
+        db: AppDatabase?,
+        manual: Boolean = false
+    ): SourceTestResult {
         val generation = generationCounter.incrementAndGet()
         runGenerations[source.id] = generation
         val previous = SourceHealth.statusOf(source.id)
@@ -220,10 +241,15 @@ object SourceSelfTest {
         }
         SourceHealth.set(source.id, SourceStatus.Testing)
         val deferred = checkScope.async {
-            runLegs(source, db, generation, previous)
+            runLegs(source, db, generation, previous, manual)
         }
         val result = try {
-            withTimeoutOrNull(CHECK_TIMEOUT_MS) { deferred.await() }
+            // A manual leg may wait out a server-stated 429
+            // wait (cap 60 s) before its one retry; the check
+            // timeout must not cut that honest wait short.
+            withTimeoutOrNull(
+                if (manual) CHECK_TIMEOUT_MS + 70_000L else CHECK_TIMEOUT_MS
+            ) { deferred.await() }
         } catch (e: CancellationException) {
             deferred.cancel()
             // Invalidate this run BEFORE restoring the status:
@@ -276,7 +302,8 @@ object SourceSelfTest {
         source: AnimeCatalogueSource,
         db: AppDatabase?,
         generation: Long,
-        previous: SourceStatus
+        previous: SourceStatus,
+        manual: Boolean = false
     ): SourceTestResult {
 
         // Leg 1 — search.
@@ -298,7 +325,7 @@ object SourceSelfTest {
             }
             var searchFailure: Throwable? = null
             val results = try {
-                ExtensionBridge.search(source, PROBE_QUERY)
+                ExtensionBridge.search(source, PROBE_QUERY, manual)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -329,7 +356,7 @@ object SourceSelfTest {
                     // deeper legs, and the note keeps the distinction
                     // visible rather than hiding it.
                     val (shows, pageName) = try {
-                        catalogueEvidence(source)
+                        catalogueEvidence(source, manual)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
@@ -363,7 +390,7 @@ object SourceSelfTest {
             if (show == null) {
                 Leg(false, "No show to open — the search leg found nothing")
             } else {
-                probeEpisodes = ExtensionBridge.episodes(source, show)
+                probeEpisodes = ExtensionBridge.episodes(source, show, manual)
                     .sortedBy { it.episode_number }
                 if (probeEpisodes.isEmpty()) {
                     Leg(false, "The show's page listed no episodes")
@@ -384,7 +411,7 @@ object SourceSelfTest {
             if (ep == null) {
                 Leg(false, "No episode to open — the episodes leg found nothing")
             } else {
-                val videos = ExtensionBridge.videos(source, ep, manual = false)
+                val videos = ExtensionBridge.videos(source, ep, manual)
                 firstVideo = videos.firstOrNull()
                 if (videos.isEmpty()) {
                     Leg(false, "No video links came back")
