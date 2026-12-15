@@ -187,17 +187,19 @@ object SourceSelfTest {
      */
     suspend fun run(source: AnimeCatalogueSource, db: AppDatabase?): SourceTestResult {
         inFlight[source.id]?.let { return it.await() }
-        val deferred = checkScope.async { runOnce(source, db) }
+        // LAZY: the loser of putIfAbsent must never have run
+        // (an eager async started both runs, and the loser's
+        // cancel could discard the winner's verdict).
+        val deferred = checkScope.async(
+            start = kotlinx.coroutines.CoroutineStart.LAZY
+        ) { runOnce(source, db) }
         val existing = inFlight.putIfAbsent(source.id, deferred)
-        if (existing != null) {
-            deferred.cancel()
-            return existing.await()
-        }
-        try {
-            return deferred.await()
-        } finally {
+        if (existing != null) return existing.await()
+        deferred.invokeOnCompletion {
             inFlight.remove(source.id, deferred)
         }
+        deferred.start()
+        return deferred.await()
     }
 
     private suspend fun runOnce(source: AnimeCatalogueSource, db: AppDatabase?): SourceTestResult {

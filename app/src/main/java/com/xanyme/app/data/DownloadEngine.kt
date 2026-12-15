@@ -459,7 +459,7 @@ object DownloadEngine {
         // A row enqueued before its resolution failed carries no
         // URL: re-resolve before anything else.
         if (row.videoUrl.isBlank()) {
-            val fresh = reResolve(row)
+            val fresh = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { reResolve(row) }
             if (fresh == null) {
                 fail(row, "Couldn't get a fresh link for this episode. Check the connection and try again.",
                     "Stored row had no video URL and re-resolution found nothing")
@@ -490,9 +490,12 @@ object DownloadEngine {
                 if (System.currentTimeMillis() - last > STALL_TIMEOUT_MS &&
                     !cancelled.contains(id)
                 ) {
+                    // Fire, then RE-ARM for the retry/alternate
+                    // attempt that follows — a one-shot
+                    // watchdog left later attempts unguarded.
                     stalled += id
                     activeCalls[id]?.cancel()
-                    break
+                    lastProgressAt[id] = System.currentTimeMillis()
                 }
             }
         }
@@ -611,7 +614,9 @@ object DownloadEngine {
                 t is ProtectedStream || t is java.io.IOException
             if (allowReResolve && retryable && !cancelled.contains(row.item.id)) {
                 touchProgress(row.item.id)
-                val fresh = reResolve(row, excludeUrl = row.videoUrl)
+                val fresh = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                    reResolve(row, excludeUrl = row.videoUrl)
+                }
                 touchProgress(row.item.id)
                 if (fresh != null && fresh.videoUrl.isNotBlank() &&
                     fresh.videoUrl != row.videoUrl
@@ -673,6 +678,8 @@ object DownloadEngine {
                 head.startsWith("#EXTM3U")
             }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: Stall) {
             throw e
         } catch (t: Throwable) {
             false

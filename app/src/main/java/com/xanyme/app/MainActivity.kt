@@ -176,10 +176,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        intent.data?.toString()?.let {
+            com.xanyme.app.data.MalRedirectBus.publish(it)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.data?.toString()?.let {
+            com.xanyme.app.data.MalRedirectBus.publish(it)
+        }
         // Fresh-launch reset (1.17.10 — the nav-trap round):
         // a genuinely fresh Activity (no saved state) starts
         // with no return memory and Home at its top — a stale
@@ -320,9 +326,10 @@ class MainActivity : ComponentActivity() {
                             "Passed its check — search, episodes, videos and the play link all answered"
                         )
                     } else {
-                        com.xanyme.app.data.SourceStatus.Failed(
-                            stored.summaryLine()
-                        )
+                        // Grace preserved: one stored failure
+                        // is not a write-off (2-strike rule);
+                        // the stored words still show on rows.
+                        com.xanyme.app.data.SourceStatus.Unknown
                     }
                 )
             }

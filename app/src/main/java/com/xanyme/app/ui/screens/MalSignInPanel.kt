@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -30,6 +32,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +50,7 @@ import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Diagnostics
 import com.xanyme.app.data.MalApi
 import com.xanyme.app.data.MalAuth
+import com.xanyme.app.data.MalRedirectBus
 import com.xanyme.app.data.MalSync
 import com.xanyme.app.data.parseMalRedirect
 import com.xanyme.app.data.plainReason
@@ -213,6 +218,37 @@ fun MalSignInPanel(
         return true
     }
 
+    // Phone browser road (1.19.0): the redirect deep-links
+    // back here and sign-in completes on its own.
+    val busRedirect by MalRedirectBus.redirects.collectAsState()
+    LaunchedEffect(busRedirect) {
+        val r = busRedirect ?: return@LaunchedEffect
+        MalRedirectBus.consume()
+        if (!isTv) exchangeAndFinish(r.first, r.second)
+    }
+    LaunchedEffect(Unit) {
+        if (!isTv && receivedCode != null) {
+            exchangeAndFinish(receivedCode.first, receivedCode.second)
+        }
+    }
+
+    /** Phone: MAL in the phone browser (already logged in
+     *  there for most viewers — direct login, Google works);
+     *  the xanyme://oauth redirect returns and completes. */
+    fun openBrowser() {
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(MalAuth.authorizeUrl(pending)))
+            )
+            statusLine = "Finish signing in in your browser — " +
+                "Xanyme will complete it when you come back"
+        } catch (t: Throwable) {
+            statusLine = "No browser found on this phone — use a code instead"
+            manualVisible = true
+            recordFailure("No browser found for MAL sign-in", plainReason(t))
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun openWebView() {
         if (webView != null) {
@@ -293,6 +329,12 @@ fun MalSignInPanel(
                 )
             }
         } else {
+            // Simple one-button screen (owner verdict
+            // 2026-12-15: the old instructions wall, raw URL
+            // and code paste were too complicated). Phone:
+            // browser. TV: in-app WebView (no external
+            // browser on TV). Code paste hides behind a
+            // small option.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -309,33 +351,24 @@ fun MalSignInPanel(
                     )
                 )
                 Text(
-                    "AniList stays your main tracker unless you change it in Settings. " +
-                        "MyAnimeList is a second list Xanyme keeps in step: " +
-                        "your progress goes to both, and the higher episode count wins.",
+                    if (isTv) {
+                        "Sign in with your MyAnimeList username and password. " +
+                            "AniList stays your main tracker unless you change it."
+                    } else {
+                        "Opens MyAnimeList in your browser — if you're already " +
+                            "logged in there, it's one tap. Xanyme finishes " +
+                            "on its own when you come back."
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontSize = if (isTv) 18.sp else 16.sp
                     )
                 )
-                Text(
-                    "Sign in here with your MyAnimeList username and password. " +
-                        "Signing in with Google won't work on this screen — " +
-                        "if your MyAnimeList account only uses Google, " +
-                        "use the code option below instead.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = if (isTv) 18.sp else 16.sp
-                    )
-                )
-                if (receivedCode != null) {
+                if (isTv && receivedCode != null) {
                     Text(
-                        "A MyAnimeList sign-in code arrived on this device. " +
-                            "Copy it to the TV or phone where you started signing in, " +
-                            "and paste it there soon — codes don't last long:",
+                        "A sign-in code arrived on this device:",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = if (isTv) 18.sp else 16.sp
-                        )
+                        style = MaterialTheme.typography.bodyLarge
                     )
                     Text(
                         receivedCode.first,
@@ -388,24 +421,17 @@ fun MalSignInPanel(
                         }
                     }
                 }
-                if (webViewFailed) {
-                    Text(
-                        "This device can't show the MyAnimeList sign-in page",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                }
                 if (statusLine != null) {
                     Text(
                         statusLine!!,
-                        color = MaterialTheme.colorScheme.error,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontSize = if (isTv) 17.sp else 15.sp
                         )
                     )
                 }
                 Button(
-                    onClick = { openWebView() },
+                    onClick = { if (isTv) openWebView() else openBrowser() },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -413,14 +439,15 @@ fun MalSignInPanel(
                     ),
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
-                        .height(52.dp)
+                        .height(56.dp)
+                        .fillMaxWidth()
                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                         .then(if (isTv) Modifier.tvInitialFocusIf(true) else Modifier)
                 ) {
                     Text(
                         if (busy) "Checking with MyAnimeList…"
                         else "Sign in with MyAnimeList",
-                        fontSize = 16.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -429,32 +456,18 @@ fun MalSignInPanel(
                     modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
                 ) {
                     Text(
-                        if (manualVisible) "Hide the code option"
-                        else "Use a code instead (Google sign-in works this way)",
+                        if (manualVisible) "Hide code option" else "Use a code instead",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 16.sp
+                        fontSize = 14.sp
                     )
                 }
                 if (manualVisible) {
                     Text(
-                        "1. Open this link in a real browser — on your phone or " +
-                            "computer — and log in to MyAnimeList there " +
-                            "(Google sign-in works in a real browser). " +
-                            "2. MyAnimeList sends you to an address starting " +
-                            "xanyme://oauth — copy the code from it, or the whole " +
-                            "address. If that opens Xanyme instead, the app shows " +
-                            "the code for copying. " +
-                            "3. Paste it here soon after logging in — " +
+                        "Log in to MyAnimeList in a browser, then paste the " +
+                            "code it gives you here — soon after logging in, " +
                             "codes don't last long.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = if (isTv) 16.sp else 15.sp
-                        )
-                    )
-                    Text(
-                        MalAuth.authorizeUrl(pending),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodyMedium
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -465,32 +478,31 @@ fun MalSignInPanel(
                                 copyText(
                                     "MyAnimeList sign-in link",
                                     MalAuth.authorizeUrl(pending),
-                                    "Link copied"
+                                    "Link copied — open it in a browser"
                                 )
                             },
                             enabled = !busy,
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
-                                .height(52.dp)
+                                .height(48.dp)
                                 .tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) {
-                            Text("Copy link", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text("Copy sign-in link", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
                         TextButton(
                             onClick = {
                                 pending = MalAuth.beginPendingAuth(context)
-                                statusLine = "Fresh link made — codes from the old link " +
-                                    "won't work here any more"
+                                statusLine = "Fresh link made"
                             },
                             enabled = !busy,
                             modifier = Modifier
-                                .height(52.dp)
+                                .height(48.dp)
                                 .tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) {
                             Text(
-                                "Start again with a fresh link",
+                                "Start again",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 16.sp
+                                fontSize = 15.sp
                             )
                         }
                     }
@@ -504,14 +516,11 @@ fun MalSignInPanel(
                     Button(
                         onClick = {
                             val candidate = codeField.trim()
-                            // The field is cleared after EVERY
-                            // attempt, success or failure.
                             codeField = ""
                             val parsed = parseMalRedirect(candidate)
                             if (parsed == null) {
                                 statusLine =
-                                    "That doesn't look like a MyAnimeList code — " +
-                                        "paste the code, or the whole xanyme://oauth address"
+                                    "That doesn't look like a MyAnimeList code"
                                 recordFailure(
                                     "That doesn't look like a MyAnimeList code",
                                     "Pasted text carried no code"

@@ -417,3 +417,25 @@ fun parseMalRedirect(text: String): Pair<String, String?>? {
     }
     return null
 }
+
+/**
+ * Live delivery of a xanyme://oauth redirect (1.19.0): the
+ * phone sign-in now opens MAL in the phone browser, and the
+ * redirect deep-links back into the running app. MainActivity
+ * publishes it here; the sign-in panel collects it and
+ * completes automatically — no code to copy or paste.
+ */
+object MalRedirectBus {
+    private val _redirects =
+        kotlinx.coroutines.flow.MutableStateFlow<Pair<String, String?>?>(null)
+    val redirects: kotlinx.coroutines.flow.StateFlow<Pair<String, String?>?> =
+        _redirects
+
+    fun publish(url: String) {
+        parseMalRedirect(url)?.let { _redirects.value = it }
+    }
+
+    fun consume() {
+        _redirects.value = null
+    }
+}

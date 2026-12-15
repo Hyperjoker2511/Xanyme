@@ -2027,12 +2027,16 @@ fun DetailsScreen(
                                             dim = false
                                         }
                                         is SourceMatch.Errored -> {
-                                            line = "Couldn't load — try again later"
+                                            line = showableReason(match.reason)
+                                                ?.let { "Couldn't check — $it" }
+                                                ?: "Couldn't check"
                                             good = false
                                             dim = true
                                         }
                                         is SourceMatch.HealthFailed -> {
-                                            line = "Couldn't load — try again later"
+                                            line = showableReason(match.reason)
+                                                ?.let { "Didn't pass its check — $it" }
+                                                ?: "Didn't pass its check"
                                             good = false
                                             dim = true
                                         }

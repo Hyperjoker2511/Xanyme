@@ -609,7 +609,7 @@ object SourceRateGate {
     }
 
     suspend fun <T> run(source: AnimeCatalogueSource, block: suspend () -> T): T {
-        val gate = gates.getOrPut(source.id) { Gate() }
+        val gate = gates.computeIfAbsent(source.id) { Gate() }
         return gate.mutex.withLock {
             val now = System.currentTimeMillis()
             if (now < gate.cooldownUntil) throw SourceRateLimitedException()

@@ -279,25 +279,54 @@ fun AniListSignInPanel(
                         // The PIN page carries the token in its
                         // visible body text — read it and capture
                         // automatically; nothing is typed.
-                        if (url.contains("/oauth/pin")) {
-                            view?.evaluateJavascript(
-                                "(function(){return document.body ? document.body.innerText : '';})()"
-                            ) { raw ->
-                                val text = unquoteJsString(raw)
-                                val found = extractTokenFromPinPageText(text)
-                                if (found != null) {
-                                    onCapturedToken(found)
-                                } else if (!captureHandled) {
-                                    statusLine =
-                                        "AniList didn't show a token on that page — " +
-                                            "try again, or paste the token below"
-                                    fallbackVisible = true
-                                    recordFailure(
-                                        "AniList didn't show a token on that page",
-                                        "PIN page finished loading with no token-shaped text"
-                                    )
+                        // ROOT CAUSE of "didn't show a token"
+                        // (owner, 2026-12-15): the AUTHORIZE url
+                        // itself contains "/oauth/pin" inside its
+                        // redirect_uri parameter, so the old
+                        // substring test fired on the sign-in
+                        // page BEFORE login and declared failure.
+                        // Match the page PATH only, then POLL:
+                        // the PIN page renders its token after
+                        // load (SPA), and the token may sit in
+                        // an input value, not innerText.
+                        val path = url.substringBefore('?')
+                            .substringBefore('#')
+                        if (path.endsWith("/oauth/pin")) {
+                            val js = "(function(){var t=document.body?" +
+                                "document.body.innerText:'';" +
+                                "document.querySelectorAll('input,textarea')" +
+                                ".forEach(function(e){t+=' '+e.value;});" +
+                                "return t+' '+location.href;})()"
+                            var attempts = 0
+                            fun poll() {
+                                if (captureHandled) return
+                                attempts++
+                                view?.evaluateJavascript(js) { raw ->
+                                    if (captureHandled) return@evaluateJavascript
+                                    val text = unquoteJsString(raw)
+                                    val found =
+                                        extractTokenFromPinPageText(text)
+                                            ?: tokenFromRedirectUrl(text)
+                                    when {
+                                        found != null -> onCapturedToken(found)
+                                        attempts < 30 -> view?.postDelayed(
+                                            { poll() }, 700
+                                        )
+                                        else -> {
+                                            statusLine =
+                                                "AniList didn't show a token " +
+                                                    "on that page — try again, " +
+                                                    "or paste the token below"
+                                            fallbackVisible = true
+                                            recordFailure(
+                                                "AniList didn't show a token on that page",
+                                                "PIN page polled 30 times with no token-shaped text"
+                                            )
+                                        }
+                                    }
                                 }
                             }
+                            poll()
                         }
                     }
                 }
