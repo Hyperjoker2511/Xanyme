@@ -20,7 +20,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.xanyme.app.ui.components.NavGlassTier
 import com.xanyme.app.ui.components.SafeMargins
+import com.xanyme.app.ui.components.navGlassTier
+import dev.chrisbanes.haze.hazeSource
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Diagnostics
 import kotlinx.coroutines.launch
@@ -106,6 +109,11 @@ fun TvShell(
 ) {
     val context = LocalContext.current
     val isTabRoute = currentRoute in TV_TAB_ROUTES
+    // Nav glass tier (1.18.1): liquid TVs blur the content
+    // under the rail (Haze source = the content box below);
+    // the 2 GB box gets light frosted, no blur cost.
+    val glassTier = remember(context) { context.navGlassTier() }
+    val hazeState = dev.chrisbanes.haze.rememberHazeState()
 
     // The focus coordinator (1.17.10 — the nav-trap round):
     // one counted gate per rail item, the active page's host
@@ -249,6 +257,16 @@ fun TvShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    // Liquid tier only: the page is the blur
+                    // source for the rail's glass. Frosted
+                    // tier pays nothing here.
+                    .then(
+                        if (glassTier == NavGlassTier.Liquid) {
+                            Modifier.hazeSource(hazeState)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .then(
                         if (isTabRoute && currentRoute != "home") {
                             // 1.17.1: the spec insets stack on
@@ -297,7 +315,9 @@ fun TvShell(
                         TvRail(
                             currentRoute = currentRoute,
                             coordinator = coordinator,
-                            onNavigate = onNavigate
+                            onNavigate = onNavigate,
+                            glassTier = glassTier,
+                            hazeState = hazeState
                         )
                     }
                 }

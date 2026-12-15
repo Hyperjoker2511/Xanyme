@@ -24,8 +24,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 47
-        versionName = "1.18.0"
+        versionCode = 48
+        versionName = "1.18.1"
         // ARM only (owner's ruling 2026-12-15: "Remove x86"):
         // arm64-v8a for phones, armeabi-v7a for the Jio box.
         // x86/x86_64 removed before the 1.18.0 build.
@@ -36,13 +36,17 @@ android {
 
     buildTypes {
         release {
-            // Minification ON (owner's ruling 2026-12-11, the old
-            // unminified rule dropped: "minify fine if app works
-            // super good"). proguard-rules.pro keeps the whole
-            // extension host API unrenamed — extensions link
-            // against it by name.
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Minification OFF (owner's ruling 2026-12-15 ~05:48
+            // IST: "Remove r8 minification", after 1.18.0 crashed
+            // on launch — R8 optimization merged the anonymous
+            // FullTypeReference subclasses Injekt's reified
+            // addSingleton creates, so registration died with
+            // "TypeReference constructed without actual type
+            // information"). Resource shrink depends on minify,
+            // so it is off too. proguard-rules.pro stays in the
+            // tree unused until/unless minification returns.
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -210,16 +214,20 @@ dependencies {
     // (upstream OkHttpExtensions), kept for older extensions.
     implementation("io.reactivex:rxjava:1.3.8")
 
+    implementation("dev.chrisbanes.haze:haze:1.5.1")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
-    // Haze REMOVED (1.15.0, spec §2 decision 5 + correction
-    // C-B14): the Zangetsu frame carries no glass on the TV face
-    // — the root HazeState / FullBleedBackdrop wiring and the
-    // 1.14.0 pack nav (its only hazeEffect) are gone, and a grep
-    // of the whole main tree shows no other Haze usage on either
-    // face (the phone face never used it). The dependency leaves
-    // the build with the wiring.
+    // Haze RE-ADDED (1.18.1, owner ruling 2026-12-13 +
+    // 2026-12-15): frosted/blurred nav bars, tiered — full
+    // liquid glass (real backdrop blur) on high devices,
+    // light frosted translucency on low ones (see
+    // ui/components/NavGlass.kt). 1.5.1 is the last line
+    // built against Compose UI 1.7 (this tree's BOM
+    // 2024.12.01); 1.6+ pulls Compose 1.8 and would drag
+    // the whole Compose stack with it. Removed in 1.15.0
+    // when the TV frame dropped glass; back for the nav.
 
     // Hero rendering proof (1.1.4): Robolectric + Compose ui-test
     // render the TV Home composition off-device and sample real

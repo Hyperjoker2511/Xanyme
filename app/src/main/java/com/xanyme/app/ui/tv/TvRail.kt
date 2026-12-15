@@ -47,6 +47,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
+import com.xanyme.app.ui.components.navGlass
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -179,7 +180,10 @@ fun TvRail(
     currentRoute: String,
     coordinator: TvShellFocusCoordinator,
     onNavigate: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    glassTier: com.xanyme.app.ui.components.NavGlassTier =
+        com.xanyme.app.ui.components.NavGlassTier.Frosted,
+    hazeState: dev.chrisbanes.haze.HazeState? = null
 ) {
     val barShape = RoundedCornerShape(du(TvRailSpec.BAR_RADIUS))
     Box(
@@ -191,9 +195,15 @@ fun TvRail(
                 )
             )
             .shadow(du(18f), barShape)
-            .clip(barShape)
-            .background(Color(0xFF121218).copy(alpha = 0.78f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), barShape),
+            // Frosted/liquid glass (1.18.1, owner ruling
+            // 2026-12-13): replaces the old 78%-solid dark
+            // fill the owner could not see any frost in.
+            // High TVs get real backdrop blur, the 2 GB box
+            // light frosted translucency — visibly lighter,
+            // brighter border, top highlight. The focused/
+            // selected pill stays solid white + black text
+            // over the glass.
+            .navGlass(glassTier, hazeState, barShape),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(

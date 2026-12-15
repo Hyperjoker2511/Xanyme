@@ -72,6 +72,10 @@ import com.xanyme.app.ui.screens.SearchScreen
 import com.xanyme.app.ui.screens.SettingsScreen
 import com.xanyme.app.ui.screens.SourcesScreen
 import com.xanyme.app.ui.theme.XanymeTheme
+import com.xanyme.app.ui.components.NavGlassTier
+import com.xanyme.app.ui.components.navGlass
+import com.xanyme.app.ui.components.navGlassTier
+import dev.chrisbanes.haze.hazeSource
 
 fun Context.isTv(): Boolean {
     val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
@@ -310,6 +314,13 @@ class MainActivity : ComponentActivity() {
 fun XanymeApp(db: AppDatabase) {
     val context = LocalContext.current
     val isTv = remember { context.isTv() }
+    // Nav glass (1.18.1, owner rulings 2026-12-13/15):
+    // floating frosted/blurred nav bar on phone, frosted
+    // rail on TV, tiered by device (NavGlass.kt). The
+    // phone's Haze source is the content box; TV's shell
+    // owns its own.
+    val glassTier = remember(context) { context.navGlassTier() }
+    val hazeState = dev.chrisbanes.haze.rememberHazeState()
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: "home"
@@ -383,32 +394,28 @@ fun XanymeApp(db: AppDatabase) {
             .fillMaxSize()
             .background(com.xanyme.app.ui.theme.BackgroundDark)
     ) {
+        // 1.18.1: NO Scaffold bottomBar — the phone nav is a
+        // FLOATING frosted bar overlaid after the Scaffold
+        // (owner: "Nav bar on phone floating bar on
+        // mobile"), detached from the edges, content
+        // scrolling under its glass. Doors unchanged (the
+        // six-door restructure is Round 2).
         Scaffold(
-            containerColor = androidx.compose.ui.graphics.Color.Transparent,
-        bottomBar = {
-            if (!isTv && !isPlayer && !isDetails) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    for (item in BOTTOM_NAV) {
-                        val selected = currentRouteBase == item.route
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(item.route) {
-                                    popUpTo("home") { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                            },
-                            icon = { Icon(item.icon, contentDescription = item.label) },
-                            label = { Text(item.label) }
-                        )
-                    }
-                }
-            }
-        }
+            containerColor = androidx.compose.ui.graphics.Color.Transparent
         ) { padding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    // Liquid phone: content is the floating
+                    // bar's blur source. TV's shell owns its
+                    // own source; frosted tier pays nothing.
+                    .then(
+                        if (!isTv && glassTier == NavGlassTier.Liquid) {
+                            Modifier.hazeSource(hazeState)
+                        } else {
+                            Modifier
+                        }
+                    )
                     // TV: the flat frame background (TvShell
                     // paints the same colour at its own root, so
                     // the face is #0B0B0F from edge to edge).
@@ -437,7 +444,13 @@ fun XanymeApp(db: AppDatabase) {
                             padding.calculateRightPadding(LocalLayoutDirection.current)
                         },
                         top = padding.calculateTopPadding(),
-                        bottom = padding.calculateBottomPadding()
+                        // Floating phone bar clearance (1.18.1):
+                        // bar 72dp + 14dp float margin + air,
+                        // so the last content can scroll clear
+                        // of the glass. Player/details carry
+                        // no bar and take no clearance.
+                        bottom = padding.calculateBottomPadding() +
+                            if (!isTv && !isPlayer && !isDetails) 96.dp else 0.dp
                     )
                     // The phone top bar's content inset (1.11.0):
                     // on the phone tab screens OTHER than Home,
@@ -903,6 +916,57 @@ fun XanymeApp(db: AppDatabase) {
                     navController.navigate("settings") { launchSingleTop = true }
                 }
             )
+        }
+        // The FLOATING phone nav bar (1.18.1, owner:
+        // "Nav bar on phone floating bar on mobile" +
+        // frosted/blurred): detached from every edge —
+        // side margins, lifted off the bottom, fully
+        // rounded — floating over content that scrolls
+        // under its glass. Liquid tier blurs the backdrop
+        // for real; frosted tier is translucent gradient +
+        // bright border. Same doors as before.
+        if (!isTv && !isPlayer && !isDetails) {
+            val barShape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .androidx.compose.foundation.layout.navigationBarsPadding()
+                    .padding(bottom = 14.dp)
+                    .androidx.compose.ui.draw.shadow(18.dp, barShape)
+                    .navGlass(glassTier, hazeState, barShape)
+            ) {
+                NavigationBar(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.height(72.dp)
+                ) {
+                    for (item in BOTTOM_NAV) {
+                        val selected = currentRouteBase == item.route
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(item.route) {
+                                    popUpTo("home") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            },
+                            icon = { Icon(item.icon, contentDescription = item.label) },
+                            label = { Text(item.label) },
+                            colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                selectedIconColor = androidx.compose.ui.graphics.Color.Black,
+                                selectedTextColor = androidx.compose.ui.graphics.Color.White,
+                                indicatorColor = androidx.compose.ui.graphics.Color.White,
+                                unselectedIconColor =
+                                    androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f),
+                                unselectedTextColor =
+                                    androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f)
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 }
