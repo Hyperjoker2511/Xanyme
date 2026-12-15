@@ -333,6 +333,13 @@ fun AniListSignInPanel(
         }
     }
 
+    fun onCapturedToken(token: String) {
+        proveAndFinish(
+            token,
+            rejectedLine = "AniList didn't accept that token — try signing in again"
+        )
+    }
+
     /** Code-grant capture: exchange, then prove like any
      *  token. With no bundled secret yet, say so plainly. */
     fun onCapturedCode(code: String) {
@@ -363,13 +370,6 @@ fun AniListSignInPanel(
         }
     }
 
-    fun onCapturedToken(token: String) {
-        proveAndFinish(
-            token,
-            rejectedLine = "AniList didn't accept that token — try signing in again"
-        )
-    }
-
     /** The token on the clipboard, if what is there is one.
      *  Read ONLY while awaiting the browser return or on the
      *  viewer's explicit finish tap — never in the background. */
@@ -388,6 +388,18 @@ fun AniListSignInPanel(
             ?: tokenFromRedirectUrl(text)
     }
 
+    fun clipboardCode(): String? {
+        val clipboard = context.getSystemService(
+            Context.CLIPBOARD_SERVICE
+        ) as? ClipboardManager ?: return null
+        val text = runCatching {
+            clipboard.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()?.trim().orEmpty()
+        if (text.isEmpty() || looksLikeJwt(text)) return null
+        return extractCodeFromPinPageText(text)
+    }
     fun finishFromClipboard(manual: Boolean) {
         val token = clipboardToken()
         if (token != null) {
@@ -406,18 +418,7 @@ fun AniListSignInPanel(
         }
     }
 
-    fun clipboardCode(): String? {
-        val clipboard = context.getSystemService(
-            Context.CLIPBOARD_SERVICE
-        ) as? ClipboardManager ?: return null
-        val text = runCatching {
-            clipboard.primaryClip
-                ?.takeIf { it.itemCount > 0 }
-                ?.getItemAt(0)?.coerceToText(context)?.toString()
-        }.getOrNull()?.trim().orEmpty()
-        if (text.isEmpty() || looksLikeJwt(text)) return null
-        return extractCodeFromPinPageText(text)
-    }
+
 
     // Returning from the browser: if the copied token is
     // waiting, finish sign-in without another tap.

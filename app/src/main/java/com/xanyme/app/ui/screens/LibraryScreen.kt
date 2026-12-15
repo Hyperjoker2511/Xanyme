@@ -82,6 +82,7 @@ import com.xanyme.app.ui.tv.tvFloatFocus
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.launch
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     isTv: Boolean,
