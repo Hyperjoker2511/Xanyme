@@ -869,6 +869,7 @@ class FocusGate {
 
     /** What a focusProperties link may point at right now:
      *  the real requester, or Cancel (stay) when detached. */
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun requesterOrDefault(): FocusRequester =
         if (isAttached) requester else FocusRequester.Cancel
 

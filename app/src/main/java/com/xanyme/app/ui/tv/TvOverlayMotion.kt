@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
@@ -52,7 +53,7 @@ private fun Modifier.chromeInputDisabled(disabled: Boolean): Modifier =
         this
     } else {
         this
-            .focusProperties { onEnter = { cancelFocusChange() } }
+            .focusProperties { enter = { FocusRequester.Cancel } }
             .onPreviewKeyEvent { true }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -76,7 +77,8 @@ fun TvPlayerChrome(
             visible = visible,
             enter = fadeIn(TvMotion.enter(TvMotion.Duration.Medium)),
             exit = fadeOut(TvMotion.exit(280)),
-        ) { Box(Modifier.fillMaxSize().chromeInputDisabled(transition.currentState && !transition.targetState)) { scrim() } }
+        ) { Box(Modifier.fillMaxSize().chromeInputDisabled(transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
+                        transition.targetState == androidx.compose.animation.EnterExitState.PostExit)) { scrim() } }
 
         AnimatedVisibility(
             visible = visible,
@@ -84,7 +86,8 @@ fun TvPlayerChrome(
             enter = fadeIn(TvMotion.enter(TvMotion.Duration.Medium, 40)) +
                 slideInVertically(TvMotion.enter(TvMotion.Duration.Medium, 40)) { -it / 3 },
             exit = fadeOut(TvMotion.exit(240)) + slideOutVertically(TvMotion.exit(240)) { -it / 4 },
-        ) { Box(Modifier.chromeInputDisabled(transition.currentState && !transition.targetState)) { top() } }
+        ) { Box(Modifier.chromeInputDisabled(transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
+                        transition.targetState == androidx.compose.animation.EnterExitState.PostExit)) { top() } }
 
         AnimatedVisibility(
             visible = visible,
@@ -92,7 +95,8 @@ fun TvPlayerChrome(
             enter = fadeIn(TvMotion.enter(TvMotion.Duration.Medium, 40)) +
                 slideInVertically(TvMotion.enter(TvMotion.Duration.Medium, 40)) { it / 3 },
             exit = fadeOut(TvMotion.exit(240)) + slideOutVertically(TvMotion.exit(240)) { it / 4 },
-        ) { Box(Modifier.chromeInputDisabled(transition.currentState && !transition.targetState)) { bottom() } }
+        ) { Box(Modifier.chromeInputDisabled(transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
+                        transition.targetState == androidx.compose.animation.EnterExitState.PostExit)) { bottom() } }
     }
 }
 

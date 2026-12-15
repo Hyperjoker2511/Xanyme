@@ -858,7 +858,7 @@ private fun Modifier.inputDisabled(disabled: Boolean): Modifier =
         this
     } else {
         this
-            .focusProperties { onEnter = { cancelFocusChange() } }
+            .focusProperties { enter = { FocusRequester.Cancel } }
             .onPreviewKeyEvent { true }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -874,7 +874,7 @@ private fun Modifier.inputDisabled(disabled: Boolean): Modifier =
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun Modifier.focusTrap(): Modifier =
     this.focusGroup().focusProperties {
-        onExit = { cancelFocusChange() }
+        exit = { FocusRequester.Cancel }
     }
 
 /** AniList road: resolve by AniList id + episode number. */
@@ -4094,7 +4094,6 @@ private fun PlayerCore(
                                 prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
                             },
                             onDismiss = { settingsOpen = false },
-                    exiting = !settingsOpen,
                             exiting = !settingsOpen,
                             sourceName = activeSourceName,
                             onOpenSources = onOpenSources,
@@ -4681,7 +4680,8 @@ private fun PlayerCore(
         ) {
             Box(
                 modifier = Modifier.inputDisabled(
-                    transition.currentState && !transition.targetState
+                    transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
+                        transition.targetState == androidx.compose.animation.EnterExitState.PostExit
                 )
             ) {
             val iv = activeSkip ?: lastSkip
@@ -4775,7 +4775,8 @@ private fun PlayerCore(
         ) {
             Box(
                 modifier = Modifier.inputDisabled(
-                    transition.currentState && !transition.targetState
+                    transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
+                        transition.targetState == androidx.compose.animation.EnterExitState.PostExit
                 )
             ) {
             Column(
