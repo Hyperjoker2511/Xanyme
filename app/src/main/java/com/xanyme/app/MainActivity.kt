@@ -444,13 +444,15 @@ fun XanymeApp(db: AppDatabase) {
                             padding.calculateRightPadding(LocalLayoutDirection.current)
                         },
                         top = padding.calculateTopPadding(),
-                        // Floating phone bar clearance (1.18.1):
-                        // bar 72dp + 14dp float margin + air,
-                        // so the last content can scroll clear
-                        // of the glass. Player/details carry
-                        // no bar and take no clearance.
-                        bottom = padding.calculateBottomPadding() +
-                            if (!isTv && !isPlayer && !isDetails) 96.dp else 0.dp
+                        // 1.18.1 floating bar: NO bottom
+                        // viewport clearance on the phone —
+                        // content must scroll UNDER the glass
+                        // or the liquid blur has only flat
+                        // background to blur and the frost is
+                        // invisible (re-check finding 1). The
+                        // Scaffold's own bottom inset (system
+                        // nav) still applies.
+                        bottom = padding.calculateBottomPadding()
                     )
                     // The phone top bar's content inset (1.11.0):
                     // on the phone tab screens OTHER than Home,
@@ -940,6 +942,12 @@ fun XanymeApp(db: AppDatabase) {
                 NavigationBar(
                     containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     tonalElevation = 0.dp,
+                    // The floating wrapper already applies
+                    // navigationBarsPadding; M3's own inset
+                    // would double it and crush the items
+                    // inside the fixed 72dp on 3-button-nav
+                    // phones (re-check finding 2).
+                    windowInsets = androidx.compose.foundation.layout.WindowInsets(0.dp),
                     modifier = Modifier.height(72.dp)
                 ) {
                     for (item in BOTTOM_NAV) {
