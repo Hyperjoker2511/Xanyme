@@ -69,7 +69,6 @@ object AccentStore {
             val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
             return if (lum > 0.55f) Color(0xFF0B0B10) else Color.White
         }
-        private set
 
     /** Load the persisted choice. Call before composition. */
     fun init(context: Context) {
