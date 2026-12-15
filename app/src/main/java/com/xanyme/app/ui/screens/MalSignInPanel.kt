@@ -246,7 +246,7 @@ fun MalSignInPanel(
         } catch (t: Throwable) {
             webViewFailed = true
             manualVisible = true
-            statusLine = This device can't show the MyAnimeList sign-in page — " +
+            statusLine = "This device can't show the MyAnimeList sign-in page — " +
                 "use the code option below"
             recordFailure(
                 "This device can't show the MyAnimeList sign-in page",
