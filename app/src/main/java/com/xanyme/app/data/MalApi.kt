@@ -440,7 +440,21 @@ object MalSync {
     private val watcherStarted = AtomicBoolean(false)
 
     @Volatile private var followUpFull: Boolean? = null
+    // A manual Sync now queued behind a running auto sync
+    // keeps its manual flag in the follow-up (re-check fix
+    // 1.21.0): the follow-up must bypass backoff exactly
+    // as the tap would have, not be dropped by it.
+    @Volatile private var followUpManual = false
     @Volatile private var pushJob: kotlinx.coroutines.Job? = null
+    // Deferred auto retry (re-check fix 1.21.0): a trigger
+    // that arrives during backoff is no longer discarded —
+    // ONE coalesced timer waits out the backoff and runs
+    // once. New triggers merge into it (full wins); a run
+    // that fails again does not re-arm it by itself (no
+    // infinite loop — the next write/open re-arms it).
+    private val retryLock = Any()
+    private var retryJob: kotlinx.coroutines.Job? = null
+    private var pendingRetryFull: Boolean? = null
 
     // Auto-sync backoff (1.20.1): a failed auto run waits
     // 30 s, doubling to a 15 min cap, instead of retrying on
@@ -475,6 +489,39 @@ object MalSync {
     private fun autoAllowed(): Boolean =
         System.currentTimeMillis() >= nextAutoAttemptMs
 
+    /** Queue ONE auto run for when the backoff expires.
+     *  Coalesced: while a timer is pending, further
+     *  triggers only widen it (a full pull absorbs a
+     *  push-flush). The timer re-reads the deadline, so a
+     *  backoff extended meanwhile is waited out too. */
+    private fun scheduleDeferredRetry(context: Context, full: Boolean) {
+        val appContext = context.applicationContext
+        synchronized(retryLock) {
+            pendingRetryFull = (pendingRetryFull == true) || full
+            if (retryJob?.isActive == true) return
+            retryJob = appScope.launch {
+                while (true) {
+                    val waitMs = nextAutoAttemptMs -
+                        System.currentTimeMillis()
+                    if (waitMs <= 0L) break
+                    delay(waitMs)
+                }
+                val runFull = synchronized(retryLock) {
+                    val pending = pendingRetryFull
+                    pendingRetryFull = null
+                    retryJob = null
+                    pending
+                }
+                if (runFull != null &&
+                    MalAuth.isSignedIn(appContext) &&
+                    !MalAuth.isExpired(appContext)
+                ) {
+                    runCatching { syncNow(appContext, runFull) }
+                }
+            }
+        }
+    }
+
     /** App start: watcher for the process's life + one sync
      *  (full pull if the last success is 6 h old, else a
      *  push-flush). Works MAL-only; no-ops signed out. */
@@ -482,12 +529,14 @@ object MalSync {
         val appContext = context.applicationContext
         if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) return
         startWatcher(appContext)
-        if (!autoAllowed()) return
+        val since = System.currentTimeMillis() - MalAuth.lastSyncAt(appContext)
+        val full = since >= FULL_PULL_THROTTLE_MS
+        if (!autoAllowed()) {
+            scheduleDeferredRetry(appContext, full)
+            return
+        }
         appScope.launch {
-            val since = System.currentTimeMillis() - MalAuth.lastSyncAt(appContext)
-            runCatching {
-                syncNow(appContext, full = since >= FULL_PULL_THROTTLE_MS)
-            }
+            runCatching { syncNow(appContext, full = full) }
         }
     }
 
@@ -509,9 +558,12 @@ object MalSync {
         val appContext = context.applicationContext
         if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) return
         startWatcher(appContext)
-        if (!autoAllowed()) return
         val since = System.currentTimeMillis() - MalAuth.lastSyncAt(appContext)
         if (since < LIBRARY_PULL_THROTTLE_MS) return
+        if (!autoAllowed()) {
+            scheduleDeferredRetry(appContext, full = true)
+            return
+        }
         appScope.launch {
             runCatching { syncNow(appContext, full = true) }
         }
@@ -530,6 +582,8 @@ object MalSync {
             delay(PUSH_DEBOUNCE_MS)
             if (autoAllowed()) {
                 runCatching { syncNow(appContext, full = false) }
+            } else {
+                scheduleDeferredRetry(appContext, full = false)
             }
         }
     }
@@ -549,9 +603,17 @@ object MalSync {
             AppDatabase.get(appContext).library().all().collectLatest {
                 delay(WATCH_DEBOUNCE_MS)
                 if (MalAuth.isSignedIn(appContext) &&
-                    !MalAuth.isExpired(appContext) && autoAllowed()
+                    !MalAuth.isExpired(appContext)
                 ) {
-                    runCatching { syncNow(appContext, full = false) }
+                    if (autoAllowed()) {
+                        runCatching { syncNow(appContext, full = false) }
+                    } else {
+                        // The write still reaches MAL: one
+                        // deferred run after the backoff,
+                        // instead of waiting for a future
+                        // write that may never come.
+                        scheduleDeferredRetry(appContext, full = false)
+                    }
                 }
             }
         }
@@ -559,8 +621,9 @@ object MalSync {
 
     /** [manual] = the viewer tapped Sync now (or just signed
      *  in): bypasses the auto backoff. Auto callers leave it
-     *  false and are turned away quietly during backoff —
-     *  the recorded summary is left untouched, so the door
+     *  false; during backoff their trigger is queued as one
+     *  deferred retry instead of being discarded, and the
+     *  recorded summary is left untouched, so the door
      *  keeps showing the real last result. */
     suspend fun syncNow(
         context: Context,
@@ -571,11 +634,17 @@ object MalSync {
         if (!MalAuth.isSignedIn(appContext)) return "Not signed in to MyAnimeList"
         if (MalAuth.isExpired(appContext)) return MAL_EXPIRED_LINE
         if (!manual && !autoAllowed()) {
+            // Not discarded: one coalesced run is queued
+            // for the moment the backoff expires. The
+            // recorded summary is left untouched, so the
+            // door keeps showing the real last result.
+            scheduleDeferredRetry(appContext, full)
             return MalAuth.lastSyncSummary(appContext) ?: MAL_RATE_LIMIT_LINE
         }
         if (!runMutex.tryLock()) {
             val prev = followUpFull
             followUpFull = (prev == true) || full
+            followUpManual = followUpManual || manual
             return (_uiState.value as? SyncUiState.Running)?.text
                 ?: "Sync already running"
         }
@@ -584,9 +653,19 @@ object MalSync {
         } finally {
             runMutex.unlock()
             val follow = followUpFull
+            val followManual = followUpManual
             followUpFull = null
-            if (follow != null && (manual || autoAllowed())) {
-                appScope.launch { runCatching { syncNow(appContext, follow) } }
+            followUpManual = false
+            if (follow != null) {
+                if (followManual || autoAllowed()) {
+                    appScope.launch {
+                        runCatching {
+                            syncNow(appContext, follow, manual = followManual)
+                        }
+                    }
+                } else {
+                    scheduleDeferredRetry(appContext, follow)
+                }
             }
         }
     }
@@ -763,12 +842,22 @@ object MalSync {
                 val lookup = AniListApi.mediaByMalIds(malOnlyIds)
                 importLookupFailed = lookup.lookupFailed
                 val seenMalIds = mutableSetOf<Int>()
+                val importedIds = mutableSetOf<Int>()
                 for (media in lookup.media) {
                     val malId = media.idMal?.takeIf { it > 0 } ?: continue
                     val remote = malList[malId] ?: continue
-                    if (media.id <= 0 || media.id in libraryIds) continue
+                    if (media.id <= 0) continue
+                    // Record the match BEFORE the already-local
+                    // skip (re-check fix 1.21.0): a MAL-only id
+                    // AniList resolves to a show already in the
+                    // library is MATCHED, not unmatched — and
+                    // the id map heals, so the next run
+                    // reconciles that show instead of skipping
+                    // it as unchecked forever.
                     seenMalIds += malId
                     idMap[media.id] = malId
+                    if (media.id in libraryIds || media.id in importedIds) continue
+                    importedIds += media.id
                     val entry = LibraryEntry(
                         mediaId = media.id,
                         title = media.titleText(),
@@ -820,7 +909,8 @@ object MalSync {
             malOnlyUnmatched = malOnlyUnmatched,
             importLookupFailed = importLookupFailed,
             failed = failed,
-            rateLimited = rateLimited
+            rateLimited = rateLimited,
+            removedOnMal = removedOnMal
         )
         Diagnostics.record(
             db, "MyAnimeList", "mal", "Sync", summary,
@@ -948,7 +1038,8 @@ fun malSyncSummary(
     malOnlyUnmatched: Int,
     importLookupFailed: Boolean,
     failed: Int,
-    rateLimited: Boolean
+    rateLimited: Boolean,
+    removedOnMal: Int = 0
 ): String {
     fun shows(n: Int): String = if (n == 1) "1 show" else "$n shows"
     val parts = mutableListOf<String>()
@@ -993,6 +1084,11 @@ fun malSyncSummary(
             "${shows(malOnlyUnmatched)} on MyAnimeList couldn't " +
                 "be matched here, so ${if (malOnlyUnmatched == 1) "it was" else "they were"} skipped"
         }
+    }
+    if (removedOnMal > 0) {
+        parts += "${shows(removedOnMal)} you removed on " +
+            "MyAnimeList ${if (removedOnMal == 1) "was" else "were"} " +
+            "left as ${if (removedOnMal == 1) "it is" else "they are"} here"
     }
     if (failed > 0) {
         parts += if (rateLimited) {

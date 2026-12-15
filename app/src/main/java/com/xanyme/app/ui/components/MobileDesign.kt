@@ -134,33 +134,6 @@ fun MobileChip(
     }
 }
 
-/** One big clear white button, black text — the primary
- *  action shape for phone screens and login. */
-@Composable
-fun MobilePrimaryButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(56.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (enabled) Color.White else Color.White.copy(alpha = 0.35f))
-            .then(if (enabled) Modifier.clickable { onClick() } else Modifier),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            label,
-            color = Color.Black,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
 /** Small plain secondary action (the hidden-fallback door). */
 @Composable
 fun MobileSecondaryAction(

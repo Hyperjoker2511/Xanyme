@@ -403,6 +403,10 @@ object AniListApi {
                     GraphQlRequest(q, mapOf("page" to 1, "perPage" to 50, "ids" to chunk))
                 )
             }.onFailure { notePublicFailure(it) }.getOrNull()
+            // HTTP 200 can still carry GraphQL errors with
+            // empty/absent data (re-check fix 1.21.0): that
+            // is "couldn't ask", never a clean empty answer.
+            if (!res?.errors.isNullOrEmpty()) failed = true
             val media = res?.data?.Page?.media
             if (media == null) {
                 failed = true
@@ -455,6 +459,13 @@ object AniListApi {
                     GraphQlRequest(q, mapOf("page" to 1, "perPage" to 50, "ids" to chunk))
                 )
             }.onFailure { notePublicFailure(it) }.getOrNull()
+            // HTTP 200 + GraphQL errors + empty media was
+            // recorded as a clean success (re-check fix
+            // 1.21.0), stamping a fresh last-sync time and
+            // throttling the retry. Errors mean the lookup
+            // is incomplete: any media that did arrive is
+            // still used, but the run must not read clean.
+            if (!res?.errors.isNullOrEmpty()) failed = true
             val media = res?.data?.Page?.media
             if (media == null) {
                 failed = true

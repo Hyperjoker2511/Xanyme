@@ -633,12 +633,27 @@ object AniListSync {
             // Shows with no AniList identity can never sync;
             // counted out loud (1.20.1) instead of silently
             // absent from the numbers.
-            val unmatchedLocal = runCatching {
-                database.library().all().first().count { it.mediaId < 0 }
-            }.getOrDefault(0)
+            val allLocal = runCatching {
+                database.library().all().first()
+            }.getOrDefault(emptyList())
+            val unmatchedLocal = allLocal.count { it.mediaId < 0 }
+            val matchedLocal = allLocal.count { it.mediaId > 0 }
             val summary = buildSuccessSummary(
                 now, updated, added, pushResult.updated,
-                conflicts, restored, stamp0Merged, unmatchedLocal
+                conflicts, restored, stamp0Merged, unmatchedLocal,
+                matchedLocal
+            )
+            // Every successful run writes its count
+            // breakdown to Diagnostics (re-check fix
+            // 1.21.0, MAL's twin), so a surprising summary
+            // can be traced to the exact branch.
+            Diagnostics.record(
+                database, "AniList", "anilist", "Sync", summary,
+                "full=$full library=${allLocal.size} " +
+                    "matched=$matchedLocal synthetic=$unmatchedLocal " +
+                    "updated=$updated added=$added " +
+                    "sent=${pushResult.updated} conflicts=$conflicts " +
+                    "restored=$restored stamp0Merged=$stamp0Merged"
             )
             noteSuccess()
             AniListAuth.recordSync(context, summary, nowMs())
@@ -847,7 +862,7 @@ object AniListSync {
         }
     }
 
-    private fun buildSuccessSummary(
+    internal fun buildSuccessSummary(
         atMs: Long,
         updated: Int,
         added: Int,
@@ -855,7 +870,8 @@ object AniListSync {
         conflicts: Int,
         restored: Int,
         stamp0Merged: Int,
-        unmatchedLocal: Int
+        unmatchedLocal: Int,
+        matchedLocal: Int = 0
     ): String {
         val date = Date(atMs)
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date) ==
@@ -869,7 +885,20 @@ object AniListSync {
         return buildString {
             append("Last synced ").append(whenText)
             if (updated == 0 && added == 0 && sent == 0) {
-                append(" — everything already matches AniList")
+                // Never self-contradict (re-check fix
+                // 1.21.0): "everything already matches"
+                // beside "N aren't matched" when every
+                // library show is synthetic. MAL's wording
+                // shape: say nothing changed / empty, and
+                // let the unmatched clause explain why.
+                when {
+                    matchedLocal == 0 && unmatchedLocal > 0 ->
+                        append(" — nothing changed")
+                    matchedLocal == 0 && unmatchedLocal == 0 ->
+                        append(" — your library is empty, so there was nothing to send")
+                    else ->
+                        append(" — everything already matches AniList")
+                }
             } else {
                 append(" — ").append(updated).append(" shows updated here, ")
                 append(added).append(" added from AniList, ")
@@ -877,7 +906,13 @@ object AniListSync {
             }
             if (unmatchedLocal > 0) {
                 append(" — ").append(unmatchedLocal)
-                    .append(" shows in your library aren't matched to AniList yet, so they can't sync")
+                    .append(
+                        if (unmatchedLocal == 1) {
+                            " show in your library isn't matched to AniList yet, so it can't sync"
+                        } else {
+                            " shows in your library aren't matched to AniList yet, so they can't sync"
+                        }
+                    )
             }
             if (conflicts > 0) {
                 append(" — ").append(conflicts)

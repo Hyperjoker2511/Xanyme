@@ -2593,6 +2593,63 @@ fun DetailsScreen(
         item {
             val nextEp = (watchedEp + 1).coerceAtLeast(1)
             var playFocused by remember { mutableStateOf(false) }
+            // Re-check fix (1.21.0): Library + Trailer are
+            // built once here so the phone face can put them
+            // in a Row with weight(1f) each — truly sharing
+            // the line at any width — while TV keeps their
+            // natural width in the FlowRow. (Half-width
+            // fractions + 16dp spacing wrapped on phones
+            // under ~400dp of content width.)
+            val libraryButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                OutlinedButton(
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
+                    onClick = {
+                        scope.launch {
+                            if (inLibrary) {
+                                LibraryStore(db).delete(mediaId)
+                                inLibrary = false
+                                libraryStatus = null
+                                libraryScore = null
+                            } else {
+                                LibraryStore(db).upsert(
+                                    LibraryEntry(
+                                        mediaId = mediaId,
+                                        title = m.titleText(),
+                                        coverUrl = m.coverUrl(),
+                                        status = "PLANNING",
+                                        watchedEpisode = watchedEp,
+                                        totalEpisodes = m.episodes,
+                                        lastWatched = System.currentTimeMillis()
+                                    )
+                                )
+                                inLibrary = true
+                                libraryStatus = "PLANNING"
+                                // The Watch-from pick is NOT written
+                                // here: it is stored at the moment he
+                                // taps a picker row, and adding to the
+                                // library must not manufacture a pick
+                                // he never made.
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                ) {
+                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp, maxLines = 1, softWrap = false)
+                }
+            }
+            val trailerButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                OutlinedButton(
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
+                    onClick = { trailerOpen = true },
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                ) {
+                    Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Trailer", fontSize = 16.sp, maxLines = 1, softWrap = false)
+                }
+            }
             // Round 1: a FlowRow, not a Row — Play (with its long
             // resume label) + Add to Library + Trailer cannot fit
             // one phone line, and in a Row the last button was
@@ -2657,54 +2714,26 @@ fun DetailsScreen(
                     // white ring — not an inheritance.
                     Text(playLabel, color = MaterialTheme.colorScheme.onPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
-                OutlinedButton(
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
-                    onClick = {
-                        scope.launch {
-                            if (inLibrary) {
-                                LibraryStore(db).delete(mediaId)
-                                inLibrary = false
-                                libraryStatus = null
-                                libraryScore = null
-                            } else {
-                                LibraryStore(db).upsert(
-                                    LibraryEntry(
-                                        mediaId = mediaId,
-                                        title = m.titleText(),
-                                        coverUrl = m.coverUrl(),
-                                        status = "PLANNING",
-                                        watchedEpisode = watchedEp,
-                                        totalEpisodes = m.episodes,
-                                        lastWatched = System.currentTimeMillis()
-                                    )
-                                )
-                                inLibrary = true
-                                libraryStatus = "PLANNING"
-                                // The Watch-from pick is NOT written
-                                // here: it is stored at the moment he
-                                // taps a picker row, and adding to the
-                                // library must not manufacture a pick
-                                // he never made.
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.then(if (!isTv) Modifier.fillMaxWidth(0.48f) else Modifier).height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
-                ) {
-                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp, maxLines = 1, softWrap = false)
-                }
-                // Trailer (1.17.7): beside the library button,
-                // only when AniList carries a YouTube trailer.
-                if (trailerId != null) {
-                    OutlinedButton(
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
-                        onClick = { trailerOpen = true },
-                        shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier.then(if (!isTv) Modifier.fillMaxWidth(0.48f) else Modifier).height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                if (!isTv) {
+                    // Phone: Library + Trailer share ONE line,
+                    // half each by weight, whatever the width.
+                    // No trailer: Library takes the full line.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Trailer", fontSize = 16.sp, maxLines = 1, softWrap = false)
+                        libraryButton(Modifier.weight(1f))
+                        if (trailerId != null) {
+                            trailerButton(Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    libraryButton(Modifier)
+                    // Trailer (1.17.7): beside the library
+                    // button, only when AniList carries a
+                    // YouTube trailer.
+                    if (trailerId != null) {
+                        trailerButton(Modifier)
                     }
                 }
             }

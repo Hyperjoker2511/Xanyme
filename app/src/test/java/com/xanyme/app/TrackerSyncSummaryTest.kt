@@ -1,5 +1,6 @@
 package com.xanyme.app
 
+import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.malSyncSummary
 import org.junit.Assert.assertEquals
@@ -23,11 +24,12 @@ class TrackerSyncSummaryTest {
         malOnly: Int = 0,
         importFailed: Boolean = false,
         failed: Int = 0,
-        rateLimited: Boolean = false
+        rateLimited: Boolean = false,
+        removedOnMal: Int = 0
     ) = malSyncSummary(
         updated, added, pushed, agree, library, noMalId,
         unchecked, unmatched, historyOnly, malOnly,
-        importFailed, failed, rateLimited
+        importFailed, failed, rateLimited, removedOnMal
     )
 
     @Test
@@ -59,6 +61,40 @@ class TrackerSyncSummaryTest {
     @Test
     fun unchecked_isNotCleanSuccessWording() {
         assertTrue(summary(unchecked = 7, library = 7).contains("couldn't be checked"))
+    }
+
+    @Test
+    fun removedOnMal_saidInSummary() {
+        val text = summary(agree = 3, library = 5, removedOnMal = 2)
+        assertTrue(text.contains("2 shows you removed on MyAnimeList were left as they are here"))
+        val one = summary(agree = 1, library = 2, removedOnMal = 1)
+        assertTrue(one.contains("1 show you removed on MyAnimeList was left as it is here"))
+    }
+
+    @Test
+    fun aniListZero_allSynthetic_noSelfContradiction() {
+        val text = AniListSync.buildSuccessSummary(
+            System.currentTimeMillis(), 0, 0, 0, 0, 0, 0,
+            unmatchedLocal = 4, matchedLocal = 0
+        )
+        assertTrue(text.contains("nothing changed"))
+        assertTrue(text.contains("4 shows in your library aren't matched"))
+        assertTrue(!text.contains("everything already matches"))
+    }
+
+    @Test
+    fun aniListZero_emptyAndMatching_wording() {
+        val empty = AniListSync.buildSuccessSummary(
+            System.currentTimeMillis(), 0, 0, 0, 0, 0, 0,
+            unmatchedLocal = 0, matchedLocal = 0
+        )
+        assertTrue(empty.contains("your library is empty"))
+        val matching = AniListSync.buildSuccessSummary(
+            System.currentTimeMillis(), 0, 0, 0, 0, 0, 0,
+            unmatchedLocal = 1, matchedLocal = 9
+        )
+        assertTrue(matching.contains("everything already matches AniList"))
+        assertTrue(matching.contains("1 show in your library isn't matched"))
     }
 
     @Test

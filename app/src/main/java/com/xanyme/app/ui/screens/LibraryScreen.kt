@@ -489,7 +489,40 @@ fun LibraryScreen(
             }
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
-        if (history.isNotEmpty()) {
+        // Re-check fix (1.21.0): a status filter with no
+        // shows says so in plain words instead of showing
+        // a blank page (History used to fill that blank
+        // under every filter — it now shows under All
+        // only; Continue Watching stays under All +
+        // Watching, where it belongs).
+        val phoneFilterEntries = when (phoneFilter) {
+            "WATCHING" -> watching
+            "PLANNING" -> watchlist
+            "COMPLETED" -> completed
+            "ON_HOLD" -> onHold
+            "DROPPED" -> dropped
+            else -> library
+        }
+        if (phoneFilter != "ALL" && phoneFilterEntries.isEmpty()) {
+            item {
+                val label = when (phoneFilter) {
+                    "WATCHING" -> "Watching"
+                    "PLANNING" -> "Watchlist"
+                    "COMPLETED" -> "Completed"
+                    "ON_HOLD" -> "On hold"
+                    "DROPPED" -> "Dropped"
+                    else -> phoneFilter
+                }
+                Text(
+                    text = "Nothing here yet — no shows in $label.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(horizontal = sidePad, vertical = 8.dp)
+                )
+            }
+            item { Spacer(modifier = Modifier.height(32.dp)) }
+        }
+        if (history.isNotEmpty() && phoneFilter == "ALL") {
             item {
                 SectionTitle("History", isTv, modifier = Modifier.padding(start = sidePad, bottom = 16.dp))
                 Column(modifier = Modifier.padding(horizontal = sidePad)) {
