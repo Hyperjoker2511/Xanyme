@@ -19,6 +19,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
@@ -3357,6 +3358,17 @@ private fun PlayerCore(
         },
         onMediaPlay = { exoPlayer.play() },
         onMediaPause = { exoPlayer.pause() },
+        gesturesEnabled = !isTv,
+        onDoubleTapSeek = { forward ->
+            val delta = skipAmountSec * 1000L * if (forward) 1 else -1
+            val target = (positionMs + delta)
+                .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+            exoPlayer.seekTo(target); positionMs = target
+            controlsVisible = true
+        },
+        onHoldBoost = { boosting ->
+            exoPlayer.setPlaybackSpeed(if (boosting) 2f else speed)
+        },
         onAnyKeyDown = {
             // Any keypress stops the next-episode countdown (R1).
             if (nextCardVisible && !nextCardStopped) {
@@ -4186,7 +4198,17 @@ private fun PlayerCore(
                         modifier = Modifier.size(if (isTv) 40.dp else 32.dp)
                     )
                 }
-                if (onNext != null) {
+            }
+            // Next at BOTTOM (1.22.1 owner: centre Next caused
+            // accidental taps when skipping). Centre keeps
+            // play/pause + skip icons only.
+            if (onNext != null) {
+                Box(
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .graphicsLayer { alpha = chromeProgress }
+                        .padding(end = 20.dp, bottom = 118.dp)
+                ) {
+                run {
                     Button(
                         onClick = { onNext() },
                         colors = ButtonDefaults.buttonColors(
@@ -4210,6 +4232,7 @@ private fun PlayerCore(
                             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                         )
                     }
+                }
                 }
             }
             // Failover note (1.1.7): a quiet pill low on the picture
@@ -4727,10 +4750,10 @@ private fun PlayerSettingsPanel(
             // every gate below passes.
             var page by remember {
                 mutableStateOf(
-                    if (isTv && initialExpanded != null) "episode" else null
+                    if (initialExpanded != null) "episode" else null
                 )
             }
-            androidx.activity.compose.BackHandler(enabled = isTv && page != null) {
+            androidx.activity.compose.BackHandler(enabled = page != null) {
                 focusRestore.onRowSelected(
                     if (page == "episode") "door:episode" else "door:playback"
                 )
@@ -4753,16 +4776,7 @@ private fun PlayerSettingsPanel(
                 // phone: the header, as shipped. TV doors
                 // view: the DOOR row. TV episode page: the
                 // way back, then the header.
-                if (!isTv) {
-                    item {
-                        PlayerSettingsGroupHeader(
-                            "This episode",
-                            "Choices for the episode that's playing.",
-                            isTv = isTv,
-                            first = true
-                        )
-                    }
-                } else if (page == null) {
+                if (page == null) {
                     item {
                         PlayerSettingsSummaryRow(
                             label = "This episode",
@@ -4804,7 +4818,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (isTv && page == "episode") {
+                if (page == "episode") {
                     // Playing from: the source feeding this
                     // episode, named, with the door to the
                     // Sources screen beside it (one area, one
@@ -4836,7 +4850,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (!isTv || page == "episode") {
+                if (page == "episode") {
                     // Audio — the first row, naming its current value.
                     item {
                         PlayerSettingsSummaryRow(
@@ -4855,7 +4869,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (expanded == "audio" && (!isTv || page == "episode")) {
+                if (expanded == "audio" && (page == "episode")) {
                     // The playing track's real format (1.1.8): codec,
                     // channels, sample rate, bitrate — read from the
                     // stream's own Format data, so if sound ever
@@ -4900,7 +4914,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (!isTv || page == "episode") {
+                if (page == "episode") {
                     // Subtitles — the second row, naming its choice.
                     item {
                         PlayerSettingsSummaryRow(
@@ -4919,7 +4933,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (expanded == "subs" && (!isTv || page == "episode")) {
+                if (expanded == "subs" && (page == "episode")) {
                     item {
                         PlayerSettingsRow(
                             label = "Off",
@@ -4999,7 +5013,7 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (qualities.isNotEmpty() && (!isTv || page == "episode")) {
+                if (qualities.isNotEmpty() && (page == "episode")) {
                     item {
                         PlayerSettingsSummaryRow(
                             label = if (isTv) "Servers · Quality" else "Quality",
@@ -5037,7 +5051,7 @@ private fun PlayerSettingsPanel(
                 // Episode hops close the "This episode"
                 // group (1.17.1 declutter: they sat at the
                 // very bottom under the standing settings).
-                if ((hasPrev || hasNext) && (!isTv || page == "episode")) {
+                if ((hasPrev || hasNext) && (page == "episode")) {
                     item { PlayerSettingsHeader("Episodes", isTv = isTv) }
                     if (hasPrev) {
                         item {
@@ -5076,15 +5090,7 @@ private fun PlayerSettingsPanel(
                 }
                 // 1.17.9: the Playback group's three shapes,
                 // mirroring the This-episode group above.
-                if (!isTv) {
-                    item {
-                        PlayerSettingsGroupHeader(
-                            "Playback",
-                            "Settings that stay the same for every episode.",
-                            isTv = isTv
-                        )
-                    }
-                } else if (page == null) {
+                if (page == null) {
                     item {
                         PlayerSettingsSummaryRow(
                             label = "Playback",
@@ -5125,14 +5131,14 @@ private fun PlayerSettingsPanel(
                         )
                     }
                 }
-                if (!isTv || page == "playback") {
+                if (page == "playback") {
                 item {
                     PlayerSettingsSummaryRow(
                         label = "Speed",
                         value = if (speed == 1f) "Normal (1x)" else "${speed}x",
                         expanded = expanded == "speed",
                         isTv = isTv,
-                        claimFocus = isTv && page == "playback",
+                        claimFocus = page == "playback",
                         onClick = {
                             focusRestore.onRowSelected("sum:speed")
                             expanded = if (expanded == "speed") null else "speed"
@@ -6560,6 +6566,9 @@ internal fun PlayerRootBox(
     onMediaPlayPause: (() -> Unit)? = null,
     onMediaPlay: (() -> Unit)? = null,
     onMediaPause: (() -> Unit)? = null,
+    gesturesEnabled: Boolean = false,
+    onDoubleTapSeek: (Boolean) -> Unit = {},
+    onHoldBoost: (Boolean) -> Unit = {},
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
     LaunchedEffect(anchorParked) {
@@ -6598,7 +6607,21 @@ internal fun PlayerRootBox(
                 }
             }
             .focusGate(anchorGate)
-            .clickable { onToggleControls() },
+            .clickable { onToggleControls() }
+            .then(
+                if (gesturesEnabled) Modifier.pointerInput(Unit) {
+                    androidx.compose.foundation.gestures.detectTapGestures(
+                        onDoubleTap = { offset ->
+                            onDoubleTapSeek(offset.x > size.width / 2f)
+                        },
+                        onLongPress = { onHoldBoost(true) },
+                        onPress = {
+                            tryAwaitRelease()
+                            onHoldBoost(false)
+                        }
+                    )
+                } else Modifier
+            ),
         content = content
     )
 }
