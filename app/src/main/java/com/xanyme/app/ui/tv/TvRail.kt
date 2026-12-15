@@ -357,17 +357,9 @@ private fun RailItem(
                     Modifier
                 }
             )
-            .then(
-                // Focus vs selection (1.21.0): both are white,
-                // so focus adds the thick black ring on top of
-                // the label size jump — same bounds, visual
-                // only, focus chain untouched.
-                if (focused) {
-                    Modifier.border(3.dp, Color.Black, pillShape)
-                } else {
-                    Modifier
-                }
-            ),
+            // Owner ruling (1.22.0): the 1.21.0 black focus
+            // ring is NOT needed — prior rail look restored.
+            ,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -377,7 +369,7 @@ private fun RailItem(
             Icon(
                 imageVector = item.icon,
                 contentDescription = item.label,
-                tint = if (lit) Color.Black else Color.White.copy(alpha = 0.78f),
+                tint = if (lit) Color.Black else Color.White.copy(alpha = 0.62f),
                 modifier = Modifier.size(du(TvRailSpec.ICON))
             )
         }

@@ -245,6 +245,11 @@ fun AniListSignInPanel(
     var tokenField by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var captureHandled by remember { mutableStateOf(false) }
+    // H1 latch (1.22.0 re-check): one capture-stop per
+    // attempt — shouldOverrideUrlLoading, onPageFinished
+    // and the PIN poll can all report the same code.
+    var captureStopLatched by remember { mutableStateOf(false) }
+    var lastCapturedCode by remember { mutableStateOf<String?>(null) }
     // Phone browser road (1.19.1, owner: "For anilist not
     // opened browser"): AniList's registered redirect for
     // this app is its PIN page, which shows the token in the
@@ -326,6 +331,7 @@ fun AniListSignInPanel(
                         rejectedLine
                     }
                     statusLine = line
+                    showWebView = false
                     fallbackVisible = true
                     recordFailure(line, result.detail)
                 }
@@ -343,8 +349,15 @@ fun AniListSignInPanel(
     /** Code-grant capture: exchange, then prove like any
      *  token. With no bundled secret yet, say so plainly. */
     fun onCapturedCode(code: String) {
-        if (busy || captureHandled) return
+        if (busy || captureHandled || captureStopLatched) return
+        if (code == lastCapturedCode) return
+        lastCapturedCode = code
         if (AniListAuth.CLIENT_SECRET.isBlank()) {
+            // H1: hide the WebView or this line renders
+            // behind the PIN page and the viewer is stuck
+            // there unexplained (TV/in-app road).
+            captureStopLatched = true
+            showWebView = false
             statusLine = "AniList approved — but finishing needs " +
                 "the app secret setup first. Tell the developer."
             fallbackVisible = true
@@ -364,6 +377,7 @@ fun AniListSignInPanel(
             } else {
                 statusLine = "AniList didn't finish sign-in — " +
                     "try signing in again"
+                showWebView = false
                 fallbackVisible = true
                 recordFailure("AniList code exchange failed", detail)
             }
@@ -415,6 +429,10 @@ fun AniListSignInPanel(
             statusLine = "No AniList code on the clipboard yet — " +
                 "copy the code AniList showed, then tap finish"
             fallbackVisible = true
+        } else {
+            // Returned with nothing copied: stop waiting so
+            // later resumes don't re-read the clipboard.
+            awaitingBrowserReturn = false
         }
     }
 
@@ -443,6 +461,8 @@ fun AniListSignInPanel(
      *  in there); the PIN page token is copied and Xanyme
      *  finishes on return. */
     fun openBrowser() {
+        captureStopLatched = false
+        lastCapturedCode = null
         awaitingBrowserReturn = true
         try {
             context.startActivity(
@@ -462,6 +482,8 @@ fun AniListSignInPanel(
 
     @SuppressLint("SetJavaScriptEnabled")
     fun openWebView() {
+        captureStopLatched = false
+        lastCapturedCode = null
         if (webView != null) {
             showWebView = true
             webView?.loadUrl(AniListAuth.AUTHORIZE_URL)
@@ -551,6 +573,7 @@ fun AniListSignInPanel(
                                                 "AniList didn't show a token " +
                                                     "on that page — try again, " +
                                                     "or paste the token below"
+                                            showWebView = false
                                             fallbackVisible = true
                                             recordFailure(
                                                 "AniList didn't show a token on that page",

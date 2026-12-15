@@ -56,9 +56,11 @@ import java.util.concurrent.TimeUnit
  * `airDate` (fallback `airdate`). The TVDB `image` still
  * is deliberately NOT taken — episode art stays AniList's.
  *
- * Caching: in-memory, one fetch per AniList id per
- * process, outcome cached either way (a show AniZip does
- * not know must not refetch on every tab switch). The
+ * Caching: in-memory. Non-empty results are kept for the
+ * process; empty/failed results get only a short negative
+ * TTL (10 min, M3) — never the process lifetime (1.22.0:
+ * one bad moment killed synopses until restart), but an
+ * unknown show must not refetch on every Details open. The
  * fetch rides the app's shared network stack (the
  * DoH-capable client behind [NetworkHelper], as
  * [FillerGuide] does) on Dispatchers.IO.
@@ -137,9 +139,12 @@ internal fun aniZipAirDateText(iso: String?): String? {
 
 object AniZip {
 
-    /** AniList id → enrichment, fetched at most once per
-     *  process (success and failure alike — see header). */
+    /** AniList id → enrichment (non-empty only). */
     private val cache = ConcurrentHashMap<Int, Map<Int, AniZipEpisode>>()
+
+    /** AniList id → empty-result expiry (elapsed ms). */
+    private val negativeCache = ConcurrentHashMap<Int, Long>()
+    private const val NEGATIVE_TTL_MS = 10 * 60 * 1000L
 
     /**
      * The enrichment for one show, or an empty map when
@@ -150,6 +155,10 @@ object AniZip {
         withContext(Dispatchers.IO) {
             if (anilistId <= 0) return@withContext emptyMap()
             cache[anilistId]?.let { return@withContext it }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if ((negativeCache[anilistId] ?: 0L) > now) {
+                return@withContext emptyMap()
+            }
             val fetched = fetch(anilistId)
             // 1.22.0 (owner bug): NEVER cache an empty/failed
             // result. Caching failure for the process lifetime
@@ -159,7 +168,12 @@ object AniZip {
             // exactly like a tracker coupling. Synopsis data
             // is tracker/sign-in independent: keyless AniZip
             // by AniList id, retried on the next open.
-            if (fetched.isNotEmpty()) cache[anilistId] = fetched
+            if (fetched.isNotEmpty()) {
+                cache[anilistId] = fetched
+                negativeCache.remove(anilistId)
+            } else {
+                negativeCache[anilistId] = now + NEGATIVE_TTL_MS
+            }
             fetched
         }
 

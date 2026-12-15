@@ -409,7 +409,11 @@ fun LibraryScreen(
             }
         }
         val libContext = LocalContext.current
-        val aniSignedIn = com.xanyme.app.data.AniListAuth.isSignedIn(libContext)
+        var aniTick by remember { mutableStateOf(0) }
+        var aniPanelOpen by remember { mutableStateOf(false) }
+        val aniSignedIn = aniTick.let {
+            com.xanyme.app.data.AniListAuth.isSignedIn(libContext)
+        }
         var syncing by remember { mutableStateOf(false) }
         var syncNote by remember { mutableStateOf<String?>(null) }
         LazyColumn(
@@ -431,13 +435,19 @@ fun LibraryScreen(
                         .clip(RoundedCornerShape(24.dp))
                         .background(com.xanyme.app.ui.components.Pack.Card)
                         .clickable {
-                            if (aniSignedIn && !syncing) {
+                            if (!aniSignedIn) {
+                                // Signed out: the card is the
+                                // sign-in door, not a dead end.
+                                aniPanelOpen = true
+                            } else if (!syncing) {
                                 syncing = true
                                 scope.launch {
                                     syncNote = runCatching {
                                         com.xanyme.app.data.AniListSync
                                             .syncNow(libContext, full = true)
                                     }.getOrNull()
+                                        ?: "Sync didn't finish — check " +
+                                            "your connection and try again"
                                     syncing = false
                                 }
                             }
@@ -466,7 +476,7 @@ fun LibraryScreen(
                                 syncing -> "Sending and receiving changes…"
                                 syncNote != null -> syncNote!!
                                 aniSignedIn -> "Tap to sync now"
-                                else -> "Sign in from Settings to keep your list in sync"
+                                else -> "Tap to sign in and keep your list in sync"
                             },
                             color = com.xanyme.app.ui.components.Pack.Muted,
                             fontSize = 13.sp, maxLines = 2,
@@ -687,6 +697,16 @@ fun LibraryScreen(
                 },
                 onDetails = { openEntry(ae) },
                 detailsLabel = "Open"
+            )
+        }
+        if (aniPanelOpen) {
+            AniListSignInPanel(
+                isTv = false,
+                onDismiss = { aniPanelOpen = false },
+                onSignedIn = {
+                    aniPanelOpen = false
+                    aniTick++
+                }
             )
         }
     }

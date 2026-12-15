@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -89,7 +88,9 @@ fun MobileSpringIn(content: @Composable () -> Unit) {
 }
 
 /** Pack ScreenTitle: 30sp bold, sub 13.5 muted, right slot.
- *  Owns the status-bar inset — no global overlay bar. */
+ *  The Scaffold already applies the status-bar inset as its
+ *  top content padding (M2, 1.22.0 re-check: adding
+ *  statusBarsPadding here stacked it twice). */
 @Composable
 fun MobileHeader(
     title: String,
@@ -100,7 +101,7 @@ fun MobileHeader(
 ) {
     MobileSpringIn {
         Row(
-            modifier = modifier.fillMaxWidth().statusBarsPadding()
+            modifier = modifier.fillMaxWidth()
                 .padding(top = 10.dp, bottom = 12.dp),
             verticalAlignment = Alignment.Bottom
         ) {

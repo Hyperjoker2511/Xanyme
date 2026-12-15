@@ -423,7 +423,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             .then(if (isTv) Modifier.fillMaxWidth(0.6f) else Modifier.fillMaxWidth())
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = 130.dp
+            bottom = if (isTv) 48.dp else 130.dp
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1200,7 +1200,7 @@ internal fun AniListDoor(
     val expired = signedIn && AniListAuth.isExpired(context)
     val username = AniListAuth.username(context).orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (showGroup) SettingGroup("AniList")
+        if (showGroup) SettingGroup("AniList", isTv)
         when {
             !signedIn -> {
                 SettingRow(
@@ -1355,7 +1355,7 @@ internal fun MalDoor(
     val expired = signedIn && MalAuth.isExpired(context)
     val username = MalAuth.username(context).orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (showGroup) SettingGroup("MyAnimeList")
+        if (showGroup) SettingGroup("MyAnimeList", isTv)
         when {
             !signedIn -> {
                 SettingRow(
@@ -1499,12 +1499,13 @@ internal fun MalDoor(
 }
 
 @Composable
-private fun SettingGroup(title: String) {
+private fun SettingGroup(title: String, isTv: Boolean = false) {
     // White, not violet (accent discipline, 1.1.9): a group heading
     // is not one of the accent's four jobs. M3 role: titleSmall.
     Text(
         title.uppercase(),
-        color = com.xanyme.app.ui.components.Pack.Muted,
+        color = if (isTv) MaterialTheme.colorScheme.onSurfaceVariant
+            else com.xanyme.app.ui.components.Pack.Muted,
         fontSize = 13.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.sp,
@@ -1621,12 +1622,16 @@ internal fun SettingChoiceRow(
     description: String,
     options: List<Pair<String, String>>,
     selected: String,
+    isTv: Boolean = false,
     onSelect: (String) -> Unit
 ) {
-    val rowShape = RoundedCornerShape(24.dp)
+    // Pack styling is phone-only, like SettingRow beside it;
+    // TV keeps the shipped surface + 12dp shape.
+    val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = rowShape,
-        color = com.xanyme.app.ui.components.Pack.Card,
+        color = if (isTv) MaterialTheme.colorScheme.surface
+            else com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {

@@ -16,13 +16,14 @@ import org.json.JSONObject
  * AniList sign-in token store (1.10.0, Package B — spec 190
  * §3.4 as amended by the owner's implicit-flow ruling).
  *
- * Flow: IMPLICIT only. The authorize URL carries
- * `response_type=token` and the PIN redirect; AniList hands the
- * access token itself to the sign-in panel, which proves it with
- * a Viewer call and stores it here. There is no token-exchange
- * call and no app credential beyond the public client id below
- * (a client id is not a secret — it appears in the authorize
- * URL anyone can see). Implicit tokens live ~1 year and there
+ * Flow: AUTHORIZATION CODE (1.22.0 — AniList removed the
+ * implicit grant server-side; `response_type=token` answers
+ * unsupported_grant_type). The authorize URL carries
+ * `response_type=code` and the PIN redirect; the panel captures
+ * the code and exchanges it at /oauth/token (needs the bundled
+ * client secret — owner decision pending, CLIENT_SECRET empty
+ * until then, sign-in stops plainly after Approve). A pasted
+ * JWT still proves directly. Tokens live ~1 year and there
  * is NO refresh: expiry is decoded from the JWT's own `exp`
  * claim, and the 401 path in the sync engine is the backstop.
  *
