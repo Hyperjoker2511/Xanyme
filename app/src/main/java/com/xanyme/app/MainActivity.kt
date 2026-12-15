@@ -1098,7 +1098,7 @@ fun XanymeApp(db: AppDatabase) {
                                 .then(
                                     if (selected) {
                                         Modifier.background(
-                                            androidx.compose.ui.graphics.Color.White
+                                            com.xanyme.app.ui.theme.AccentStore.current.color
                                         )
                                     } else {
                                         Modifier
@@ -1119,7 +1119,7 @@ fun XanymeApp(db: AppDatabase) {
                                 item.icon,
                                 contentDescription = item.label,
                                 tint = if (selected) {
-                                    androidx.compose.ui.graphics.Color.Black
+                                    com.xanyme.app.ui.theme.AccentStore.onColor
                                 } else {
                                     androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f)
                                 },
@@ -1135,7 +1135,7 @@ fun XanymeApp(db: AppDatabase) {
                                     softWrap = false,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     fontWeight = FontWeight.Bold,
-                                    color = androidx.compose.ui.graphics.Color.Black,
+                                    color = com.xanyme.app.ui.theme.AccentStore.onColor,
                                     modifier = Modifier.padding(start = 6.dp)
                                 )
                             }

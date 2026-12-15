@@ -11,16 +11,31 @@ import androidx.compose.ui.graphics.Color
  */
 object TvColors {
     /** Page background, everywhere on the TV face. */
-    val Bg: Color = Color(0xFF0B0B0F)
+    val Bg: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
+            Color.Black
+        } else {
+            Color(0xFF0B0B0F)
+        }
 
     /** Raised surface (menus, panels). */
-    val Surface: Color = Color(0xFF16161C)
+    val Surface: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
+            Color(0xFF0D0D10)
+        } else {
+            Color(0xFF16161C)
+        }
 
     /** Second raised surface (resting buttons, chips). */
     val Surface2: Color = Color(0xFF20212A)
 
     /** Settings card fill (spec §3.8). */
-    val Card: Color = Color(0xFF111116)
+    val Card: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
+            Color(0xFF08080A)
+        } else {
+            Color(0xFF111116)
+        }
 
     /** Primary text. */
     val Text: Color = Color(0xFFFFFFFF)

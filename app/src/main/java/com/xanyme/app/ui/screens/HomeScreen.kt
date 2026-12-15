@@ -2400,7 +2400,7 @@ private fun TvHomeScreen(
                                     ) {
                                         Text(
                                             "Dismiss",
-                                            color = if (noticeDismissFocused) Color.Black else Color.White,
+                                            color = if (noticeDismissFocused) AccentStore.onColor else Color.White,
                                             fontSize = su(15f),
                                             fontWeight = FontWeight.Bold
                                         )
@@ -3416,12 +3416,12 @@ private fun TvHeroButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (primary) TvColors.Bg else Color.White,
+                tint = if (primary) AccentStore.onColor else Color.White,
                 modifier = Modifier.size(du(19f))
             )
             Text(
                 text = label,
-                color = if (primary) TvColors.Bg else Color.White,
+                color = if (primary) AccentStore.onColor else Color.White,
                 // The mockup's buttons all speak at 30px =
                 // su(15); Play is bold, the ghosts semibold.
                 fontSize = su(15f),
@@ -3712,7 +3712,13 @@ private fun TvPosterCard(
                     )
                 )
             }
-            val score = media.scoreText()
+            val score = if (
+                com.xanyme.app.ui.theme.AppearanceStore.cardScore
+            ) {
+                media.scoreText()
+            } else {
+                null
+            }
             if (score != null) {
                 Row(
                     modifier = Modifier

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -439,7 +440,7 @@ fun InstalledSourcesScreen(
             // Filed under the entry, not hidden by it: the entry
             // folds them away only when the viewer taps it shut.
             if (group.sections.size > 1 && group.key !in collapsedKeys) {
-                items(group.sections, key = { "sec-${it.first.id}" }) { (source, row) ->
+                itemsIndexed(group.sections, key = { i, it -> "sec-${group.key}-${it.first.id}-$i" }) { _, (source, row) ->
                     val (healthText, healthColor) = sectionHealth(source)
                     val sectionName = row?.name ?: source.name
                     val langName = languageName(row?.language ?: source.lang)

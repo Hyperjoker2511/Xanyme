@@ -1043,7 +1043,8 @@ fun PlayerScreen(
                 is ResolveOutcome.Success -> {
                     triedSourceIds = triedSourceIds + out.sourceId
                     currentSourceName = out.sourceName
-                    out.videos to out.sourceName
+                    activeKey = out.sourceId.toString()
+                    Triple(out.videos, out.sourceName, out.sourceId)
                 }
                 is ResolveOutcome.Failure -> null
             }
@@ -1625,7 +1626,7 @@ private fun PlayerCore(
     // the switch (the owner's standing rule: Auto fails over on
     // its own and says so; his source-page play proved the gate
     // left manual launches dead).
-    nextSourceLoader: (suspend () -> Pair<List<VideoLink>, String>?)? = null,
+    nextSourceLoader: (suspend () -> Triple<List<VideoLink>, String, Long>?)? = null,
     autoFailover: Boolean = false,
     onOpenDiagnostics: () -> Unit = {},
     // Next-episode prefetch (1.15.0, C-B8): [nextLoader] resolves
@@ -1888,8 +1889,20 @@ private fun PlayerCore(
     // so switching BACK to the first source compared equal and
     // silently did nothing. Local truth, updated on success.
     var activeSourceKeyState by remember { mutableStateOf(activeSourceKey) }
+    var lastCallerSourceKey by remember { mutableStateOf(activeSourceKey) }
     LaunchedEffect(activeSourceKey) {
-        if (activeSourceKeyState == null) activeSourceKeyState = activeSourceKey
+        // Adopt a caller-side change (failover landed, or this
+        // core was reused for another episode/source); a switch
+        // made here updates both sides to the same key, so this
+        // never fights the local truth.
+        if (activeSourceKey != lastCallerSourceKey) {
+            lastCallerSourceKey = activeSourceKey
+            if (activeSourceKey != null) {
+                activeSourceKeyState = activeSourceKey
+            }
+        } else if (activeSourceKeyState == null) {
+            activeSourceKeyState = activeSourceKey
+        }
     }
     // FILLER badge for the TV top scrim (spec §3.7): the verified
     // FillerGuide set for this show, when AniList identity exists.
@@ -2284,6 +2297,12 @@ private fun PlayerCore(
             onDispose {
                 handler.removeCallbacksAndMessages(null)
                 exoPlayer.removeListener(listener)
+                // Switching timing back to On time (or to a new
+                // delay) must not leave the view cleared until
+                // the next cue group: re-show the current cues.
+                runCatching {
+                    subtitleViewRef?.setCues(exoPlayer.currentCues.cues)
+                }
             }
         }
     }
@@ -2436,6 +2455,7 @@ private fun PlayerCore(
             if (next != null && next.first.isNotEmpty()) {
                 val from = activeSourceName
                 activeSourceName = next.second
+                activeSourceKeyState = next.third.toString()
                 playerNote = if (from != null && from != next.second) {
                     "$from couldn't play — trying ${next.second}"
                 } else {
@@ -2569,12 +2589,22 @@ private fun PlayerCore(
                         hlsRetriedIndex = -1
                         untypedRetriedIndex = -1
                         mergeFallbackUsed = false
-                        // Keep the dub pick when the new source
-                        // carries a separate audio file at the
-                        // same slot; the per-show memory re-picks
-                        // by language otherwise.
-                        if (audioPick >= outcome.videos[0].audioUrls.size) {
-                            audioPick = -1
+                        // Keep the dub pick only when the new
+                        // source carries a separate audio file
+                        // under the SAME language name (doubt
+                        // review: keeping the same SLOT played a
+                        // different language's dub, and rode over
+                        // an "original audio" memory). Absent ->
+                        // original; per-show memory re-picks by
+                        // language from the new stream's tracks.
+                        val dubLang = videos.getOrNull(currentIndex)
+                            ?.audioUrls?.keys
+                            ?.elementAtOrNull(audioPick)
+                        audioPick = if (dubLang == null) {
+                            -1
+                        } else {
+                            outcome.videos[0].audioUrls.keys
+                                .indexOf(dubLang)
                         }
                         streamError = null
                         showSourceOffer = false
@@ -3594,6 +3624,12 @@ private fun PlayerCore(
         }
         when {
             option.externalAudioIndex >= 0 -> {
+                if (audioPick == option.externalAudioIndex) {
+                    // Re-tapping the playing dub must not
+                    // re-prepare (buffering restart).
+                    playerNote = "Audio: ${option.label}"
+                    return
+                }
                 currentLink?.audioUrls?.keys?.elementAtOrNull(option.externalAudioIndex)
                     ?.let { rememberAudio("ext:$it") }
                 audioPick = option.externalAudioIndex
@@ -3635,7 +3671,14 @@ private fun PlayerCore(
                 }
             }
             else -> {
-                option.format?.language?.let { rememberAudio("lang:$it") }
+                // No declared language: still overwrite any
+                // stale separate-dub memory, or the next
+                // source/quality prepare would re-merge the dub
+                // over this embedded pick (doubt review).
+                rememberAudio(
+                    option.format?.language?.let { "lang:$it" }
+                        ?: "embedded"
+                )
                 val group = option.group ?: return
                 // Embedded track: override in place, position
                 // untouched, no re-prepare (no restart-to-zero).
@@ -3688,7 +3731,7 @@ private fun PlayerCore(
         if (software == decoderSoftware && videos.isNotEmpty()) return
         decoderSoftware = software
         prefs.edit().putBoolean(PlayerPrefs.KEY_DECODER_SOFTWARE, software).apply()
-        val link = videos.getOrNull(currentIndex) ?: return
+        val link = videos.getOrNull(currentIndex)
         val oldPlayer = exoPlayer
         val resumePos = oldPlayer.currentPosition.coerceAtLeast(0L)
         val resumePlay = oldPlayer.playWhenReady
@@ -3699,7 +3742,10 @@ private fun PlayerCore(
         }
         exoPlayer = newPlayer
         softwareRetryUsed = software
-        prepare(link, resumePos, resumePlay)
+        // Even before the first link lands the instance swaps,
+        // so the row never claims a decoder the player is not
+        // actually built with (doubt review).
+        if (link != null) prepare(link, resumePos, resumePlay)
         oldPlayer.release()
         playerNote = if (software) {
             "Software decoder — use this if the video stutters"
@@ -4413,8 +4459,8 @@ private fun PlayerCore(
                         // existing pills, and only when a switcher
                         // exists with a real choice to offer.
                         sourceLabel = if (switchLoader != null && sourceOptions.size > 1) {
-                            if (activeSourceKey != null && activeSourceKey != "auto") {
-                                sourceOptions.firstOrNull { it.key == activeSourceKey }?.name
+                            if (activeSourceKeyState != null && activeSourceKeyState != "auto") {
+                                sourceOptions.firstOrNull { it.key == activeSourceKeyState }?.name
                                     ?: "Source"
                             } else {
                                 "Source"
@@ -4876,9 +4922,17 @@ private fun PlayerCore(
                     onQuality = { idx ->
                         if (idx != currentIndex && idx in videos.indices) {
                             val link = videos[idx]
+                            // Dub preserved by language name,
+                            // never by slot (see switchSource).
+                            val dubLang = videos
+                                .getOrNull(currentIndex)
+                                ?.audioUrls?.keys
+                                ?.elementAtOrNull(audioPick)
                             currentIndex = idx
-                            if (audioPick >= link.audioUrls.size) {
-                                audioPick = -1
+                            audioPick = if (dubLang == null) {
+                                -1
+                            } else {
+                                link.audioUrls.keys.indexOf(dubLang)
                             }
                             // Sub/dub often rides as separate
                             // quality links: same truth rule as
@@ -5753,6 +5807,24 @@ private fun PlayerSettingsPanel(
                                 )
                             }
                         }
+                        if (tracksReady && subtitleOptions.isEmpty()) {
+                            // Hard subs: no soft choice exists —
+                            // Off/Auto rows would be fake doors.
+                            // One claimable honest row instead.
+                            item {
+                                PlayerSettingsRow(
+                                    label = "Built into the video",
+                                    selected = true,
+                                    isTv = isTv,
+                                    claimFocus = quick,
+                                    onClick = {},
+                                    focusKey = "submode:hard",
+                                    focusRestore = focusRestore,
+                                    focusGate = gateFor("submode:hard")
+                                )
+                            }
+                        }
+                        if (!tracksReady || subtitleOptions.isNotEmpty()) {
                         item {
                             PlayerSettingsRow(
                                 label = "Off",
@@ -5782,6 +5854,7 @@ private fun PlayerSettingsPanel(
                                 focusRestore = focusRestore,
                                 focusGate = gateFor("submode:auto")
                             )
+                        }
                         }
                         items(
                             subtitleOptions.size,
@@ -6507,7 +6580,7 @@ private fun PlayerSettingsSummaryRow(
             .background(if (isTv && focused) AccentStore.current.color else Color.Transparent)
             .then(
                 if (isTv && focused) {
-                    Modifier.border(du(3f), AccentStore.current.color, shape)
+                    Modifier.border(du(3f), AccentStore.onColor, shape)
                 } else {
                     Modifier
                 }
@@ -6518,7 +6591,7 @@ private fun PlayerSettingsSummaryRow(
     ) {
         val main = if (isTv && focused) AccentStore.onColor else Color.White
         val sub = if (isTv && focused) {
-            Color(0xFF444444)
+            AccentStore.onColor.copy(alpha = 0.75f)
         } else {
             Color(0xFFAAAAAA)
         }
@@ -6543,7 +6616,7 @@ private fun PlayerSettingsSummaryRow(
         if (showChevron) {
             Text(
                 if (expanded) "▾" else "›",
-                color = if (isTv && focused) Color.Black else Color(0xFF777777),
+                color = if (isTv && focused) AccentStore.onColor else Color(0xFF777777),
                 fontSize = if (isTv) su(18f) else 18.sp,
                 modifier = Modifier.padding(start = 8.dp)
             )
@@ -6608,7 +6681,7 @@ private fun PlayerSettingsToggleRow(
             .background(if (isTv && focused) AccentStore.current.color else Color.Transparent)
             .then(
                 if (isTv && focused) {
-                    Modifier.border(du(3f), AccentStore.current.color, shape)
+                    Modifier.border(du(3f), AccentStore.onColor, shape)
                 } else {
                     Modifier
                 }
@@ -6646,7 +6719,12 @@ private fun PlayerSettingsToggleRow(
                 modifier = Modifier
                     .size(if (isTv) du(24f) else 24.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(Color.White)
+                    // Thumb contrasts the track: white accent
+                    // gets a dark thumb, never white-on-white.
+                    .background(
+                        if (checked) AccentStore.onColor
+                        else Color.White
+                    )
             )
         }
     }
@@ -6707,7 +6785,7 @@ private fun PlayerSettingsRow(
             )
             .then(
                 if (isTv && focused) {
-                    Modifier.border(du(3f), AccentStore.current.color, shape)
+                    Modifier.border(du(3f), AccentStore.onColor, shape)
                 } else {
                     Modifier
                 }

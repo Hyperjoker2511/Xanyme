@@ -1271,7 +1271,7 @@ fun DetailsScreen(
                                 .background(AccentStore.current.color)
                                 .tvBoxFocus(
                                     RoundedCornerShape(du(10f)),
-                                    focusedBorder = Color.Black,
+                                    focusedBorder = AccentStore.onColor,
                                     focusedFill = Color.Transparent
                                 )
                                 .focusGate(tvPlayGate)
@@ -1283,13 +1283,13 @@ fun DetailsScreen(
                             Icon(
                                 Icons.Filled.PlayArrow,
                                 contentDescription = null,
-                                tint = Color.Black,
+                                tint = AccentStore.onColor,
                                 modifier = Modifier.size(du(18f))
                             )
                             Spacer(modifier = Modifier.width(du(6f)))
                             Text(
                                 tvPlayLabel,
-                                color = Color.Black,
+                                color = AccentStore.onColor,
                                 fontSize = su(15f),
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
@@ -1874,8 +1874,8 @@ fun DetailsScreen(
                             }
                             itemsIndexed(
                                 activeChunk,
-                                key = { _, aep ->
-                                    "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                                key = { rowI, aep ->
+                                    "ep-$rowI-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
                                 }
                             ) { rowIdx, aep ->
                                 TvDetailsEpRow(
@@ -2193,7 +2193,11 @@ fun DetailsScreen(
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
                                         )
-                                        node.scoreText()?.let { score ->
+                                        (if (com.xanyme.app.ui.theme.AppearanceStore.cardScore) {
+                                            node.scoreText()
+                                        } else {
+                                            null
+                                        })?.let { score ->
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
@@ -3466,8 +3470,8 @@ fun DetailsScreen(
             // hairline between rows.
             itemsIndexed(
                 activeChunk,
-                key = { _, aep ->
-                    "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                key = { rowI, aep ->
+                    "ep-$rowI-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
                 }
             ) { rowIdx, aep ->
                 Column(
@@ -5307,8 +5311,8 @@ private fun TvDetailsTab(
             // full white pill.
             .background(
                 when {
-                    focused -> Color.White
-                    selected -> Color.White.copy(alpha = 0.12f)
+                    focused -> AccentStore.current.color
+                    selected -> AccentStore.current.color.copy(alpha = 0.22f)
                     else -> Color.Transparent
                 }
             )
@@ -5324,7 +5328,7 @@ private fun TvDetailsTab(
         Text(
             label,
             color = if (focused) {
-                Color.Black
+                AccentStore.onColor
             } else if (selected) {
                 TvColors.Text
             } else {
@@ -5383,7 +5387,7 @@ private fun TvEpisodeRangeRail(
                                 .clip(RoundedCornerShape(du(3f)))
                                 .background(
                                     if (st > 0) {
-                                        if (onWhite) Color.Black else Color.White
+                                        if (onWhite) AccentStore.onColor else Color.White
                                     } else {
                                         Color.Transparent
                                     }
@@ -5395,7 +5399,7 @@ private fun TvEpisodeRangeRail(
                                         Modifier.border(
                                             du(1.5f),
                                             if (onWhite) {
-                                                Color.Black.copy(alpha = 0.5f)
+                                                AccentStore.onColor.copy(alpha = 0.5f)
                                             } else {
                                                 Color.White.copy(alpha = 0.5f)
                                             },
@@ -5408,14 +5412,14 @@ private fun TvEpisodeRangeRail(
                             if (st == 2) {
                                 Text(
                                     "✓",
-                                    color = if (onWhite) Color.White else Color.Black,
+                                    color = if (onWhite) AccentStore.current.color else Color.Black,
                                     fontSize = su(8f),
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             } else if (st == 1) {
                                 Text(
                                     "–",
-                                    color = if (onWhite) Color.White else Color.Black,
+                                    color = if (onWhite) AccentStore.current.color else Color.Black,
                                     fontSize = su(8f),
                                     fontWeight = FontWeight.ExtraBold
                                 )
@@ -5425,7 +5429,7 @@ private fun TvEpisodeRangeRail(
                     }
                     Text(
                         "$first – $last",
-                        color = if (isActive || focused) Color.Black else TvColors.Secondary,
+                        color = if (isActive || focused) AccentStore.onColor else TvColors.Secondary,
                         fontSize = su(15f),
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
                     )
@@ -5671,7 +5675,7 @@ private fun TvSourceCard(
                 ) {
                     Text(
                         "Selected",
-                        color = Color.Black,
+                        color = AccentStore.onColor,
                         fontSize = su(8f),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,

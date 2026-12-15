@@ -19,8 +19,16 @@ import androidx.compose.ui.unit.sp
 // accent app-wide. Text on the accent is near-black (DESIGN-V1 token).
 val Accent = Color(0xFF8B5CF6)
 val AccentDarkText = Color(0xFF0B0B10)
-val BackgroundDark = Color(0xFF050507)
-val SurfaceDark = Color(0xFF101014)
+// AMOLED (1.22.6 doubt review): the hardcoded canvas/surface
+// tokens follow AppearanceStore too — the Material scheme
+// alone left most screens on the old near-black, so the toggle
+// looked dead. Snapshot reads in composition recompose live.
+val BackgroundDark: Color
+    get() = if (AppearanceStore.amoled) Color.Black
+    else Color(0xFF050507)
+val SurfaceDark: Color
+    get() = if (AppearanceStore.amoled) Color(0xFF0A0A0A)
+    else Color(0xFF101014)
 val SurfaceVariantDark = Color(0xFF1B1B22)
 val TextPrimary = Color(0xFFF4F2FA)
 val TextSecondary = Color(0xFFA7A3B8)

@@ -48,9 +48,26 @@ import androidx.compose.ui.unit.sp
  * Phone only: TV never calls these.
  */
 object Pack {
-    val Bg = Color(0xFF0A0A0C)
-    val Surface = Color(0xFF121215)
-    val Card = Color(0xFF1A1A1F)
+    // AMOLED: phone canvas/surfaces go true black / near-black
+    // with the toggle (see Theme.kt BackgroundDark).
+    val Bg: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
+            Color.Black
+        } else {
+            Color(0xFF0A0A0C)
+        }
+    val Surface: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
+            Color(0xFF0A0A0A)
+        } else {
+            Color(0xFF121215)
+        }
+    val Card: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
+            Color(0xFF101013)
+        } else {
+            Color(0xFF1A1A1F)
+        }
     val Card2 = Color(0xFF25252C)
     val Muted = Color(0xFF9B9BA7)
     val Text = Color.White

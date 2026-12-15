@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -277,10 +278,10 @@ fun ScheduleScreen(
                                 modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)
                             )
                         }
-                        items(
+                        itemsIndexed(
                             sections.pinnedToday,
-                            key = { e -> "pinned-${e.media?.id}-${e.episode}-${e.airingAt}" }
-                        ) { entry ->
+                            key = { i, e -> "pinned-$i-${e.media?.id}-${e.episode}-${e.airingAt}" }
+                        ) { _, entry ->
                             ScheduleRow(entry, isWatching = true, isTv = isTv, onOpenDetails = onOpenDetails)
                         }
                         item { Spacer(modifier = Modifier.height(24.dp)) }
@@ -293,10 +294,10 @@ fun ScheduleScreen(
                                 modifier = Modifier.padding(bottom = 12.dp)
                             )
                         }
-                        items(
+                        itemsIndexed(
                             day.entries,
-                            key = { e -> "${day.date}-${e.media?.id}-${e.episode}-${e.airingAt}" }
-                        ) { entry ->
+                            key = { i, e -> "${day.date}-$i-${e.media?.id}-${e.episode}-${e.airingAt}" }
+                        ) { _, entry ->
                             ScheduleRow(
                                 entry,
                                 isWatching = entry.media?.id?.let { it in watchingIds } == true,
@@ -599,10 +600,10 @@ private fun TvScheduleContent(
                         contentPadding = PaddingValues(start = du(0f), end = du(24f)),
                         horizontalArrangement = Arrangement.spacedBy(du(16f))
                     ) {
-                        items(
+                        itemsIndexed(
                             sections.pinnedToday,
-                            key = { e -> "pinned-${e.media?.id}-${e.episode}-${e.airingAt}" }
-                        ) { entry ->
+                            key = { i, e -> "pinned-$i-${e.media?.id}-${e.episode}-${e.airingAt}" }
+                        ) { _, entry ->
                             TvScheduleCard(entry, nowSec, zone) { entry.media?.let { onOpenDetails(it) } }
                         }
                     }
@@ -630,7 +631,7 @@ private fun TvScheduleContent(
                         ) {
                             Text(
                                 "${scheduleDayLabel(date, today)} ${date.dayOfMonth}",
-                                color = if (selected) Color.Black else TvColors.Secondary,
+                                color = if (selected) com.xanyme.app.ui.theme.AccentStore.onColor else TvColors.Secondary,
                                 fontSize = su(15f),
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -655,10 +656,10 @@ private fun TvScheduleContent(
                         contentPadding = PaddingValues(start = du(0f), end = du(24f)),
                         horizontalArrangement = Arrangement.spacedBy(du(16f))
                     ) {
-                        items(
+                        itemsIndexed(
                             dayEntries,
-                            key = { e -> "${selectedDate}-${e.media?.id}-${e.episode}-${e.airingAt}" }
-                        ) { entry ->
+                            key = { i, e -> "${selectedDate}-$i-${e.media?.id}-${e.episode}-${e.airingAt}" }
+                        ) { _, entry ->
                             TvScheduleCard(entry, nowSec, zone) { entry.media?.let { onOpenDetails(it) } }
                         }
                     }

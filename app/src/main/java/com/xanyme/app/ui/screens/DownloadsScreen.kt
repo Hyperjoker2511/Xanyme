@@ -495,7 +495,7 @@ private fun DownloadsPhone(
                     fontSize = 17.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 8.dp))
             }
-            itemsIndexed(active, key = { _, item -> item.id }) { _, item ->
+            itemsIndexed(active, key = { _, item -> "active-" + item.id }) { _, item ->
                 DownloadPhoneCard(item, onPlay) {
                     when (item.state) {
                         DownloadState.FAILED ->
@@ -512,7 +512,7 @@ private fun DownloadsPhone(
                     fontSize = 17.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 8.dp))
             }
-            itemsIndexed(done, key = { _, item -> item.id }) { _, item ->
+            itemsIndexed(done, key = { _, item -> "done-" + item.id }) { _, item ->
                 DownloadPhoneCard(item, onPlay) {
                     DownloadEngine.deleteItem(context, item.id)
                 }

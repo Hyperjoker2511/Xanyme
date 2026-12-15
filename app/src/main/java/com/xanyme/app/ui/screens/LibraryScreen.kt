@@ -716,7 +716,11 @@ fun LibraryScreen(
                                 color = com.xanyme.app.ui.components.Pack.Muted,
                                 fontSize = 13.sp
                             )
-                            e.score?.let { sc ->
+                            (if (com.xanyme.app.ui.theme.AppearanceStore.cardScore) {
+                                e.score
+                            } else {
+                                null
+                            })?.let { sc ->
                                 Text(
                                     "   ★ ${"%.1f".format(sc / 10.0)}",
                                     color = Color.White.copy(alpha = 0.8f),

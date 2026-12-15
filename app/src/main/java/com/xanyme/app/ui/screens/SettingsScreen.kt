@@ -225,6 +225,8 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "poster size screen",
     "theme accent colour color",
     "accent colour color theme",
+    "amoled black oled theme",
+    "card score rating show hide",
     "help diagnostics self-test",
     "diagnostics help",
     "install self-test sources help",
@@ -535,8 +537,13 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var phoneSection by rememberSaveable { mutableStateOf<String?>(null) }
     fun sectionVisible(section: String): Boolean =
         settingsQuery.isNotBlank() || phoneSection == section
-    BackHandler(enabled = phoneSection != null && settingsQuery.isBlank()) {
-        phoneSection = null
+    BackHandler(enabled = phoneSection != null || settingsQuery.isNotBlank()) {
+        // Back peels one layer: search first, then the section.
+        if (settingsQuery.isNotBlank()) {
+            settingsQuery = ""
+        } else {
+            phoneSection = null
+        }
     }
     val settingsSearchEmpty = settingsQuery.isNotBlank() &&
         SETTINGS_SEARCH_KEYS.none { settingsMatches(it) }
@@ -730,7 +737,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, it).apply()
             }
         }
-        if (settingsMatches("subtitles language") && sectionVisible("video")) item { SettingGroup("Video & subtitles") }
+        if (settingsMatches("subtitles language default") && sectionVisible("video")) item { SettingGroup("Video & subtitles") }
         if (settingsMatches("subtitles by default") && sectionVisible("video")) item {
             SettingSwitch("Subtitles by default", "Show subtitles when the source offers them", subtitlesOn, isTv = isTv) {
                 subtitlesOn = it
@@ -751,7 +758,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, it).apply()
             }
         }
-        if (settingsMatches("connection dns") && sectionVisible("sources")) item { SettingGroup("Sources & network") }
+        if (settingsMatches("connection dns https cloudflare google custom") && sectionVisible("sources")) item { SettingGroup("Sources & network") }
         if (settingsMatches("dns connection https cloudflare google custom") && sectionVisible("sources")) item {
             SettingChoiceRow(
                 "DNS-over-HTTPS",
@@ -805,7 +812,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 PosterSizeSetting.select(context, it)
             }
         }
-        if (settingsMatches("theme accent colour color") && sectionVisible("appearance")) item { SettingGroup("Theme") }
+        if (settingsMatches("theme accent colour color amoled oled black card score rating") && sectionVisible("appearance")) item { SettingGroup("Theme") }
         if (settingsMatches("accent colour color theme") && sectionVisible("appearance")) item {
             // One row + the swatch dialog (the dialog existed but
             // only the TV hub could open it; the phone showed a
@@ -834,7 +841,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv
             ) { AppearanceStore.setCardScore(context, it) }
         }
-        if (settingsMatches("help diagnostics self-test") && sectionVisible("about")) item { SettingGroup("Help") }
+        if (settingsMatches("help diagnostics self-test install sources") && sectionVisible("about")) item { SettingGroup("Help") }
         if (settingsMatches("diagnostics help") && sectionVisible("about")) item {
             SettingRow(
                 "Diagnostics",
@@ -948,7 +955,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
-        if (settingsMatches("about update telegram version") && sectionVisible("about")) item { SettingGroup("About") }
+        if (settingsMatches("about update telegram version credits data anilist") && sectionVisible("about")) item { SettingGroup("About") }
         if (settingsMatches("update check version about") && sectionVisible("about")) item {
             SettingRow(
                 "Update",
@@ -3148,7 +3155,7 @@ private fun TvAccountActionPill(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(if (primary) TvColors.Text else TvColors.Surface2)
+            .background(if (primary) AccentStore.current.color else TvColors.Surface2)
             .tvPillFocus()
             .onFocusChanged { state -> focused = state.isFocused }
             .then(
@@ -3168,7 +3175,7 @@ private fun TvAccountActionPill(
     ) {
         Text(
             label,
-            color = if (primary || focused) Color.Black else TvColors.Text,
+            color = if (primary || focused) AccentStore.onColor else TvColors.Text,
             fontSize = su(13f),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -3232,7 +3239,7 @@ private fun TvPrimaryTrackerSegmented(
                         .weight(1f)
                         .clip(RoundedCornerShape(50))
                         .background(
-                            if (selected) TvColors.Text else Color.Transparent
+                            if (selected) AccentStore.current.color else Color.Transparent
                         )
                         .tvPillFocus()
                         .onFocusChanged { state -> focused = state.isFocused }
@@ -3254,7 +3261,7 @@ private fun TvPrimaryTrackerSegmented(
                     Text(
                         label,
                         color = if (selected || focused) {
-                            Color.Black
+                            AccentStore.onColor
                         } else {
                             TvColors.Secondary
                         },

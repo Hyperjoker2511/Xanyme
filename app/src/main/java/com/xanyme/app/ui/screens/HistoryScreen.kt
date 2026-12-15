@@ -501,8 +501,8 @@ private fun PhoneHistory(
                     fontSize = 15.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 12.dp, bottom = 2.dp))
             }
-            itemsIndexed(entries, key = { _, e ->
-                "${e.mediaId}-${e.episode}-${e.watchedAt}"
+            itemsIndexed(entries, key = { i, e ->
+                "hist-$label-$i-${e.mediaId}-${e.episode}-${e.watchedAt}"
             }) { _, entry ->
                 val prog = progressByMedia[entry.mediaId]
                     ?.firstOrNull { it.episode == entry.episode }

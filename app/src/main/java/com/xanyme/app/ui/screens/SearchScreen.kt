@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -604,7 +605,7 @@ fun SearchScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(episodeHits, key = { "${it.first.id}-${it.second}" }) { (m, num, ep) ->
+                    itemsIndexed(episodeHits, key = { i, it -> "ephit-${it.first.id}-${it.second}-$i" }) { _, (m, num, ep) ->
                         androidx.compose.foundation.layout.Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -698,8 +699,9 @@ fun SearchScreen(
                         modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
                     )
                 }
-                for ((source, shows) in sourceResults) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "src-header-${source.id}") {
+                for ((srcIdx, sourceShows) in sourceResults.withIndex()) {
+                    val (source, shows) = sourceShows
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "src-header-${source.id}-$srcIdx") {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 "From ${source.name}",
@@ -1074,7 +1076,7 @@ private fun TvSearchContent(
                                 contentPadding = PaddingValues(vertical = du(12f)),
                                 verticalArrangement = Arrangement.spacedBy(du(10f))
                             ) {
-                                items(episodeHits, key = { "${it.first.id}-${it.second}" }) { (m, num, ep) ->
+                                itemsIndexed(episodeHits, key = { i, it -> "ephit-${it.first.id}-${it.second}-$i" }) { _, (m, num, ep) ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1159,8 +1161,9 @@ private fun TvSearchContent(
                                         modifier = Modifier.padding(top = du(16f), bottom = du(4f))
                                     )
                                 }
-                                for ((source, shows) in sourceResults) {
-                                    item(span = { GridItemSpan(maxLineSpan) }, key = "src-header-${source.id}") {
+                                for ((srcIdx, sourceShows) in sourceResults.withIndex()) {
+                    val (source, shows) = sourceShows
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "src-header-${source.id}-$srcIdx") {
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             Text(
                                                 "From ${source.name}",
