@@ -562,7 +562,7 @@ object DownloadEngine {
         lastProgressAt[id] = System.currentTimeMillis()
     }
 
-    private suspend fun performTransfer(row: StoredDownload, allowReResolve: Boolean) {
+    private suspend fun performTransfer(row: StoredDownload, allowReResolve: Boolean, resumeAttemptsLeft: Int = 2) {
         val ctx = appContext ?: throw IllegalStateException("DownloadEngine not initialised")
         val dir = DownloadStore.itemDir(ctx, row.item.id).apply { mkdirs() }
         touchProgress(row.item.id)
@@ -581,6 +581,32 @@ object DownloadEngine {
             // DIFFERENT offered video before the row fails —
             // before, the same first pick was retried or the
             // row simply spun/failed.
+            // Auto-retry with resume first (owner evidence:
+            // "Software caused connection abort" mid-download
+            // left manual Retry/Delete only): a dropped
+            // connection retries the SAME stream a few times
+            // with backoff, resuming from the partial bytes
+            // already on disk — progress is never thrown away.
+            if ((t is java.io.IOException || t is Stall) &&
+                resumeAttemptsLeft > 0 && !cancelled.contains(row.item.id)
+            ) {
+                stalled.remove(row.item.id)
+                val stored = DownloadStore.stored(row.item.id)
+                if (stored != null) {
+                    DownloadStore.upsertStored(
+                        stored.copy(
+                            item = stored.item.copy(
+                                plainError = "Connection dropped — retrying, keeping your progress"
+                            )
+                        )
+                    )
+                    publish()
+                }
+                delay(if (resumeAttemptsLeft == 2) 3_000 else 8_000)
+                touchProgress(row.item.id)
+                performTransfer(row, allowReResolve, resumeAttemptsLeft - 1)
+                return
+            }
             val retryable = t is HttpStatus || t is Stall ||
                 t is ProtectedStream || t is java.io.IOException
             if (allowReResolve && retryable && !cancelled.contains(row.item.id)) {
@@ -655,19 +681,41 @@ object DownloadEngine {
 
     private fun performDirect(row: StoredDownload, dir: File) {
         val client = downloadClient()
-        val request = buildRequest(row.videoUrl, row.headers)
+        val name = directFileName(row.videoUrl)
+        val part = File(dir, "$name.part")
+        val target = File(dir, name)
+        // Resume (1.18.4/1.19.0): bytes already on disk are
+        // kept and a Range request continues from there; a
+        // server that ignores Range (200) restarts cleanly.
+        val existing = if (part.exists()) part.length() else 0L
+        val request = buildRequest(row.videoUrl, row.headers).newBuilder()
+            .apply { if (existing > 0) header("Range", "bytes=$existing-") }
+            .build()
         executeTracked(row.item.id, client, request) { res ->
+            if (res.code == 416 && existing > 0) {
+                // Range beyond end: the partial is already whole.
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true); part.delete()
+                }
+                val subs = downloadSubtitles(row, dir)
+                finishDone(row, target.absolutePath, target.length(), subs)
+                return@executeTracked
+            }
             if (!res.isSuccessful) throw HttpStatus(res.code)
             val body = res.body ?: throw java.io.IOException("Empty body for ${row.videoUrl}")
-            val total = body.contentLength()
-            val name = directFileName(row.videoUrl)
-            val part = File(dir, "$name.part")
-            val target = File(dir, name)
-            var written = 0L
-            var lastFlush = 0L
+            val appending = existing > 0 && res.code == 206
+            val total = if (body.contentLength() > 0) {
+                (if (appending) existing else 0L) + body.contentLength()
+            } else {
+                -1L
+            }
+            var written = if (appending) existing else 0L
+            var lastFlush = written
             var lastFlushAt = System.currentTimeMillis()
+            if (written > 0) progress(row, written, total)
             body.byteStream().use { input ->
-                part.outputStream().use { out ->
+                java.io.FileOutputStream(part, appending).use { out ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         if (cancelled.contains(row.item.id)) throw CancellationException("cancelled")
@@ -739,11 +787,25 @@ object DownloadEngine {
             val ext = extensionOf(segUrl) ?: if (entry.isMap) ".mp4" else ".ts"
             val name = if (entry.isMap) "init$ext" else "seg%05d%s".format(segIndex, ext)
             val file = File(dir, name)
+            if (file.exists() && file.length() > 0) {
+                // Resume: this segment already landed whole in
+                // an earlier attempt — keep it, don't refetch.
+                totalBytes += file.length()
+                lines[entry.lineIndex] = if (entry.isMap) {
+                    lines[entry.lineIndex].replace(Regex("URI=\"[^\"]+\""), "URI=\"$name\"")
+                } else {
+                    name
+                }
+                doneSegments++
+                progress(row, totalBytes, -1L, percent = doneSegments * 100 / entries.size)
+                continue
+            }
+            val partFile = File(dir, "$name.part")
             executeTracked(row.item.id, client, buildRequest(segUrl, row.headers)) { res ->
                 if (!res.isSuccessful) throw HttpStatus(res.code)
                 val body = res.body ?: throw java.io.IOException("Empty segment body")
                 body.byteStream().use { input ->
-                    file.outputStream().use { out ->
+                    partFile.outputStream().use { out ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
                             if (cancelled.contains(row.item.id)) throw CancellationException("cancelled")
@@ -755,6 +817,11 @@ object DownloadEngine {
                         }
                     }
                 }
+            }
+            if (file.exists()) file.delete()
+            if (!partFile.renameTo(file)) {
+                partFile.copyTo(file, overwrite = true)
+                partFile.delete()
             }
             // The rewritten playlist names bare local files only.
             lines[entry.lineIndex] = if (entry.isMap) {
@@ -990,6 +1057,7 @@ object DownloadEngine {
         DownloadStore.upsertStored(
             stored.copy(
                 item = stored.item.copy(
+                    plainError = null,
                     downloadedBytes = downloaded,
                     totalBytes = if (total > 0) total else stored.item.totalBytes,
                     progressPercent = pct

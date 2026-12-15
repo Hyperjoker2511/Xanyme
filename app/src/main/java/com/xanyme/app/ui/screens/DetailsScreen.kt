@@ -5062,6 +5062,24 @@ internal fun DetailsEpisodeRow(
                       item = downloadItem,
                       onDownload = { onDownload(epNum) }
                   )
+                  // Real state in words under the button
+                  // (owner: endless spinner looked dead).
+                  when (downloadItem?.state) {
+                      DownloadState.QUEUED -> Text(
+                          "Queued", fontSize = 9.sp,
+                          color = TextSecondary, maxLines = 1
+                      )
+                      DownloadState.FAILED -> Text(
+                          "Failed", fontSize = 9.sp,
+                          color = MaterialTheme.colorScheme.error,
+                          maxLines = 1
+                      )
+                      DownloadState.DONE -> Text(
+                          "Saved", fontSize = 9.sp,
+                          color = TextSecondary, maxLines = 1
+                      )
+                      else -> Unit
+                  }
               }
           }
       }

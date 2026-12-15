@@ -753,6 +753,35 @@ fun HomeScreen(
                 // backdrop stays with the focus-follow state,
                 // and each page's buttons act on that page's
                 // own show.
+                // Search at the TOP of Home (mobile redesign,
+                // v2 details): no Search tab — search and
+                // browsing rows both live on Home, search
+                // first, hero and rows below.
+                item(key = "home-search-entry") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = sidePad, end = sidePad, top = 64.dp, bottom = 14.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(com.xanyme.app.ui.theme.SurfaceFill)
+                            .clickable { onOpenSearch() }
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = "Search",
+                            tint = Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            "Search anime…",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 15.sp,
+                            modifier = Modifier.padding(start = 12.dp)
+                        )
+                    }
+                }
                 if (trending.isNotEmpty()) {
                     item {
                         val pagerState = androidx.compose.foundation.pager.rememberPagerState(
@@ -791,34 +820,6 @@ fun HomeScreen(
                         }
                     }
                 }
-                // Search entry on Home (1.18.2 six-door
-                // nav): no Search tab any more — this pill
-                // is the door, browse rows stay below.
-                item(key = "home-search-entry") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = sidePad, vertical = 14.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(com.xanyme.app.ui.theme.SurfaceFill)
-                            .clickable { onOpenSearch() }
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Filled.Search,
-                            contentDescription = "Search",
-                            tint = Color.White.copy(alpha = 0.8f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            "Search anime…",
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(start = 12.dp)
-                        )
-                    }
-                }
                 homeRowsItems(
                     sidePad = sidePad,
                     cardW = cardW,
@@ -830,6 +831,9 @@ fun HomeScreen(
                     trending = trending,
                     topAiring = topAiring,
                     popularSeason = popularSeason,
+                    upcoming = upcoming,
+                    recommendations = recommendations,
+                    genreRows = genreRows,
                     onOpenDiagnostics = onOpenDiagnostics,
                     onDismissUpdate = {
                         com.xanyme.app.data.UpdateNotice.dismiss(noticeContext, updateAvailable!!)
@@ -4570,6 +4574,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
     trending: List<Media>,
     topAiring: List<Media>,
     popularSeason: List<Media>,
+    upcoming: List<Media> = emptyList(),
+    recommendations: List<Media> = emptyList(),
+    genreRows: List<Pair<String, List<Media>>> = emptyList(),
     onOpenDiagnostics: () -> Unit,
     onDismissUpdate: () -> Unit,
     onOpenDetails: (Int) -> Unit,
@@ -4696,6 +4703,40 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterLongClick = { onPosterLongClick(it, false) }
             )
         }
-        item { Spacer(modifier = Modifier.height(48.dp)) }
+        item { Spacer(modifier = Modifier.height(32.dp)) }
     }
+    // Rows keep going (mobile redesign): the phone used to
+    // stop after three rows while TV carried the full set.
+    // Same already-loaded data, same row component.
+    if (recommendations.isNotEmpty()) {
+        item {
+            HomeRow(
+                "Recommended for You", recommendations, cardW, cardH, sidePad, onOpenDetails,
+                onPosterLongClick = { onPosterLongClick(it, false) }
+            )
+        }
+        item { Spacer(modifier = Modifier.height(32.dp)) }
+    }
+    if (upcoming.isNotEmpty()) {
+        item {
+            HomeRow(
+                "Upcoming", upcoming, cardW, cardH, sidePad, onOpenDetails,
+                onPosterLongClick = { onPosterLongClick(it, false) }
+            )
+        }
+        item { Spacer(modifier = Modifier.height(32.dp)) }
+    }
+    for ((genre, items) in genreRows) {
+        if (items.isEmpty()) continue
+        item(key = "genre-$genre") {
+            HomeRow(
+                genre, items, cardW, cardH, sidePad, onOpenDetails,
+                onPosterLongClick = { onPosterLongClick(it, false) }
+            )
+        }
+        item(key = "genre-gap-$genre") {
+            Spacer(modifier = Modifier.height(32.dp))
+        }
+    }
+    item { Spacer(modifier = Modifier.height(16.dp)) }
 }

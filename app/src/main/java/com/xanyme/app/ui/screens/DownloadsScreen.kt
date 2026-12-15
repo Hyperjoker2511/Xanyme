@@ -146,11 +146,14 @@ private fun stateLine(item: DownloadItem): String = when (item.state) {
             item.totalBytes > 0 -> (item.downloadedBytes * 100 / item.totalBytes).toInt()
             else -> -1
         }
-        if (pct >= 0) {
+        val base = if (pct >= 0) {
             "Downloading · $pct% · ${humanBytes(item.downloadedBytes)}"
         } else {
             "Downloading · ${humanBytes(item.downloadedBytes)}"
         }
+        // Auto-retry note (connection dropped — retrying…)
+        // rides the state line in plain words.
+        item.plainError?.let { "$base\n$it" } ?: base
     }
     DownloadState.DONE -> "Downloaded"
     DownloadState.FAILED -> "Failed — ${item.plainError ?: "Something went wrong while loading this"}"
@@ -402,6 +405,7 @@ private fun DownloadsPhone(
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text(
             text = "Downloads",
+            color = MaterialTheme.colorScheme.onBackground,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold
         )
@@ -449,6 +453,7 @@ private fun DownloadsPhone(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.title,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style

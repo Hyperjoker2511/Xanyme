@@ -44,6 +44,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -350,6 +352,17 @@ class MainActivity : ComponentActivity() {
                 darkTheme = true,
                 accent = com.xanyme.app.ui.theme.AccentStore.current.color
             ) {
+                // Black-on-black fix (owner photo: Downloads
+                // title/show name unreadable): the default
+                // content colour is BLACK and this app's canvas
+                // is near-black, so every Text without an
+                // explicit colour vanished. The root now
+                // provides the light text colour app-wide;
+                // white surfaces still set black explicitly.
+                CompositionLocalProvider(
+                    LocalContentColor provides
+                        com.xanyme.app.ui.theme.TextPrimary
+                ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     XanymeApp(db)
                     // The cold-launch branded moment (1.7.0): an
@@ -359,6 +372,7 @@ class MainActivity : ComponentActivity() {
                     // key press (see SplashMoment.kt). It never
                     // gates content.
                     com.xanyme.app.ui.components.SplashOverlay()
+                }
                 }
             }
         }
@@ -1015,31 +1029,20 @@ fun XanymeApp(db: AppDatabase) {
         // for real; frosted tier is translucent gradient +
         // bright border. Same doors as before.
         if (!isTv && !isPlayer && !isDetails) {
-            // 1.18.2: custom six-door bar — equal-weight
-            // cells so every door fits INSIDE the floating
-            // glass (1.18.1's M3 NavigationBarItem clipped
-            // Home/Sources at the edges on the M31). The
-            // selected white pill SPRINGS between doors
-            // (owner motion addendum); frosted-tier phones
-            // get a short tween instead of the spring.
-            val barShape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
+            // 1.18.4 (owner pick, option B): icons only, the
+            // label shows on the SELECTED door only — selected
+            // is a white pill with icon+label, the rest are
+            // quiet icons. Soft fully-rounded floating frosted
+            // bar; the pill morphs between doors on the spring
+            // (animated cell weight), frosted tier a short
+            // tween. TV rail unchanged.
+            val barShape = androidx.compose.foundation.shape.RoundedCornerShape(32.dp)
             // -1 on pushed non-door routes (search/browse/
             // source page): no door falsely selected, every
             // door tappable (re-check H1).
             val selectedIndex = BOTTOM_NAV.indexOfFirst {
                 it.route == currentRouteBase
             }
-            val pillFraction by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = selectedIndex.toFloat(),
-                animationSpec = if (glassTier == NavGlassTier.Liquid) {
-                    androidx.compose.animation.core.spring(
-                        dampingRatio = 0.68f, stiffness = 320f
-                    )
-                } else {
-                    androidx.compose.animation.core.tween(160)
-                },
-                label = "navPill"
-            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1049,76 +1052,84 @@ fun XanymeApp(db: AppDatabase) {
                     .padding(bottom = 12.dp)
                     .shadow(18.dp, barShape)
                     .navGlass(glassTier, hazeState, barShape)
-                    .height(64.dp)
+                    .height(60.dp)
                     .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
-                androidx.compose.foundation.layout.BoxWithConstraints(
-                    modifier = Modifier.fillMaxSize()
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val cellW = maxWidth / BOTTOM_NAV.size
-                    // Sliding selected pill (white surface,
-                    // black icon — owner's rule).
-                    if (selectedIndex >= 0) Box(
-                        modifier = Modifier
-                            .offset(x = cellW * pillFraction)
-                            .size(width = cellW, height = maxHeight)
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp))
-                            .background(androidx.compose.ui.graphics.Color.White)
-                    )
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        for ((index, item) in BOTTOM_NAV.withIndex()) {
-                            val selected = index == selectedIndex
-                            val iconScale by androidx.compose.animation.core.animateFloatAsState(
-                                targetValue = if (selected) 1.12f else 1f,
-                                animationSpec = if (glassTier == NavGlassTier.Liquid) {
-                                    androidx.compose.animation.core.spring(
-                                        dampingRatio = 0.55f, stiffness = 420f
-                                    )
-                                } else {
-                                    androidx.compose.animation.core.tween(140)
-                                },
-                                label = "navIcon"
-                            )
-                            androidx.compose.foundation.layout.Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxSize()
-                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp))
-                                    .androidxClickable {
-                                        if (currentRouteBase != item.route) {
-                                            navController.navigate(item.route) {
-                                                popUpTo("home") { inclusive = false }
-                                                launchSingleTop = true
-                                            }
-                                        }
-                                    },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
-                            ) {
-                                Icon(
-                                    item.icon,
-                                    contentDescription = item.label,
-                                    tint = if (selected) {
-                                        androidx.compose.ui.graphics.Color.Black
-                                    } else {
-                                        androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f)
-                                    },
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .androidxScale(iconScale)
+                    for ((index, item) in BOTTOM_NAV.withIndex()) {
+                        val selected = index == selectedIndex
+                        val cellWeight by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (selected) 2.3f else 1f,
+                            animationSpec = if (glassTier == NavGlassTier.Liquid) {
+                                androidx.compose.animation.core.spring(
+                                    dampingRatio = 0.68f, stiffness = 320f
                                 )
+                            } else {
+                                androidx.compose.animation.core.tween(160)
+                            },
+                            label = "navCell"
+                        )
+                        val iconScale by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 1f,
+                            animationSpec = if (glassTier == NavGlassTier.Liquid) {
+                                androidx.compose.animation.core.spring(
+                                    dampingRatio = 0.55f, stiffness = 420f
+                                )
+                            } else {
+                                androidx.compose.animation.core.tween(140)
+                            },
+                            label = "navIcon"
+                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(cellWeight)
+                                .fillMaxSize()
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                                .then(
+                                    if (selected) {
+                                        Modifier.background(
+                                            androidx.compose.ui.graphics.Color.White
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .androidxClickable {
+                                    if (currentRouteBase != item.route) {
+                                        navController.navigate(item.route) {
+                                            popUpTo("home") { inclusive = false }
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                item.icon,
+                                contentDescription = item.label,
+                                tint = if (selected) {
+                                    androidx.compose.ui.graphics.Color.Black
+                                } else {
+                                    androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f)
+                                },
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .androidxScale(iconScale)
+                            )
+                            if (selected) {
                                 Text(
                                     item.label,
-                                    fontSize = 10.sp,
+                                    fontSize = 12.sp,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) {
-                                        androidx.compose.ui.graphics.Color.Black
-                                    } else {
-                                        androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f)
-                                    }
+                                    fontWeight = FontWeight.Bold,
+                                    color = androidx.compose.ui.graphics.Color.Black,
+                                    modifier = Modifier.padding(start = 6.dp)
                                 )
                             }
                         }
