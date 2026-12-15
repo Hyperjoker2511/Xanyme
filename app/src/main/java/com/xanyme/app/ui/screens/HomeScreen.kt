@@ -75,7 +75,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.LocalFocusManager
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -1352,6 +1354,7 @@ private fun TvHomeScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val posterScale = PosterSizeSetting.scaleFactor(PosterSizeSetting.current(context))
 
     // Header tabs (C-B12): 0 = Anime, 1 = Source Catalogue.
@@ -1559,10 +1562,14 @@ private fun TvHomeScreen(
         updateAvailable != null -> noticeTarget
         else -> firstRowEntryTarget
     }
+    // 1.22.5: with no banner/notice in between, Up from the
+    // top content row reaches the Anime/Source pill
+    // deliberately (1.22.4 sent it to Play, whose own Up was
+    // Cancel, so the pill was unreachable from content).
     val firstRowUpTarget: FocusGate = when {
         updateAvailable != null -> noticeTarget
         allSourcesDown -> bannerTarget
-        else -> heroTargets[0]
+        else -> tabTargets[0]
     }
     val bannerDownTarget: FocusGate? = when {
         updateAvailable != null -> noticeTarget
@@ -2008,6 +2015,9 @@ private fun TvHomeScreen(
                             },
                             tabTargets = tabTargets,
                             downTarget = null,
+                            onBackReturn = {
+                                focusManager.moveFocus(FocusDirection.Down)
+                            },
                             onFocusGain = {
                                 onAnyFocusGain()
                                 heroFocusInside = false
@@ -2040,6 +2050,9 @@ private fun TvHomeScreen(
                             },
                             tabTargets = tabTargets,
                             downTarget = null,
+                            onBackReturn = {
+                                focusManager.moveFocus(FocusDirection.Down)
+                            },
                             onFocusGain = {
                                 onAnyFocusGain()
                                 heroFocusInside = false
@@ -2179,18 +2192,18 @@ private fun TvHomeScreen(
                                         heroFocusInside = false
                                     },
                                     tabTargets = tabTargets,
-                                    // Step-by-step: Down from the
-                                    // top-right pill lands on the
-                                    // hero's bottom-right step
-                                    // cluster directly below it
-                                    // (Next), then Left walks to
-                                    // Play — never a jump across
-                                    // the hero. With a single hero
-                                    // show the cluster is absent,
-                                    // the gate is detached, and
-                                    // the link falls back to
-                                    // geometric search.
-                                    downTarget = heroTargets[4],
+                                    onBackReturn = {
+                                        scope.launch { heroTargets[0].claim() }
+                                    },
+                                    // 1.22.5: Down from the pill
+                                    // returns to hero Play, the
+                                    // content focus the viewer
+                                    // came from. (1.22.4 pointed
+                                    // at the Next cluster, which
+                                    // is absent for a single-show
+                                    // hero — detached gate =
+                                    // Cancel = pill trap.)
+                                    downTarget = heroTargets[0],
                                     onFocusGain = {
                                         onAnyFocusGain()
                                         heroFocusInside = false
@@ -2551,6 +2564,7 @@ private fun TvHomeHeader(
     tabTargets: List<FocusGate>,
     downTarget: FocusGate?,
     onFocusGain: () -> Unit,
+    onBackReturn: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // 1.22.2: NO clip on this Row — the clip was cutting
@@ -2587,7 +2601,8 @@ private fun TvHomeHeader(
             downTarget = downTarget,
             onFocusGain = onFocusGain,
             onClick = { onSelect(0) },
-            onSwitchToOther = { switchTo(1) }
+            onSwitchToOther = { switchTo(1) },
+            onBackReturn = onBackReturn
         )
         TvHeaderTab(
             label = "Source Catalogue",
@@ -2598,7 +2613,8 @@ private fun TvHomeHeader(
             downTarget = downTarget,
             onFocusGain = onFocusGain,
             onClick = { onSelect(1) },
-            onSwitchToOther = { switchTo(0) }
+            onSwitchToOther = { switchTo(0) },
+            onBackReturn = onBackReturn
         )
     }
 }
@@ -2614,8 +2630,14 @@ private fun TvHeaderTab(
     downTarget: FocusGate?,
     onFocusGain: () -> Unit,
     onClick: () -> Unit,
-    onSwitchToOther: () -> Unit
+    onSwitchToOther: () -> Unit,
+    onBackReturn: () -> Unit = {}
 ) {
+    // 1.22.5: Back while a pill segment is focused returns
+    // to content (hero Play / Source list) instead of
+    // falling through to Home's double-press exit.
+    var segmentFocused by remember { mutableStateOf(false) }
+    BackHandler(enabled = segmentFocused) { onBackReturn() }
     // NOTE: no LocalTvFocusReporter here. The pill is a
     // switch the viewer visits deliberately, never the
     // page's focus home: reporting it as last-focused
@@ -2775,6 +2797,7 @@ private fun TvHeaderTab(
             .clickable(onClick = onClick)
             .onFocusChanged { state ->
                 focused = state.isFocused
+                segmentFocused = state.isFocused
                 if (state.isFocused) {
                     onFocusGain()
                 }
@@ -3064,13 +3087,15 @@ fun TvHero(
         // Prev/Next moved to the bottom-right cluster below.
         // Focus order, step by step: Left/Right walk this
         // row (Left from Play exits to the rail), Down
-        // steps to the first row below, Up STAYS — these
-        // bottom-left buttons have no step above them, and
-        // wiring/geometric Up used to jump across the hero
-        // to the top-right Anime/Source pill. The pill is
-        // reached deliberately only from the Prev/Next
-        // cluster under it (its Up link), and its Down
-        // steps back to that cluster.
+        // steps to the first row below, Up reaches the
+        // Anime/Source pill deliberately (1.22.5 — 1.22.4
+        // cancelled Up here and left the Prev/Next cluster
+        // as the pill's only door, so on the box the pill
+        // read as unselectable; with a single-show hero the
+        // cluster is absent and it truly was). Entry/down
+        // never land on the pill: only this explicit Up (and
+        // the top content row's Up) goes there, and pill
+        // Down/Back returns to Play.
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -3086,8 +3111,7 @@ fun TvHero(
                     primary = true,
                     gate = playTarget,
                     onFocused = { focusReporter?.invoke(playTarget) },
-                    upTarget = null,
-                    upCancel = true,
+                    upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onPlay
                 )
@@ -3096,8 +3120,7 @@ fun TvHero(
                     label = "My List",
                     primary = false,
                     gate = targets?.getOrNull(1),
-                    upTarget = null,
-                    upCancel = true,
+                    upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onToggleList
                 )
@@ -3106,8 +3129,7 @@ fun TvHero(
                     label = "More Info",
                     primary = false,
                     gate = targets?.getOrNull(2),
-                    upTarget = null,
-                    upCancel = true,
+                    upTarget = upTarget,
                     downTarget = downTarget,
                     onClick = onMoreInfo
                 )
@@ -3123,8 +3145,7 @@ fun TvHero(
                         label = "Trailer",
                         primary = false,
                         gate = null,
-                        upTarget = null,
-                        upCancel = true,
+                        upTarget = upTarget,
                         downTarget = downTarget,
                         onClick = onTrailer
                     )
