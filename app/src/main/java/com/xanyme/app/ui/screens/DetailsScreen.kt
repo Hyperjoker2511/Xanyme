@@ -4794,6 +4794,9 @@ internal fun DetailsEpisodeRow(
 ) {
     val epNum = aep.number
     val sep = aep.sourceEpisode
+    // Owner TV item 5: focused episode shows a bigger
+    // synopsis preview. Purely visual — no new focus stop.
+    var rowFocused by remember { mutableStateOf(false) }
     if (sep == null) {
         // On AniList's list but NOT on the selected source
         // (1.1.9 anchor): the row stays visible and says so —
@@ -4807,6 +4810,7 @@ internal fun DetailsEpisodeRow(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                .onFocusChanged { rowFocused = it.isFocused || it.hasFocus }
                 .clickable { onUnavailable(epNum) }
                 .padding(horizontal = 10.dp, vertical = 10.dp)
                 .alpha(0.62f),
@@ -4868,7 +4872,7 @@ internal fun DetailsEpisodeRow(
                 // about the episode, not about any source.
                 val zipSyn = cleanSynopsisText(zipSynopsis)
                 if (zipSyn.isNotBlank()) {
-                    EpisodeSynopsis(zipSyn, isTv)
+                    EpisodeSynopsis(zipSyn, isTv, rowFocused)
                 }
             }
             // Filler is a fact about the EPISODE, not about this
@@ -4923,6 +4927,7 @@ internal fun DetailsEpisodeRow(
         modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(8.dp))
+            .onFocusChanged { rowFocused = it.isFocused || it.hasFocus }
             .focusGate(rowGate)
             // Episode actions (1.2.0, R2): the remote Menu key,
             // or a long-press of OK, opens this episode's
@@ -5084,7 +5089,7 @@ internal fun DetailsEpisodeRow(
             val epSummary = cleanSynopsisText(zipSynopsis).takeIf { it.isNotBlank() }
                 ?: cleanSynopsisText(sep.summary).takeIf { it.isNotBlank() }
             if (!epSummary.isNullOrBlank()) {
-                EpisodeSynopsis(epSummary, isTv)
+                EpisodeSynopsis(epSummary, isTv, rowFocused)
             }
             if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
                 val leftSec = (prog.positionMs / 1000).toInt()
@@ -5163,12 +5168,17 @@ internal fun DetailsEpisodeRow(
  * Episode synopsis (1.18.3, owner: cut at two lines with
  * no way to read the rest). Phone: two lines + a plain
  * "More" tap that opens the full text in place ("Less"
- * folds it). TV keeps the shipped two-line clamp — a
+ * folds it). TV: two lines at rest, a bigger four-line
+ * preview while the row holds focus (owner item 5) — a
  * nested tap target inside the row's content stop would
- * be a focus trap there.
+ * be a focus trap there, so focus itself expands it.
  */
 @Composable
-internal fun EpisodeSynopsis(text: String, isTv: Boolean) {
+internal fun EpisodeSynopsis(
+    text: String,
+    isTv: Boolean,
+    focused: Boolean = false
+) {
     var expanded by remember(text) { mutableStateOf(false) }
     val longEnough = text.length > 90
     // Spring expand/fold on phone (1.20.0 redesign motion);
@@ -5181,8 +5191,12 @@ internal fun EpisodeSynopsis(text: String, isTv: Boolean) {
         Text(
             text,
             color = TextSecondary,
-            fontSize = 14.sp,
-            maxLines = if (!isTv && expanded) Int.MAX_VALUE else 2,
+            fontSize = if (isTv && focused) 15.5.sp else 14.sp,
+            maxLines = when {
+                !isTv && expanded -> Int.MAX_VALUE
+                isTv && focused -> 4
+                else -> 2
+            },
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .padding(top = 3.dp)
