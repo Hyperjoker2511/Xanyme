@@ -1555,6 +1555,10 @@ private fun PlayerCore(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
+    // 1.22.2: any remote key is interaction — it restarts
+    // the 5 s auto-hide clock (navigating the pills used
+    // to hide the chrome mid-travel).
+    var controlsTick by remember { mutableStateOf(0) }
     // Per-show playback speed (Round 1): a speed chosen while
     // watching a show is remembered FOR THAT SHOW (the
     // player_sub_pref_$mediaId precedent) and restored when it
@@ -2962,7 +2966,7 @@ private fun PlayerCore(
 
     // Controls auto-hide while playing (DESIGN-V1 Player: 5s);
     // they stay while paused, buffering or choosing in a menu.
-    LaunchedEffect(controlsVisible, isPlaying, settingsOpen, sourcesOpen, episodesOpen) {
+    LaunchedEffect(controlsVisible, isPlaying, settingsOpen, sourcesOpen, episodesOpen, controlsTick) {
         if (controlsVisible && isPlaying && !settingsOpen && !sourcesOpen &&
             !episodesOpen
         ) {
@@ -3286,6 +3290,18 @@ private fun PlayerCore(
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
     val chromeWanted = controlsVisible && !loading && streamError == null && resumePrompt == null
+    // 1.22.2: chrome visible + no overlay => focus lives
+    // on the seek bar (counted gate), never stranded on
+    // the full-screen anchor. Overlay close re-runs this
+    // and lands back on the seek bar; navigating pills
+    // does not re-run it (keys unchanged while open).
+    LaunchedEffect(chromeWanted, settingsOpen, sourcesOpen, episodesOpen, isTv) {
+        if (isTv && chromeWanted && !settingsOpen &&
+            !sourcesOpen && !episodesOpen && !nextCardVisible
+        ) {
+            seekGate.claim()
+        }
+    }
     var chromeMounted by remember { mutableStateOf(false) }
     LaunchedEffect(chromeWanted) {
         if (chromeWanted) {
@@ -3383,6 +3399,22 @@ private fun PlayerCore(
             // Any keypress stops the next-episode countdown (R1).
             if (nextCardVisible && !nextCardStopped) {
                 nextCardStopped = true
+            }
+            if (isTv) {
+                controlsTick++
+                // 1.22.2 CRITICAL focus fix: an arrow press
+                // while the chrome is hidden wakes it. Focus
+                // was parked on the full-screen root anchor,
+                // whose bounds contain every control — D-pad
+                // geometric search from it finds nothing in
+                // any direction, so arrows did nothing and
+                // only OK (pause) worked. Waking + the seek
+                // claim below puts focus on a real control.
+                if (!controlsVisible && !settingsOpen &&
+                    !sourcesOpen && !episodesOpen
+                ) {
+                    controlsVisible = true
+                }
             }
         }
     ) {
@@ -3762,6 +3794,10 @@ private fun PlayerCore(
                             positionMs = target
                         },
                         onEpisodes = { episodesOpen = true },
+                        onSettings = {
+                            settingsSection = null
+                            settingsOpen = true
+                        },
                         onAudioSubs = { settingsSection = "audio"; settingsOpen = true },
                         onNextEpisode = onNext,
                         // Source pill (1.17.0): appended AFTER the
@@ -5427,7 +5463,7 @@ private fun PlayerSettingsSummaryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(60.dp)
+            .height(64.dp)
             // 1.17.1 (Item 8): the panel's landing row
             // claims with the retrying claim — a lost
             // single-shot race left focus on the scrim,
@@ -5591,13 +5627,13 @@ private fun PlayerSettingsRow(
                     }
                 )
                 .clickable { onClick() }
-                .padding(horizontal = du(14f), vertical = du(14f)),
+                .padding(horizontal = du(16f), vertical = du(16f)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 label,
                 color = if (tvFocused) Color(0xFF0B0B10) else Color.White,
-                fontSize = su(16f),
+                fontSize = su(17f),
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -5762,6 +5798,7 @@ private fun TvChromeBottomBar(
     seekGate: FocusGate,
     onSeekBy: (Long) -> Unit,
     onEpisodes: () -> Unit,
+    onSettings: () -> Unit = {},
     onAudioSubs: () -> Unit,
     onNextEpisode: (() -> Unit)?,
     // 1.17.9: the bar finally carries transport — a
@@ -5848,6 +5885,11 @@ private fun TvChromeBottomBar(
                 )
                 TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes)
                 TvControlPill(label = "Audio & subs", icon = Icons.Filled.Audiotrack, onClick = onAudioSubs)
+                // 1.22.2: a real Settings gear pill on TV —
+                // the panel was only reachable through
+                // Audio & subs, and the gear existed only
+                // in the phone chrome.
+                TvControlPill(label = "Settings", icon = Icons.Filled.Settings, onClick = onSettings)
                 if (onNextEpisode != null) {
                     TvControlPill(label = "Next episode", icon = Icons.Filled.SkipNext, onClick = onNextEpisode)
                 }
@@ -5918,7 +5960,9 @@ private fun TvSeekBar(
                     false
                 }
             }
-            .focusable()
+            // One focus node only: clickable is focusable;
+            // the extra focusable() stacked a second target
+            // on the same bounds (1.22.2 focus audit).
             .clickable { onTogglePlayPause() }
     ) {
         androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {

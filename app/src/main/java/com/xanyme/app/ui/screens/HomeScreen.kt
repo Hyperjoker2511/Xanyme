@@ -2822,6 +2822,7 @@ fun TvHero(
         // AFTER the stage (see this function's KDoc).
         TvHeroStage(
             item = media,
+            contentKey = { it.id },
             modifier = Modifier.fillMaxSize(),
             backdrop = { stageMedia ->
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -4340,6 +4341,7 @@ fun HeroBanner(
     ) {
         TvHeroStage(
             item = media,
+            contentKey = { it.id },
             modifier = Modifier.fillMaxSize(),
             backdrop = { stageMedia ->
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -4382,34 +4384,19 @@ fun HeroBanner(
                             maxLines = 2, overflow = TextOverflow.Ellipsis
                         )
                         val info = mediaMetaLine(stageMedia)
-                        Row(
-                            modifier = Modifier.padding(top = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (info.isNotEmpty()) {
-                                Text(info, color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            }
-                            stageMedia.scoreText()?.let { sc ->
-                                Box(
-                                    modifier = Modifier.padding(start = 10.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color.Black.copy(alpha = 0.45f))
-                                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text("★ $sc", color = Color.White, fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                        val genres = stageMedia.genres.orEmpty().take(3)
-                        if (genres.isNotEmpty()) {
+                        // ONE meta line only (1.22.2): it
+                        // already carries score + genres —
+                        // the separate score chip and genre
+                        // line duplicated both (owner video).
+                        if (info.isNotEmpty()) {
                             Text(
-                                genres.joinToString(" · "),
-                                color = Color.White.copy(alpha = 0.6f),
-                                fontSize = 13.sp, maxLines = 1,
+                                info,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 6.dp)
+                                modifier = Modifier.padding(top = 8.dp)
                             )
                         }
                     }

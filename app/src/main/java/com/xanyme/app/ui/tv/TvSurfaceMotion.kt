@@ -58,18 +58,24 @@ import kotlin.math.roundToInt
 fun <T> TvHeroStage(
     item: T,
     modifier: Modifier = Modifier,
+    // 1.22.2: stable identity (media id) — a republished
+    // list handing over a fresh-but-equal item object must
+    // not restart the transition and ghost two titles.
+    contentKey: (T) -> Any = { it as Any },
     backdrop: @Composable (T) -> Unit,
     content: @Composable (T) -> Unit,
 ) {
     Box(modifier) {
         AnimatedContent(
             targetState = item,
+            contentKey = contentKey,
             modifier = Modifier.fillMaxSize(),
             transitionSpec = TvMotion.heroBackdrop(),
             label = "heroBackdrop",
         ) { backdrop(it) }
         AnimatedContent(
             targetState = item,
+            contentKey = contentKey,
             modifier = Modifier.fillMaxSize(),
             transitionSpec = TvMotion.heroText(),
             label = "heroText",

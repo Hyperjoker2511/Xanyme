@@ -187,8 +187,11 @@ object TvMotion {
      * art leads, text follows.
      */
     fun <S> heroText(): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        (fadeIn(enter(380, 160)) + slideInVertically(enter(380, 160)) { it / 12 }) togetherWith
-            fadeOut(exit(140)) using SizeTransform(clip = false) { _, _ -> snap() }
+        // 1.22.2 owner: ONE text layer — old title is fully
+        // gone (120 ms) before the new one starts (190 ms
+        // lag); never two titles visible together.
+        (fadeIn(enter(340, 190)) + slideInVertically(enter(340, 190)) { it / 16 }) togetherWith
+            fadeOut(exit(120)) using SizeTransform(clip = false) { _, _ -> snap() }
     }
 
     /** Small content swaps — play ⇄ pause glyphs, badge text,

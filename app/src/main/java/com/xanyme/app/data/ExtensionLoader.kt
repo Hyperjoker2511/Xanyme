@@ -689,6 +689,35 @@ object ExtensionBridge {
             withContext(Dispatchers.IO) { source.getLatestUpdates(1).animes }
         }
 
+    /**
+     * One browse page (Popular / Latest / in-source search)
+     * for the source's own catalogue screen (1.22.2). That
+     * screen used to call the extension directly from a
+     * LaunchedEffect — the MAIN thread — so a source doing
+     * synchronous network (AnimePahe-type) died with
+     * NetworkOnMainThreadException ("app tried to load this
+     * the wrong way") and also bypassed the rate gate.
+     * Aniyomi always calls catalogue methods off-main; now
+     * browse does too, through the same gate (manual: the
+     * viewer's own tap is never cooldown-blocked).
+     */
+    suspend fun browsePage(
+        source: AnimeCatalogueSource,
+        page: Int,
+        query: String?,
+        latest: Boolean
+    ): AnimesPage =
+        SourceRateGate.run(source, manual = true) {
+            withContext(Dispatchers.IO) {
+                when {
+                    !query.isNullOrBlank() ->
+                        source.getSearchAnime(page, query, source.getFilterList())
+                    latest -> source.getLatestUpdates(page)
+                    else -> source.getPopularAnime(page)
+                }
+            }
+        }
+
     /** Episodes for a show the caller already holds as an [SAnime]. */
     suspend fun episodes(source: AnimeCatalogueSource, anime: SAnime): List<SEpisode> =
         SourceRateGate.run(source) {
@@ -703,6 +732,9 @@ object ExtensionBridge {
 
     /** Full details for a show, from the source itself. */
     suspend fun details(source: AnimeCatalogueSource, anime: SAnime): SAnime =
+        // 1.22.2: through the rate gate like every other
+        // source call (details was the ungated hole).
+        SourceRateGate.run(source) {
         withContext(Dispatchers.IO) {
             val detailed = source.getAnimeDetails(anime)
             // Same guard as the host's getAnimeDetails, at the
@@ -713,6 +745,7 @@ object ExtensionBridge {
             if (detailed.url.isBlank()) detailed.url = anime.url
             detailed
         }
+        }
 
     /**
      * Resolve an episode to playable videos. Walks hosters -> videos,
@@ -722,7 +755,11 @@ object ExtensionBridge {
      * the caller can show its real reason.
      */
     suspend fun videos(source: AnimeCatalogueSource, episode: SEpisode): List<Video> =
-        withContext(Dispatchers.IO) { videosOnIo(source, episode) }
+        // Manual (the viewer's Play tap): gated for spacing,
+        // never cooldown-blocked.
+        SourceRateGate.run(source, manual = true) {
+            withContext(Dispatchers.IO) { videosOnIo(source, episode) }
+        }
 
     private suspend fun videosOnIo(source: AnimeCatalogueSource, episode: SEpisode): List<Video> {
         val hosters = source.getHosterList(episode)

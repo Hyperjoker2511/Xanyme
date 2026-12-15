@@ -419,12 +419,16 @@ fun SourceBrowseScreen(
             loadingMore = true; moreError = null
         }
         try {
-            val result = when {
-                activeQuery.isNotBlank() ->
-                    source.getSearchAnime(p, activeQuery, source.getFilterList())
-                tab == 0 -> source.getPopularAnime(p)
-                else -> source.getLatestUpdates(p)
-            }
+            // 1.22.2: through the bridge (IO + rate gate).
+            // Direct calls here ran on the main thread and
+            // AnimePahe-type sources failed with
+            // NetworkOnMainThreadException.
+            val result = com.xanyme.app.data.ExtensionBridge.browsePage(
+                source = source,
+                page = p,
+                query = activeQuery.ifBlank { null },
+                latest = tab != 0
+            )
             if (reset) {
                 val first = result.animes.distinctBy { it.url }
                 items = first
