@@ -108,7 +108,7 @@ object RepoIndex {
                 for (src in ext.sources) {
                     if (src.name.isBlank()) continue
                     out += SourceInfo(
-                        id = src.id.ifBlank { ext.pkg },
+                        id = src.id.ifBlank { ext.pkg + "|" + src.name },
                         name = src.name,
                         language = src.lang,
                         version = ext.version,

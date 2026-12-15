@@ -66,6 +66,8 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -484,6 +486,16 @@ internal object PlayerPrefs {
     // wins; the preference only speaks for shows never set by hand.
     const val KEY_SUB_LANG = "player_sub_lang"
     const val KEY_AUDIO_LANG = "player_audio_lang"
+    // 1.22.6 player-settings rebuild (Option A): every new row
+    // below has a real consumer in PlayerCore; audio delay has
+    // no ExoPlayer consumer and is deferred named, no row.
+    const val KEY_SUB_DELAY_MS = "player_sub_delay_ms" // 0/500/1000/2000, cues shown later
+    const val KEY_VOLUME_BOOST_MB = "player_volume_boost_mb" // LoudnessEnhancer gain
+    const val KEY_BRIGHTNESS = "player_brightness" // -1 system, else 25/50/75/100
+    const val KEY_DECODER_SOFTWARE = "player_decoder_software" // Boolean
+    const val KEY_BACKGROUND_PLAY = "player_background_play" // Boolean, absent = true (shipped behaviour)
+    val SUB_DELAY_CHOICES = listOf(0, 500, 1000, 2000)
+    val BOOST_CHOICES_MB = listOf(0, 300, 600, 1000)
 
     /** Caption text height as a fraction of the video view height
      *  (SubtitleView's own default is 0.0533 — our Medium). */
@@ -525,6 +537,27 @@ internal object PlayerPrefs {
         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
 }
+
+/** 1.22.6: which panel sections compose. Null = the gear's full
+ *  Option A list; a quick door ("audio"/"subs"/"quality") shows
+ *  ONLY its section — no two doors land on the same screen. */
+internal fun playerPanelSections(quick: String?): List<String> = when (quick) {
+    "audio" -> listOf("audio")
+    "subs" -> listOf("subs", "sublook")
+    "quality" -> listOf("quality")
+    else -> listOf(
+        "episode", "sublook", "audiolook", "playback", "skipnext", "more"
+    )
+}
+
+internal fun subtitleTimingLabel(delayMs: Int): String = when {
+    delayMs <= 0 -> "On time"
+    delayMs % 1000 == 0 -> "${delayMs / 1000}s later"
+    else -> "${delayMs / 1000.0}s later"
+}
+
+internal fun volumeBoostLabel(boostMb: Int): String =
+    if (boostMb <= 0) "Off" else "+${boostMb / 100} dB"
 
 /**
  * What the remote's Back key does in the player (1.2.0, hygiene
@@ -679,7 +712,7 @@ internal class PanelFocusRestore {
     }
 
     companion object {
-        const val HOME_KEY = "sum:audio"
+        const val HOME_KEY = "sum:source"
     }
 }
 
@@ -1829,6 +1862,35 @@ private fun PlayerCore(
     var skipAmountSec by remember {
         mutableStateOf(PlayerPrefs.skipAmountSec(prefs))
     }
+    // 1.22.6 Option A rows' state. Each has a consumer below:
+    // subDelayMs -> onCues delay; boostMb -> LoudnessEnhancer;
+    // brightness -> window attribute; decoderSoftware -> player
+    // rebuild; backgroundPlay -> lifecycle pause gate; locked ->
+    // gesture/chrome lock overlay (phone).
+    var subDelayMs by remember {
+        mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_DELAY_MS, 0))
+    }
+    var boostMb by remember {
+        mutableStateOf(prefs.getInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, 0))
+    }
+    var brightness by remember {
+        mutableStateOf(prefs.getInt(PlayerPrefs.KEY_BRIGHTNESS, -1))
+    }
+    var decoderSoftware by remember {
+        mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_DECODER_SOFTWARE, false))
+    }
+    var backgroundPlay by remember {
+        mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_BACKGROUND_PLAY, true))
+    }
+    var screenLocked by remember { mutableStateOf(false) }
+    // The source key ACTUALLY playing (1.22.6 root-cause fix):
+    // the caller's activeSourceKey never updated after a switch,
+    // so switching BACK to the first source compared equal and
+    // silently did nothing. Local truth, updated on success.
+    var activeSourceKeyState by remember { mutableStateOf(activeSourceKey) }
+    LaunchedEffect(activeSourceKey) {
+        if (activeSourceKeyState == null) activeSourceKeyState = activeSourceKey
+    }
     // FILLER badge for the TV top scrim (spec §3.7): the verified
     // FillerGuide set for this show, when AniList identity exists.
     var isFillerEpisode by remember { mutableStateOf(false) }
@@ -1924,13 +1986,9 @@ private fun PlayerCore(
     // parked on it whenever the controls hide, so the remote
     // always has a live node to start from. See PlayerRootBox.
     val controlsAnchorGate = remember { FocusGate() }
-    var settingsWasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(settingsOpen) {
-        if (!settingsOpen && settingsWasOpen && isTv) {
-            gearGate.claim()
-        }
-        settingsWasOpen = settingsOpen
-    }
+    // 1.22.6: Back from the panel returns focus to the player
+    // controls (the seek-bar claim effect below is the ONE
+    // claimant on panel close; the old gear claim raced it).
     // Next-episode card (1.2.0, hygiene R1): when an episode ends
     // and a next one exists, the card counts down from 10 and then
     // PLAYS it on its own (the owner's settled answer); any
@@ -1945,7 +2003,7 @@ private fun PlayerCore(
     // The card is hidden AND its countdown paused while
     // settings/episodes/sources is open — one Next surface
     // at a time, and no auto-play firing under a panel.
-    val nextCardEffective = nextCardVisible && !inPip && !settingsOpen &&
+    val nextCardEffective = nextCardVisible && !screenLocked && !inPip && !settingsOpen &&
         !episodesOpen && !sourcesOpen
     LaunchedEffect(nextCardEffective, nextCardStopped) {
         if (nextCardEffective && !nextCardStopped) {
@@ -2056,7 +2114,17 @@ private fun PlayerCore(
             }
     }
 
-    var exoPlayer by remember { mutableStateOf(buildPlayer(softwareDecoders = false)) }
+    var exoPlayer by remember { mutableStateOf(buildPlayer(softwareDecoders = decoderSoftware)) }
+    // The one player listener, kept so a decoder swap can move
+    // it to the rebuilt instance (1.22.6).
+    var playerListenerRef by remember {
+        mutableStateOf<Player.Listener?>(null)
+    }
+    // The PlayerView's subtitle view, captured for the subtitle
+    // timing consumer (1.22.6).
+    var subtitleViewRef by remember {
+        mutableStateOf<androidx.media3.ui.SubtitleView?>(null)
+    }
 
     // Picture in picture lifecycle (1.22.5 doubt-review):
     // phone-only row (never on TV, even where a box declares
@@ -2116,6 +2184,107 @@ private fun PlayerCore(
                     "Picture in picture couldn't start on this phone."
             }
             Unit
+        }
+    }
+
+    // Brightness consumer (1.22.6): window attribute, restored
+    // to system when the player leaves. -1 = system brightness.
+    LaunchedEffect(brightness) {
+        val activity = context.findActivity() ?: return@LaunchedEffect
+        val attrs = activity.window.attributes
+        attrs.screenBrightness = if (brightness < 0) {
+            android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            brightness / 100f
+        }
+        activity.window.attributes = attrs
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val activity = context.findActivity()
+            if (activity != null) {
+                val attrs = activity.window.attributes
+                attrs.screenBrightness =
+                    android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                activity.window.attributes = attrs
+            }
+        }
+    }
+    // Volume boost consumer (1.22.6): LoudnessEnhancer on the
+    // player's audio session. Recreated per player instance /
+    // gain; released on dispose. A device that refuses the
+    // effect simply plays at normal volume.
+    DisposableEffect(exoPlayer, boostMb) {
+        var enhancer: android.media.audiofx.LoudnessEnhancer? = null
+        if (boostMb > 0) {
+            enhancer = runCatching {
+                android.media.audiofx.LoudnessEnhancer(
+                    exoPlayer.audioSessionId
+                ).apply {
+                    setTargetGain(boostMb)
+                    enabled = true
+                }
+            }.getOrNull()
+        }
+        onDispose {
+            runCatching { enhancer?.enabled = false }
+            runCatching { enhancer?.release() }
+        }
+    }
+    // Background play consumer (1.22.6): ON (default, shipped
+    // behaviour) keeps audio going when the app leaves the
+    // screen; OFF pauses on stop. PiP never pauses.
+    DisposableEffect(backgroundPlay, inPip) {
+        val activity = context.findActivity()
+            as? androidx.activity.ComponentActivity
+        if (activity == null) {
+            onDispose {}
+        } else {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP &&
+                    !backgroundPlay && !inPip
+                ) {
+                    exoPlayer.pause()
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
+        }
+    }
+    // Subtitle timing consumer (1.22.6): cues are shown LATER
+    // by the chosen delay. PlayerView's own cue listener runs
+    // first (added when the view takes the player); this one
+    // runs after, clears the instant cues and re-shows them
+    // after the delay. Earlier-than-voice is not offered: the
+    // player never hands over future cues, so that direction
+    // is deferred named rather than faked.
+    DisposableEffect(exoPlayer, subDelayMs) {
+        if (subDelayMs <= 0) {
+            onDispose {}
+        } else {
+            val handler = android.os.Handler(
+                android.os.Looper.getMainLooper()
+            )
+            val listener = object : Player.Listener {
+                override fun onCues(
+                    cueGroup: androidx.media3.common.text.CueGroup
+                ) {
+                    val cues = cueGroup.cues
+                    handler.removeCallbacksAndMessages(null)
+                    subtitleViewRef?.setCues(emptyList())
+                    if (cues.isNotEmpty()) {
+                        handler.postDelayed(
+                            { subtitleViewRef?.setCues(cues) },
+                            subDelayMs.toLong()
+                        )
+                    }
+                }
+            }
+            exoPlayer.addListener(listener)
+            onDispose {
+                handler.removeCallbacksAndMessages(null)
+                exoPlayer.removeListener(listener)
+            }
         }
     }
 
@@ -2216,10 +2385,28 @@ private fun PlayerCore(
         tracks = null
         appliedSubPrefKey = null
         appliedAudioKey = null
-        exoPlayer.setMediaSource(playSource)
+        // 1.22.6 (owner: source1 soft subs -> source2 hard subs
+        // showed stale subtitle options; changing subtitles
+        // stopped playing): track overrides from the OLD stream
+        // must never ride into the new one. Clear audio+text
+        // overrides and re-enable both types here; the persisted
+        // subtitle choice + per-show audio memory re-apply from
+        // the NEW stream's real track list in onTracksChanged.
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .build()
+        // 1.22.6: start position rides setMediaSource atomically.
+        // The old prepare()+seekTo() pair could land the seek
+        // before the item was ready on a fresh source/quality/
+        // audio switch and restart from zero (owner: source and
+        // sub/dub switches lose the place / cut the video).
+        exoPlayer.setMediaSource(playSource, startAtMs.coerceAtLeast(0L))
         exoPlayer.setPlaybackSpeed(speed)
         exoPlayer.prepare()
-        if (startAtMs > 0) exoPlayer.seekTo(startAtMs)
         exoPlayer.playWhenReady = play
         streamError = null
         // A fresh link restarts the stall watchdog's grace
@@ -2339,12 +2526,19 @@ private fun PlayerCore(
      */
     fun switchSource(key: String) {
         val loaderFn = switchLoader ?: return
+        // 1.22.6: a manual source change NEVER opens settings
+        // and never leaves the player. The old panel row
+        // ("Open Sources") navigated away to the Sources screen
+        // (video cut off, owner proof); the Source row now opens
+        // this in-player switcher on both faces.
         sourcesOpen = false
-        if (key == activeSourceKey) return
+        settingsOpen = false
+        if (sourceSwitching) return
+        if (key == activeSourceKeyState) return
         val capturedPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             .takeIf { it > 0L } ?: positionMs
-        val wasPlaying = exoPlayer.playWhenReady
         sourceSwitching = true
+        controlsVisible = true
         scope.launch {
             val outcome = try {
                 loaderFn(key)
@@ -2357,28 +2551,48 @@ private fun PlayerCore(
                 is SourceSwitchOutcome.Success -> {
                     if (outcome.videos.isEmpty()) {
                         sourceSwitching = false
-                        playerNote = "No playable videos came back from that source."
+                        playerNote = "No playable videos came back from that source. Still playing the old source."
+                        controlsVisible = true
                     } else {
+                        // Keep the place the viewer is at NOW (the
+                        // old stream kept playing while resolving),
+                        // never rewind to the tap-time position.
+                        val resumeMs = maxOf(
+                            capturedPositionMs,
+                            exoPlayer.currentPosition.coerceAtLeast(0L)
+                        )
                         activeSourceName = outcome.sourceName
+                        activeSourceKeyState = key
                         videos = outcome.videos
                         currentIndex = 0
                         softwareRetryUsed = false
                         hlsRetriedIndex = -1
                         untypedRetriedIndex = -1
                         mergeFallbackUsed = false
-                        audioPick = -1
+                        // Keep the dub pick when the new source
+                        // carries a separate audio file at the
+                        // same slot; the per-show memory re-picks
+                        // by language otherwise.
+                        if (audioPick >= outcome.videos[0].audioUrls.size) {
+                            audioPick = -1
+                        }
                         streamError = null
                         showSourceOffer = false
                         prefetchLaunched = false
-                        pendingSeekMs = capturedPositionMs
+                        pendingSeekMs = resumeMs
                         sourceSwitching = false
                         playerNote = "Switched to ${outcome.sourceName}"
-                        prepare(outcome.videos[0], capturedPositionMs, wasPlaying)
+                        // Resume playing automatically (owner
+                        // rule): a deliberate switch is a watch
+                        // intent, even if buffering had flipped
+                        // isPlaying false at tap time.
+                        prepare(outcome.videos[0], resumeMs, true)
                     }
                 }
                 is SourceSwitchOutcome.Failure -> {
                     sourceSwitching = false
-                    playerNote = outcome.plainReason
+                    playerNote = outcome.plainReason + " Still playing the old source."
+                    controlsVisible = true
                 }
             }
         }
@@ -2669,7 +2883,7 @@ private fun PlayerCore(
                             if (idx >= 0 && audioPick != idx) {
                                 audioPick = idx
                                 mergeFallbackUsed = false
-                                prepare(link, exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.playWhenReady)
+                                prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
                                 memoryApplied = true
                             } else if (idx >= 0) {
                                 memoryApplied = true
@@ -2721,7 +2935,7 @@ private fun PlayerCore(
                             if (audioPick != extIdx) {
                                 audioPick = extIdx
                                 mergeFallbackUsed = false
-                                prepare(link, exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.playWhenReady)
+                                prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
                             }
                             prefApplied = true
                         } else {
@@ -2979,6 +3193,7 @@ private fun PlayerCore(
                 }
             }
         }
+        playerListenerRef = listener
         exoPlayer.addListener(listener)
         onDispose {
             // Last-chance progress save before the player goes away.
@@ -3359,7 +3574,12 @@ private fun PlayerCore(
     val currentSubLabel = when {
         subPref == "off" -> "Off"
         subPref == "auto" -> "Auto (first soft sub)"
-        else -> subtitleOptions.firstOrNull { it.selected }?.label ?: "Chosen track"
+        else -> subtitleOptions.firstOrNull { it.selected }?.label
+            ?: if (tracks != null) {
+                "Auto (chosen track not in this source)"
+            } else {
+                "Chosen track"
+            }
     }
 
     fun selectAudio(option: TrackOption) {
@@ -3381,30 +3601,61 @@ private fun PlayerCore(
                 // chance if the merged item fails.
                 mergeFallbackUsed = false
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                    .buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
-                currentLink?.let { prepare(it, positionMs, isPlaying) }
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
+                // 1.22.6 root cause (owner: sub/dub switch does
+                // nothing / video stuck): this used the ticker's
+                // positionMs + isPlaying. isPlaying is FALSE
+                // while buffering even when the viewer wants
+                // playback, so the re-prepare landed paused on a
+                // black frame. The player's own position +
+                // playWhenReady are the truth.
+                playerNote = "Audio: ${option.label}"
+                currentLink?.let {
+                    prepare(
+                        it,
+                        exoPlayer.currentPosition.coerceAtLeast(0L),
+                        exoPlayer.playWhenReady
+                    )
+                }
             }
             option.externalAudioIndex == -1 -> {
                 rememberAudio("orig")
                 if (audioPick != -1) {
                     audioPick = -1
-                    currentLink?.let { prepare(it, positionMs, isPlaying) }
+                    playerNote = "Audio: ${option.label}"
+                    currentLink?.let {
+                        prepare(
+                            it,
+                            exoPlayer.currentPosition.coerceAtLeast(0L),
+                            exoPlayer.playWhenReady
+                        )
+                    }
                 }
             }
             else -> {
                 option.format?.language?.let { rememberAudio("lang:$it") }
                 val group = option.group ?: return
+                // Embedded track: override in place, position
+                // untouched, no re-prepare (no restart-to-zero).
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                     .setOverrideForType(
                         TrackSelectionOverride(group.mediaTrackGroup, listOf(option.trackIndex))
                     )
                     .build()
+                playerNote = "Audio: ${option.label}"
             }
         }
     }
 
     fun selectSubtitleMode(mode: String) {
+        // Changing subtitles must NEVER stop playback or move
+        // the position (owner proof): capture play intent and
+        // restore it after the track parameters land.
+        val wasPlayWhenReady = exoPlayer.playWhenReady
         subPref = mode
         prefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, mode).apply()
         // The same choice is this show's memory (1.2.0, R5).
@@ -3413,11 +3664,93 @@ private fun PlayerCore(
         // tap: mark this item applied, then apply right now.
         appliedSubPrefKey = currentLink?.let { "${it.url}#$currentIndex" }
         applySubtitlePref(tracks)
+        if (wasPlayWhenReady && !exoPlayer.playWhenReady) {
+            exoPlayer.play()
+        }
+        playerNote = when (mode) {
+            "off" -> "Subtitles off"
+            "auto" -> "Subtitles: Auto"
+            else -> "Subtitles changed"
+        }
     }
 
     fun selectSubtitle(option: TrackOption) {
         val format = option.format ?: return
         selectSubtitleMode("track:" + trackKey(format))
+    }
+
+    // ---- 1.22.6 Option A row consumers ----
+    // Decoder: rebuild the player instance with the other codec
+    // selector (a built ExoPlayer cannot swap selectors), same
+    // link/position/play intent — the C-B7 retry's mechanism,
+    // now viewer-chosen. Listener moves with the instance.
+    fun applyDecoder(software: Boolean) {
+        if (software == decoderSoftware && videos.isNotEmpty()) return
+        decoderSoftware = software
+        prefs.edit().putBoolean(PlayerPrefs.KEY_DECODER_SOFTWARE, software).apply()
+        val link = videos.getOrNull(currentIndex) ?: return
+        val oldPlayer = exoPlayer
+        val resumePos = oldPlayer.currentPosition.coerceAtLeast(0L)
+        val resumePlay = oldPlayer.playWhenReady
+        val newPlayer = buildPlayer(softwareDecoders = software)
+        playerListenerRef?.let { listener ->
+            oldPlayer.removeListener(listener)
+            newPlayer.addListener(listener)
+        }
+        exoPlayer = newPlayer
+        softwareRetryUsed = software
+        prepare(link, resumePos, resumePlay)
+        oldPlayer.release()
+        playerNote = if (software) {
+            "Software decoder — use this if the video stutters"
+        } else {
+            "Hardware decoder"
+        }
+    }
+
+    // External player: hand the stream URL to another app.
+    // Headers cannot ride a plain VIEW intent, so a source that
+    // needs them may refuse there — said plainly, never silent.
+    fun openExternalPlayer() {
+        val link = videos.getOrNull(currentIndex)
+        if (link == null || !link.url.startsWith("http")) {
+            playerNote = "This episode can't be opened in another player."
+            return
+        }
+        val intent = android.content.Intent(
+            android.content.Intent.ACTION_VIEW
+        ).apply {
+            setDataAndType(android.net.Uri.parse(link.url), "video/*")
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            context.startActivity(intent)
+            exoPlayer.pause()
+            settingsOpen = false
+        } catch (t: Throwable) {
+            playerNote = "No other video player app found on this device."
+        }
+    }
+
+    // Download this episode through the real engine (AniList
+    // road). No AniList identity = no honest download row.
+    fun downloadThisEpisode() {
+        val mid = mediaId
+        if (mid == null || mid <= 0 || localMode) {
+            playerNote = "Download this episode from its show page."
+            return
+        }
+        com.xanyme.app.data.DownloadEngine.enqueueAniList(
+            context = context,
+            mediaId = mid,
+            title = title,
+            coverUrl = coverUrl,
+            episodeNumber = episodeNumber,
+            episodeTitle = episodeLabel,
+            preferredSourceId = activeSourceKeyState
+        )
+        playerNote = "Downloading $episodeLabel — see Downloads"
+        settingsOpen = false
     }
 
     // Skip intervals, length-matched against the stream's real
@@ -3504,7 +3837,7 @@ private fun PlayerCore(
     // rides the transitions pack's TvPlayerChrome instead
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
-    val chromeWanted = controlsVisible && !inPip && !loading && streamError == null && resumePrompt == null
+    val chromeWanted = controlsVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null
     // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this
@@ -3810,6 +4143,7 @@ private fun PlayerCore(
                     // position (Raised = 0.20 since 1.2.0) is
                     // applied instead, at the persisted text size.
                     view.resizeMode = PlayerPrefs.resizeMode(resizePref)
+                    subtitleViewRef = view.subtitleView
                     view.subtitleView?.apply {
                         // 1.22.2: embedded (ASS) font sizes /
                         // positioning overrode the viewer's
@@ -3881,7 +4215,7 @@ private fun PlayerCore(
         // modifier eating touches before either saw them
         // (hold never boosted). One detector here owns tap /
         // double-tap / hold, so nothing can swallow them.
-        if (!isTv && !loading && streamError == null &&
+        if (!isTv && !loading && streamError == null && !screenLocked &&
             !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible && resumePrompt == null
         ) {
@@ -4056,7 +4390,12 @@ private fun PlayerCore(
                             settingsSection = null
                             settingsOpen = true
                         },
-                        onAudioSubs = { settingsSection = "audio"; settingsOpen = true },
+                        // 1.22.6: separate direct doors — Audio
+                        // opens Audio only, Subtitles only,
+                        // Quality only; Settings gear = full list.
+                        onAudio = { settingsSection = "audio"; settingsOpen = true },
+                        onSubtitles = { settingsSection = "subs"; settingsOpen = true },
+                        onQuality = { settingsSection = "quality"; settingsOpen = true },
                         // ONE Next: pill suppressed while the
                         // card/settings/episodes/sources/skip
                         // surface owns the corner. Auto-skip
@@ -4108,116 +4447,6 @@ private fun PlayerCore(
                     Text(note, color = Color.White, fontSize = su(15f))
                 }
             }
-                if (episodesOpen) {
-                    TvEpisodesPanel(
-                        episodeNumbers = episodeNumbers,
-                        currentEpisode = episodeNumber,
-                        rangeIndex = episodeRange,
-                        onRange = { episodeRange = it },
-                        onSelect = { n ->
-                            episodesOpen = false
-                            onSelectEpisode?.invoke(n)
-                        }
-                    )
-                }
-                if (sourcesOpen) {
-                    TvSourcesPanel(
-                        options = sourceOptions,
-                        activeKey = activeSourceKey,
-                        onSelect = { key -> switchSource(key) }
-                    )
-                }
-                if (panelMounted) {
-                    // 1.22.4: solid panel slides, never fades —
-                    // alpha over live video read as ghost text
-                    // while scrolling (owner proof).
-                    Box(
-                        modifier = Modifier.graphicsLayer {
-                            translationX = 24.dp.toPx() * (1f - panelProgress)
-                        }
-                    ) {
-                        PlayerSettingsPanel(
-                            initialExpanded = settingsSection,
-                            isTv = isTv,
-                            currentAudioLabel = currentAudioLabel,
-                            currentSubLabel = currentSubLabel,
-                            hasPrev = onPrev != null,
-                            onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
-                            qualities = videos.map { it.quality },
-                            currentQuality = currentIndex,
-                            onQuality = { idx ->
-                                if (idx != currentIndex) {
-                                    val link = videos[idx]
-                                    currentIndex = idx
-                                    if (link.audioUrls.isEmpty()) {
-                                        audioPick = -1
-                                    } else if (audioPick >= link.audioUrls.size) {
-                                        audioPick = -1
-                                    }
-                                    prepare(link, positionMs, isPlaying)
-                                }
-                            },
-                            audioOptions = audioOptions,
-                            onAudio = { selectAudio(it) },
-                            subtitleOptions = subtitleOptions,
-                            subtitleMode = subPref,
-                            onSubtitleMode = { selectSubtitleMode(it) },
-                            onSubtitle = { selectSubtitle(it) },
-                            subSize = subSize,
-                            onSubSize = {
-                                subSize = it
-                                prefs.edit().putInt(PlayerPrefs.KEY_SUB_SIZE, it).apply()
-                            },
-                            subPos = subPos,
-                            onSubPos = {
-                                subPos = it
-                                prefs.edit().putInt(PlayerPrefs.KEY_SUB_POSITION, it).apply()
-                            },
-                            speed = speed,
-                            onSpeed = { s2 -> setSpeedChoice(s2) },
-                            resizePref = resizePref,
-                            onResize = {
-                                resizePref = it
-                                prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
-                            },
-                            onDismiss = { settingsOpen = false },
-                            exiting = !settingsOpen,
-                            sourceName = activeSourceName,
-                            onOpenSources = onOpenSources,
-                            volumeLevel = volumeLevel,
-                            onVolume = {
-                                volumeLevel = it
-                                exoPlayer.volume = it
-                                prefs.edit()
-                                    .putFloat(PlayerPrefs.KEY_VOLUME, it)
-                                    .apply()
-                            },
-                            skipAmountSec = skipAmountSec,
-                            onSkipAmount = {
-                                skipAmountSec = it
-                                prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, it).apply()
-                            },
-                            sleepSelection = sleepSelection,
-                            onSleep = { applySleep(it) },
-                            autoSkipOp = prefAutoSkipOp,
-                            onAutoSkipOp = {
-                                prefAutoSkipOp = it
-                                prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, it).apply()
-                            },
-                            autoSkipEd = prefAutoSkipEd,
-                            onAutoSkipEd = {
-                                prefAutoSkipEd = it
-                                prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, it).apply()
-                            },
-                            onPictureInPicture = pipAction,
-                            autoplayNext = prefAutoplayNext,
-                            onAutoplayNext = {
-                                prefAutoplayNext = it
-                                prefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
-                            }
-                        )
-                    }
-                }
         } else if (chromeMounted) {
             // Top bar — on a top gradient scrim.
             Row(
@@ -4298,6 +4527,14 @@ private fun PlayerCore(
                     modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(Icons.Filled.Subtitles, contentDescription = "Subtitles", tint = Color.White)
+                }
+                // Quality quick door (1.22.6): opens ONLY the
+                // quality section, like Audio/Subtitles.
+                IconButton(
+                    onClick = { settingsSection = "quality"; settingsOpen = true },
+                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                ) {
+                    Icon(Icons.Filled.HighQuality, contentDescription = "Quality", tint = Color.White)
                 }
                 // Source quick door (1.17.0, spec §4): the phone
                 // bottom bar's quick-door row (Audio / Subtitles /
@@ -4612,35 +4849,47 @@ private fun PlayerCore(
             // (The skip pill and the next-episode card live in
             // their own layers AFTER this chrome block — 1.5.0.
             // See their comments there.)
-            // Settings & tracks sheet (1.1.6) — replaces the old
-            // gear DropdownMenu (quality + speed only, pointer-sized
-            // rows, no tracks at all: the owner's "no control
-            // settings, no soft sub, no hard dub").
-            if (panelMounted) {
-                Box(
-                    modifier = Modifier.graphicsLayer {
-                        translationX = 24.dp.toPx() * (1f - panelProgress)
-                    }
-                ) {
+        }
+        // 1.22.6: settings / sources / episodes panels are their
+        // OWN layer on BOTH faces, outside the chrome. Before,
+        // the phone panel composed only inside chromeMounted, so
+        // a chrome auto-hide could unmount an open panel (and the
+        // source switcher) mid-choice. One panel call, one wiring
+        // — phone and TV can never drift apart.
+        if (panelMounted) {
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    translationX = 24.dp.toPx() * (1f - panelProgress)
+                }
+            ) {
                 PlayerSettingsPanel(
                     initialExpanded = settingsSection,
                     isTv = isTv,
+                    episodeLabel = episodeLabel,
                     currentAudioLabel = currentAudioLabel,
                     currentSubLabel = currentSubLabel,
+                    tracksReady = tracks != null,
                     hasPrev = onPrev != null,
                     onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
                     qualities = videos.map { it.quality },
                     currentQuality = currentIndex,
                     onQuality = { idx ->
-                        if (idx != currentIndex) {
+                        if (idx != currentIndex && idx in videos.indices) {
                             val link = videos[idx]
                             currentIndex = idx
-                            if (link.audioUrls.isEmpty()) {
-                                audioPick = -1
-                            } else if (audioPick >= link.audioUrls.size) {
+                            if (audioPick >= link.audioUrls.size) {
                                 audioPick = -1
                             }
-                            prepare(link, positionMs, isPlaying)
+                            // Sub/dub often rides as separate
+                            // quality links: same truth rule as
+                            // audio — player's position +
+                            // playWhenReady, never the ticker's
+                            // isPlaying (false while buffering).
+                            prepare(
+                                link,
+                                exoPlayer.currentPosition.coerceAtLeast(0L),
+                                exoPlayer.playWhenReady
+                            )
                         }
                     },
                     audioOptions = audioOptions,
@@ -4669,7 +4918,11 @@ private fun PlayerCore(
                     onDismiss = { settingsOpen = false },
                     exiting = !settingsOpen,
                     sourceName = activeSourceName,
-                    onOpenSources = onOpenSources,
+                    canSwitchSource = switchLoader != null && sourceOptions.size > 1,
+                    onSwitchSource = {
+                        settingsOpen = false
+                        sourcesOpen = true
+                    },
                     volumeLevel = volumeLevel,
                     onVolume = {
                         volumeLevel = it
@@ -4700,19 +4953,119 @@ private fun PlayerCore(
                     onAutoplayNext = {
                         prefAutoplayNext = it
                         prefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
+                    },
+                    subDelayMs = subDelayMs,
+                    onSubDelay = {
+                        subDelayMs = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_SUB_DELAY_MS, it).apply()
+                    },
+                    boostMb = boostMb,
+                    onBoost = {
+                        boostMb = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, it).apply()
+                    },
+                    brightness = brightness,
+                    onBrightness = {
+                        brightness = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_BRIGHTNESS, it).apply()
+                    },
+                    decoderSoftware = decoderSoftware,
+                    onDecoder = { applyDecoder(it) },
+                    backgroundPlay = backgroundPlay,
+                    onBackgroundPlay = {
+                        backgroundPlay = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_BACKGROUND_PLAY, it).apply()
+                    },
+                    onLockScreen = if (isTv) {
+                        null
+                    } else {
+                        {
+                            settingsOpen = false
+                            screenLocked = true
+                            controlsVisible = false
+                        }
+                    },
+                    onDownloadEpisode = if (mediaId != null && mediaId > 0 && !localMode) {
+                        { downloadThisEpisode() }
+                    } else {
+                        null
+                    },
+                    onExternalPlayer = if (localMode) {
+                        null
+                    } else {
+                        { openExternalPlayer() }
+                    },
+                    onEpisodeList = if (episodeNumbers.isNotEmpty() && onSelectEpisode != null) {
+                        {
+                            settingsOpen = false
+                            episodesOpen = true
+                        }
+                    } else {
+                        null
                     }
                 )
-                }
             }
-            // Phone sources panel (1.17.0): the same options the
-            // TV panel lists, in a phone-sized right-side panel.
-            if (sourcesOpen) {
+        }
+        if (sourcesOpen) {
+            if (isTv) {
+                TvSourcesPanel(
+                    options = sourceOptions,
+                    activeKey = activeSourceKeyState,
+                    onSelect = { key -> switchSource(key) }
+                )
+            } else {
                 PhoneSourcesPanel(
                     options = sourceOptions,
-                    activeKey = activeSourceKey,
+                    activeKey = activeSourceKeyState,
                     onSelect = { key -> switchSource(key) },
                     onDismiss = { sourcesOpen = false }
                 )
+            }
+        }
+        if (episodesOpen) {
+            if (isTv) {
+                TvEpisodesPanel(
+                    episodeNumbers = episodeNumbers,
+                    currentEpisode = episodeNumber,
+                    rangeIndex = episodeRange,
+                    onRange = { episodeRange = it },
+                    onSelect = { n ->
+                        episodesOpen = false
+                        onSelectEpisode?.invoke(n)
+                    }
+                )
+            } else {
+                PhoneEpisodesPanel(
+                    episodeNumbers = episodeNumbers,
+                    currentEpisode = episodeNumber,
+                    onSelect = { n ->
+                        episodesOpen = false
+                        onSelectEpisode?.invoke(n)
+                    },
+                    onDismiss = { episodesOpen = false }
+                )
+            }
+        }
+        // Lock screen (1.22.6, phone): chrome + gestures off,
+        // one unlock door. Back also unlocks (handler below via
+        // the lock overlay's own BackHandler in composition).
+        if (screenLocked && !isTv) {
+            BackHandler { screenLocked = false }
+            Box(modifier = Modifier.fillMaxSize()) {
+                Button(
+                    onClick = { screenLocked = false; controlsVisible = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.Black.copy(alpha = 0.65f),
+                        contentColor = Color.White
+                    ),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 36.dp)
+                        .height(52.dp)
+                ) {
+                    Text("Unlock", fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                }
             }
         }
         // Exiting phone chrome: input off while it fades, so
@@ -4753,7 +5106,7 @@ private fun PlayerCore(
         // only renders the label through the exit fade; it
         // never keeps the layer alive.
         AnimatedVisibility(
-            visible = activeSkip != null && !autoSkipFor(activeSkip?.type) &&
+            visible = !screenLocked && activeSkip != null && !autoSkipFor(activeSkip?.type) &&
                 !nextCardVisible && !settingsOpen &&
                 !episodesOpen && !sourcesOpen &&
                 !loading && streamError == null && resumePrompt == null,
@@ -4968,25 +5321,28 @@ private fun PlayerCore(
 }
 
 /**
- * The player's settings & tracks sheet: a right-side panel
- * organised in TWO groups since 1.17.1 (Item 9, the
- * declutter) — "This episode" (the playing source, the
- * Audio and Subtitles summary rows whose choices unfold in
- * place, server · quality, episode hops) and "Playback"
- * (the standing settings: speed, skip amount, screen fit,
- * volume, sleep timer). Before, ~13 sections piled in
- * stream order with per-episode picks and standing
- * settings mixed. Every row names something the stream or
- * the source really carries; selections apply immediately
- * and the subtitle/appearance choices persist (PlayerPrefs).
- * Back or a tap on the scrim closes it.
+ * Player settings — Option A Clean List (1.22.6, owner pick).
+ * ONE grouped list, same groups/rows/order on phone and TV:
+ * This episode / Subtitles / Audio / Playback / Skip & next /
+ * More. Big rows, label left, current value right, chevron or
+ * switch. TV is the side-panel version of the same list:
+ * D-pad navigable, focus = solid white row + black text +
+ * halo ring, panel traps focus, Back returns to the player
+ * controls. A quick door (Audio / Subtitles / Quality) opens
+ * ONLY its section; the gear opens the full list — no two
+ * doors land on the same screen (owner verdict 1.22.5).
+ * Every row is wired to a real consumer in PlayerCore; rows
+ * with no honest consumer (audio delay) have no row and are
+ * named deferred in the build log.
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun PlayerSettingsPanel(
     isTv: Boolean,
+    episodeLabel: String = "",
     currentAudioLabel: String,
     currentSubLabel: String,
+    tracksReady: Boolean = true,
     hasPrev: Boolean,
     onPrevEpisode: () -> Unit,
     qualities: List<String>,
@@ -5006,33 +5362,19 @@ private fun PlayerSettingsPanel(
     onSpeed: (Float) -> Unit,
     resizePref: Int,
     onResize: (Int) -> Unit,
-    // Which section opens expanded (1.5.0): the bottom bar's
-    // Audio / Subtitles quick doors pass "audio" / "subs"; the
-    // gear passes null (the panel's resting shape, both summary
-    // rows closed, Audio holding the focus claim as always).
-    // The expanded section's summary row takes the focus claim
-    // instead — the door you came through is where you land.
+    // Quick door section: "audio" / "subs" / "quality" shows
+    // only that section; null (gear) shows the full list.
     initialExpanded: String? = null,
     onDismiss: () -> Unit,
-    // TV menu pages (1.15.0, spec §3.7 + C-N8): Provider names the
-    // playing source; Sources is a door to the Sources screen;
-    // Volume is a TV content setting; the skip amount is
-    // offered on both faces (1.17.1).
     sourceName: String? = null,
-    onOpenSources: () -> Unit = {},
+    canSwitchSource: Boolean = false,
+    onSwitchSource: () -> Unit = {},
     volumeLevel: Float = 1f,
     onVolume: (Float) -> Unit = {},
     skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
     onSkipAmount: (Int) -> Unit = {},
-    // Sleep timer (1.16.0): a page of the TV menu beside Speed /
-    // Fit. [sleepSelection] is 0 = Off, >0 = minutes,
-    // -1 = end of episode; the panel is shared with the phone by
-    // construction, but the page itself is TV-only like Volume
-    // above.
     sleepSelection: Int = 0,
     onSleep: (Int) -> Unit = {},
-    // 1.22.0: standing toggles live in the sheet too (same
-    // pref keys as Settings; apply immediately).
     autoSkipOp: Boolean = false,
     onAutoSkipOp: (Boolean) -> Unit = {},
     autoSkipEd: Boolean = false,
@@ -5040,16 +5382,22 @@ private fun PlayerSettingsPanel(
     onPictureInPicture: (() -> Unit)? = null,
     autoplayNext: Boolean = true,
     onAutoplayNext: (Boolean) -> Unit = {},
-    // True while the panel is sliding out: input is off so
-    // the exiting layer cannot be pressed (duplicates).
+    subDelayMs: Int = 0,
+    onSubDelay: (Int) -> Unit = {},
+    boostMb: Int = 0,
+    onBoost: (Int) -> Unit = {},
+    brightness: Int = -1,
+    onBrightness: (Int) -> Unit = {},
+    decoderSoftware: Boolean = false,
+    onDecoder: (Boolean) -> Unit = {},
+    backgroundPlay: Boolean = true,
+    onBackgroundPlay: (Boolean) -> Unit = {},
+    onLockScreen: (() -> Unit)? = null,
+    onDownloadEpisode: (() -> Unit)? = null,
+    onExternalPlayer: (() -> Unit)? = null,
+    onEpisodeList: (() -> Unit)? = null,
     exiting: Boolean = false
 ) {
-    // Focus restoration (1.2.0, hygiene item 1): every row click
-    // records its key in [focusRestore] BEFORE the selection
-    // applies; a row that recomposes with its key pending claims
-    // focus back and clears the key. If the key is still pending
-    // after a rebuild window, the row is gone — fall back to the
-    // panel's home row instead of letting focus die.
     val focusRestore = remember { PanelFocusRestore() }
     val rowGates = remember { mutableMapOf<String, FocusGate>() }
     fun gateFor(key: String): FocusGate =
@@ -5058,454 +5406,935 @@ private fun PlayerSettingsPanel(
     LaunchedEffect(pendingKey) {
         val pending = pendingKey ?: return@LaunchedEffect
         kotlinx.coroutines.delay(600)
-        if (focusRestore.pendingKey == pending && pending != PanelFocusRestore.HOME_KEY) {
+        if (focusRestore.pendingKey == pending &&
+            pending != PanelFocusRestore.HOME_KEY
+        ) {
             focusRestore.fallbackHome()
         }
+    }
+    val sections = playerPanelSections(initialExpanded)
+    val quick = initialExpanded != null
+    // In the full list one section unfolds at a time; a quick
+    // door starts with its section already open.
+    var expanded by remember(initialExpanded) {
+        mutableStateOf(
+            when (initialExpanded) {
+                "audio" -> "audio"
+                "subs" -> "subs"
+                "quality" -> "quality"
+                else -> null
+            }
+        )
+    }
+    var showAllQuality by remember(qualities) { mutableStateOf(false) }
+    val title = when (initialExpanded) {
+        "audio" -> "Audio"
+        "subs" -> "Subtitles"
+        "quality" -> "Quality"
+        else -> "Player settings"
     }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            // 1.17.11 (focus visibility): the scrim and the
-            // panel's click-blocker below are touch targets,
-            // not D-pad stops - a focus landing on either was
-            // invisible (nothing draws a focused scrim) and
-            // its OK dismissed the panel. canFocus=false keeps
-            // their clicks exactly as they are while the
-            // remote travels only between visible rows.
             .focusProperties { canFocus = false }
-            // Scrim dismiss is a plain clickable, as in 1.1.9
-            // (restored 1.2.1): the 1.2.0 pointerInput swap made
-            // the scrim inert for a remote and rested on the same
-            // unproven trap theory as the root change; the panel's
-            // rows take initial focus when it opens (the Audio
-            // summary row claims it), so a focusable scrim never
-            // starved them on the box.
             .clickable { onDismiss() }
     ) {
         Column(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .width(if (isTv) du(380f) else 340.dp)
-                .background(if (isTv) Color.Black else com.xanyme.app.ui.components.Pack.Card)
+                .width(if (isTv) du(420f) else 360.dp)
+                .background(Color(0xFF121216))
                 .focusTrap()
                 .focusProperties { canFocus = false }
                 .clickable(
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    interactionSource = remember {
+                        androidx.compose.foundation.interaction
+                            .MutableInteractionSource()
+                    },
                     indication = null
                 ) { }
-                // 1.17.1 (Defect 1): on TV the panel's end
-                // and bottom padding floor at the safe frame
-                // (24dp under-runs the crop); phone keeps its
-                // shipped insets.
                 .padding(
-                    start = 24.dp,
+                    start = if (isTv) du(22f) else 22.dp,
                     end = if (isTv) {
-                        maxOf(24.dp, LocalTvSafeFrame.current.insetHDp.dp)
+                        maxOf(du(22f), LocalTvSafeFrame.current.insetHDp.dp)
                     } else {
-                        24.dp
+                        22.dp
                     },
-                    top = 20.dp,
+                    top = if (isTv) du(24f) else 24.dp,
                     bottom = if (isTv) {
-                        maxOf(20.dp, LocalTvSafeFrame.current.insetVDp.dp)
+                        maxOf(du(20f), LocalTvSafeFrame.current.insetVDp.dp)
                     } else {
                         20.dp
                     }
                 )
         ) {
             Text(
-                "Playback settings",
+                title,
                 color = Color.White,
-                fontSize = if (isTv) su(22f) else 22.sp,
+                fontSize = if (isTv) su(24f) else 24.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
-            // Which of the two lead choices is open (A12): the
-            // panel opens on the two summary rows; a tap unfolds
-            // that choice's options in place.
-            var expanded by remember { mutableStateOf(initialExpanded) }
-            var showAllQuality by remember(qualities) { mutableStateOf(false) }
-            // 1.17.9 (item 10 — owner: "same as before —
-            // continue scroll, full clutter"): on TV the two
-            // groups are no longer one long list. The panel
-            // opens on TWO DOORS ("This episode" / "Playback",
-            // the group headers of 1.17.1 become the doors);
-            // opening one shows ONLY that group's rows, with
-            // a "‹ All settings" row at the top; Back returns
-            // to the doors, and Back from the doors dismisses
-            // the panel (the player's own handler). Every
-            // row, key and focus-restore path inside the
-            // groups is unchanged — only which items compose
-            // is gated. The phone keeps the single list
-            // exactly as shipped: [page] stays null there and
-            // every gate below passes.
-            var page by remember {
-                mutableStateOf(
-                    if (isTv && initialExpanded != null) "episode" else null
-                )
-            }
-            // Phone = ONE single list (both groups, no doors);
-            // TV = two doors, one group at a time.
-            val showEpisode = !isTv || page == "episode"
-            val showPlayback = !isTv || page == "playback"
-            androidx.activity.compose.BackHandler(enabled = isTv && page != null) {
-                focusRestore.onRowSelected(
-                    if (page == "episode") "door:episode" else "door:playback"
-                )
-                page = null
-            }
+            Text(
+                if (isTv) {
+                    "$episodeLabel · Use ↑ ↓ and OK · Back closes"
+                } else {
+                    episodeLabel
+                },
+                color = Color(0xFF999999),
+                fontSize = if (isTv) su(14f) else 14.sp,
+                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
+            )
             androidx.compose.foundation.lazy.LazyColumn(
-                // Solid panel + clipped, focus-restoring list:
-                // rows never paint over chrome/video text and
-                // D-pad return lands on the row last used.
-                modifier = Modifier.padding(top = 8.dp)
+                modifier = Modifier
                     .clip(androidx.compose.ui.graphics.RectangleShape)
                     .focusRestorer()
             ) {
-                // 1.17.1 (Item 9 — the declutter): the panel
-                // is TWO groups a viewer can hold in their
-                // head — "This episode" (the picks that belong
-                // to what's playing: source, audio, subtitles,
-                // quality, episode hops) and "Playback" (the
-                // standing settings: speed, skip amount,
-                // screen fit, volume, sleep). 1.17.0 piled
-                // ~13 flat sections in stream order; nothing
-                // was removed — every row keeps its key, its
-                // focus-restore path and its behaviour.
-                // 1.17.9: the group header's three shapes —
-                // phone: the header, as shipped. TV doors
-                // view: the DOOR row. TV episode page: the
-                // way back, then the header.
-                if (isTv && page == null) {
+                // ---------- THIS EPISODE ----------
+                if ("episode" in sections) {
+                    item { PlayerSettingsGroupHeader("THIS EPISODE", isTv) }
                     item {
                         PlayerSettingsSummaryRow(
-                            label = "This episode",
-                            value = "Source, audio, subtitles, quality",
+                            label = "Source",
+                            value = sourceName ?: "Auto",
                             expanded = false,
                             isTv = isTv,
-                            claimFocus = true,
+                            claimFocus = canSwitchSource,
+                            showChevron = canSwitchSource,
+                            enabled = canSwitchSource,
                             onClick = {
-                                focusRestore.onRowSelected("door:episode")
-                                page = "episode"
+                                if (canSwitchSource) {
+                                    focusRestore.onRowSelected("sum:source")
+                                    onSwitchSource()
+                                }
                             },
-                            focusKey = "door:episode",
+                            focusKey = "sum:source",
                             focusRestore = focusRestore,
-                            focusGate = gateFor("door:episode")
+                            focusGate = gateFor("sum:source")
                         )
                     }
-                } else if (showEpisode) {
-                    if (isTv) {
-                    item {
-                        PlayerSettingsRow(
-                            label = "‹ All settings",
-                            selected = false,
-                            isTv = isTv,
-                            // Single claimant: back row only
-                            // when no section door brought us in.
-                            claimFocus = initialExpanded == null,
-                            onClick = {
-                                focusRestore.onRowSelected("door:episode")
-                                page = null
-                            },
-                            focusKey = "back:settings",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("back:settings")
-                        )
-                    }
-                    }
-                    item {
-                        PlayerSettingsGroupHeader(
-                            "This episode",
-                            "Choices for the episode that's playing.",
-                            isTv = isTv,
-                            first = true
-                        )
-                    }
-                }
-                if (showEpisode) {
-                    // Playing from: the source feeding this
-                    // episode, named, with the door to the
-                    // Sources screen beside it (one area, one
-                    // decision — 1.17.0 headed these as two
-                    // sections, "Provider" and "Sources").
-                    item { PlayerSettingsHeader("Playing from", isTv = true) }
-                    item {
-                        Text(
-                            sourceName ?: "Auto",
-                            color = TvColors.Secondary,
-                            fontSize = su(15f),
-                            modifier = Modifier.padding(horizontal = du(14f), vertical = du(6f))
-                        )
-                    }
-                    item {
-                        PlayerSettingsRow(
-                            label = "Open Sources",
-                            selected = false,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("src:open")
-                                onDismiss()
-                                onOpenSources()
-                            },
-                            focusKey = "src:open",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("src:open")
-                        )
-                    }
-                }
-                if (showEpisode) {
-                    // Audio — the first row, naming its current value.
-                    item {
-                        PlayerSettingsSummaryRow(
-                            label = "Audio",
-                            value = currentAudioLabel,
-                            expanded = expanded == "audio",
-                            isTv = isTv,
-                            claimFocus = initialExpanded == "audio" ||
-                                (initialExpanded == null && !isTv),
-                            onClick = {
-                                focusRestore.onRowSelected(PanelFocusRestore.HOME_KEY)
-                                expanded = if (expanded == "audio") null else "audio"
-                            },
-                            focusKey = PanelFocusRestore.HOME_KEY,
-                            focusRestore = focusRestore,
-                            focusGate = gateFor(PanelFocusRestore.HOME_KEY)
-                        )
-                    }
-                }
-                if (expanded == "audio" && showEpisode) {
-                    // The playing track's real format (1.1.8): codec,
-                    // channels, sample rate, bitrate — read from the
-                    // stream's own Format data, so if sound ever
-                    // fails again the owner can read us exactly what
-                    // the file carries instead of guessing.
-                    val nowPlayingFormat = audioOptions
-                        .firstOrNull { it.selected && it.format != null }?.format
-                    if (nowPlayingFormat != null) {
+                    if (!canSwitchSource) {
                         item {
-                            Text(
-                                "Playing now: ${audioFormatDetail(nowPlayingFormat)}",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                            PlayerSettingsNote(
+                                "Only one source for this episode.",
+                                isTv
                             )
                         }
                     }
-                    if (audioOptions.isEmpty()) {
-                        item {
-                            Text(
-                                "This stream carries one audio track.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                    items(audioOptions.size, key = { audioOptions[it].key }) { i ->
-                        val option = audioOptions[i]
-                        PlayerSettingsRow(
-                            label = option.label,
-                            selected = option.selected,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected(option.key)
-                                onAudio(option)
-                            },
-                            focusKey = option.key,
-                            focusRestore = focusRestore,
-                            focusGate = gateFor(option.key)
-                        )
-                    }
                 }
-                if (showEpisode) {
-                    // Subtitles — the second row, naming its choice.
-                    item {
-                        PlayerSettingsSummaryRow(
-                            label = "Subtitles",
-                            value = currentSubLabel,
-                            expanded = expanded == "subs",
-                            isTv = isTv,
-                            claimFocus = initialExpanded == "subs",
-                            onClick = {
-                                focusRestore.onRowSelected("sum:subs")
-                                expanded = if (expanded == "subs") null else "subs"
-                            },
-                            focusKey = "sum:subs",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("sum:subs")
-                        )
-                    }
-                }
-                if (expanded == "subs" && showEpisode) {
-                    item {
-                        PlayerSettingsRow(
-                            label = "Off",
-                            selected = subtitleMode == "off",
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("submode:off")
-                                onSubtitleMode("off")
-                            },
-                            focusKey = "submode:off",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("submode:off")
-                        )
-                    }
-                    item {
-                        PlayerSettingsRow(
-                            label = "Auto (first soft sub)",
-                            selected = subtitleMode == "auto",
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("submode:auto")
-                                onSubtitleMode("auto")
-                            },
-                            focusKey = "submode:auto",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("submode:auto")
-                        )
-                    }
-                    items(subtitleOptions.size, key = { subtitleOptions[it].key }) { i ->
-                        val option = subtitleOptions[i]
-                        PlayerSettingsRow(
-                            label = option.label,
-                            // Single selected state: a track row
-                            // is selected only in track mode —
-                            // Auto/Off own selection otherwise.
-                            selected = option.selected &&
-                                subtitleMode.startsWith("track:"),
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected(option.key)
-                                onSubtitle(option)
-                            },
-                            focusKey = option.key,
-                            focusRestore = focusRestore,
-                            focusGate = gateFor(option.key)
-                        )
-                    }
-                    item { PlayerSettingsHeader("Subtitle size", isTv = isTv) }
-                    items(3) { i ->
-                        PlayerSettingsRow(
-                            label = listOf("Small", "Medium", "Large")[i],
-                            selected = subSize == i,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("size:$i")
-                                onSubSize(i)
-                            },
-                            focusKey = "size:$i",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("size:$i")
-                        )
-                    }
-                    item { PlayerSettingsHeader("Subtitle position (offset)", isTv = isTv) }
-                    items(3) { i ->
-                        PlayerSettingsRow(
-                            label = listOf("Low", "Raised", "High")[i],
-                            selected = subPos == i,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("pos:$i")
-                                onSubPos(i)
-                            },
-                            focusKey = "pos:$i",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("pos:$i")
-                        )
-                    }
-                }
-                if (qualities.isNotEmpty() && showEpisode) {
-                    item {
-                        PlayerSettingsSummaryRow(
-                            label = if (isTv) "Servers · Quality" else "Quality",
-                            value = qualities.getOrNull(currentQuality) ?: "",
-                            expanded = expanded == "quality",
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("sum:quality")
-                                expanded = if (expanded == "quality") null else "quality"
-                            },
-                            focusKey = "sum:quality",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("sum:quality")
-                        )
-                    }
-                    if (expanded == "quality") {
-                    // Compact quality: distinct servers with
-                    // the same label are real choices — kept,
-                    // disambiguated "(2)". First 6 rows show
-                    // (plus the current row if it sits beyond
-                    // them: at most 7), rest behind "Show all".
-                    val qualityLabelCounts =
-                        qualities.groupingBy { it.trim().lowercase() }.eachCount()
-                    val qualityLabelSeen = mutableMapOf<String, Int>()
-                    val qualityRows = qualities.withIndex().map { iv ->
-                        val norm = iv.value.trim().lowercase()
-                        if ((qualityLabelCounts[norm] ?: 0) > 1) {
-                            val n = (qualityLabelSeen[norm] ?: 0) + 1
-                            qualityLabelSeen[norm] = n
-                            if (n > 1) {
-                                IndexedValue(iv.index, "${iv.value} ($n)")
-                            } else {
-                                iv
+                if ("episode" in sections || "quality" in sections) {
+                    if (!quick || initialExpanded == "quality") {
+                        if ("episode" in sections) {
+                            item {
+                                PlayerSettingsSummaryRow(
+                                    label = "Quality",
+                                    value = qualities.getOrNull(currentQuality) ?: "",
+                                    expanded = expanded == "quality",
+                                    isTv = isTv,
+                                    claimFocus = !canSwitchSource,
+                                    onClick = {
+                                        focusRestore.onRowSelected("sum:quality")
+                                        expanded =
+                                            if (expanded == "quality") null else "quality"
+                                    },
+                                    focusKey = "sum:quality",
+                                    focusRestore = focusRestore,
+                                    focusGate = gateFor("sum:quality")
+                                )
                             }
-                        } else {
-                            iv
+                        }
+                        if (expanded == "quality") {
+                            if (qualities.size <= 1) {
+                                item {
+                                    PlayerSettingsNote(
+                                        "Only one quality in this source.",
+                                        isTv
+                                    )
+                                }
+                            }
+                            if (qualities.isEmpty()) {
+                                item {
+                                    PlayerSettingsRow(
+                                        label = "Loading quality…",
+                                        selected = false,
+                                        isTv = isTv,
+                                        claimFocus = quick,
+                                        onClick = {},
+                                        focusKey = "q:loading",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor("q:loading")
+                                    )
+                                }
+                            }
+                            val qualityLabelCounts = qualities
+                                .groupingBy { it.trim().lowercase() }.eachCount()
+                            val qualityLabelSeen = mutableMapOf<String, Int>()
+                            val qualityRows = qualities.withIndex().map { iv ->
+                                val norm = iv.value.trim().lowercase()
+                                if ((qualityLabelCounts[norm] ?: 0) > 1) {
+                                    val n = (qualityLabelSeen[norm] ?: 0) + 1
+                                    qualityLabelSeen[norm] = n
+                                    if (n > 1) {
+                                        IndexedValue(iv.index, "${iv.value} ($n)")
+                                    } else {
+                                        iv
+                                    }
+                                } else {
+                                    iv
+                                }
+                            }
+                            val visibleQuality =
+                                if (showAllQuality || qualityRows.size <= 6) {
+                                    qualityRows
+                                } else {
+                                    val head = qualityRows.take(6)
+                                    val current = qualityRows
+                                        .firstOrNull { it.index == currentQuality }
+                                    if (current != null && current !in head) {
+                                        head + current
+                                    } else {
+                                        head
+                                    }
+                                }
+                            items(
+                                visibleQuality.size,
+                                key = { "q:" + visibleQuality[it].index }
+                            ) { vi ->
+                                val idx = visibleQuality[vi].index
+                                PlayerSettingsRow(
+                                    label = visibleQuality[vi].value,
+                                    selected = idx == currentQuality,
+                                    isTv = isTv,
+                                    claimFocus = quick && vi == 0,
+                                    onClick = {
+                                        focusRestore.onRowSelected("q:$idx")
+                                        onQuality(idx)
+                                    },
+                                    focusKey = "q:$idx",
+                                    focusRestore = focusRestore,
+                                    focusGate = gateFor("q:$idx")
+                                )
+                            }
+                            if (!showAllQuality && qualityRows.size > 6) {
+                                item(key = "q:more") {
+                                    PlayerSettingsRow(
+                                        label = "Show all ${qualityRows.size} qualities",
+                                        selected = false,
+                                        isTv = isTv,
+                                        claimFocus = false,
+                                        onClick = { showAllQuality = true },
+                                        focusKey = "q:more",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor("q:more")
+                                    )
+                                }
+                            }
                         }
                     }
-                    val visibleQuality = if (showAllQuality || qualityRows.size <= 6) {
-                        qualityRows
-                    } else {
-                        val head = qualityRows.take(6)
-                        val current = qualityRows.firstOrNull { it.index == currentQuality }
-                        if (current != null && current !in head) head + current else head
+                }
+                if ("episode" in sections || "audio" in sections) {
+                    if ("episode" in sections) {
+                        item {
+                            PlayerSettingsSummaryRow(
+                                label = "Audio",
+                                value = currentAudioLabel,
+                                expanded = expanded == "audio",
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("sum:audio")
+                                    expanded =
+                                        if (expanded == "audio") null else "audio"
+                                },
+                                focusKey = "sum:audio",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("sum:audio")
+                            )
+                        }
                     }
-                    items(visibleQuality.size, key = { "q:" + visibleQuality[it].index }) { vi ->
-                        val idx = visibleQuality[vi].index
-                        PlayerSettingsRow(
-                            label = visibleQuality[vi].value,
-                            selected = idx == currentQuality,
+                    if (expanded == "audio") {
+                        val nowPlayingFormat = audioOptions
+                            .firstOrNull { it.selected && it.format != null }
+                            ?.format
+                        if (nowPlayingFormat != null) {
+                            item {
+                                PlayerSettingsNote(
+                                    "Playing now: " +
+                                        audioFormatDetail(nowPlayingFormat),
+                                    isTv
+                                )
+                            }
+                        }
+                        if (audioOptions.size <= 1) {
+                            item {
+                                PlayerSettingsNote(
+                                    if (!tracksReady &&
+                                        audioOptions.isEmpty()
+                                    ) {
+                                        "Loading audio options…"
+                                    } else {
+                                        "One audio track in this " +
+                                            "source — no sub/dub " +
+                                            "choice here."
+                                    },
+                                    isTv
+                                )
+                            }
+                            if (audioOptions.isEmpty()) {
+                                item {
+                                    PlayerSettingsRow(
+                                        label = currentAudioLabel,
+                                        selected = true,
+                                        isTv = isTv,
+                                        claimFocus = quick,
+                                        onClick = {},
+                                        focusKey = "aud:only",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor("aud:only")
+                                    )
+                                }
+                            }
+                        }
+                        items(
+                            audioOptions.size,
+                            key = { audioOptions[it].key }
+                        ) { i ->
+                            val option = audioOptions[i]
+                            PlayerSettingsRow(
+                                label = option.label,
+                                selected = option.selected,
+                                isTv = isTv,
+                                claimFocus = quick && i == 0,
+                                onClick = {
+                                    focusRestore.onRowSelected(option.key)
+                                    onAudio(option)
+                                },
+                                focusKey = option.key,
+                                focusRestore = focusRestore,
+                                focusGate = gateFor(option.key)
+                            )
+                        }
+                    }
+                }
+                if ("episode" in sections || "subs" in sections) {
+                    if ("episode" in sections) {
+                        item {
+                            PlayerSettingsSummaryRow(
+                                label = "Subtitles",
+                                value = currentSubLabel,
+                                expanded = expanded == "subs",
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("sum:subs")
+                                    expanded =
+                                        if (expanded == "subs") null else "subs"
+                                },
+                                focusKey = "sum:subs",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("sum:subs")
+                            )
+                        }
+                    }
+                    if (expanded == "subs") {
+                        if (subtitleOptions.isEmpty()) {
+                            item {
+                                PlayerSettingsNote(
+                                    if (!tracksReady) {
+                                        "Loading subtitle options…"
+                                    } else {
+                                        "No soft subtitles in this " +
+                                            "stream — subtitles may be " +
+                                            "built into the video " +
+                                            "(hard subs)."
+                                    },
+                                    isTv
+                                )
+                            }
+                        }
+                        item {
+                            PlayerSettingsRow(
+                                label = "Off",
+                                selected = subtitleMode == "off",
+                                isTv = isTv,
+                                claimFocus = quick,
+                                onClick = {
+                                    focusRestore.onRowSelected("submode:off")
+                                    onSubtitleMode("off")
+                                },
+                                focusKey = "submode:off",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("submode:off")
+                            )
+                        }
+                        item {
+                            PlayerSettingsRow(
+                                label = "Auto (first soft sub)",
+                                selected = subtitleMode == "auto",
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("submode:auto")
+                                    onSubtitleMode("auto")
+                                },
+                                focusKey = "submode:auto",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("submode:auto")
+                            )
+                        }
+                        items(
+                            subtitleOptions.size,
+                            key = { subtitleOptions[it].key }
+                        ) { i ->
+                            val option = subtitleOptions[i]
+                            PlayerSettingsRow(
+                                label = option.label,
+                                selected = option.selected &&
+                                    subtitleMode.startsWith("track:"),
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected(option.key)
+                                    onSubtitle(option)
+                                },
+                                focusKey = option.key,
+                                focusRestore = focusRestore,
+                                focusGate = gateFor(option.key)
+                            )
+                        }
+                    }
+                }
+                // ---------- SUBTITLES (look + timing) ----------
+                if ("sublook" in sections) {
+                    item { PlayerSettingsGroupHeader("SUBTITLES", isTv) }
+                    item {
+                        // Live preview at the chosen size.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(
+                                    androidx.compose.foundation.shape
+                                        .RoundedCornerShape(14.dp)
+                                )
+                                .background(Color.Black)
+                                .padding(vertical = 18.dp, horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Subtitle preview",
+                                color = Color.White,
+                                fontSize = when (subSize) {
+                                    0 -> if (isTv) su(17f) else 17.sp
+                                    2 -> if (isTv) su(27f) else 27.sp
+                                    else -> if (isTv) su(22f) else 22.sp
+                                },
+                                fontWeight =
+                                    androidx.compose.ui.text.font.FontWeight.Bold
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Subtitle size",
+                            value = listOf("Small", "Medium", "Large")
+                                .getOrElse(subSize) { "Medium" },
+                            expanded = expanded == "subsize",
                             isTv = isTv,
                             claimFocus = false,
                             onClick = {
-                                focusRestore.onRowSelected("q:$idx")
-                                onQuality(idx)
+                                focusRestore.onRowSelected("sum:subsize")
+                                expanded =
+                                    if (expanded == "subsize") null else "subsize"
                             },
-                            focusKey = "q:$idx",
+                            focusKey = "sum:subsize",
                             focusRestore = focusRestore,
-                            focusGate = gateFor("q:$idx")
+                            focusGate = gateFor("sum:subsize")
                         )
                     }
-                    if (!showAllQuality && qualityRows.size > 6) {
-                        item(key = "q:more") {
+                    if (expanded == "subsize") {
+                        items(3) { i ->
                             PlayerSettingsRow(
-                                label = "Show all ${qualityRows.size} qualities",
+                                label = listOf("Small", "Medium", "Large")[i],
+                                selected = subSize == i,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("size:$i")
+                                    onSubSize(i)
+                                },
+                                focusKey = "size:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("size:$i")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Subtitle position",
+                            value = listOf("Low", "Raised", "High")
+                                .getOrElse(subPos) { "Raised" },
+                            expanded = expanded == "subpos",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:subpos")
+                                expanded =
+                                    if (expanded == "subpos") null else "subpos"
+                            },
+                            focusKey = "sum:subpos",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:subpos")
+                        )
+                    }
+                    if (expanded == "subpos") {
+                        items(3) { i ->
+                            PlayerSettingsRow(
+                                label = listOf("Low", "Raised", "High")[i],
+                                selected = subPos == i,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("pos:$i")
+                                    onSubPos(i)
+                                },
+                                focusKey = "pos:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("pos:$i")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Subtitle timing",
+                            value = subtitleTimingLabel(subDelayMs),
+                            expanded = expanded == "subdelay",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:subdelay")
+                                expanded = if (expanded == "subdelay") {
+                                    null
+                                } else {
+                                    "subdelay"
+                                }
+                            },
+                            focusKey = "sum:subdelay",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:subdelay")
+                        )
+                    }
+                    if (expanded == "subdelay") {
+                        items(PlayerPrefs.SUB_DELAY_CHOICES.size) { i ->
+                            val d = PlayerPrefs.SUB_DELAY_CHOICES[i]
+                            PlayerSettingsRow(
+                                label = subtitleTimingLabel(d),
+                                selected = subDelayMs == d,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("subdelay:$i")
+                                    onSubDelay(d)
+                                },
+                                focusKey = "subdelay:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("subdelay:$i")
+                            )
+                        }
+                    }
+                }
+                // ---------- AUDIO (volume + boost) ----------
+                if ("audiolook" in sections) {
+                    item { PlayerSettingsGroupHeader("AUDIO", isTv) }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Volume",
+                            value = "${(volumeLevel * 100).toInt()}%",
+                            expanded = expanded == "vol",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:vol")
+                                expanded =
+                                    if (expanded == "vol") null else "vol"
+                            },
+                            focusKey = "sum:vol",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:vol")
+                        )
+                    }
+                    if (expanded == "vol") {
+                        items(4) { i ->
+                            val v = listOf(1f, 0.75f, 0.5f, 0.25f)[i]
+                            PlayerSettingsRow(
+                                label = listOf("100%", "75%", "50%", "25%")[i],
+                                selected = volumeLevel == v,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("vol:$i")
+                                    onVolume(v)
+                                },
+                                focusKey = "vol:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("vol:$i")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Volume boost",
+                            value = volumeBoostLabel(boostMb),
+                            expanded = expanded == "boost",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:boost")
+                                expanded =
+                                    if (expanded == "boost") null else "boost"
+                            },
+                            focusKey = "sum:boost",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:boost")
+                        )
+                    }
+                    if (expanded == "boost") {
+                        items(PlayerPrefs.BOOST_CHOICES_MB.size) { i ->
+                            val b = PlayerPrefs.BOOST_CHOICES_MB[i]
+                            PlayerSettingsRow(
+                                label = volumeBoostLabel(b),
+                                selected = boostMb == b,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("boost:$i")
+                                    onBoost(b)
+                                },
+                                focusKey = "boost:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("boost:$i")
+                            )
+                        }
+                    }
+                }
+                // ---------- PLAYBACK ----------
+                if ("playback" in sections) {
+                    item { PlayerSettingsGroupHeader("PLAYBACK", isTv) }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Speed",
+                            value = if (speed == 1f) "1.0×" else "${speed}×",
+                            expanded = expanded == "speed",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:speed")
+                                expanded =
+                                    if (expanded == "speed") null else "speed"
+                            },
+                            focusKey = "sum:speed",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:speed")
+                        )
+                    }
+                    if (expanded == "speed") {
+                        items(7) { i ->
+                            val s = listOf(
+                                0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f
+                            )[i]
+                            PlayerSettingsRow(
+                                label = if (s == 1f) "Normal (1×)" else "${s}×",
+                                selected = speed == s,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("speed:$i")
+                                    onSpeed(s)
+                                },
+                                focusKey = "speed:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("speed:$i")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Screen fit",
+                            value = listOf("Fit", "Fill", "Stretch")
+                                .getOrElse(resizePref) { "Fit" },
+                            expanded = expanded == "fit",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:fit")
+                                expanded =
+                                    if (expanded == "fit") null else "fit"
+                            },
+                            focusKey = "sum:fit",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:fit")
+                        )
+                    }
+                    if (expanded == "fit") {
+                        items(3) { i ->
+                            PlayerSettingsRow(
+                                label = listOf(
+                                    "Fit", "Fill — zoom to fill", "Stretch"
+                                )[i],
+                                selected = resizePref == i,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("resize:$i")
+                                    onResize(i)
+                                },
+                                focusKey = "resize:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("resize:$i")
+                            )
+                        }
+                    }
+                    if (!isTv) {
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Brightness",
+                            value = if (brightness < 0) {
+                                "System"
+                            } else {
+                                "$brightness%"
+                            },
+                            expanded = expanded == "bright",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:bright")
+                                expanded =
+                                    if (expanded == "bright") null else "bright"
+                            },
+                            focusKey = "sum:bright",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:bright")
+                        )
+                    }
+                    if (expanded == "bright") {
+                        items(5) { i ->
+                            val b = listOf(-1, 25, 50, 75, 100)[i]
+                            PlayerSettingsRow(
+                                label = if (b < 0) "System" else "$b%",
+                                selected = brightness == b,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("bright:$i")
+                                    onBrightness(b)
+                                },
+                                focusKey = "bright:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("bright:$i")
+                            )
+                        }
+                    }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Decoder",
+                            value = if (decoderSoftware) {
+                                "Software"
+                            } else {
+                                "Hardware"
+                            },
+                            expanded = expanded == "decoder",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:decoder")
+                                expanded = if (expanded == "decoder") {
+                                    null
+                                } else {
+                                    "decoder"
+                                }
+                            },
+                            focusKey = "sum:decoder",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:decoder")
+                        )
+                    }
+                    if (expanded == "decoder") {
+                        item {
+                            PlayerSettingsRow(
+                                label = "Hardware (normal)",
+                                selected = !decoderSoftware,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("decoder:hw")
+                                    onDecoder(false)
+                                },
+                                focusKey = "decoder:hw",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("decoder:hw")
+                            )
+                        }
+                        item {
+                            PlayerSettingsRow(
+                                label = "Software (fix stutter)",
+                                selected = decoderSoftware,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("decoder:sw")
+                                    onDecoder(true)
+                                },
+                                focusKey = "decoder:sw",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("decoder:sw")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Sleep timer",
+                            value = when (sleepSelection) {
+                                0 -> "Off"
+                                -1 -> "End of episode"
+                                else -> "$sleepSelection min"
+                            },
+                            expanded = expanded == "sleep",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:sleep")
+                                expanded =
+                                    if (expanded == "sleep") null else "sleep"
+                            },
+                            focusKey = "sum:sleep",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:sleep")
+                        )
+                    }
+                    if (expanded == "sleep") {
+                        items(6) { i ->
+                            val sel = listOf(0, 15, 30, 45, 60, -1)[i]
+                            PlayerSettingsRow(
+                                label = listOf(
+                                    "Off", "15 min", "30 min", "45 min",
+                                    "60 min", "End of episode"
+                                )[i],
+                                selected = sleepSelection == sel,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("sleep:$i")
+                                    onSleep(sel)
+                                },
+                                focusKey = "sleep:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("sleep:$i")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Skip buttons",
+                            value = "$skipAmountSec seconds",
+                            expanded = expanded == "skip",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:skip")
+                                expanded =
+                                    if (expanded == "skip") null else "skip"
+                            },
+                            focusKey = "sum:skip",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:skip")
+                        )
+                    }
+                    if (expanded == "skip") {
+                        items(PlayerPrefs.SKIP_AMOUNT_CHOICES.size) { i ->
+                            val sec = PlayerPrefs.SKIP_AMOUNT_CHOICES[i]
+                            PlayerSettingsRow(
+                                label = "$sec seconds",
+                                selected = skipAmountSec == sec,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("skip:$i")
+                                    onSkipAmount(sec)
+                                },
+                                focusKey = "skip:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("skip:$i")
+                            )
+                        }
+                    }
+                }
+                // ---------- SKIP & NEXT ----------
+                if ("skipnext" in sections) {
+                    item { PlayerSettingsGroupHeader("SKIP & NEXT", isTv) }
+                    item {
+                        PlayerSettingsToggleRow(
+                            label = "Skip opening",
+                            checked = autoSkipOp,
+                            isTv = isTv,
+                            onClick = {
+                                focusRestore.onRowSelected("tgl:autoskipop")
+                                onAutoSkipOp(!autoSkipOp)
+                            },
+                            focusKey = "tgl:autoskipop",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("tgl:autoskipop")
+                        )
+                    }
+                    item {
+                        PlayerSettingsToggleRow(
+                            label = "Skip ending",
+                            checked = autoSkipEd,
+                            isTv = isTv,
+                            onClick = {
+                                focusRestore.onRowSelected("tgl:autoskiped")
+                                onAutoSkipEd(!autoSkipEd)
+                            },
+                            focusKey = "tgl:autoskiped",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("tgl:autoskiped")
+                        )
+                    }
+                    item {
+                        PlayerSettingsToggleRow(
+                            label = "Play next automatically",
+                            checked = autoplayNext,
+                            isTv = isTv,
+                            onClick = {
+                                focusRestore.onRowSelected("tgl:autoplay")
+                                onAutoplayNext(!autoplayNext)
+                            },
+                            focusKey = "tgl:autoplay",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("tgl:autoplay")
+                        )
+                    }
+                }
+                // ---------- MORE ----------
+                if ("more" in sections) {
+                    item { PlayerSettingsGroupHeader("MORE", isTv) }
+                    if (onEpisodeList != null) {
+                        item {
+                            PlayerSettingsRow(
+                                label = "Episode list",
                                 selected = false,
                                 isTv = isTv,
                                 claimFocus = false,
-                                onClick = { showAllQuality = true },
-                                focusKey = "q:more",
+                                onClick = {
+                                    focusRestore.onRowSelected("more:episodes")
+                                    onEpisodeList()
+                                },
+                                focusKey = "more:episodes",
                                 focusRestore = focusRestore,
-                                focusGate = gateFor("q:more")
+                                focusGate = gateFor("more:episodes")
                             )
                         }
                     }
-                    }
-                }
-                // Episode hops close the "This episode"
-                // group (1.17.1 declutter: they sat at the
-                // very bottom under the standing settings).
-                if (hasPrev && showEpisode) {
-                    item { PlayerSettingsHeader("Episodes", isTv = isTv) }
                     if (hasPrev) {
                         item {
                             PlayerSettingsRow(
@@ -5523,313 +6352,89 @@ private fun PlayerSettingsPanel(
                             )
                         }
                     }
-                    // 1.22.4: no Next row here — the ONE
-                    // Next is the bottom button / TV pill
-                    // (Up-next card at episode end).
-                }
-                // 1.17.9: the Playback group's three shapes,
-                // mirroring the This-episode group above.
-                if (isTv && page == null) {
+                    if (onDownloadEpisode != null) {
+                        item {
+                            PlayerSettingsRow(
+                                label = "Download this episode",
+                                selected = false,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("more:download")
+                                    onDownloadEpisode()
+                                },
+                                focusKey = "more:download",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("more:download")
+                            )
+                        }
+                    }
+                    if (onPictureInPicture != null) {
+                        item {
+                            PlayerSettingsRow(
+                                label = "Picture in picture",
+                                selected = false,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = { onPictureInPicture() },
+                                focusKey = "more:pip",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("more:pip")
+                            )
+                        }
+                    }
+                    if (onLockScreen != null) {
+                        item {
+                            PlayerSettingsRow(
+                                label = "Lock screen",
+                                selected = false,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("more:lock")
+                                    onLockScreen()
+                                },
+                                focusKey = "more:lock",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("more:lock")
+                            )
+                        }
+                    }
                     item {
-                        PlayerSettingsSummaryRow(
-                            label = "Playback",
-                            value = "Speed, skip amount, screen fit, sleep",
-                            expanded = false,
+                        PlayerSettingsToggleRow(
+                            label = "Keep playing in background",
+                            checked = backgroundPlay,
                             isTv = isTv,
-                            claimFocus = false,
                             onClick = {
-                                focusRestore.onRowSelected("door:playback")
-                                page = "playback"
+                                focusRestore.onRowSelected("tgl:background")
+                                onBackgroundPlay(!backgroundPlay)
                             },
-                            focusKey = "door:playback",
+                            focusKey = "tgl:background",
                             focusRestore = focusRestore,
-                            focusGate = gateFor("door:playback")
+                            focusGate = gateFor("tgl:background")
                         )
                     }
-                } else if (showPlayback) {
-                    if (isTv) {
-                    item {
-                        PlayerSettingsRow(
-                            label = "‹ All settings",
-                            selected = false,
-                            isTv = isTv,
-                            // Single claimant on this page is
-                            // the Speed row (first row).
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("door:playback")
-                                page = null
-                            },
-                            focusKey = "back:settings",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("back:settings")
-                        )
+                    if (onExternalPlayer != null) {
+                        item {
+                            PlayerSettingsRow(
+                                label = "Open in external player",
+                                selected = false,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("more:external")
+                                    onExternalPlayer()
+                                },
+                                focusKey = "more:external",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("more:external")
+                            )
+                        }
                     }
-                    }
-                    item {
-                        PlayerSettingsGroupHeader(
-                            "Playback",
-                            "Settings that stay the same for every episode.",
-                            isTv = isTv
-                        )
-                    }
-                }
-                if (showPlayback) {
-                item {
-                    PlayerSettingsSummaryRow(
-                        label = "Speed",
-                        value = if (speed == 1f) "Normal (1x)" else "${speed}x",
-                        expanded = expanded == "speed",
-                        isTv = isTv,
-                        claimFocus = isTv && page == "playback",
-                        onClick = {
-                            focusRestore.onRowSelected("sum:speed")
-                            expanded = if (expanded == "speed") null else "speed"
-                        },
-                        focusKey = "sum:speed",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("sum:speed")
-                    )
-                }
-                if (expanded == "speed") {
-                items(7) { i ->
-                    val s = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)[i]
-                    PlayerSettingsRow(
-                        label = if (s == 1f) "Normal (1x)" else "${s}x",
-                        selected = speed == s,
-                        isTv = isTv,
-                        // 1.17.9: entering the Playback page
-                        // lands on its first row.
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("speed:$i")
-                            onSpeed(s)
-                        },
-                        focusKey = "speed:$i",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("speed:$i")
-                    )
-                }
-                }
-                item {
-                    PlayerSettingsSummaryRow(
-                        label = "Aspect ratio",
-                        value = listOf("Fit", "Zoom", "Stretch")
-                            .getOrElse(resizePref) { "Fit" },
-                        expanded = expanded == "fit",
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("sum:fit")
-                            expanded = if (expanded == "fit") null else "fit"
-                        },
-                        focusKey = "sum:fit",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("sum:fit")
-                    )
-                }
-                if (expanded == "fit") {
-                items(3) { i ->
-                    PlayerSettingsRow(
-                        label = listOf("Fit", "Zoom — fill the screen", "Stretch")[i],
-                        selected = resizePref == i,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("resize:$i")
-                            onResize(i)
-                        },
-                        focusKey = "resize:$i",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("resize:$i")
-                    )
-                }
-                }
-                // Volume both faces (1.22.0; was TV-only).
-                item {
-                    PlayerSettingsSummaryRow(
-                        label = "Volume",
-                        value = "${(volumeLevel * 100).toInt()}%",
-                        expanded = expanded == "vol",
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("sum:vol")
-                            expanded = if (expanded == "vol") null else "vol"
-                        },
-                        focusKey = "sum:vol",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("sum:vol")
-                    )
-                }
-                if (expanded == "vol") {
-                    items(4) { i ->
-                        val v = listOf(1f, 0.75f, 0.5f, 0.25f)[i]
-                        PlayerSettingsRow(
-                            label = listOf("100%", "75%", "50%", "25%")[i],
-                            selected = volumeLevel == v,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("vol:$i")
-                                onVolume(v)
-                            },
-                            focusKey = "vol:$i",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("vol:$i")
-                        )
-                    }
-                }
-                if (isTv) {
-                    item {
-                        PlayerSettingsSummaryRow(
-                            label = "Sleep timer",
-                            value = when (sleepSelection) {
-                                0 -> "Off"; -1 -> "End of episode"
-                                else -> "$sleepSelection min"
-                            },
-                            expanded = expanded == "sleep",
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("sum:sleep")
-                                expanded = if (expanded == "sleep") null else "sleep"
-                            },
-                            focusKey = "sum:sleep",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("sum:sleep")
-                        )
-                    }
-                    if (expanded == "sleep") {
-                    items(6) { i ->
-                        val sel = listOf(0, 15, 30, 45, 60, -1)[i]
-                        PlayerSettingsRow(
-                            label = listOf(
-                                "Off", "15 min", "30 min", "45 min", "60 min", "End of episode"
-                            )[i],
-                            selected = sleepSelection == sel,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("sleep:$i")
-                                onSleep(sel)
-                            },
-                            focusKey = "sleep:$i",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("sleep:$i")
-                        )
-                    }
-                    }
-                }
-                // Skip amount (1.17.1, Defect 5 corrected):
-                // how far the seek controls jump — the
-                // viewer's choice, both faces. 10 s default.
-                // This section replaces the TV-only MegaSkip
-                // page (30/60/85/120/180 with its baked-in
-                // +85s pill, removed on the owner's word).
-                item {
-                    PlayerSettingsSummaryRow(
-                        label = "Skip buttons",
-                        value = "$skipAmountSec seconds",
-                        expanded = expanded == "skip",
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("sum:skip")
-                            expanded = if (expanded == "skip") null else "skip"
-                        },
-                        focusKey = "sum:skip",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("sum:skip")
-                    )
-                }
-                if (expanded == "skip") {
-                items(PlayerPrefs.SKIP_AMOUNT_CHOICES.size) { i ->
-                    val sec = PlayerPrefs.SKIP_AMOUNT_CHOICES[i]
-                    PlayerSettingsRow(
-                        label = "$sec seconds",
-                        selected = skipAmountSec == sec,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("skip:$i")
-                            onSkipAmount(sec)
-                        },
-                        focusKey = "skip:$i",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("skip:$i")
-                    )
-                }
-                }
-                // Standing toggles: same keys as Settings,
-                // applied live. OP and ED split (1.22.5).
-                item {
-                    PlayerSettingsRow(
-                        label = "Auto-skip openings: " +
-                            if (autoSkipOp) "On" else "Off",
-                        selected = autoSkipOp,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("tgl:autoskipop")
-                            onAutoSkipOp(!autoSkipOp)
-                        },
-                        focusKey = "tgl:autoskipop",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("tgl:autoskipop")
-                    )
-                }
-                item {
-                    PlayerSettingsRow(
-                        label = "Auto-skip endings: " +
-                            if (autoSkipEd) "On" else "Off",
-                        selected = autoSkipEd,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("tgl:autoskiped")
-                            onAutoSkipEd(!autoSkipEd)
-                        },
-                        focusKey = "tgl:autoskiped",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("tgl:autoskiped")
-                    )
-                }
-                if (onPictureInPicture != null) {
-                    item {
-                        PlayerSettingsRow(
-                            label = "Picture in picture",
-                            selected = false,
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = { onPictureInPicture() },
-                            focusKey = "tgl:pip",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("tgl:pip")
-                        )
-                    }
-                }
-                item {
-                    PlayerSettingsRow(
-                        label = "Play next episode automatically: " +
-                            if (autoplayNext) "On" else "Off",
-                        selected = autoplayNext,
-                        isTv = isTv,
-                        claimFocus = false,
-                        onClick = {
-                            focusRestore.onRowSelected("tgl:autoplay")
-                            onAutoplayNext(!autoplayNext)
-                        },
-                        focusKey = "tgl:autoplay",
-                        focusRestore = focusRestore,
-                        focusGate = gateFor("tgl:autoplay")
-                    )
-                }
                 }
                 item { Spacer(modifier = Modifier.height(24.dp)) }
             }
         }
-        // Exiting panel: input off while it slides out.
         if (exiting) {
             Box(
                 modifier = Modifier.fillMaxSize()
@@ -5839,11 +6444,19 @@ private fun PlayerSettingsPanel(
     }
 }
 
-/**
- * One of the settings sheet's two lead rows (study A12): the
- * choice's name, its CURRENT value, and an open/closed marker.
- * Tapping unfolds the choice's options in place.
- */
+@Composable
+private fun PlayerSettingsNote(text: String, isTv: Boolean) {
+    Text(
+        text,
+        color = Color(0xFFAAAAAA),
+        fontSize = if (isTv) su(14f) else 14.sp,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+    )
+}
+
+/** Option A summary row: label left, value right, chevron.
+ *  TV focus = solid white + black text + halo ring (owner
+ *  spec); phone rows are big tap targets on the dark panel. */
 @Composable
 private fun PlayerSettingsSummaryRow(
     label: String,
@@ -5854,12 +6467,10 @@ private fun PlayerSettingsSummaryRow(
     onClick: () -> Unit,
     focusKey: String? = null,
     focusRestore: PanelFocusRestore? = null,
-    focusGate: FocusGate? = null
+    focusGate: FocusGate? = null,
+    showChevron: Boolean = true,
+    enabled: Boolean = true
 ) {
-    // Focus restoration (1.2.0): if this row's key is the pending
-    // one, claim focus back and clear the key. (1.17.5: the
-    // claim is attach-gated; 1.17.10: through the panel's
-    // per-key counted FocusGate, tracked on this very node.)
     if (focusKey != null && focusRestore != null && focusGate != null) {
         val pending = focusRestore.pendingKey
         LaunchedEffect(pending) {
@@ -5869,112 +6480,180 @@ private fun PlayerSettingsSummaryRow(
             }
         }
     }
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+    var focused by remember { mutableStateOf(false) }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
-            // 1.17.1 (Item 8): the panel's landing row
-            // claims with the retrying claim — a lost
-            // single-shot race left focus on the scrim,
-            // whose OK dismisses the panel.
-            .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
-            .then(if (focusGate != null) Modifier.focusGate(focusGate) else Modifier)
+            .height(if (isTv) du(56f) else 56.dp)
+            .then(
+                if (claimFocus) {
+                    Modifier.tvClaimFocusUntilDelivered(isTv)
+                } else {
+                    Modifier
+                }
+            )
+            .then(
+                if (focusGate != null) Modifier.focusGate(focusGate)
+                else Modifier
+            )
             .onFocusChanged { state ->
-                if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
+                focused = state.isFocused
+                if (state.isFocused && focusKey != null) {
+                    focusRestore?.onRowFocused(focusKey)
+                }
             }
-            .tvFocus(isTv, shape, focusedScale = 1.05f)
             .clip(shape)
-            .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp),
+            .background(if (isTv && focused) AccentStore.current.color else Color.Transparent)
+            .then(
+                if (isTv && focused) {
+                    Modifier.border(du(3f), AccentStore.current.color, shape)
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = if (isTv) du(14f) else 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val main = if (isTv && focused) AccentStore.onColor else Color.White
+        val sub = if (isTv && focused) {
+            Color(0xFF444444)
+        } else {
+            Color(0xFFAAAAAA)
+        }
         Text(
             label,
-            color = Color.White,
-            fontSize = 18.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            color = main,
+            fontSize = if (isTv) su(18f) else 18.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             value,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 15.sp,
+            color = sub,
+            fontSize = if (isTv) su(16f) else 16.sp,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.weight(1f)
+        )
+        if (showChevron) {
+            Text(
+                if (expanded) "▾" else "›",
+                color = if (isTv && focused) Color.Black else Color(0xFF777777),
+                fontSize = if (isTv) su(18f) else 18.sp,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+        }
+    }
+}
+
+/** Option A group header: small grey caps, as the mockup. */
+@Composable
+private fun PlayerSettingsGroupHeader(text: String, isTv: Boolean) {
+    Text(
+        text,
+        color = Color(0xFF8F8F9A),
+        fontSize = if (isTv) su(12f) else 12.sp,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+        letterSpacing = if (isTv) su(2f) else 2.sp,
+        modifier = Modifier.padding(
+            start = if (isTv) du(12f) else 12.dp,
+            top = if (isTv) du(16f) else 16.dp,
+            bottom = if (isTv) du(4f) else 4.dp
+        )
+    )
+}
+
+/** Option A toggle row: label left, switch right. */
+@Composable
+private fun PlayerSettingsToggleRow(
+    label: String,
+    checked: Boolean,
+    isTv: Boolean,
+    onClick: () -> Unit,
+    focusKey: String? = null,
+    focusRestore: PanelFocusRestore? = null,
+    focusGate: FocusGate? = null
+) {
+    if (focusKey != null && focusRestore != null && focusGate != null) {
+        val pending = focusRestore.pendingKey
+        LaunchedEffect(pending) {
+            if (pending == focusKey) {
+                focusGate.claim()
+                focusRestore.onRowFocused(focusKey)
+            }
+        }
+    }
+    var focused by remember { mutableStateOf(false) }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (isTv) du(56f) else 56.dp)
+            .then(
+                if (focusGate != null) Modifier.focusGate(focusGate)
+                else Modifier
+            )
+            .onFocusChanged { state ->
+                focused = state.isFocused
+                if (state.isFocused && focusKey != null) {
+                    focusRestore?.onRowFocused(focusKey)
+                }
+            }
+            .clip(shape)
+            .background(if (isTv && focused) AccentStore.current.color else Color.Transparent)
+            .then(
+                if (isTv && focused) {
+                    Modifier.border(du(3f), AccentStore.current.color, shape)
+                } else {
+                    Modifier
+                }
+            )
+            .clickable { onClick() }
+            .padding(horizontal = if (isTv) du(14f) else 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            color = if (isTv && focused) AccentStore.onColor else Color.White,
+            fontSize = if (isTv) su(18f) else 18.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Text(if (expanded) "▴" else "▾", color = Color.White, fontSize = 16.sp)
-    }
-}
-
-/**
- * A GROUP title in the settings panel (1.17.1, Item 9):
- * the two groups — "This episode" / "Playback" — are the
- * panel's mental map, so they read bigger and plainer than
- * the section headers inside them, with one short line
- * saying what belongs there. [first] trims the top gap for
- * the group that opens the panel.
- */
-@Composable
-private fun PlayerSettingsGroupHeader(
-    text: String,
-    desc: String,
-    isTv: Boolean,
-    first: Boolean = false
-) {
-    Column(
-        modifier = Modifier.padding(
-            top = if (first) {
-                if (isTv) du(6f) else 6.dp
+        // Switch: violet on, grey off, white thumb (mockup).
+        Box(
+            modifier = Modifier
+                .width(if (isTv) du(52f) else 52.dp)
+                .height(if (isTv) du(30f) else 30.dp)
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(15.dp))
+                .background(
+                    if (checked) AccentStore.current.color else Color(0xFF3A3A42)
+                )
+                .padding(3.dp),
+            contentAlignment = if (checked) {
+                Alignment.CenterEnd
             } else {
-                if (isTv) du(30f) else 30.dp
-            },
-            bottom = if (isTv) du(4f) else 4.dp
-        )
-    ) {
-        Text(
-            text,
-            color = Color.White,
-            fontSize = if (isTv) su(19f) else 20.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-        )
-        Text(
-            desc,
-            color = Color.White.copy(alpha = 0.55f),
-            fontSize = if (isTv) su(12f) else 13.sp,
-            modifier = Modifier.padding(top = if (isTv) du(2f) else 2.dp)
-        )
+                Alignment.CenterStart
+            }
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(if (isTv) du(24f) else 24.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(Color.White)
+            )
+        }
     }
 }
 
-@Composable
-private fun PlayerSettingsHeader(text: String, isTv: Boolean = false) {
-    if (isTv) {
-        // TV menu section header (spec §3.7): 13u/600, white 54%,
-        // letter-spacing 1.1u, uppercase.
-        Text(
-            text.uppercase(),
-            color = Color.White.copy(alpha = 0.54f),
-            fontSize = su(13f),
-            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-            letterSpacing = su(1.1f),
-            modifier = Modifier.padding(top = du(18f), bottom = du(6f))
-        )
-        return
-    }
-    // White, not violet (accent discipline, 1.1.9): a section
-    // header is not one of the accent's four jobs.
-    Text(
-        text,
-        color = Color.White,
-        fontSize = 15.sp,
-        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-        modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
-    )
-}
-
+/** Option A choice row: label + check when selected. TV focus
+ *  = solid white + black text + halo ring. */
 @Composable
 private fun PlayerSettingsRow(
     label: String,
@@ -5986,10 +6665,6 @@ private fun PlayerSettingsRow(
     focusRestore: PanelFocusRestore? = null,
     focusGate: FocusGate? = null
 ) {
-    // Focus restoration (1.2.0): if this row's key is the pending
-    // one, claim focus back and clear the key. (1.17.5: the
-    // claim is attach-gated; 1.17.10: through the panel's
-    // per-key counted FocusGate, tracked on this very node.)
     if (focusKey != null && focusRestore != null && focusGate != null) {
         val pending = focusRestore.pendingKey
         LaunchedEffect(pending) {
@@ -5999,97 +6674,76 @@ private fun PlayerSettingsRow(
             }
         }
     }
-    if (isTv) {
-        var tvFocused by remember { mutableStateOf(false) }
-        val tvShape = androidx.compose.foundation.shape.RoundedCornerShape(du(4f))
-        val accent = AccentStore.current.color
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
-                .then(if (focusGate != null) Modifier.focusGate(focusGate) else Modifier)
-                .onFocusChanged { state ->
-                    tvFocused = state.isFocused
-                    if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
-                }
-                .clip(tvShape)
-                // 1.17.1 (Item 9): a selected TV row also
-                // carries a quiet fill when unfocused — the
-                // check alone was easy to miss when scanning
-                // the panel; the phone rows already read
-                // selected by their fill.
-                .background(
-                    when {
-                        tvFocused -> accent
-                        selected -> Color.White.copy(alpha = 0.10f)
-                        else -> Color.Transparent
-                    }
-                )
-                .then(
-                    if (tvFocused) {
-                        // 1.17.11 (focus visibility): the
-                        // accent fill gains a white ring, so
-                        // focused vs selected differ on the
-                        // ring as well as the fill strength.
-                        Modifier.border(du(2.5f), Color.White, tvShape)
-                    } else {
-                        Modifier
-                    }
-                )
-                .clickable { onClick() }
-                .padding(horizontal = du(16f), vertical = du(16f)),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                label,
-                color = if (tvFocused) Color(0xFF0B0B10) else Color.White,
-                fontSize = su(17f),
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (selected) {
-                Icon(
-                    Icons.Filled.Check,
-                    contentDescription = "Selected",
-                    tint = if (tvFocused) Color(0xFF0B0B10) else accent,
-                    modifier = Modifier.size(du(18f))
-                )
-            }
-        }
-        return
-    }
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+    var focused by remember { mutableStateOf(false) }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp)
-            .then(if (claimFocus) Modifier.tvClaimFocusUntilDelivered(isTv) else Modifier)
-            .then(if (focusGate != null) Modifier.focusGate(focusGate) else Modifier)
+            .height(if (isTv) du(52f) else 52.dp)
+            .then(
+                if (claimFocus) {
+                    Modifier.tvClaimFocusUntilDelivered(isTv)
+                } else {
+                    Modifier
+                }
+            )
+            .then(
+                if (focusGate != null) Modifier.focusGate(focusGate)
+                else Modifier
+            )
             .onFocusChanged { state ->
-                if (state.isFocused && focusKey != null) focusRestore?.onRowFocused(focusKey)
+                focused = state.isFocused
+                if (state.isFocused && focusKey != null) {
+                    focusRestore?.onRowFocused(focusKey)
+                }
             }
-            .tvFocus(isTv, shape, focusedScale = 1.02f)
             .clip(shape)
-            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
+            .background(
+                when {
+                    isTv && focused -> AccentStore.current.color
+                    selected -> Color.White.copy(alpha = 0.10f)
+                    else -> Color.Transparent
+                }
+            )
+            .then(
+                if (isTv && focused) {
+                    Modifier.border(du(3f), AccentStore.current.color, shape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable { onClick() }
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = if (isTv) du(14f) else 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             label,
-            color = Color.White,
-            fontSize = 17.sp,
+            color = if (isTv && focused) AccentStore.onColor else Color.White,
+            fontSize = if (isTv) su(17f) else 17.sp,
+            fontWeight = if (selected) {
+                androidx.compose.ui.text.font.FontWeight.Bold
+            } else {
+                androidx.compose.ui.text.font.FontWeight.Medium
+            },
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         if (selected) {
-            Icon(Icons.Filled.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = "Selected",
+                tint = if (isTv && focused) {
+                    AccentStore.onColor
+                } else {
+                    AccentStore.current.color
+                },
+                modifier = Modifier.size(if (isTv) du(20f) else 20.dp)
+            )
         }
     }
 }
+
 
 
 /**
@@ -6210,7 +6864,9 @@ private fun TvChromeBottomBar(
     onSeekBy: (Long) -> Unit,
     onEpisodes: () -> Unit,
     onSettings: () -> Unit = {},
-    onAudioSubs: () -> Unit,
+    onAudio: () -> Unit,
+    onSubtitles: () -> Unit,
+    onQuality: () -> Unit,
     onNextEpisode: (() -> Unit)?,
     // 1.17.9: the bar finally carries transport — a
     // Pause/Play pill leads the pill row (the bar's KDoc
@@ -6286,6 +6942,7 @@ private fun TvChromeBottomBar(
             Spacer(modifier = Modifier.height(du(18f)))
             Row(
                 modifier = Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .focusRequester(pillRowRequester)
                     .focusGroup()
                     .focusRestorer(),
@@ -6303,7 +6960,9 @@ private fun TvChromeBottomBar(
                     seekGate = seekGate, isFirst = true
                 )
                 TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes, seekGate = seekGate)
-                TvControlPill(label = "Audio & subs", icon = Icons.Filled.Audiotrack, onClick = onAudioSubs, seekGate = seekGate)
+                TvControlPill(label = "Audio", icon = Icons.Filled.Audiotrack, onClick = onAudio, seekGate = seekGate)
+                TvControlPill(label = "Subs", icon = Icons.Filled.Subtitles, onClick = onSubtitles, seekGate = seekGate)
+                TvControlPill(label = "Quality", icon = Icons.Filled.HighQuality, onClick = onQuality, seekGate = seekGate)
                 // 1.22.2: a real Settings gear pill on TV —
                 // the panel was only reachable through
                 // Audio & subs, and the gear existed only
@@ -6873,6 +7532,93 @@ private fun TvSourcesPanel(
  * dismiss scrim (the settings panel's shape). The active key
  * is marked "Playing"; a tap switches, the scrim dismisses.
  */
+/** Phone episode list (1.22.6): the MORE row's door on phone;
+ *  TV keeps TvEpisodesPanel. Same data, phone-sized panel. */
+@Composable
+private fun PhoneEpisodesPanel(
+    episodeNumbers: List<Int>,
+    currentEpisode: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .focusProperties { canFocus = false }
+            .clickable { onDismiss() }
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(300.dp)
+                .background(Color(0xFF121216))
+                .focusTrap()
+                .clickable(
+                    interactionSource = remember {
+                        androidx.compose.foundation.interaction
+                            .MutableInteractionSource()
+                    },
+                    indication = null
+                ) { }
+                .padding(horizontal = 22.dp, vertical = 20.dp)
+        ) {
+            Text(
+                "Episodes",
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+            )
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.padding(top = 8.dp)
+            ) {
+                items(episodeNumbers.size) { i ->
+                    val n = episodeNumbers[i]
+                    val current = n == currentEpisode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(
+                                androidx.compose.foundation.shape
+                                    .RoundedCornerShape(12.dp)
+                            )
+                            .background(
+                                if (current) {
+                                    Color.White.copy(alpha = 0.12f)
+                                } else {
+                                    Color.Transparent
+                                }
+                            )
+                            .clickable { onSelect(n) }
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Episode $n",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = if (current) {
+                                androidx.compose.ui.text.font.FontWeight.Bold
+                            } else {
+                                androidx.compose.ui.text.font.FontWeight.Medium
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (current) {
+                            Text(
+                                "Playing",
+                                color = Color(0xFFAAAAAA),
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun PhoneSourcesPanel(
     options: List<PlayerSourceOption>,

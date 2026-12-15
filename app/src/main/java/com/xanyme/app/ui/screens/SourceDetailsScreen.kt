@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.AccentStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -527,8 +528,8 @@ fun SourceDetailsScreen(
                         // primary can be white and washed the
                         // label out white-on-white (owner photo).
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color.Black
+                            containerColor = AccentStore.current.color,
+                            contentColor = AccentStore.onColor
                         ),
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
@@ -748,8 +749,8 @@ fun SourceDetailsScreen(
                             play(ep)
                         },
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color.Black
+                            containerColor = AccentStore.current.color,
+                            contentColor = AccentStore.onColor
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier

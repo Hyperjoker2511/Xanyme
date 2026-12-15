@@ -702,7 +702,7 @@ fun SourcesScreen(
                 )
             }
         } else {
-            items(installedShown, key = { it.id }) { src ->
+            items(installedShown, key = { "inst-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.id }) { src ->
                 // 1.17.9: the wrapper reports this row's focus
                 // to the neighbour-focus memory; the row
                 // registers its claim target with it (below).
@@ -1022,7 +1022,7 @@ fun SourcesScreen(
                             modifier = Modifier.padding(top = 20.dp, bottom = 4.dp)
                         )
                     }
-                    items(langSources, key = { it.id }) { src ->
+                    items(langSources, key = { "avail-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl + "|" + it.id }) { src ->
                         val doInstall: () -> Unit = {
                             scope.launch {
                                 installingIds = installingIds + src.id

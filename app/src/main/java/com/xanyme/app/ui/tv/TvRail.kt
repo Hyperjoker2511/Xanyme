@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.tv
 
+import com.xanyme.app.ui.theme.AccentStore
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -326,7 +327,7 @@ private fun RailItem(
     // pill's size spring — they used to snap white/black
     // in one frame while the width was still growing.
     val pillFill by animateColorAsState(
-        targetValue = if (lit) Color.White else Color.Transparent,
+        targetValue = if (lit) AccentStore.current.color else Color.Transparent,
         animationSpec = if (focused) {
             TvMotion.enter(TvMotion.Duration.Focus)
         } else {
@@ -335,7 +336,7 @@ private fun RailItem(
         label = "railPillFill"
     )
     val iconTint by animateColorAsState(
-        targetValue = if (lit) Color.Black else Color.White.copy(alpha = 0.62f),
+        targetValue = if (lit) AccentStore.onColor else Color.White.copy(alpha = 0.62f),
         animationSpec = if (focused) {
             TvMotion.enter(TvMotion.Duration.Focus)
         } else {

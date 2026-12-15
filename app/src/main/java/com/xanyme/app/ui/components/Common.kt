@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.components
 
+import com.xanyme.app.ui.theme.AppearanceStore
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -579,7 +580,7 @@ fun PosterCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().height(height)
             )
-            if (!isTv && badge == null) {
+            if (!isTv && badge == null && AppearanceStore.cardScore) {
                 media.scoreText()?.let { sc ->
                     Box(
                         modifier = Modifier
@@ -657,7 +658,7 @@ fun PosterCard(
                 .height(if (isTv) 48.dp else 34.dp)
         )
         val sub = subtitle ?: run {
-            val score = media.scoreText()?.let { "★ $it" }
+            val score = if (AppearanceStore.cardScore) media.scoreText()?.let { "★ $it" } else null
             val eps = media.episodes?.let { "$it Ep" }
             listOfNotNull(score, eps).joinToString("  •  ")
         }

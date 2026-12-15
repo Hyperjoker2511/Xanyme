@@ -369,10 +369,13 @@ class MainActivity : ComponentActivity() {
         // launches the supervisor — startup is never delayed.
         com.xanyme.app.data.AniListSync.onAppOpen(this)
         com.xanyme.app.ui.theme.AccentStore.init(this)
+        com.xanyme.app.ui.theme.AppearanceStore.init(this)
         setContent {
             XanymeTheme(
                 darkTheme = true,
-                accent = com.xanyme.app.ui.theme.AccentStore.current.color
+                amoled = com.xanyme.app.ui.theme.AppearanceStore.amoled,
+                accent = com.xanyme.app.ui.theme.AccentStore.current.color,
+                onAccent = com.xanyme.app.ui.theme.AccentStore.onColor
             ) {
                 // Black-on-black fix (owner photo: Downloads
                 // title/show name unreadable): the default

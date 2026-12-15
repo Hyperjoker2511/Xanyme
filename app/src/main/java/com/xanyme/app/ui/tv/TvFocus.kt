@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.tv
 
+import com.xanyme.app.ui.theme.AccentStore
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -195,7 +196,7 @@ fun Modifier.tvPillFocus(
     // Fill fades with the scale — it used to snap white
     // around the animated grow.
     val fill = animateColorAsState(
-        targetValue = if (focused) Color.White else Color.Transparent,
+        targetValue = if (focused) AccentStore.current.color else Color.Transparent,
         animationSpec = if (focused) {
             TvMotion.enter(TvMotion.Duration.Focus)
         } else {

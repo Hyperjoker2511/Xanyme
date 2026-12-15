@@ -2760,7 +2760,7 @@ private fun TvHeaderTab(
     // size jump below, never by fill strength.
     var focused by remember { mutableStateOf(false) }
     val textColor = when {
-        focused || selected -> Color.Black
+        focused || selected -> AccentStore.onColor
         else -> Color.White.copy(alpha = 0.75f)
     }
     // 1.17.9 (owner: "hard to navigate, I can't see what
@@ -2805,7 +2805,7 @@ private fun TvHeaderTab(
         label = "headerTabRingAlpha"
     )
     val shownFill = if (focused || selected) {
-        Color.White
+        AccentStore.current.color
     } else {
         Color.Transparent
     }
@@ -2825,7 +2825,7 @@ private fun TvHeaderTab(
                     // pill's own shape.
                     val gap = 6.dp.toPx()
                     drawRoundRect(
-                        color = Color.White.copy(alpha = ringAlpha),
+                        color = AccentStore.current.color.copy(alpha = ringAlpha),
                         topLeft = androidx.compose.ui.geometry.Offset(-gap, -gap),
                         size = androidx.compose.ui.geometry.Size(
                             size.width + 2 * gap,
@@ -3098,7 +3098,7 @@ fun TvHero(
                                     .width(du(TvHomeSpec.EYEBROW_BAR_W))
                                     .height(du(TvHomeSpec.EYEBROW_BAR_H))
                                     .clip(RoundedCornerShape(du(1.5f)))
-                                    .background(Color.White)
+                                    .background(AccentStore.current.color)
                             )
                             Text(
                                 text = "FEATURED",
@@ -3385,7 +3385,7 @@ private fun TvHeroButton(
         modifier = Modifier
             .height(du(TvHomeSpec.HERO_BTN_H))
             .clip(shape)
-            .background(if (primary) Color.White else Color.White.copy(alpha = 0.16f))
+            .background(if (primary) AccentStore.current.color else Color.White.copy(alpha = 0.16f))
             .then(
                 if (primary) {
                     Modifier
@@ -3539,7 +3539,7 @@ internal fun TvPosterRow(
             contentPadding = PaddingValues(0.dp),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
-            items(items, key = { it.id }) { media ->
+            itemsIndexed(items, key = { i, it -> "home-${it.id}-$i" }) { _, media ->
                 val index = items.indexOf(media)
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
@@ -3833,7 +3833,7 @@ private fun TvContinueWatchingRow(
             contentPadding = PaddingValues(0.dp),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.CW_GAP))
         ) {
-            items(items, key = { it.first.id }) { (media, progress) ->
+            itemsIndexed(items, key = { i, it -> "cw-${it.first.id}-$i" }) { _, (media, progress) ->
                 val index = items.indexOfFirst { it.first.id == media.id }
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
@@ -4702,10 +4702,10 @@ fun HeroBanner(
         ) {
             Box(
                 modifier = Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
-                    .background(Color.White),
+                    .background(AccentStore.current.color),
                 contentAlignment = Alignment.Center
             ) {
-                Text("X", color = Color.Black, fontSize = 19.sp,
+                Text("X", color = AccentStore.onColor, fontSize = 19.sp,
                     fontWeight = FontWeight.ExtraBold)
             }
             Text("Xanyme", color = Color.White, fontSize = 22.sp,
@@ -4832,7 +4832,7 @@ fun HeroBanner(
                                             alpha = 0.35f + 0.65f * dotP
                                         }
                                         .clip(RoundedCornerShape(50))
-                                        .background(Color.White)
+                                        .background(AccentStore.current.color)
                                 )
                             }
                         }
@@ -4884,7 +4884,7 @@ fun ContinueWatchingRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
         ) {
-            itemsIndexed(items, key = { _, it -> it.first.id }) { _, (m, p) ->
+            itemsIndexed(items, key = { i, it -> "cw2-${it.first.id}-$i" }) { _, (m, p) ->
                 Column(modifier = Modifier.width(232.dp)) {
                     Box(
                         modifier = Modifier
@@ -4922,7 +4922,7 @@ fun ContinueWatchingRow(
                                     modifier = Modifier
                                         .fillMaxWidth((p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f))
                                         .height(4.dp)
-                                        .background(Color.White)
+                                        .background(AccentStore.current.color)
                                 )
                             }
                         }
@@ -5009,7 +5009,7 @@ fun HomeRow(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
         ) {
-            itemsIndexed(items, key = { _, it -> it.id }) { _, m ->
+            itemsIndexed(items, key = { i, it -> "row-${it.id}-$i" }) { _, m ->
                 PosterCard(
                     media = m,
                     width = cardW,

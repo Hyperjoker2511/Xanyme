@@ -287,14 +287,14 @@ fun MobileSegmented(
             Box(
                 modifier = Modifier.weight(1f).height(40.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(if (selected) Pack.Card2 else Color.Transparent)
+                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
                     .packPress { onSelect(i) }
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     label,
-                    color = if (selected) Pack.Text else Pack.Muted,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary else Pack.Muted,
                     fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, softWrap = false,
                     overflow = TextOverflow.Ellipsis

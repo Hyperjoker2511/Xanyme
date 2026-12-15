@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
@@ -677,7 +678,7 @@ fun SearchScreen(
             verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            gridItems(results, key = { it.id }) { m ->
+            gridItemsIndexed(results, key = { i, it -> "search-${it.id}-$i" }) { _, m ->
                 PosterCard(
                     media = m, width = cardW, height = cardH,
                     onClick = {
@@ -1142,7 +1143,7 @@ private fun TvSearchContent(
                             verticalArrangement = Arrangement.spacedBy(du(22f)),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            gridItems(results, key = { it.id }) { m ->
+                            gridItemsIndexed(results, key = { i, it -> "search-${it.id}-$i" }) { _, m ->
                                 TvMediaPosterCell(
                                     media = m,
                                     cellWidthU = cellWidthU,

@@ -128,6 +128,7 @@ import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.AccentPreset
 import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.theme.AppearanceStore
 
 // Material 3 motion tokens (PLAYER-M3-SPEC-150, the 1.5.0 player
 // language the owner named as this screen's reference): Emphasized
@@ -525,6 +526,18 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var settingsQuery by rememberSaveable { mutableStateOf("") }
     fun settingsMatches(keywords: String): Boolean =
         settingsSearchMatches(settingsQuery, keywords)
+    // 1.22.6: separate section doors like Xreader (Account /
+    // Playback / Video / Sources / Downloads / Appearance /
+    // About). Blank query + no section = doors only; a section
+    // shows only its rows; searching shows matching rows
+    // across ALL sections with their group headers. Every row
+    // keeps its exact consumer — only visibility is gated.
+    var phoneSection by rememberSaveable { mutableStateOf<String?>(null) }
+    fun sectionVisible(section: String): Boolean =
+        settingsQuery.isNotBlank() || phoneSection == section
+    BackHandler(enabled = phoneSection != null && settingsQuery.isBlank()) {
+        phoneSection = null
+    }
     val settingsSearchEmpty = settingsQuery.isNotBlank() &&
         SETTINGS_SEARCH_KEYS.none { settingsMatches(it) }
     LazyColumn(
@@ -567,8 +580,41 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 modifier = Modifier.padding(vertical = 12.dp)
             )
         }
-        if (settingsMatches("accounts sync anilist myanimelist tracker")) item { SettingGroup("Accounts & sync") }
-        if (settingsMatches("anilist account sync sign in")) item {
+        if (settingsQuery.isBlank() && phoneSection == null) {
+            val doors = listOf(
+                Triple("account", "Account", "AniList, MyAnimeList and sync"),
+                Triple("playback", "Playback", "Autoplay, skip, buffer and audio"),
+                Triple("video", "Video", "Subtitles and subtitle language"),
+                Triple("sources", "Sources", "Connection and DNS"),
+                Triple("downloads", "Downloads", "Downloaded episodes on this device"),
+                Triple("appearance", "Appearance", "Accent colour, screen and poster size"),
+                Triple("about", "About", "Backup, help, version and updates")
+            )
+            items(doors.size) { i ->
+                val door = doors[i]
+                SettingRow(door.second, door.third, "›", isTv = false) {
+                    phoneSection = door.first
+                }
+            }
+        }
+        if (settingsQuery.isBlank() && phoneSection != null) item {
+            SettingRow(
+                "‹ All settings",
+                when (phoneSection) {
+                    "account" -> "Account"
+                    "playback" -> "Playback"
+                    "video" -> "Video"
+                    "sources" -> "Sources"
+                    "downloads" -> "Downloads"
+                    "appearance" -> "Appearance"
+                    else -> "About"
+                },
+                "",
+                isTv = false
+            ) { phoneSection = null }
+        }
+        if (settingsMatches("accounts sync anilist myanimelist tracker") && sectionVisible("account")) item { SettingGroup("Account") }
+        if (settingsMatches("anilist account sync sign in") && sectionVisible("account")) item {
             AniListDoor(
                 isTv = isTv,
                 authTick = aniListAuthTick,
@@ -577,7 +623,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 onAuthChanged = { aniListAuthTick++ }
             )
         }
-        if (settingsMatches("myanimelist mal account sync sign in")) item {
+        if (settingsMatches("myanimelist mal account sync sign in") && sectionVisible("account")) item {
             MalDoor(
                 isTv = isTv,
                 authTick = malAuthTick,
@@ -586,7 +632,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 onAuthChanged = { malAuthTick++ }
             )
         }
-        if (settingsMatches("primary tracker anilist myanimelist")) item {
+        if (settingsMatches("primary tracker anilist myanimelist") && sectionVisible("account")) item {
             PrimaryTrackerSegmented(
                 primaryTracker = primaryTracker,
                 onPrimaryTrackerChange = {
@@ -595,8 +641,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             )
         }
-        if (settingsMatches("playback autoplay auto-skip buffer cache audio")) item { SettingGroup("Playback") }
-        if (settingsMatches("autoplay next episode")) item {
+        if (settingsMatches("playback autoplay auto-skip buffer cache audio") && sectionVisible("playback")) item { SettingGroup("Playback") }
+        if (settingsMatches("autoplay next episode") && sectionVisible("playback")) item {
             SettingSwitch(
                 "Autoplay next episode", "Start the next episode automatically", autoplay,
                 isTv = isTv
@@ -605,7 +651,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
             }
         }
-        if (settingsMatches("auto-skip openings intro skip")) item {
+        if (settingsMatches("auto-skip openings intro skip") && sectionVisible("playback")) item {
             SettingSwitch(
                 "Auto-skip openings",
                 "Skip openings automatically when their times are known — off keeps the manual Skip button",
@@ -616,7 +662,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putBoolean("auto_skip_op_enabled", it).apply()
             }
         }
-        if (settingsMatches("auto-skip endings outro skip")) item {
+        if (settingsMatches("auto-skip endings outro skip") && sectionVisible("playback")) item {
             SettingSwitch(
                 "Auto-skip endings",
                 "Skip endings automatically when their times are known — off keeps the manual Skip button",
@@ -627,7 +673,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putBoolean("auto_skip_ed_enabled", it).apply()
             }
         }
-        if (settingsMatches("delete watched downloads")) item {
+        if (settingsMatches("downloads delete watched") && sectionVisible("downloads")) item { SettingGroup("Downloads") }
+        if (settingsMatches("delete watched downloads") && sectionVisible("downloads")) item {
             SettingSwitch(
                 "Delete watched downloads",
                 "Remove a downloaded episode from this device after you finish watching it",
@@ -638,7 +685,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putBoolean("delete_watched_downloads", it).apply()
             }
         }
-        if (settingsMatches("buffer playback")) item {
+        if (settingsMatches("buffer playback") && sectionVisible("playback")) item {
             SettingChoiceRow(
                 "Buffer",
                 "How much video is kept ready ahead of the picture",
@@ -656,7 +703,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
-        if (settingsMatches("playback cache clear storage")) item {
+        if (settingsMatches("playback cache clear storage") && sectionVisible("playback")) item {
             SettingRow(
                 "Playback cache",
                 "Video kept on this device for smoother replay",
@@ -670,7 +717,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        if (settingsMatches("audio language")) item {
+        if (settingsMatches("audio language") && sectionVisible("playback")) item {
             SettingChoiceRow(
                 "Audio language",
                 "The dub language new episodes try first, when the source offers it",
@@ -683,15 +730,15 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, it).apply()
             }
         }
-        if (settingsMatches("subtitles language")) item { SettingGroup("Subtitles") }
-        if (settingsMatches("subtitles by default")) item {
+        if (settingsMatches("subtitles language") && sectionVisible("video")) item { SettingGroup("Video & subtitles") }
+        if (settingsMatches("subtitles by default") && sectionVisible("video")) item {
             SettingSwitch("Subtitles by default", "Show subtitles when the source offers them", subtitlesOn, isTv = isTv) {
                 subtitlesOn = it
                 storedSubPref = if (it) "auto" else "off"
                 playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, storedSubPref).apply()
             }
         }
-        if (settingsMatches("subtitle language")) item {
+        if (settingsMatches("subtitle language") && sectionVisible("video")) item {
             SettingChoiceRow(
                 "Subtitle language",
                 "The subtitle language new episodes try first, when the source offers it",
@@ -704,8 +751,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, it).apply()
             }
         }
-        if (settingsMatches("connection dns")) item { SettingGroup("Connection — DNS") }
-        if (settingsMatches("dns connection https cloudflare google custom")) item {
+        if (settingsMatches("connection dns") && sectionVisible("sources")) item { SettingGroup("Sources & network") }
+        if (settingsMatches("dns connection https cloudflare google custom") && sectionVisible("sources")) item {
             SettingChoiceRow(
                 "DNS-over-HTTPS",
                 if (
@@ -740,12 +787,12 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        if (settingsMatches("screen poster size")) item { SettingGroup("Screen") }
+        if (settingsMatches("screen poster size") && sectionVisible("appearance")) item { SettingGroup("Screen") }
         // No phone "Screen edges" row: SafeMargins.margin() is a
         // fixed 20dp on phone, so the calibration changed
         // nothing here — a dead control. It stays on the TV
         // Interface page, where overscan is real.
-        if (settingsMatches("poster size screen")) item {
+        if (settingsMatches("poster size screen") && sectionVisible("appearance")) item {
             SettingChoiceRow(
                 "Poster size",
                 "How big posters are on Home and in your library",
@@ -758,8 +805,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 PosterSizeSetting.select(context, it)
             }
         }
-        if (settingsMatches("theme accent colour color")) item { SettingGroup("Theme") }
-        if (settingsMatches("accent colour color theme")) item {
+        if (settingsMatches("theme accent colour color") && sectionVisible("appearance")) item { SettingGroup("Theme") }
+        if (settingsMatches("accent colour color theme") && sectionVisible("appearance")) item {
             // One row + the swatch dialog (the dialog existed but
             // only the TV hub could open it; the phone showed a
             // wall of preset chips instead).
@@ -771,8 +818,24 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "Change"
             ) { accentOpen = true }
         }
-        if (settingsMatches("help diagnostics self-test")) item { SettingGroup("Help") }
-        if (settingsMatches("diagnostics help")) item {
+        if (settingsMatches("amoled black oled theme") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "AMOLED black",
+                "True-black background for OLED screens",
+                AppearanceStore.amoled,
+                isTv = isTv
+            ) { AppearanceStore.setAmoled(context, it) }
+        }
+        if (settingsMatches("card score rating show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Show score on cards",
+                "The star rating on poster cards",
+                AppearanceStore.cardScore,
+                isTv = isTv
+            ) { AppearanceStore.setCardScore(context, it) }
+        }
+        if (settingsMatches("help diagnostics self-test") && sectionVisible("about")) item { SettingGroup("Help") }
+        if (settingsMatches("diagnostics help") && sectionVisible("about")) item {
             SettingRow(
                 "Diagnostics",
                 "Saved details of source and playback problems — the app keeps the evidence itself",
@@ -781,7 +844,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "View"
             ) { onOpenDiagnostics() }
         }
-        if (settingsMatches("install self-test sources help")) item {
+        if (settingsMatches("install self-test sources help") && sectionVisible("about")) item {
             SettingRow(
                 "Install self-test",
                 "Runs the four-leg check — search, episodes, video links, play link — on every switched-on source",
@@ -814,8 +877,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        if (settingsMatches("your data backup restore")) item { SettingGroup("Your data") }
-        if (settingsMatches("back up backup data")) item {
+        if (settingsMatches("your data backup restore") && sectionVisible("about")) item { SettingGroup("Your data") }
+        if (settingsMatches("back up backup data") && sectionVisible("about")) item {
             SettingRow(
                 "Back up my data",
                 "Library, progress, source picks and settings in one file, at ${com.xanyme.app.data.BackupStore.displayPath(context)}",
@@ -838,7 +901,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        if (settingsMatches("restore backup data")) item {
+        if (settingsMatches("restore backup data") && sectionVisible("about")) item {
             SettingRow(
                 "Restore from backup",
                 "Restoring adds what's in the backup and overwrites the same shows here — it never deletes anything",
@@ -876,7 +939,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         }
         if (backupStatus != null) {
-            if (settingsMatches("backup restore data")) item {
+            if (settingsMatches("backup restore data") && sectionVisible("about")) item {
                 Text(
                     backupStatus!!,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -885,8 +948,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
-        if (settingsMatches("about update telegram version")) item { SettingGroup("About") }
-        if (settingsMatches("update check version about")) item {
+        if (settingsMatches("about update telegram version") && sectionVisible("about")) item { SettingGroup("About") }
+        if (settingsMatches("update check version about") && sectionVisible("about")) item {
             SettingRow(
                 "Update",
                 "Xanyme checks GitHub for a newer version, at most once a day",
@@ -910,7 +973,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        if (settingsMatches("telegram group about")) item {
+        if (settingsMatches("telegram group about") && sectionVisible("about")) item {
             SettingRow(
                 "Telegram group",
                 "News, help and suggestions with other Xanyme viewers — t.me/xreader_xanyme",
@@ -919,7 +982,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "Open"
             ) { openTelegramGroup(context) }
         }
-        if (settingsMatches("version about")) item {
+        if (settingsMatches("version about") && sectionVisible("about")) item {
             // Display-only: the version is information, not an
             // action, so it is NOT a SettingRow — no dead click
             // target, no focus stop (1.6.0 dead-row sweep; the
@@ -932,7 +995,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv
             )
         }
-        if (settingsMatches("data anilist about credits")) item {
+        if (settingsMatches("data anilist about credits") && sectionVisible("about")) item {
             Text(
                 "Data from AniList",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2096,7 +2159,7 @@ private enum class TvSettingsPage(val title: String) {
     ACCOUNT("Backup & restore"),
     SOURCES("Sources"),
     PLAYBACK("Playback"),
-    INTERFACE("Interface"),
+    INTERFACE("Appearance"),
     ADVANCED("Advanced"),
     ABOUT("About")
 }
@@ -2347,7 +2410,7 @@ private fun TvSettingsHub(
                         TvSettingDivider()
                         TvSettingRow(
                             icon = Icons.Filled.Palette,
-                            title = "Interface",
+                            title = "Appearance",
                             subtitle = "Accent colour, screen edges and poster size"
                         ) { page = TvSettingsPage.INTERFACE }
                         TvSettingDivider()
@@ -2647,6 +2710,28 @@ private fun TvSettingsHub(
                                         subtitle = "Show a test frame and set the margin your TV actually displays — it applies across the app",
                                         value = "${SafeMargins.storedDp(context)}dp"
                                     ) { onOpenEdges() }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Palette,
+                                        title = "AMOLED black",
+                                        subtitle = "True-black background for OLED screens",
+                                        value = if (AppearanceStore.amoled) "On" else "Off"
+                                    ) {
+                                        AppearanceStore.setAmoled(
+                                            context, !AppearanceStore.amoled
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Show score on cards",
+                                        subtitle = "The star rating on poster cards",
+                                        value = if (AppearanceStore.cardScore) "On" else "Off"
+                                    ) {
+                                        AppearanceStore.setCardScore(
+                                            context, !AppearanceStore.cardScore
+                                        )
+                                    }
                                 }
                             }
                         }

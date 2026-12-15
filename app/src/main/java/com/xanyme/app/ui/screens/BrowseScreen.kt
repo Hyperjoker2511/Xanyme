@@ -314,7 +314,7 @@ internal fun BrowseBody(
                     verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
                     modifier = Modifier.fillMaxSize().testTag("browse_grid")
                 ) {
-                    gridItems(items, key = { it.id }) { m ->
+                    gridItemsIndexed(items, key = { i, it -> "browse-${it.id}-$i" }) { _, m ->
                         PosterCard(
                             media = m, width = gridCardW, height = gridCardH,
                             onClick = { onOpenDetails(m.id) },

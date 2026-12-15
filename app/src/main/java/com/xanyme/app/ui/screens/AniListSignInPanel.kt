@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.AccentStore
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
@@ -704,8 +705,8 @@ fun AniListSignInPanel(
                     onClick = { if (isTv) openWebView() else openBrowser() },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black
+                        containerColor = AccentStore.current.color,
+                        contentColor = AccentStore.onColor
                     ),
                     shape = RoundedCornerShape(50.dp),
                     modifier = Modifier

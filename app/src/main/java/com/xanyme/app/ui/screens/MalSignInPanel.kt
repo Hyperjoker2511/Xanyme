@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.AccentStore
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
@@ -484,8 +485,8 @@ fun MalSignInPanel(
                     onClick = { if (isTv) openWebView() else openBrowser() },
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black
+                        containerColor = AccentStore.current.color,
+                        contentColor = AccentStore.onColor
                     ),
                     shape = RoundedCornerShape(50.dp),
                     modifier = Modifier

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -225,7 +226,7 @@ fun PairingSearchDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(results, key = { it.url }) { anime ->
+                                itemsIndexed(results, key = { i, it -> "pair-${it.url}-$i" }) { _, anime ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()

@@ -59,6 +59,16 @@ object AccentStore {
     val defaultPreset: AccentPreset = presets.first()
 
     var current: AccentPreset by mutableStateOf(defaultPreset)
+
+    /** Readable text/icon colour on the current accent
+     *  (1.22.6): every preset is light, so near-black; the
+     *  luminance check keeps it honest if a dark preset joins. */
+    val onColor: Color
+        get() {
+            val c = current.color
+            val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
+            return if (lum > 0.55f) Color(0xFF0B0B10) else Color.White
+        }
         private set
 
     /** Load the persisted choice. Call before composition. */

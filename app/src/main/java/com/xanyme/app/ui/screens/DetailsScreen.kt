@@ -1082,7 +1082,7 @@ fun DetailsScreen(
                                                 (watchedEp.toFloat() / progressTotal).coerceIn(0f, 1f)
                                             )
                                             .fillMaxHeight()
-                                            .background(Color.White)
+                                            .background(AccentStore.current.color)
                                     )
                                 }
                             }
@@ -1268,7 +1268,7 @@ fun DetailsScreen(
                                 .weight(1.6f)
                                 .height(du(40f))
                                 .clip(RoundedCornerShape(du(10f)))
-                                .background(Color.White)
+                                .background(AccentStore.current.color)
                                 .tvBoxFocus(
                                     RoundedCornerShape(du(10f)),
                                     focusedBorder = Color.Black,
@@ -2042,7 +2042,7 @@ fun DetailsScreen(
                                         onClick = { setPick("auto") }
                                     )
                                 }
-                                items(displayMatches, key = { it.source.id }) { match ->
+                                itemsIndexed(displayMatches, key = { i, it -> "match-${it.source.id}-$i" }) { _, match ->
                                     val line: String
                                     val good: Boolean
                                     val dim: Boolean
@@ -2173,7 +2173,7 @@ fun DetailsScreen(
                 }
                 // ---- Related ----
                 if (tab == 3 && hasRelated) {
-                    items(related.chunked(6), key = { row -> row.first().second.id }) { rowEntries ->
+                    itemsIndexed(related.chunked(6), key = { i, row -> "relrow-${row.first().second.id}-$i" }) { _, rowEntries ->
                         Row(horizontalArrangement = Arrangement.spacedBy(du(10f))) {
                             for ((edge, node) in rowEntries) {
                                 Column(modifier = Modifier.weight(1f)) {
@@ -3010,7 +3010,7 @@ fun DetailsScreen(
                     }
                 }
             }
-            items(displayMatches, key = { it.source.id }) { match ->
+            itemsIndexed(displayMatches, key = { i, it -> "match-${it.source.id}-$i" }) { _, match ->
                 val isSelected = pickChoice == match.source.id.toString()
                 // Card = a Column (1.2.0 sweep): the pick area is
                 // its own clickable Row and the pairing buttons
@@ -3653,7 +3653,7 @@ fun DetailsScreen(
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    items(related, key = { it.second.id }) { (edge, node) ->
+                    itemsIndexed(related, key = { i, it -> "rel-${it.second.id}-$i" }) { _, (edge, node) ->
                         Column {
                             com.xanyme.app.ui.components.PosterCard(
                                 media = node,
@@ -4360,7 +4360,7 @@ private fun DetailsTag(text: String) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(Color.White)
+            .background(AccentStore.current.color)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         // One line, never wrapped (1.12.0): a state pill is a
@@ -5367,7 +5367,7 @@ private fun TvEpisodeRangeRail(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(du(12f)))
-                    .background(if (isActive || focused) Color.White else TvColors.Surface2)
+                    .background(if (isActive || focused) AccentStore.current.color else TvColors.Surface2)
                     .tvPillFocus()
                     .onFocusChanged { focused = it.isFocused }
                     .clickable { onSelect(ci) }
@@ -5644,7 +5644,7 @@ private fun TvSourceCard(
             )
             .border(
                 if (selected) 2.dp else 1.dp,
-                if (selected) Color.White else Color.White.copy(alpha = 0.10f),
+                if (selected) AccentStore.current.color else Color.White.copy(alpha = 0.10f),
                 RoundedCornerShape(du(8f))
             )
             .tvBoxFocus(RoundedCornerShape(du(8f)))
@@ -5666,7 +5666,7 @@ private fun TvSourceCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(du(24f)))
-                        .background(Color.White)
+                        .background(AccentStore.current.color)
                         .padding(horizontal = du(6f), vertical = du(2f))
                 ) {
                     Text(
@@ -5961,7 +5961,7 @@ internal fun TvDetailsEpRow(
                                         .coerceIn(0f, 1f)
                                 )
                                 .fillMaxHeight()
-                                .background(Color.White)
+                                .background(AccentStore.current.color)
                         )
                     }
                 }
