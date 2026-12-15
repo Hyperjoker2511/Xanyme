@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -123,8 +122,10 @@ val TOP_NAV = BOTTOM_NAV
  * The route bases the phone top bar covers (1.11.0): the
  * phone's tab screens. Before 1.11.0 the phone had NO way to
  * open Settings at all — the settings destination existed but
- * only the TV TopBar navigated to it. The bar below carries
- * the Settings gear, so it shows on exactly these routes and
+ * only the TV TopBar navigated to it. The bar below is the
+ * wordmark only now (1.18.3: its Settings gear duplicated
+ * the six-door nav's Settings door and was removed); it
+ * shows on exactly these routes and
  * nowhere else: Settings itself, Diagnostics, Schedule, the
  * source pages, the player and the details screens keep their
  * own chrome.
@@ -963,16 +964,12 @@ fun XanymeApp(db: AppDatabase) {
         }
         // The phone top bar (1.11.0): an overlay INSIDE the root
         // Box, composed AFTER the Scaffold so it draws above the
-        // content — the phone's Settings door (see PhoneTopBar).
+        // content — the phone wordmark bar (see PhoneTopBar).
         // Phone-only by construction: the gate is !isTv plus the
         // pure phoneBarVisible rule, so TV composition is
         // byte-identical to before.
         if (!isTv && phoneBarVisible(currentRouteBase, isPlayer, isDetails)) {
-            PhoneTopBar(
-                onOpenSettings = {
-                    navController.navigate("settings") { launchSingleTop = true }
-                }
-            )
+            PhoneTopBar()
         }
         // The FLOATING phone nav bar (1.18.1, owner:
         // "Nav bar on phone floating bar on mobile" +
@@ -1101,13 +1098,12 @@ fun XanymeApp(db: AppDatabase) {
  * The phone top bar (1.11.0, mobile-pass DESIGN.md M1): 56dp,
  * full width, floating over the content under a black scrim
  * gradient (0.55 → 0) so it reads over Home's hero art and the
- * plain tab screens alike. The wordmark sits at the left; the
- * gear at the right is the phone's Settings door — one tap to
- * the settings destination that, before 1.11.0, nothing on the
- * phone navigated to.
+ * plain tab screens alike. The wordmark sits at the left.
+ * (Its old right-side Settings gear was removed in 1.18.3 —
+ * Settings lives in the six-door nav, one door only.)
  */
 @Composable
-private fun PhoneTopBar(onOpenSettings: () -> Unit) {
+private fun PhoneTopBar() {
     // Round 1: the wordmark clears the status bar. The scrim
     // still runs edge-to-edge (behind the status bar too), but
     // the 56dp row itself starts below the status-bar inset —
@@ -1140,19 +1136,9 @@ private fun PhoneTopBar(onOpenSettings: () -> Unit) {
             letterSpacing = 2.5.sp,
             modifier = Modifier.padding(start = 16.dp)
         )
-        Box(modifier = Modifier.weight(1f))
-        IconButton(
-            onClick = onOpenSettings,
-            modifier = Modifier
-                .padding(end = 8.dp)
-                .size(40.dp)
-        ) {
-            Icon(
-                Icons.Filled.Settings,
-                contentDescription = "Settings",
-                tint = androidx.compose.ui.graphics.Color.White
-            )
-        }
+        // No Settings gear here (1.18.3, owner): Settings
+        // is a door in the six-door nav — the top-corner
+        // gear was a duplicate. The nav is the one door.
     }
     }
 }

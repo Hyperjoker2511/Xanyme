@@ -4198,8 +4198,8 @@ private fun mediaMetaLine(media: Media): String = listOfNotNull(
  * two-line synopsis, and the two settled pills (Play
  * filled, More Info outline). The top of the art
  * carries a light scrim for the phone top bar
- * (MainActivity overlays the wordmark + Settings gear
- * on the hero). 1.12.0: Home's phone branch pages this
+ * (MainActivity overlays the wordmark on the hero;
+ * the old Settings gear there was removed in 1.18.3). 1.12.0: Home's phone branch pages this
  * banner over the whole trending list — swipe to change
  * it by hand, or it advances by itself every 7 seconds
  * — and the button row trails the page dots
