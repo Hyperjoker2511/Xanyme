@@ -450,7 +450,7 @@ fun SourcesScreen(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 0.dp else 104.dp
+            bottom = if (isTv) 0.dp else 130.dp
         )
     ) {
         item {
@@ -1641,9 +1641,9 @@ fun InstalledSourceRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(SurfaceFill)
+                .padding(vertical = 7.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(com.xanyme.app.ui.components.Pack.Card)
                 .padding(16.dp)
         ) {
             textBlock(Modifier.fillMaxWidth())

@@ -296,6 +296,10 @@ interface HistoryDao {
 
     @Query("DELETE FROM history WHERE watchedAt < :before")
     suspend fun trimOlderThan(before: Long)
+    @Query("DELETE FROM history WHERE mediaId = :mediaId AND episode = :episode")
+    suspend fun deleteOne(mediaId: Int, episode: Int)
+    @Query("DELETE FROM history")
+    suspend fun clearAll()
 }
 
 @Dao

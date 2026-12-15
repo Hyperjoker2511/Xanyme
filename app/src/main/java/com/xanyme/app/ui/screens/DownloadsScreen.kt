@@ -35,6 +35,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.DownloadEngine
@@ -394,6 +395,10 @@ private fun TvActionButton(
 
 // ── Phone face ────────────────────────────────────────────────
 
+/** Pack Downloads (1.22.0, phone): ScreenTitle, storage card,
+ *  plain-streams banner, In progress / Ready sections,
+ *  landscape-thumb cards r24, progress + plain state words,
+ *  soft/danger actions. Engine actions unchanged. */
 @Composable
 private fun DownloadsPhone(
     items: List<DownloadItem>,
@@ -402,112 +407,237 @@ private fun DownloadsPhone(
     onBrowseHome: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        // Mobile redesign (1.21.0): header + storage card.
-        com.xanyme.app.ui.components.MobileHeader(
-            title = "Downloads",
-            subtitle = "Episodes saved on this phone",
-            chip = "${items.size} episodes",
-            modifier = Modifier.padding(top = 20.dp)
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(16.dp)
-        ) {
-            Text(
-                text = storageLine,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+    val active = items.filter { it.state != DownloadState.DONE }
+    val done = items.filter { it.state == DownloadState.DONE }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize()
+            .background(com.xanyme.app.ui.components.Pack.Bg),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = 20.dp, end = 20.dp, bottom = 130.dp
+        ),
+        verticalArrangement = androidx.compose.foundation.layout
+            .Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            com.xanyme.app.ui.components.MobileHeader(
+                title = "Downloads",
+                subtitle = "${items.size} episodes"
             )
         }
-        Spacer(modifier = Modifier.height(16.dp))
-        if (items.isEmpty()) {
-            Text(
-                text = "Nothing downloaded yet. Open a show and tap Download on an episode.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Button(onClick = onBrowseHome) { Text("Go to Home") }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout
-                    .PaddingValues(bottom = 104.dp)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(com.xanyme.app.ui.components.Pack.Card)
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(items, key = { _, item -> item.id }) { _, item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AsyncImage(
-                            model = item.coverUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 46.dp, height = 68.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style
-                                    .TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Episode ${item.episodeNumber}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = stateLine(item),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            DownloadProgressBar(
-                                item,
-                                MaterialTheme.colorScheme.surfaceVariant,
-                                MaterialTheme.colorScheme.primary
-                            )
-                            Row(modifier = Modifier.padding(top = 6.dp)) {
-                                when (item.state) {
-                                    DownloadState.DONE -> {
-                                        Button(onClick = { onPlay(item) }) { Text("Play") }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        OutlinedButton(
-                                            onClick = { DownloadEngine.deleteItem(context, item.id) }
-                                        ) { Text("Delete") }
-                                    }
-                                    DownloadState.DOWNLOADING, DownloadState.QUEUED -> {
-                                        OutlinedButton(
-                                            onClick = { DownloadEngine.cancel(item.id) }
-                                        ) { Text("Cancel") }
-                                    }
-                                    DownloadState.FAILED -> {
-                                        Button(onClick = { DownloadEngine.retry(item.id) }) { Text("Retry") }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        OutlinedButton(
-                                            onClick = { DownloadEngine.deleteItem(context, item.id) }
-                                        ) { Text("Delete") }
-                                    }
-                                }
-                            }
-                        }
+                Box(
+                    modifier = Modifier.size(48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(com.xanyme.app.ui.components.Pack.Card2),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("▤", color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = 22.sp)
+                }
+                Column(modifier = Modifier.padding(start = 14.dp)) {
+                    Text(storageLine,
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold, lineHeight = 20.sp)
+                    Text(
+                        "${done.size} ready offline",
+                        color = com.xanyme.app.ui.components.Pack.Muted,
+                        fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        androidx.compose.ui.graphics.Color(0xFFFBBF24)
+                            .copy(alpha = 0.10f)
+                    )
+                    .padding(16.dp)
+            ) {
+                Text("⚠", color = androidx.compose.ui.graphics.Color(0xFFFDE68A),
+                    fontSize = 17.sp)
+                Text(
+                    "Xanyme only saves plain, unprotected streams. " +
+                        "If a stream is protected, the download is refused " +
+                        "and you can still watch it online. Subtitles are " +
+                        "saved with each episode.",
+                    color = androidx.compose.ui.graphics.Color(0xFFFDE68A),
+                    fontSize = 13.sp, lineHeight = 19.sp,
+                    modifier = Modifier.padding(start = 10.dp)
+                )
+            }
+        }
+        if (items.isEmpty()) {
+            item {
+                com.xanyme.app.ui.components.MobileEmpty(
+                    title = "No downloads yet",
+                    text = "Open an anime, go to Episodes and tap the " +
+                        "download button next to an episode.",
+                    actionLabel = "Find an anime",
+                    onAction = onBrowseHome
+                )
+            }
+        }
+        if (active.isNotEmpty()) {
+            item {
+                Text("In progress",
+                    color = androidx.compose.ui.graphics.Color.White,
+                    fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 8.dp))
+            }
+            itemsIndexed(active, key = { _, item -> item.id }) { _, item ->
+                DownloadPhoneCard(item, onPlay) {
+                    when (item.state) {
+                        DownloadState.FAILED ->
+                            DownloadEngine.retry(item.id)
+                        else -> DownloadEngine.cancel(item.id)
                     }
+                }
+            }
+        }
+        if (done.isNotEmpty()) {
+            item {
+                Text("Ready to watch offline",
+                    color = androidx.compose.ui.graphics.Color.White,
+                    fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 8.dp))
+            }
+            itemsIndexed(done, key = { _, item -> item.id }) { _, item ->
+                DownloadPhoneCard(item, onPlay) {
+                    DownloadEngine.deleteItem(context, item.id)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadPhoneCard(
+    item: DownloadItem,
+    onPlay: (DownloadItem) -> Unit,
+    onAction: () -> Unit
+) {
+    val context = LocalContext.current
+    val isDone = item.state == DownloadState.DONE
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(com.xanyme.app.ui.components.Pack.Card)
+            .padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier.width(112.dp).height(63.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(com.xanyme.app.ui.components.Pack.Card2)
+                    .then(
+                        if (isDone) Modifier.clickable { onPlay(item) }
+                        else Modifier
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = item.coverUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (isDone) {
+                    Box(
+                        modifier = Modifier.size(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                androidx.compose.ui.graphics.Color.White
+                                    .copy(alpha = 0.9f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("▶",
+                            color = androidx.compose.ui.graphics.Color.Black,
+                            fontSize = 14.sp)
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(item.title,
+                    color = androidx.compose.ui.graphics.Color.White,
+                    fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(
+                    "Episode ${item.episodeNumber}" +
+                        (item.episodeTitle.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                    color = androidx.compose.ui.graphics.Color.White
+                        .copy(alpha = 0.7f),
+                    fontSize = 12.5.sp, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+                Text(stateLine(item),
+                    color = if (item.state == DownloadState.FAILED)
+                        androidx.compose.ui.graphics.Color(0xFFF87171)
+                    else com.xanyme.app.ui.components.Pack.Muted,
+                    fontSize = 12.sp, maxLines = 2,
+                    modifier = Modifier.padding(top = 4.dp))
+                if (item.subtitlePaths.isNotEmpty()) {
+                    Text("Subtitles included",
+                        color = androidx.compose.ui.graphics.Color(0xFF7DD3FC),
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+        if (!isDone) {
+            Spacer(modifier = Modifier.height(12.dp))
+            DownloadProgressBar(
+                item,
+                com.xanyme.app.ui.components.Pack.Card2,
+                MaterialTheme.colorScheme.primary
+            )
+        }
+        Row(
+            modifier = Modifier.padding(top = 12.dp),
+            horizontalArrangement = androidx.compose.foundation.layout
+                .Arrangement.spacedBy(8.dp)
+        ) {
+            when (item.state) {
+                DownloadState.DONE -> {
+                    com.xanyme.app.ui.components.MobilePrimaryButton(
+                        "Play", { onPlay(item) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    com.xanyme.app.ui.components.MobileSoftButton(
+                        "Delete", onAction,
+                        modifier = Modifier.weight(1f),
+                        danger = true, heightDp = 52
+                    )
+                }
+                DownloadState.FAILED -> {
+                    com.xanyme.app.ui.components.MobilePrimaryButton(
+                        "Retry", onAction, modifier = Modifier.weight(1f)
+                    )
+                    com.xanyme.app.ui.components.MobileSoftButton(
+                        "Delete",
+                        { DownloadEngine.deleteItem(context, item.id) },
+                        modifier = Modifier.weight(1f),
+                        danger = true, heightDp = 52
+                    )
+                }
+                else -> {
+                    com.xanyme.app.ui.components.MobileSoftButton(
+                        "Cancel", onAction,
+                        modifier = Modifier.weight(1f), heightDp = 52
+                    )
                 }
             }
         }

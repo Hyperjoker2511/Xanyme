@@ -251,7 +251,7 @@ fun InstalledSourcesScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 0.dp else 104.dp
+            bottom = if (isTv) 0.dp else 130.dp
         )
     ) {
         item {
@@ -263,7 +263,7 @@ fun InstalledSourcesScreen(
                     Text(
                         "Sources",
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 32.sp,
+                        fontSize = if (isTv) 32.sp else 30.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -485,9 +485,12 @@ fun InstalledSourcesScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 16.dp)
-                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SurfaceFill)
+                        .tvRowFocus(isTv, RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            if (isTv) SurfaceFill
+                            else com.xanyme.app.ui.components.Pack.Card
+                        )
                         .clickable { onManageSources() }
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -690,8 +693,8 @@ internal fun InstalledEntryRow(
             // letter tile when it can't be read.
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(if (isTv) 48.dp else 54.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(com.xanyme.app.ui.theme.SurfaceVariantDark),
                 contentAlignment = Alignment.Center
             ) {
@@ -773,9 +776,9 @@ internal fun InstalledEntryRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 20.dp, bottom = 4.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(SurfaceFill)
+                .padding(top = 14.dp, bottom = 4.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(com.xanyme.app.ui.components.Pack.Card)
                 .padding(16.dp)
         ) {
             content(Modifier.fillMaxWidth())

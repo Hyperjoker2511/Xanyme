@@ -423,7 +423,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             .then(if (isTv) Modifier.fillMaxWidth(0.6f) else Modifier.fillMaxWidth())
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = 104.dp
+            bottom = 130.dp
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -441,7 +441,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 // Mobile redesign (1.21.0).
                 com.xanyme.app.ui.components.MobileHeader(
                     title = "Settings",
-                    subtitle = "Accounts, playback and how Xanyme looks",
+                    subtitle = "Make Xanyme yours",
                     modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)
                 )
             }
@@ -1504,9 +1504,11 @@ private fun SettingGroup(title: String) {
     // is not one of the accent's four jobs. M3 role: titleSmall.
     Text(
         title.uppercase(),
-        color = MaterialTheme.colorScheme.onBackground,
-        style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 1.sp),
-        modifier = Modifier.padding(top = 16.dp, bottom = 2.dp)
+        color = com.xanyme.app.ui.components.Pack.Muted,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.sp,
+        modifier = Modifier.padding(start = 6.dp, top = 20.dp, bottom = 8.dp)
     )
 }
 
@@ -1532,10 +1534,10 @@ internal fun SettingRow(
     trailingButton: String? = null,
     onClick: () -> Unit
 ) {
-    val rowShape = RoundedCornerShape(12.dp)
+    val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = rowShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isTv) MaterialTheme.colorScheme.surface else com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1621,10 +1623,10 @@ internal fun SettingChoiceRow(
     selected: String,
     onSelect: (String) -> Unit
 ) {
-    val rowShape = RoundedCornerShape(16.dp)
+    val rowShape = RoundedCornerShape(24.dp)
     Surface(
         shape = rowShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -1696,10 +1698,10 @@ private fun SettingInfoRow(
     value: String,
     isTv: Boolean
 ) {
-    val rowShape = RoundedCornerShape(12.dp)
+    val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = rowShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isTv) MaterialTheme.colorScheme.surface else com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1755,10 +1757,10 @@ internal fun SettingSwitch(
     // row ring IS the cue when an inner control holds focus).
     // 1.6.0: the same card as SettingRow, the Switch coloured
     // purely from colorScheme roles.
-    val rowShape = RoundedCornerShape(12.dp)
+    val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = rowShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isTv) MaterialTheme.colorScheme.surface else com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(

@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -201,7 +202,8 @@ fun LibraryScreen(
     // Phone ignores it — its rows are unchanged.
     var selectedStatus by remember { mutableStateOf("WATCHING") }
     // Phone status filter (1.21.0 redesign chips).
-    var phoneFilter by remember { mutableStateOf("ALL") }
+    var phoneFilter by remember { mutableStateOf("WATCHING") }
+    var phoneSort by remember { mutableStateOf("recent") }
     val statusGroups = listOf(
         Triple("WATCHING", "Watching", watching),
         Triple("PLANNING", "Watchlist", watchlist),
@@ -375,127 +377,22 @@ fun LibraryScreen(
         return
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (isTv) {
-            com.xanyme.app.ui.components.TvBackdrop(
-                url = backdropUrl ?: library.firstOrNull()?.coverUrl
-            )
-        }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout
-                .PaddingValues(bottom = 104.dp)
-        ) {
-        // The Airing Schedule door (1.7.0): the first item of the
-        // list, above every row, so D-pad Up from the first row's
-        // cards lands on it and it is the first thing read on the
-        // screen. It carries no focus claim of its own — the
-        // latched card claim below still owns first focus, and
-        // the door is reached by steering up to it.
-        item {
-            // Mobile redesign (1.21.0): big header, count
-            // chip, status filter chips, schedule door.
-            Column(modifier = Modifier.padding(horizontal = sidePad)) {
-                com.xanyme.app.ui.components.MobileHeader(
-                    title = "My Library",
-                    subtitle = "Your shows, by where you left them",
-                    chip = "${library.size} shows",
-                    modifier = Modifier.padding(top = 20.dp)
-                )
-                LazyRow(
-                    modifier = Modifier.padding(top = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val filters = listOf(
-                        "ALL" to "All",
-                        "WATCHING" to "Watching",
-                        "PLANNING" to "Watchlist",
-                        "COMPLETED" to "Completed",
-                        "ON_HOLD" to "On hold",
-                        "DROPPED" to "Dropped"
-                    )
-                    items(filters.size) { i ->
-                        val (key, label) = filters[i]
-                        com.xanyme.app.ui.components.MobileChip(
-                            label = label,
-                            selected = phoneFilter == key,
-                            onClick = { phoneFilter = key }
-                        )
-                    }
-                }
-                Button(
-                    onClick = { onOpenSchedule() },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onBackground),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .padding(top = 14.dp)
-                        .height(44.dp)
-                ) { Text("Airing this week", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
-            }
-        }
-        item { Spacer(modifier = Modifier.height(24.dp)) }
-        if (continueWatching.isNotEmpty() && phoneFilter in listOf("ALL", "WATCHING")) {
-            item {
-                LibraryRow(
-                    title = "Continue Watching",
-                    entries = continueWatching,
-                    cardW = cardW, cardH = cardH, sidePad = sidePad,
-                    // Continue Watching opens the show's page,
-                    // never direct play (owner ruling, 1.1.9) —
-                    // playback continues from the page's own
-                    // resume-aware button.
-                    onClick = { e -> openEntry(e) },
-                    progressOf = { e ->
-                        val total = e.totalEpisodes ?: 0
-                        if (total > 0) e.watchedEpisode.toFloat() / total else null
-                    },
-                    subtitleOf = { e -> "Ep ${e.watchedEpisode} of ${e.totalEpisodes ?: "?"}" },
-                    badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null },
-                    isTv = isTv,
-                    cardFocusGates = cardFocusGates,
-                    onPosterFocused = { focusedEntry = it },
-                    onPosterLongClick = { actionEntry = it }
-                )
-            }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
-        if (watchlist.isNotEmpty() && phoneFilter in listOf("ALL", "PLANNING")) {
-            item {
-                LibraryRow("Watchlist", watchlist, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
-            }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
-        if (watching.isNotEmpty() && phoneFilter in listOf("ALL", "WATCHING")) {
-            item {
-                LibraryRow("Watching", watching, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, badgeOf = { e -> if (e.mediaId in newEpisodeIds) "NEW" else null }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
-            }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
-        if (completed.isNotEmpty() && phoneFilter in listOf("ALL", "COMPLETED")) {
-            item {
-                LibraryRow("Completed", completed, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
-            }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
-        if (onHold.isNotEmpty() && phoneFilter in listOf("ALL", "ON_HOLD")) {
-            item {
-                LibraryRow("On hold", onHold, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
-            }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
-        if (dropped.isNotEmpty() && phoneFilter in listOf("ALL", "DROPPED")) {
-            item {
-                LibraryRow("Dropped", dropped, cardW, cardH, sidePad, onClick = { e -> openEntry(e) }, isTv = isTv, cardFocusGates = cardFocusGates, onPosterFocused = { focusedEntry = it }, onPosterLongClick = { actionEntry = it })
-            }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
-        // Re-check fix (1.21.0): a status filter with no
-        // shows says so in plain words instead of showing
-        // a blank page (History used to fill that blank
-        // under every filter — it now shows under All
-        // only; Continue Watching stays under All +
-        // Watching, where it belongs).
-        val phoneFilterEntries = when (phoneFilter) {
+    // Pack Library (1.22.0): ScreenTitle, AniList sync card,
+    // status chips with counts, sort row, vertical cards
+    // (72x104 cover, progress, Ep x/y, NEW badge). Real data
+    // only; long-press keeps Open/Remove; schedule door kept.
+    Box(modifier = Modifier.fillMaxSize().background(com.xanyme.app.ui.components.Pack.Bg)) {
+        val filters = listOf(
+            "ALL" to "All", "WATCHING" to "Watching",
+            "PLANNING" to "Watchlist", "COMPLETED" to "Completed",
+            "ON_HOLD" to "On hold", "DROPPED" to "Dropped"
+        )
+        val counts = mapOf(
+            "ALL" to library.size, "WATCHING" to watching.size,
+            "PLANNING" to watchlist.size, "COMPLETED" to completed.size,
+            "ON_HOLD" to onHold.size, "DROPPED" to dropped.size
+        )
+        val baseEntries = when (phoneFilter) {
             "WATCHING" -> watching
             "PLANNING" -> watchlist
             "COMPLETED" -> completed
@@ -503,58 +400,281 @@ fun LibraryScreen(
             "DROPPED" -> dropped
             else -> library
         }
-        if (phoneFilter != "ALL" && phoneFilterEntries.isEmpty()) {
+        val shownEntries = when (phoneSort) {
+            "az" -> baseEntries.sortedBy { it.title.lowercase() }
+            "score" -> baseEntries.sortedByDescending { it.score ?: 0 }
+            else -> baseEntries.sortedByDescending {
+                maxOf(it.updatedAt, it.lastWatched)
+            }
+        }
+        val libContext = LocalContext.current
+        val aniSignedIn = com.xanyme.app.data.AniListAuth.isSignedIn(libContext)
+        var syncing by remember { mutableStateOf(false) }
+        var syncNote by remember { mutableStateOf<String?>(null) }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = sidePad, end = sidePad, bottom = 130.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             item {
-                val label = when (phoneFilter) {
-                    "WATCHING" -> "Watching"
-                    "PLANNING" -> "Watchlist"
-                    "COMPLETED" -> "Completed"
-                    "ON_HOLD" -> "On hold"
-                    "DROPPED" -> "Dropped"
-                    else -> phoneFilter
-                }
-                Text(
-                    text = "Nothing here yet — no shows in $label.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 15.sp,
-                    modifier = Modifier.padding(horizontal = sidePad, vertical = 8.dp)
+                com.xanyme.app.ui.components.MobileHeader(
+                    title = "Library",
+                    subtitle = "${library.size} titles"
                 )
             }
-            item { Spacer(modifier = Modifier.height(32.dp)) }
-        }
-        if (history.isNotEmpty() && phoneFilter == "ALL") {
             item {
-                SectionTitle("History", isTv, modifier = Modifier.padding(start = sidePad, bottom = 16.dp))
-                Column(modifier = Modifier.padding(horizontal = sidePad)) {
-                    history.take(20).forEach { h ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(com.xanyme.app.ui.components.Pack.Card)
+                        .clickable {
+                            if (aniSignedIn && !syncing) {
+                                syncing = true
+                                scope.launch {
+                                    syncNote = runCatching {
+                                        com.xanyme.app.data.AniListSync
+                                            .syncNow(libContext, full = true)
+                                    }.getOrNull()
+                                    syncing = false
+                                }
+                            }
+                        }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier.width(48.dp).height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF02A9FF)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("AL", color = Color.White, fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold)
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
                         Text(
-                            text = "${h.title}  •  Episode ${h.episode}",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style
-                                .TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .then(
-                                    if (h.mediaId > 0) {
-                                        Modifier.clickable {
-                                            onOpenDetails(h.mediaId)
-                                        }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .padding(vertical = 8.dp)
+                            if (aniSignedIn) "AniList · two-way sync"
+                            else "Connect AniList",
+                            color = Color.White, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
                         )
+                        Text(
+                            when {
+                                syncing -> "Sending and receiving changes…"
+                                syncNote != null -> syncNote!!
+                                aniSignedIn -> "Tap to sync now"
+                                else -> "Sign in from Settings to keep your list in sync"
+                            },
+                            color = com.xanyme.app.ui.components.Pack.Muted,
+                            fontSize = 13.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    if (aniSignedIn) {
+                        Box(
+                            modifier = Modifier.height(40.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary)
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (syncing) "Syncing…" else "Sync",
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontSize = 13.5.sp, fontWeight = FontWeight.Bold,
+                                maxLines = 1, softWrap = false
+                            )
+                        }
                     }
                 }
             }
-            item { Spacer(modifier = Modifier.height(48.dp)) }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(filters.size) { i ->
+                        val (key, label) = filters[i]
+                        com.xanyme.app.ui.components.MobileChip(
+                            label = label,
+                            selected = phoneFilter == key,
+                            onClick = { phoneFilter = key },
+                            count = counts[key] ?: 0
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Sort:", color = com.xanyme.app.ui.components.Pack.Muted,
+                        fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    listOf(
+                        "recent" to "Recently updated",
+                        "az" to "A to Z", "score" to "Score"
+                    ).forEach { (key, label) ->
+                        Box(
+                            modifier = Modifier.height(32.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (phoneSort == key) Color.White.copy(alpha = 0.20f)
+                                    else Color.Transparent
+                                )
+                                .clickable { phoneSort = key }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                color = if (phoneSort == key) Color.White
+                                else com.xanyme.app.ui.components.Pack.Muted,
+                                fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, softWrap = false
+                            )
+                        }
+                    }
+                }
+                com.xanyme.app.ui.components.MobileSoftButton(
+                    label = "Airing this week",
+                    onClick = { onOpenSchedule() },
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+            if (shownEntries.isEmpty()) {
+                item {
+                    val label = filters.firstOrNull { it.first == phoneFilter }?.second
+                        ?: phoneFilter
+                    com.xanyme.app.ui.components.MobileEmpty(
+                        title = "Nothing in $label yet",
+                        text = "Open any anime and tap Add to Library. It will show up here.",
+                        actionLabel = "Find something to watch",
+                        onAction = { onBrowse() }
+                    )
+                }
+            }
+            itemsIndexed(shownEntries, key = { _, e -> e.mediaId }) { _, e ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(com.xanyme.app.ui.components.Pack.Card)
+                        .combinedClickable(
+                            onClick = { openEntry(e) },
+                            onLongClick = { actionEntry = e }
+                        )
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(e.coverUrl.orEmpty()).size(216, 312)
+                                .crossfade(false).build(),
+                            contentDescription = e.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.width(72.dp).height(104.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(com.xanyme.app.ui.components.Pack.Card2)
+                        )
+                        if (e.mediaId in newEpisodeIds) {
+                            Box(
+                                modifier = Modifier.align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text("NEW", color = MaterialTheme.colorScheme.onPrimary,
+                                    fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
+                        Text(e.title, color = Color.White, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold, lineHeight = 19.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            filters.firstOrNull { it.first == e.status }?.second
+                                ?: e.status,
+                            color = com.xanyme.app.ui.components.Pack.Muted,
+                            fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp)
+                        )
+                        Row(
+                            modifier = Modifier.padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Ep ${e.watchedEpisode}",
+                                color = Color.White, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                " / ${e.totalEpisodes ?: "?"}",
+                                color = com.xanyme.app.ui.components.Pack.Muted,
+                                fontSize = 13.sp
+                            )
+                            e.score?.let { sc ->
+                                Text(
+                                    "   ★ ${"%.1f".format(sc / 10.0)}",
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        val total = e.totalEpisodes ?: 0
+                        if (total > 0) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(top = 8.dp).height(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.20f))
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(
+                                        (e.watchedEpisode.toFloat() / total)
+                                            .coerceIn(0f, 1f)
+                                    ).height(6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                    }
+                    Text("›", color = com.xanyme.app.ui.components.Pack.Muted,
+                        fontSize = 22.sp, modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+            if (history.isNotEmpty() && phoneFilter == "ALL") {
+                item {
+                    com.xanyme.app.ui.components.MobileSectionTitle(
+                        "History", modifier = Modifier.padding(top = 16.dp)
+                    )
+                    Column(
+                        modifier = Modifier.clip(RoundedCornerShape(24.dp))
+                            .background(com.xanyme.app.ui.components.Pack.Card)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        history.take(20).forEach { h ->
+                            Text(
+                                text = "${h.title}  •  Episode ${h.episode}",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 14.5.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                                    .then(
+                                        if (h.mediaId > 0) {
+                                            Modifier.clickable {
+                                                onOpenDetails(h.mediaId)
+                                            }
+                                        } else Modifier
+                                    )
+                                    .padding(vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
-        }
-        // Long-press poster actions: Open / Remove from Library.
         actionEntry?.let { ae ->
             PosterActionsDialog(
                 title = ae.title,

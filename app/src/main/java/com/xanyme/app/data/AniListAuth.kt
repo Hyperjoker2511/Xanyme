@@ -93,24 +93,37 @@ object AniListAuth {
      *  (it appears in the authorize URL). */
     const val CLIENT_ID = 58835
 
-    /** The implicit-flow authorize URL (owner amendment): the
-     *  panel opens AniList's own sign-in/approval page at this
-     *  URL (phone browser, or in-app WebView on TV); after
-     *  approval AniList lands on the PIN page, which displays
-     *  the access token. The redirect_uri value is percent-
-     *  encoded (1.20.1 hardening): unencoded, its `://` and
-     *  slashes ride raw inside the query string, where a
-     *  browser or redirect hop that re-parses the URL can
-     *  mangle neighbouring parameters — the owner saw
-     *  a mangled response_type value + unsupported_grant_type in the
-     *  browser on 1.20.0 even though the shipped string ends
-     *  in plain `token` (dex-checked; no such typo exists in
-     *  code or APK). Encoded, every parameter boundary is
-     *  unambiguous. A unit test pins this exact string. */
+    /** The authorization-code authorize URL (1.22.0).
+     *  DIAGNOSIS: AniList REMOVED the implicit grant — its
+     *  authorize endpoint answers `unsupported_grant_type`
+     *  for `response_type=token` (verified live by TMSync
+     *  2026-06; the owner hit the same error on 1.20.0 and
+     *  1.21.0, encoded and unencoded alike — encoding was
+     *  never the cause). AniList's docs still describe the
+     *  implicit grant, but the live endpoint rejects it.
+     *  The code grant is the surviving road (AnymeX uses it
+     *  too, with a custom-scheme redirect): Approve loads,
+     *  AniList redirects to the registered PIN page with a
+     *  one-time `code`, and the app exchanges it at
+     *  /oauth/token. That exchange needs the app's client
+     *  secret — see [CLIENT_SECRET]. */
     const val AUTHORIZE_URL =
         "https://anilist.co/api/v2/oauth/authorize?client_id=58835" +
             "&redirect_uri=https%3A%2F%2Fanilist.co%2Fapi%2Fv2%2Foauth%2Fpin" +
-            "&response_type=token"
+            "&response_type=code"
+
+    /** OWNER DECISION PENDING (1.22.0): the code exchange
+     *  requires this app's AniList client secret, which only
+     *  the registration owner can see (anilist.co/settings/
+     *  developer). Bundling it in the APK makes it
+     *  extractable by anyone who unpacks the app — AnymeX
+     *  and TMSync both bundle theirs; the secret only
+     *  identifies the app, it grants no account access by
+     *  itself. Until the owner supplies it and approves
+     *  bundling, this stays empty and sign-in stops after
+     *  Approve with a plain-words line — never a fake
+     *  success. Do NOT fill from any other app's secret. */
+    const val CLIENT_SECRET = ""
 
     const val PIN_PAGE_URL = "https://anilist.co/api/v2/oauth/pin"
 
@@ -300,4 +313,37 @@ fun tokenFromRedirectUrl(url: String): String? {
         }
     }
     return null
+}
+
+/** The one-time authorization code from a redirect URL's
+ *  query (`?code=...`), or null. Code-grant return shape. */
+fun codeFromRedirectUrl(url: String): String? {
+    val q = url.indexOf('?')
+    if (q < 0) return null
+    val query = url.substring(q + 1).substringBefore('#')
+    for (part in query.split('&')) {
+        if (part.startsWith("code=")) {
+            val value = part.removePrefix("code=")
+                .let { runCatching {
+                    java.net.URLDecoder.decode(it, "UTF-8")
+                }.getOrDefault(it) }
+            return value.ifEmpty { null }
+        }
+    }
+    return null
+}
+
+private val CODE_SHAPE = Regex("""[A-Za-z0-9_-]{32,}""")
+
+/** Find an authorization code in PIN-page/clipboard text:
+ *  a `code=` parameter first, else the longest standalone
+ *  code-shaped run that is not a JWT (a pasted JWT is a
+ *  token, handled by the token path). Null when absent. */
+fun extractCodeFromPinPageText(text: String): String? {
+    codeFromRedirectUrl(text)?.let { return it }
+    Regex("""code=([A-Za-z0-9_-]{16,})""").find(text)
+        ?.let { return it.groupValues[1] }
+    return CODE_SHAPE.findAll(text).map { it.value }
+        .filter { !looksLikeJwt(it) }
+        .maxByOrNull { it.length }
 }

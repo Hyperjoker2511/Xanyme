@@ -533,7 +533,7 @@ fun XanymeApp(db: AppDatabase) {
                         if (isTv) {
                             com.xanyme.app.ui.tv.TvColors.Bg
                         } else {
-                            MaterialTheme.colorScheme.background
+                            com.xanyme.app.ui.components.Pack.Bg
                         }
                     )
                     // The Scaffold's own reservations: on TV both
@@ -571,15 +571,11 @@ fun XanymeApp(db: AppDatabase) {
                     // this branch: the gate is !isTv first, and
                     // phoneBarVisible is false off the tab routes
                     // anyway.
-                    .then(
-                        if (!isTv && phoneBarVisible(currentRouteBase, isPlayer, isDetails) &&
-                            currentRouteBase != "home"
-                        ) {
-                            Modifier.padding(top = 56.dp)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    // 1.22.0 pack port: NO global top-bar inset.
+                    // Each phone screen owns its status-bar inset
+                    // and its own pack header; the old 56dp overlay
+                    // inset + XANYME bar overlapped Home's search
+                    // pill (owner defect). TV untouched.
             ) {
             TvShellOrPlain(
                 isTv = isTv,
@@ -1024,9 +1020,10 @@ fun XanymeApp(db: AppDatabase) {
         // Phone-only by construction: the gate is !isTv plus the
         // pure phoneBarVisible rule, so TV composition is
         // byte-identical to before.
-        if (!isTv && phoneBarVisible(currentRouteBase, isPlayer, isDetails)) {
-            PhoneTopBar()
-        }
+        // 1.22.0: PhoneTopBar overlay REMOVED on phone — pack
+        // screens carry their own headers (Home hero brand row,
+        // ScreenTitle elsewhere). This was the XANYME-over-
+        // search-pill overlap. TV never composed it.
         // The FLOATING phone nav bar (1.18.1, owner:
         // "Nav bar on phone floating bar on mobile" +
         // frosted/blurred): detached from every edge —
@@ -1043,7 +1040,7 @@ fun XanymeApp(db: AppDatabase) {
             // bar; the pill morphs between doors on the spring
             // (animated cell weight), frosted tier a short
             // tween. TV rail unchanged.
-            val barShape = androidx.compose.foundation.shape.RoundedCornerShape(32.dp)
+            val barShape = androidx.compose.foundation.shape.RoundedCornerShape(30.dp)
             // -1 on pushed non-door routes (search/browse/
             // source page): no door falsely selected, every
             // door tappable (re-check H1).
@@ -1059,7 +1056,7 @@ fun XanymeApp(db: AppDatabase) {
                     .padding(bottom = 12.dp)
                     .shadow(18.dp, barShape)
                     .navGlass(glassTier, hazeState, barShape)
-                    .height(60.dp)
+                    .height(66.dp)
                     .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
                 Row(

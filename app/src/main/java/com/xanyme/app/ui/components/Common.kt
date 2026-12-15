@@ -599,6 +599,21 @@ fun PosterCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().height(height)
             )
+            if (!isTv && badge == null) {
+                media.scoreText()?.let { sc ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.60f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("★ $sc", fontSize = 11.sp, color = Color.White,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    }
+                }
+            }
             if (badge != null) {
                 Box(
                     modifier = Modifier
@@ -654,7 +669,7 @@ fun PosterCard(
         Text(
             text = media.titleText(),
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = if (isTv) 19.sp else 14.sp,
+            fontSize = if (isTv) 19.sp else 13.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -669,7 +684,7 @@ fun PosterCard(
             Text(
                 text = sub,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = if (isTv) 16.sp else 12.sp,
+                fontSize = if (isTv) 16.sp else 11.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp).padding(horizontal = if (backed) 10.dp else 0.dp)
@@ -1199,7 +1214,7 @@ object SafeMargins {
     }
 
     fun margin(context: android.content.Context, isTv: Boolean): Dp =
-        if (isTv) storedDp(context).dp else 16.dp
+        if (isTv) storedDp(context).dp else 20.dp
 }
 
 /**

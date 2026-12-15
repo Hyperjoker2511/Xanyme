@@ -52,6 +52,8 @@ import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Diagnostics
+import com.xanyme.app.data.codeFromRedirectUrl
+import com.xanyme.app.data.extractCodeFromPinPageText
 import com.xanyme.app.data.extractTokenFromPinPageText
 import com.xanyme.app.data.looksLikeJwt
 import com.xanyme.app.data.plainReason
@@ -165,6 +167,56 @@ suspend fun fetchAniListViewer(token: String): AniListViewerResult =
             AniListViewerResult.Rejected(plainReason(t), transport = true)
         }
     }
+
+
+/** Exchange a one-time authorization code for an access
+ *  token (1.22.0 code grant): POST form to /oauth/token
+ *  with client id + secret + the exact registered redirect.
+ *  Returns the token, or null with [onError] detail safe
+ *  for Diagnostics (status/error text only, never code or
+ *  secret material). */
+suspend fun exchangeAniListCode(
+    code: String,
+    onError: (String) -> Unit
+): String? = withContext(Dispatchers.IO) {
+    if (AniListAuth.CLIENT_SECRET.isBlank()) {
+        onError("client secret not bundled (owner decision pending)")
+        return@withContext null
+    }
+    try {
+        val form = okhttp3.FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("client_id", AniListAuth.CLIENT_ID.toString())
+            .add("client_secret", AniListAuth.CLIENT_SECRET)
+            .add("redirect_uri", AniListAuth.PIN_PAGE_URL)
+            .add("code", code)
+            .build()
+        val request = Request.Builder()
+            .url("https://anilist.co/api/v2/oauth/token")
+            .header("Accept", "application/json")
+            .post(form)
+            .build()
+        viewerClient.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                onError("AniList token exchange HTTP ${response.code}")
+                return@withContext null
+            }
+            val token = runCatching {
+                JSONObject(text).optString("access_token")
+            }.getOrDefault("")
+            if (token.isBlank()) {
+                onError("AniList token exchange returned no token")
+                null
+            } else token
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        onError(plainReason(t))
+        null
+    }
+}
 
 /** Unquote the JSON string literal evaluateJavascript returns
  *  (the page text arrives JSON-escaped, quotes included). */
@@ -281,6 +333,36 @@ fun AniListSignInPanel(
         }
     }
 
+    /** Code-grant capture: exchange, then prove like any
+     *  token. With no bundled secret yet, say so plainly. */
+    fun onCapturedCode(code: String) {
+        if (busy || captureHandled) return
+        if (AniListAuth.CLIENT_SECRET.isBlank()) {
+            statusLine = "AniList approved — but finishing needs " +
+                "the app secret setup first. Tell the developer."
+            fallbackVisible = true
+            recordFailure(
+                "AniList code captured, secret not bundled",
+                "owner decision pending: supply + approve bundling"
+            )
+            return
+        }
+        busy = true
+        scope.launch {
+            var detail = ""
+            val token = exchangeAniListCode(code) { detail = it }
+            busy = false
+            if (token != null) {
+                onCapturedToken(token)
+            } else {
+                statusLine = "AniList didn't finish sign-in — " +
+                    "try signing in again"
+                fallbackVisible = true
+                recordFailure("AniList code exchange failed", detail)
+            }
+        }
+    }
+
     fun onCapturedToken(token: String) {
         proveAndFinish(
             token,
@@ -311,11 +393,30 @@ fun AniListSignInPanel(
         if (token != null) {
             awaitingBrowserReturn = false
             onCapturedToken(token)
+            return
+        }
+        val code = clipboardCode()
+        if (code != null) {
+            awaitingBrowserReturn = false
+            onCapturedCode(code)
         } else if (manual) {
-            statusLine = "No AniList token on the clipboard yet — " +
-                "copy the token AniList showed, then tap finish"
+            statusLine = "No AniList code on the clipboard yet — " +
+                "copy the code AniList showed, then tap finish"
             fallbackVisible = true
         }
+    }
+
+    fun clipboardCode(): String? {
+        val clipboard = context.getSystemService(
+            Context.CLIPBOARD_SERVICE
+        ) as? ClipboardManager ?: return null
+        val text = runCatching {
+            clipboard.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()?.trim().orEmpty()
+        if (text.isEmpty() || looksLikeJwt(text)) return null
+        return extractCodeFromPinPageText(text)
     }
 
     // Returning from the browser: if the copied token is
@@ -346,7 +447,7 @@ fun AniListSignInPanel(
             context.startActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTHORIZE_URL))
             )
-            statusLine = "Approve in your browser, copy the token " +
+            statusLine = "Approve in your browser, copy the code " +
                 "AniList shows, then come back — Xanyme finishes " +
                 "on its own"
         } catch (t: Throwable) {
@@ -375,6 +476,7 @@ fun AniListSignInPanel(
                         request: WebResourceRequest?
                     ): Boolean {
                         val url = request?.url?.toString() ?: return false
+                        codeFromRedirectUrl(url)?.let { onCapturedCode(it) }
                         tokenFromRedirectUrl(url)?.let { onCapturedToken(it) }
                         return false
                     }
@@ -385,7 +487,8 @@ fun AniListSignInPanel(
                         url: String?
                     ): Boolean {
                         if (url != null) {
-                            tokenFromRedirectUrl(url)?.let { onCapturedToken(it) }
+                            codeFromRedirectUrl(url)?.let { onCapturedCode(it) }
+                        tokenFromRedirectUrl(url)?.let { onCapturedToken(it) }
                         }
                         return false
                     }
@@ -393,6 +496,10 @@ fun AniListSignInPanel(
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         if (url == null) return
+                        codeFromRedirectUrl(url)?.let {
+                            onCapturedCode(it)
+                            return
+                        }
                         tokenFromRedirectUrl(url)?.let {
                             onCapturedToken(it)
                             return
@@ -428,8 +535,13 @@ fun AniListSignInPanel(
                                     val found =
                                         extractTokenFromPinPageText(text)
                                             ?: tokenFromRedirectUrl(text)
+                                    val foundCode =
+                                        codeFromRedirectUrl(text)
+                                            ?: extractCodeFromPinPageText(text)
                                     when {
                                         found != null -> onCapturedToken(found)
+                                        foundCode != null ->
+                                            onCapturedCode(foundCode)
                                         attempts < 30 -> view?.postDelayed(
                                             { poll() }, 700
                                         )
@@ -527,10 +639,10 @@ fun AniListSignInPanel(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(Color.White),
+                        .background(Color(0xFF02A9FF)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("A", color = Color.Black, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                    Text("AL", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 }
                 Text(
                     "AniList",
@@ -542,7 +654,7 @@ fun AniListSignInPanel(
                     if (isTv) {
                         "Sign in here in the app. Nothing to type — Xanyme finishes on its own."
                     } else {
-                        "Approve in your browser, copy the token AniList shows, come back — done."
+                        "Approve in your browser, copy the code AniList shows, come back — done."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = if (isTv) 18.sp else 16.sp,
@@ -594,7 +706,7 @@ fun AniListSignInPanel(
                             .tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
                         Text(
-                            "I've copied the token — finish",
+                            "I've copied the code — finish",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -619,7 +731,7 @@ fun AniListSignInPanel(
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
                         Text(
-                            "Use a token instead",
+                            "Use a code instead",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 14.sp
                         )
@@ -627,7 +739,7 @@ fun AniListSignInPanel(
                 }
                 if (fallbackVisible) {
                     Text(
-                        "Or paste the token AniList showed:",
+                        "Or paste the code AniList showed:",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -635,7 +747,7 @@ fun AniListSignInPanel(
                         value = tokenField,
                         onValueChange = { tokenField = it },
                         singleLine = true,
-                        label = { Text("Token from AniList") },
+                        label = { Text("Code from AniList") },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
@@ -644,20 +756,25 @@ fun AniListSignInPanel(
                             // The field is cleared after EVERY
                             // attempt, success or failure.
                             tokenField = ""
-                            if (!looksLikeJwt(candidate)) {
-                                statusLine =
-                                    "That doesn't look like a complete token — " +
-                                        "copy the whole thing AniList showed and try again"
-                                recordFailure(
-                                    "That doesn't look like a complete token",
-                                    "Typed token failed the local shape check"
-                                )
-                            } else {
-                                proveAndFinish(
+                            when {
+                                looksLikeJwt(candidate) -> proveAndFinish(
                                     candidate,
                                     rejectedLine =
                                         "AniList didn't accept that token — try signing in again"
                                 )
+                                extractCodeFromPinPageText(candidate)
+                                    != null -> onCapturedCode(
+                                    extractCodeFromPinPageText(candidate)!!
+                                )
+                                else -> {
+                                    statusLine =
+                                        "That doesn't look like a complete code — " +
+                                            "copy the whole thing AniList showed and try again"
+                                    recordFailure(
+                                        "That doesn't look like a complete code",
+                                        "Typed code failed the local shape check"
+                                    )
+                                }
                             }
                         },
                         enabled = !busy,

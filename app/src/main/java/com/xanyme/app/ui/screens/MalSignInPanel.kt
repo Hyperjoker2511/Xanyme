@@ -395,10 +395,10 @@ fun MalSignInPanel(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(Color.White),
+                        .background(Color(0xFF2E51A2)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("M", color = Color.Black, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+                    Text("MAL", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
                 Text(
                     "MyAnimeList",

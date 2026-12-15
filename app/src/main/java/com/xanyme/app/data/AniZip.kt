@@ -151,7 +151,15 @@ object AniZip {
             if (anilistId <= 0) return@withContext emptyMap()
             cache[anilistId]?.let { return@withContext it }
             val fetched = fetch(anilistId)
-            cache[anilistId] = fetched
+            // 1.22.0 (owner bug): NEVER cache an empty/failed
+            // result. Caching failure for the process lifetime
+            // meant one bad moment (e.g. the sync burst right
+            // after switching Primary tracker) killed episode
+            // synopses until the app was restarted, looking
+            // exactly like a tracker coupling. Synopsis data
+            // is tracker/sign-in independent: keyless AniZip
+            // by AniList id, retried on the next open.
+            if (fetched.isNotEmpty()) cache[anilistId] = fetched
             fetched
         }
 

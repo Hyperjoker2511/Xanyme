@@ -104,14 +104,14 @@ class AniListAuthTest {
     }
 
     @Test
-    fun authorizeUrl_isTheImplicitPinUrlWithThePublicClientId() {
-        // Exact string, character-level (1.20.1): redirect_uri
-        // percent-encoded, response_type exactly "token" —
-        // nothing appended, nothing raw in the query.
+    fun authorizeUrl_isTheCodeGrantPinUrlWithThePublicClientId() {
+        // Exact string, character-level (1.22.0): AniList
+        // removed the implicit grant (unsupported_grant_type
+        // for response_type=token); code grant + PIN redirect.
         assertEquals(
             "https://anilist.co/api/v2/oauth/authorize?client_id=58835" +
                 "&redirect_uri=https%3A%2F%2Fanilist.co%2Fapi%2Fv2%2Foauth%2Fpin" +
-                "&response_type=token",
+                "&response_type=code",
             AniListAuth.AUTHORIZE_URL
         )
         assertEquals(58835, AniListAuth.CLIENT_ID)

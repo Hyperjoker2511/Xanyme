@@ -454,7 +454,7 @@ internal object PlayerPrefs {
     // carries a baked-in seconds number of its own.
     const val KEY_SKIP_AMOUNT_SEC = "player_skip_amount_sec"
     const val SKIP_AMOUNT_DEFAULT_SEC = 10
-    val SKIP_AMOUNT_CHOICES = listOf(5, 10, 20, 30, 60, 90)
+    val SKIP_AMOUNT_CHOICES = (5..90 step 5).toList()
     fun skipAmountSec(prefs: android.content.SharedPreferences): Int {
         val stored = prefs.getInt(KEY_SKIP_AMOUNT_SEC, SKIP_AMOUNT_DEFAULT_SEC)
         return if (stored in SKIP_AMOUNT_CHOICES) stored else SKIP_AMOUNT_DEFAULT_SEC
@@ -1616,10 +1616,10 @@ private fun PlayerCore(
     // its countdown already stopped (see the STATE_ENDED site),
     // so it stays as a manual Play-now door and never advances
     // on its own.
-    val prefAutoplayNext = remember { prefs.getBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, true) }
+    var prefAutoplayNext by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, true)) }
     // Auto-skip (Round 1): read once per player open, like the
     // autoplay switch above. Default off = manual pill only.
-    val prefAutoSkip = remember { prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false) }
+    var prefAutoSkip by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false)) }
     val subPrefFromShow = remember {
         showSubKey?.let { prefs.getString(it, null) } != null
     }
@@ -3846,7 +3846,17 @@ private fun PlayerCore(
                                 prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, it).apply()
                             },
                             sleepSelection = sleepSelection,
-                            onSleep = { applySleep(it) }
+                            onSleep = { applySleep(it) },
+                            autoSkip = prefAutoSkip,
+                            onAutoSkip = {
+                                prefAutoSkip = it
+                                prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP, it).apply()
+                            },
+                            autoplayNext = prefAutoplayNext,
+                            onAutoplayNext = {
+                                prefAutoplayNext = it
+                                prefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
+                            }
                         )
                     }
                 }
@@ -4296,7 +4306,17 @@ private fun PlayerCore(
                         prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, it).apply()
                     },
                     sleepSelection = sleepSelection,
-                    onSleep = { applySleep(it) }
+                    onSleep = { applySleep(it) },
+                    autoSkip = prefAutoSkip,
+                    onAutoSkip = {
+                        prefAutoSkip = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP, it).apply()
+                    },
+                    autoplayNext = prefAutoplayNext,
+                    onAutoplayNext = {
+                        prefAutoplayNext = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
+                    }
                 )
                 }
             }
@@ -4604,7 +4624,13 @@ private fun PlayerSettingsPanel(
     // construction, but the page itself is TV-only like Volume
     // above.
     sleepSelection: Int = 0,
-    onSleep: (Int) -> Unit = {}
+    onSleep: (Int) -> Unit = {},
+    // 1.22.0: standing toggles live in the sheet too (same
+    // pref keys as Settings; apply immediately).
+    autoSkip: Boolean = false,
+    onAutoSkip: (Boolean) -> Unit = {},
+    autoplayNext: Boolean = true,
+    onAutoplayNext: (Boolean) -> Unit = {}
 ) {
     // Focus restoration (1.2.0, hygiene item 1): every row click
     // records its key in [focusRestore] BEFORE the selection
@@ -4650,7 +4676,7 @@ private fun PlayerSettingsPanel(
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(if (isTv) du(380f) else 340.dp)
-                .background(if (isTv) Color.Black.copy(alpha = 0.92f) else com.xanyme.app.ui.theme.SurfaceDark)
+                .background(if (isTv) Color.Black.copy(alpha = 0.92f) else com.xanyme.app.ui.components.Pack.Card)
                 .focusProperties { canFocus = false }
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -4956,7 +4982,7 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("size:$i")
                         )
                     }
-                    item { PlayerSettingsHeader("Subtitle position", isTv = isTv) }
+                    item { PlayerSettingsHeader("Subtitle position (offset)", isTv = isTv) }
                     items(3) { i ->
                         PlayerSettingsRow(
                             label = listOf("Low", "Raised", "High")[i],
@@ -4974,7 +5000,23 @@ private fun PlayerSettingsPanel(
                     }
                 }
                 if (qualities.isNotEmpty() && (!isTv || page == "episode")) {
-                    item { PlayerSettingsHeader(if (isTv) "Servers · Quality" else "Quality", isTv = isTv) }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = if (isTv) "Servers · Quality" else "Quality",
+                            value = qualities.getOrNull(currentQuality) ?: "",
+                            expanded = expanded == "quality",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:quality")
+                                expanded = if (expanded == "quality") null else "quality"
+                            },
+                            focusKey = "sum:quality",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:quality")
+                        )
+                    }
+                    if (expanded == "quality") {
                     items(qualities.size) { idx ->
                         PlayerSettingsRow(
                             label = qualities[idx],
@@ -4989,6 +5031,7 @@ private fun PlayerSettingsPanel(
                             focusRestore = focusRestore,
                             focusGate = gateFor("q:$idx")
                         )
+                    }
                     }
                 }
                 // Episode hops close the "This episode"
@@ -5083,16 +5126,32 @@ private fun PlayerSettingsPanel(
                     }
                 }
                 if (!isTv || page == "playback") {
-                item { PlayerSettingsHeader("Speed", isTv = isTv) }
-                items(5) { i ->
-                    val s = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)[i]
+                item {
+                    PlayerSettingsSummaryRow(
+                        label = "Speed",
+                        value = if (speed == 1f) "Normal (1x)" else "${speed}x",
+                        expanded = expanded == "speed",
+                        isTv = isTv,
+                        claimFocus = isTv && page == "playback",
+                        onClick = {
+                            focusRestore.onRowSelected("sum:speed")
+                            expanded = if (expanded == "speed") null else "speed"
+                        },
+                        focusKey = "sum:speed",
+                        focusRestore = focusRestore,
+                        focusGate = gateFor("sum:speed")
+                    )
+                }
+                if (expanded == "speed") {
+                items(7) { i ->
+                    val s = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)[i]
                     PlayerSettingsRow(
-                        label = "${s}x",
+                        label = if (s == 1f) "Normal (1x)" else "${s}x",
                         selected = speed == s,
                         isTv = isTv,
                         // 1.17.9: entering the Playback page
                         // lands on its first row.
-                        claimFocus = isTv && page == "playback" && i == 0,
+                        claimFocus = false,
                         onClick = {
                             focusRestore.onRowSelected("speed:$i")
                             onSpeed(s)
@@ -5102,7 +5161,25 @@ private fun PlayerSettingsPanel(
                         focusGate = gateFor("speed:$i")
                     )
                 }
-                item { PlayerSettingsHeader("Screen fit", isTv = isTv) }
+                }
+                item {
+                    PlayerSettingsSummaryRow(
+                        label = "Aspect ratio",
+                        value = listOf("Fit", "Zoom", "Stretch")
+                            .getOrElse(resizePref) { "Fit" },
+                        expanded = expanded == "fit",
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("sum:fit")
+                            expanded = if (expanded == "fit") null else "fit"
+                        },
+                        focusKey = "sum:fit",
+                        focusRestore = focusRestore,
+                        focusGate = gateFor("sum:fit")
+                    )
+                }
+                if (expanded == "fit") {
                 items(3) { i ->
                     PlayerSettingsRow(
                         label = listOf("Fit", "Zoom — fill the screen", "Stretch")[i],
@@ -5118,12 +5195,29 @@ private fun PlayerSettingsPanel(
                         focusGate = gateFor("resize:$i")
                     )
                 }
-                if (isTv) {
-                    item { PlayerSettingsHeader("Volume", isTv = true) }
-                    items(3) { i ->
-                        val v = listOf(1f, 0.75f, 0.5f)[i]
+                }
+                // Volume both faces (1.22.0; was TV-only).
+                item {
+                    PlayerSettingsSummaryRow(
+                        label = "Volume",
+                        value = "${(volumeLevel * 100).toInt()}%",
+                        expanded = expanded == "vol",
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("sum:vol")
+                            expanded = if (expanded == "vol") null else "vol"
+                        },
+                        focusKey = "sum:vol",
+                        focusRestore = focusRestore,
+                        focusGate = gateFor("sum:vol")
+                    )
+                }
+                if (expanded == "vol") {
+                    items(4) { i ->
+                        val v = listOf(1f, 0.75f, 0.5f, 0.25f)[i]
                         PlayerSettingsRow(
-                            label = listOf("100%", "75%", "50%")[i],
+                            label = listOf("100%", "75%", "50%", "25%")[i],
                             selected = volumeLevel == v,
                             isTv = isTv,
                             claimFocus = false,
@@ -5136,7 +5230,28 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("vol:$i")
                         )
                     }
-                    item { PlayerSettingsHeader("Sleep timer", isTv = true) }
+                }
+                if (isTv) {
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Sleep timer",
+                            value = when (sleepSelection) {
+                                0 -> "Off"; -1 -> "End of episode"
+                                else -> "$sleepSelection min"
+                            },
+                            expanded = expanded == "sleep",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:sleep")
+                                expanded = if (expanded == "sleep") null else "sleep"
+                            },
+                            focusKey = "sum:sleep",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:sleep")
+                        )
+                    }
+                    if (expanded == "sleep") {
                     items(6) { i ->
                         val sel = listOf(0, 15, 30, 45, 60, -1)[i]
                         PlayerSettingsRow(
@@ -5155,6 +5270,7 @@ private fun PlayerSettingsPanel(
                             focusGate = gateFor("sleep:$i")
                         )
                     }
+                    }
                 }
                 // Skip amount (1.17.1, Defect 5 corrected):
                 // how far the seek controls jump — the
@@ -5162,7 +5278,23 @@ private fun PlayerSettingsPanel(
                 // This section replaces the TV-only MegaSkip
                 // page (30/60/85/120/180 with its baked-in
                 // +85s pill, removed on the owner's word).
-                item { PlayerSettingsHeader("Skip amount", isTv = isTv) }
+                item {
+                    PlayerSettingsSummaryRow(
+                        label = "Skip buttons",
+                        value = "$skipAmountSec seconds",
+                        expanded = expanded == "skip",
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("sum:skip")
+                            expanded = if (expanded == "skip") null else "skip"
+                        },
+                        focusKey = "sum:skip",
+                        focusRestore = focusRestore,
+                        focusGate = gateFor("sum:skip")
+                    )
+                }
+                if (expanded == "skip") {
                 items(PlayerPrefs.SKIP_AMOUNT_CHOICES.size) { i ->
                     val sec = PlayerPrefs.SKIP_AMOUNT_CHOICES[i]
                     PlayerSettingsRow(
@@ -5177,6 +5309,42 @@ private fun PlayerSettingsPanel(
                         focusKey = "skip:$i",
                         focusRestore = focusRestore,
                         focusGate = gateFor("skip:$i")
+                    )
+                }
+                }
+                // Standing toggles (1.22.0): same keys as
+                // Settings, applied live. One auto-skip toggle:
+                // the engine treats OP/ED as one switch.
+                item {
+                    PlayerSettingsRow(
+                        label = "Auto-skip openings & endings: " +
+                            if (autoSkip) "On" else "Off",
+                        selected = autoSkip,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("tgl:autoskip")
+                            onAutoSkip(!autoSkip)
+                        },
+                        focusKey = "tgl:autoskip",
+                        focusRestore = focusRestore,
+                        focusGate = gateFor("tgl:autoskip")
+                    )
+                }
+                item {
+                    PlayerSettingsRow(
+                        label = "Play next episode automatically: " +
+                            if (autoplayNext) "On" else "Off",
+                        selected = autoplayNext,
+                        isTv = isTv,
+                        claimFocus = false,
+                        onClick = {
+                            focusRestore.onRowSelected("tgl:autoplay")
+                            onAutoplayNext(!autoplayNext)
+                        },
+                        focusKey = "tgl:autoplay",
+                        focusRestore = focusRestore,
+                        focusGate = gateFor("tgl:autoplay")
                     )
                 }
                 }

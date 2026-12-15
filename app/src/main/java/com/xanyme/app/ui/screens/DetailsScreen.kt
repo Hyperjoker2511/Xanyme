@@ -288,9 +288,25 @@ fun DetailsScreen(
     var zipEpisodes by remember {
         mutableStateOf<Map<Int, com.xanyme.app.data.AniZipEpisode>>(emptyMap())
     }
-    LaunchedEffect(media?.id) {
-        val id = media?.id ?: return@LaunchedEffect
-        zipEpisodes = com.xanyme.app.data.AniZip.load(id)
+    // Keyed on the ROUTE id, not the loaded media, and
+    // retried while empty (1.22.0): synopsis enrichment is
+    // independent of Primary tracker and sign-in state —
+    // keyless AniZip by AniList id. A transient failure
+    // (sync burst, 429, offline blip) must heal on its own
+    // instead of leaving rows synopsis-free.
+    LaunchedEffect(mediaId) {
+        if (mediaId <= 0) return@LaunchedEffect
+        var attempt = 0
+        while (true) {
+            val loaded = com.xanyme.app.data.AniZip.load(mediaId)
+            if (loaded.isNotEmpty()) {
+                zipEpisodes = loaded
+                break
+            }
+            attempt++
+            if (attempt >= 4) break
+            kotlinx.coroutines.delay(attempt * 3_000L)
+        }
     }
     // Minute-granularity clock for the next-episode countdown.
     var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
@@ -2411,170 +2427,178 @@ fun DetailsScreen(
             detailsPlayGate.claim()
         }
     }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-        // Poster + titles — the poster sits over the backdrop wash,
-        // large, corner 20, with a real shadow (DESIGN-V1 Details).
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
+        // Pack Details hero (1.22.0, phone): 440dp full-bleed
+        // art, gradient to bg, back/share glass circles,
+        // title + romaji + meta/score/status at the bottom.
         item {
-            Column(
-                modifier = Modifier.padding(
-                    start = sidePad, end = sidePad,
-                    // 1.17.1 (Defect 1): on TV the header
-                    // starts below the safe margin (sidePad
-                    // IS SafeMargins there) — 16dp put the
-                    // poster inside the overscan crop.
-                    top = if (isTv) sidePad else 16.dp
-                )
-            ) {
-            Row {
-                Column {
-                    // The header poster's actions (Play / library
-                    // / status) sat behind a long-press ONLY —
-                    // dead on the TV remote like every other
-                    // long-press door this patch cures (1.5.0).
-                    // While the poster holds focus, the shared
-                    // visible actions button sits at its top-end
-                    // corner and opens the same dialog.
-                    var posterFocused by remember { mutableStateOf(false) }
-                    Box {
-                        AsyncImage(
-                            // Sized request (investigation #3, lag):
-                            // the bare URL decoded AniList's full-size
-                            // cover (up to ~1000px wide) into a 156dp
-                            // slot on a 2 GB box. 2x the slot is
-                            // indistinguishable and far cheaper.
-                            model = coil.request.ImageRequest.Builder(
-                                androidx.compose.ui.platform.LocalContext.current
-                            ).data(m.coverUrl()).size(320, 480).crossfade(false).build(),
-                            contentDescription = m.titleText(),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .width(if (isTv) 156.dp else 140.dp)
-                                .height(if (isTv) 234.dp else 210.dp)
-                                .shadow(24.dp, RoundedCornerShape(20.dp))
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(SurfaceVariantDark)
-                                .onFocusChanged { posterFocused = it.isFocused || it.hasFocus }
-                                .combinedClickable(
-                                    // Phone: a tap opens the same
-                                    // actions (1.18.3 audit: the
-                                    // tap was dead, long-press
-                                    // only). TV keeps long-press
-                                    // + the focused actions button.
-                                    onClick = {
-                                        if (!isTv) {
-                                            posterActionsOpen = true
-                                        }
-                                    },
-                                    onLongClick = { posterActionsOpen = true }
-                                )
-                        )
-                        if (isTv && posterFocused) {
-                            com.xanyme.app.ui.components.PosterActionsButton(
+            Column(modifier = Modifier.fillMaxWidth()
+                .background(com.xanyme.app.ui.components.Pack.Bg)) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(440.dp)
+                        .clip(RoundedCornerShape(
+                            bottomStart = 0.dp, bottomEnd = 0.dp))
+                        .background(com.xanyme.app.ui.components.Pack.Card)
+                ) {
+                    AsyncImage(
+                        model = coil.request.ImageRequest.Builder(
+                            androidx.compose.ui.platform.LocalContext.current
+                        ).data(m.bannerImage ?: m.coverUrl())
+                            .size(1080, 1320).crossfade(false).build(),
+                        contentDescription = m.titleText(),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                            .combinedClickable(
                                 onClick = { posterActionsOpen = true },
-                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                                onLongClick = { posterActionsOpen = true }
                             )
+                    )
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0f to Color.Black.copy(alpha = 0.40f),
+                                    0.40f to Color.Transparent,
+                                    0.65f to com.xanyme.app.ui.components.Pack.Bg
+                                        .copy(alpha = 0.45f),
+                                    1f to com.xanyme.app.ui.components.Pack.Bg
+                                )
+                            )
+                        )
+                    )
+                    Row(
+                        modifier = Modifier.align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.size(44.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .clickable { onBack() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("‹", color = Color.White, fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        val shareContext =
+                            androidx.compose.ui.platform.LocalContext.current
+                        Box(
+                            modifier = Modifier.size(44.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .clickable {
+                                    val send = android.content.Intent(
+                                        android.content.Intent.ACTION_SEND
+                                    ).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            android.content.Intent.EXTRA_TEXT,
+                                            "https://anilist.co/anime/${m.id}"
+                                        )
+                                    }
+                                    runCatching {
+                                        shareContext.startActivity(
+                                            android.content.Intent.createChooser(
+                                                send, m.titleText()
+                                            )
+                                        )
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("↗", color = Color.White, fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold)
                         }
                     }
-                    // "Your progress — X of Y" slim bar under the poster.
-                    val totalEps = m.episodes ?: 0
-                    if (watchedEp > 0 && totalEps > 0) {
-                        Text(
-                            "Your progress — $watchedEp of $totalEps",
-                            color = TextSecondary,
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(top = 14.dp).width(if (isTv) 156.dp else 140.dp)
-                        )
-                        androidx.compose.material3.LinearProgressIndicator(
-                            progress = { watchedEp.toFloat() / totalEps },
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = SurfaceVariantDark,
-                            modifier = Modifier
-                                .padding(top = 6.dp)
-                                .width(if (isTv) 156.dp else 140.dp)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier
-                        .padding(start = if (isTv) 32.dp else 16.dp)
-                        .weight(1f)
-                ) {
-                    // Fact pills first: airing dot · format · rating · year.
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        m.status?.let { st ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(SurfaceVariantDark)
-                                    .padding(horizontal = 12.dp, vertical = 5.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (st.equals("RELEASING", ignoreCase = true)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(RoundedCornerShape(50))
-                                                .background(Color(0xFF4ADE80))
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-                                    Text(st.replace("_", " "), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Column(
+                        modifier = Modifier.align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, bottom = 16.dp)
+                    ) {
+                        Text(m.titleText(), color = Color.White,
+                            fontSize = 29.sp, fontWeight = FontWeight.ExtraBold,
+                            lineHeight = 32.sp, maxLines = 3,
+                            overflow = TextOverflow.Ellipsis)
+                        val romaji = m.title?.romaji
+                        if (!romaji.isNullOrBlank() && romaji != m.titleText()) {
+                            Text(romaji,
+                                color = Color.White.copy(alpha = 0.6f),
+                                fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp))
+                        }
+                        Row(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            val meta = listOfNotNull(
+                                m.seasonYear?.toString(),
+                                m.format?.replace("_", " "),
+                                m.episodes?.let { "$it eps" }
+                            ).joinToString(" · ")
+                            if (meta.isNotEmpty()) {
+                                Text(meta,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium)
+                            }
+                            m.scoreText()?.let { sc ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            Color.Black.copy(alpha = 0.45f))
+                                        .padding(horizontal = 10.dp,
+                                            vertical = 2.dp)
+                                ) {
+                                    Text("★ $sc", color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            m.status?.let { st ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            Color.White.copy(alpha = 0.15f))
+                                        .padding(horizontal = 10.dp,
+                                            vertical = 2.dp)
+                                ) {
+                                    Text(st.replace("_", " "),
+                                        color = Color.White, fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
-                        m.scoreText()?.let { sc ->
-                            // Neutral pill (accent discipline,
-                            // 1.1.8): violet is reserved for the
-                            // primary CTA, the active tab, progress
-                            // fills and focus — a score is none of
-                            // those, so it sits on the solid card
-                            // colour like the status pill beside it.
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(SurfaceVariantDark)
-                                    .padding(horizontal = 12.dp, vertical = 5.dp)
-                            ) {
-                                Text("★ $sc", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
+                        if (watchedEp > 0 && (m.episodes ?: 0) > 0) {
+                            Text(
+                                "Your progress — $watchedEp of ${m.episodes}",
+                                color = com.xanyme.app.ui.components.Pack.Muted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 10.dp)
+                            )
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = {
+                                    watchedEp.toFloat() / (m.episodes ?: 1)
+                                },
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = com.xanyme.app.ui.components
+                                    .Pack.Card2,
+                                modifier = Modifier.padding(top = 6.dp)
+                                    .fillMaxWidth().height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                            )
                         }
                     }
-                    Text(m.titleText(), color = Color.White, fontSize = if (isTv) 40.sp else 24.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
-                    val romaji = m.title?.romaji
-                    if (!romaji.isNullOrBlank() && romaji != m.titleText()) {
-                        Text(romaji, color = TextSecondary, fontSize = if (isTv) 18.sp else 15.sp, modifier = Modifier.padding(top = 4.dp))
-                    }
-                    // Synopsis excerpt in the header itself
-                    // (investigation #3, first-screen density): the
-                    // Crunchyroll shape carries the synopsis beside
-                    // the poster — pre-fix the text column ended a
-                    // third of the way down the poster and the rest
-                    // of the header was faint wash over emptiness,
-                    // with the full synopsis locked under Overview.
-                    // Same cleaned text the Overview tab shows in
-                    // full; this is its 3-line excerpt.
-                    val headerSynopsis = remember(m.description) {
-                        cleanSynopsisText(m.description)
-                    }
-                    if (headerSynopsis.isNotBlank()) {
-                        Text(
-                            headerSynopsis,
-                            color = TextSecondary,
-                            fontSize = if (isTv) 16.sp else 15.sp,
-                            lineHeight = if (isTv) 23.sp else 21.sp,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
-                    }
                 }
-            }
-            // Stats row + next-episode countdown (1.1.5, Anilumos
-            // Details adoption): Status · Format · Year · Episodes
-            // (+ Duration) as labelled stats under the header, and a
-            // live countdown for releasing titles.
+                Column(modifier = Modifier.padding(
+                    start = sidePad, end = sidePad)) {
             StatsRow(m, isTv)
             CountdownLine(m, nowSec)
             // The info line (1.17.7): aired dates · source
@@ -2587,6 +2611,7 @@ fun DetailsScreen(
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
+                }
             }
         }
         // Actions
@@ -2751,9 +2776,9 @@ fun DetailsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(SurfaceVariantDark)
-                        .padding(6.dp),
+                        .clip(RoundedCornerShape(50))
+                        .background(com.xanyme.app.ui.components.Pack.Card)
+                        .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     DetailsTabButton("Overview", tab == 0, isTv, Modifier.weight(1f)) { tab = 0 }
@@ -4097,7 +4122,8 @@ fun DetailsScreen(
  * BEFORE the item's own padding so the surface is full-bleed;
  * the item's cards then inset inside it.
  */
-private fun Modifier.detailsSheet(): Modifier = background(SurfaceDark)
+private fun Modifier.detailsSheet(): Modifier =
+    background(com.xanyme.app.ui.components.Pack.Bg)
 
 private val MONTH_NAMES = arrayOf(
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -4589,7 +4615,12 @@ internal fun DetailsTabButton(
             .height(if (isTv) 52.dp else 44.dp)
             .tvFocus(isTv, shape, focusedScale = 1.04f)
             .clip(shape)
-            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+            .background(
+                if (selected) {
+                    if (isTv) MaterialTheme.colorScheme.primary
+                    else com.xanyme.app.ui.components.Pack.Card2
+                } else Color.Transparent
+            )
             .onFocusChanged { state ->
                 focused = state.isFocused
                 if (isTv && state.isFocused) onClick()
@@ -4610,8 +4641,11 @@ internal fun DetailsTabButton(
     ) {
         Text(
             label,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
-            fontSize = if (isTv) 17.sp else 15.sp,
+            color = if (selected) {
+                if (isTv) MaterialTheme.colorScheme.onPrimary else Color.White
+            } else if (isTv) Color.White
+            else com.xanyme.app.ui.components.Pack.Muted,
+            fontSize = if (isTv) 17.sp else 13.sp,
             fontWeight = FontWeight.Bold
         )
     }
@@ -4780,9 +4814,9 @@ internal fun DetailsEpisodeRow(
         ) {
             Box(
                 modifier = Modifier
-                    .width(if (isTv) 150.dp else 112.dp)
-                    .height(if (isTv) 84.dp else 63.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .width(if (isTv) 150.dp else 128.dp)
+                    .height(if (isTv) 84.dp else 72.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceVariantDark),
                 contentAlignment = Alignment.Center
             ) {
@@ -4922,9 +4956,9 @@ internal fun DetailsEpisodeRow(
         val thumb = aep.thumbnail
         Box(
             modifier = Modifier
-                .width(if (isTv) 150.dp else 112.dp)
-                .height(if (isTv) 84.dp else 63.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .width(if (isTv) 150.dp else 128.dp)
+                .height(if (isTv) 84.dp else 72.dp)
+                .clip(RoundedCornerShape(16.dp))
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center
         ) {

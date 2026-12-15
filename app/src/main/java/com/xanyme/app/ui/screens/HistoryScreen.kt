@@ -1,6 +1,10 @@
 package com.xanyme.app.ui.screens
 
 import androidx.compose.foundation.background
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,6 +107,27 @@ fun HistoryScreen(
     }
     val progressByMedia = remember(progressRows) {
         progressRows.groupBy { it.mediaId }
+    }
+
+    if (!isTv) {
+        PhoneHistory(
+            history = history,
+            progressByMedia = progressByMedia,
+            sidePad = sidePad,
+            onOpenDetails = onOpenDetails,
+            onBrowse = onBrowse,
+            onRemove = { e ->
+                kotlinx.coroutines.CoroutineScope(
+                    kotlinx.coroutines.Dispatchers.IO
+                ).launch { db.history().deleteOne(e.mediaId, e.episode) }
+            },
+            onClearAll = {
+                kotlinx.coroutines.CoroutineScope(
+                    kotlinx.coroutines.Dispatchers.IO
+                ).launch { db.history().clearAll() }
+            }
+        )
+        return
     }
 
     // 1.17.10: the page host's targets — the first row's
@@ -323,4 +348,265 @@ private fun historyClock(ms: Long): String {
     if (ms <= 0) return "0:00"
     val sec = (ms / 1000).toInt()
     return "%d:%02d".format(sec / 60, sec % 60)
+}
+
+/** Pack History (1.22.0, phone): ScreenTitle + clear door,
+ *  search pill, All/In progress/Finished chips, date groups
+ *  (Today/Yesterday/date), landscape-thumb cards r22 with
+ *  progress + remove-one. Real history rows only. */
+@Composable
+private fun PhoneHistory(
+    history: List<HistoryEntry>,
+    progressByMedia: Map<Int, List<com.xanyme.app.data.WatchProgress>>,
+    sidePad: androidx.compose.ui.unit.Dp,
+    onOpenDetails: (Int) -> Unit,
+    onBrowse: () -> Unit,
+    onRemove: (HistoryEntry) -> Unit,
+    onClearAll: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("all") }
+    var clearOpen by remember { mutableStateOf(false) }
+    val fmt = remember { SimpleDateFormat("d MMM, HH:mm", Locale.ENGLISH) }
+    fun dayLabel(ts: Long): String {
+        val cal = java.util.Calendar.getInstance()
+        val today = cal.get(java.util.Calendar.DAY_OF_YEAR) to
+            cal.get(java.util.Calendar.YEAR)
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+        val yesterday = cal.get(java.util.Calendar.DAY_OF_YEAR) to
+            cal.get(java.util.Calendar.YEAR)
+        val d = java.util.Calendar.getInstance()
+            .apply { timeInMillis = ts }
+        val key = d.get(java.util.Calendar.DAY_OF_YEAR) to
+            d.get(java.util.Calendar.YEAR)
+        return when (key) {
+            today -> "Today"
+            yesterday -> "Yesterday"
+            else -> SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH)
+                .format(Date(ts))
+        }
+    }
+    val shown = history.filter { e ->
+        val prog = progressByMedia[e.mediaId]
+            ?.firstOrNull { it.episode == e.episode }
+        val finished = prog != null && prog.durationMs > 0 &&
+            prog.positionMs >= prog.durationMs * 0.92
+        when (filter) {
+            "progress" -> !finished
+            "done" -> finished
+            else -> true
+        } && (query.isBlank() ||
+            e.title.contains(query.trim(), ignoreCase = true))
+    }
+    val groups = shown.groupBy { dayLabel(it.watchedAt) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize()
+            .background(com.xanyme.app.ui.components.Pack.Bg),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = sidePad, end = sidePad, bottom = 130.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            com.xanyme.app.ui.components.MobileHeader(
+                title = "History",
+                subtitle = if (history.isEmpty())
+                    "Everything you watch shows up here"
+                else "${history.size} episodes watched",
+                right = if (history.isNotEmpty()) {
+                    {
+                        Box(
+                            modifier = Modifier.size(44.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(com.xanyme.app.ui.components.Pack.Card2)
+                                .clickable { clearOpen = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🗑", color = Color.White, fontSize = 17.sp)
+                        }
+                    }
+                } else null
+            )
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(com.xanyme.app.ui.components.Pack.Card)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("⌕", color = com.xanyme.app.ui.components.Pack.Muted,
+                    fontSize = 19.sp)
+                androidx.compose.foundation.text.BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = Color.White, fontSize = 15.sp
+                    ),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White),
+                    decorationBox = { inner ->
+                        Box(modifier = Modifier.padding(start = 10.dp)) {
+                            if (query.isEmpty()) {
+                                Text("Search your history",
+                                    color = com.xanyme.app.ui.components.Pack.Muted,
+                                    fontSize = 15.sp)
+                            }
+                            inner()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                if (query.isNotEmpty()) {
+                    Text("✕", color = com.xanyme.app.ui.components.Pack.Muted,
+                        fontSize = 16.sp,
+                        modifier = Modifier.clickable { query = "" }
+                            .padding(6.dp))
+                }
+            }
+            Row(
+                modifier = Modifier.padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "all" to "All", "progress" to "In progress",
+                    "done" to "Finished"
+                ).forEach { (key, label) ->
+                    com.xanyme.app.ui.components.MobileChip(
+                        label = label, selected = filter == key,
+                        onClick = { filter = key }
+                    )
+                }
+            }
+        }
+        if (shown.isEmpty()) {
+            item {
+                com.xanyme.app.ui.components.MobileEmpty(
+                    title = if (history.isEmpty()) "No history yet"
+                    else "No matches",
+                    text = if (history.isEmpty())
+                        "Start an episode and it will be saved here, so you can pick up where you left off."
+                    else "Try another word or filter.",
+                    actionLabel = if (history.isEmpty()) "Go to Home" else null,
+                    onAction = if (history.isEmpty()) onBrowse else null
+                )
+            }
+        }
+        groups.forEach { (label, entries) ->
+            item(key = "day-$label") {
+                Text(label, color = com.xanyme.app.ui.components.Pack.Muted,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 2.dp))
+            }
+            itemsIndexed(entries, key = { _, e ->
+                "${e.mediaId}-${e.episode}-${e.watchedAt}"
+            }) { _, entry ->
+                val prog = progressByMedia[entry.mediaId]
+                    ?.firstOrNull { it.episode == entry.episode }
+                val fraction = if (prog != null && prog.durationMs > 0) {
+                    (prog.positionMs.toFloat() / prog.durationMs)
+                        .coerceIn(0f, 1f)
+                } else 0f
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(com.xanyme.app.ui.components.Pack.Card)
+                        .then(
+                            if (entry.mediaId > 0) Modifier.clickable {
+                                onOpenDetails(entry.mediaId)
+                            } else Modifier
+                        )
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier.width(118.dp).height(66.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(com.xanyme.app.ui.components.Pack.Card2),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (entry.coverUrl != null) {
+                            AsyncImage(
+                                model = entry.coverUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Box(
+                            modifier = Modifier.size(36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.9f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("▶", color = Color.Black, fontSize = 14.sp)
+                        }
+                        if (fraction > 0f) {
+                            Box(
+                                modifier = Modifier.align(Alignment.BottomStart)
+                                    .fillMaxWidth().height(3.dp)
+                                    .background(Color.White.copy(alpha = 0.25f))
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(fraction)
+                                        .height(3.dp)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(entry.title, color = Color.White, fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Text("Episode ${entry.episode}",
+                            color = Color.White.copy(alpha = 0.7f),
+                            fontSize = 12.5.sp, maxLines = 1,
+                            modifier = Modifier.padding(top = 2.dp))
+                        Text(
+                            when {
+                                fraction >= 0.92f -> "Finished"
+                                fraction > 0f ->
+                                    "${(fraction * 100).toInt()}% watched"
+                                else -> "Watched"
+                            } + " · " + fmt.format(Date(entry.watchedAt)),
+                            color = com.xanyme.app.ui.components.Pack.Muted,
+                            fontSize = 12.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    Text("✕", color = Color.White.copy(alpha = 0.5f),
+                        fontSize = 17.sp,
+                        modifier = Modifier.clickable { onRemove(entry) }
+                            .padding(10.dp))
+                }
+            }
+        }
+    }
+    if (clearOpen) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { clearOpen = false },
+            containerColor = Color(0xFF1B1B20),
+            title = { Text("Clear all history?", color = Color.White) },
+            text = {
+                Text(
+                    "This removes your watch record on this phone. " +
+                        "Your Library and tracker lists stay as they are.",
+                    color = com.xanyme.app.ui.components.Pack.Muted
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    clearOpen = false; onClearAll()
+                }) { Text("Clear history", color = Color(0xFFF87171)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { clearOpen = false }
+                ) { Text("Keep it", color = Color.White) }
+            }
+        )
+    }
 }

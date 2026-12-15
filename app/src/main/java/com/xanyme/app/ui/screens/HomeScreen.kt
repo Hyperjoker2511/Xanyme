@@ -620,8 +620,8 @@ fun HomeScreen(
     // and the shipped 2:3 aspect. The TV face no longer
     // uses these — its poster size comes from the engine
     // (HomeLayout) — but the phone rows still do.
-    val cardW = 120.dp
-    val cardH = 180.dp
+    val cardW = 116.dp
+    val cardH = 174.dp
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, tv
     )
@@ -663,7 +663,7 @@ fun HomeScreen(
                 .padding(horizontal = sidePad)
         ) {
             Box(modifier = Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(12.dp)).background(com.xanyme.app.ui.theme.SurfaceFill))
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(28.dp))
             LoadingRow(cardW, cardH)
         }
         return
@@ -741,7 +741,7 @@ fun HomeScreen(
                 // Clearance so the last row scrolls clear of
                 // the floating nav bar (1.18.3 audit).
                 contentPadding = androidx.compose.foundation.layout
-                    .PaddingValues(bottom = 104.dp)
+                    .PaddingValues(bottom = 130.dp)
             ) {
                 // The phone hero MOVES (1.12.0, owner's word):
                 // the same featured set as TV — the whole
@@ -757,58 +757,18 @@ fun HomeScreen(
                 // v2 details): no Search tab — search and
                 // browsing rows both live on Home, search
                 // first, hero and rows below.
-                item(key = "home-header") {
-                    // Mobile redesign (1.21.0): brand header +
-                    // plain question, then search. Phone only —
-                    // this whole branch is the phone face.
-                    com.xanyme.app.ui.components.MobileHeader(
-                        title = "Xanyme",
-                        subtitle = "What will you watch today?",
-                        modifier = Modifier.padding(
-                            start = sidePad, end = sidePad, top = 56.dp
-                        )
-                    )
-                }
-                item(key = "home-search-entry") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 16.dp)
-                            .clip(RoundedCornerShape(50.dp))
-                            .background(Color.White)
-                            .clickable { onOpenSearch() }
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Filled.Search,
-                            contentDescription = "Search",
-                            tint = Color.Black,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Text(
-                            "Search anime…",
-                            color = Color.Black.copy(alpha = 0.6f),
-                            fontSize = 16.sp,
-                            modifier = Modifier.padding(start = 12.dp)
-                        )
-                    }
-                }
+                // Pack Home (1.22.0): full-bleed hero first
+                // (brand row INSIDE the hero, pack Hero.tsx),
+                // then the owner's search pill below it — no
+                // global XANYME overlay, nothing overlaps.
                 if (trending.isNotEmpty()) {
-                    item {
+                    item(key = "home-hero") {
                         val pagerState = androidx.compose.foundation.pager.rememberPagerState(
                             pageCount = { trending.size }
                         )
-                        // Auto-advance (1.12.0): keyed on the
-                        // current page AND on whether a swipe
-                        // is in progress, so a manual swipe
-                        // restarts the countdown (the key
-                        // changes) and a swipe in flight is
-                        // never overridden — the effect only
-                        // advances once the pager has settled.
                         LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
                             if (trending.size > 1 && !pagerState.isScrollInProgress) {
-                                delay(7_000)
+                                delay(7_500)
                                 if (!pagerState.isScrollInProgress) {
                                     pagerState.animateScrollToPage(
                                         (pagerState.currentPage + 1) % trending.size
@@ -818,23 +778,88 @@ fun HomeScreen(
                         }
                         androidx.compose.foundation.pager.HorizontalPager(
                             state = pagerState,
-                            // Mobile redesign: hero is an inset
-                            // rounded card, not full-bleed.
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = sidePad)
-                                .clip(RoundedCornerShape(28.dp))
+                            modifier = Modifier.fillMaxWidth()
                         ) { page ->
                             val pageMedia = trending[page]
+                            var heroInList by remember(pageMedia.id) {
+                                mutableStateOf(false)
+                            }
+                            LaunchedEffect(pageMedia.id) {
+                                heroInList = db.library().get(pageMedia.id) != null
+                            }
                             HeroBanner(
                                 media = pageMedia,
                                 isTv = tv,
                                 onPlay = { onPlay(pageMedia.id, 1) },
                                 onMoreInfo = { onOpenDetails(pageMedia.id) },
                                 pageCount = trending.size,
-                                currentPage = pagerState.currentPage
+                                currentPage = pagerState.currentPage,
+                                inList = heroInList,
+                                onToggleList = {
+                                    scope.launch {
+                                        if (heroInList) {
+                                            LibraryStore(db).delete(pageMedia.id)
+                                            heroInList = false
+                                        } else {
+                                            LibraryStore(db).upsert(
+                                                LibraryEntry(
+                                                    mediaId = pageMedia.id,
+                                                    title = pageMedia.titleText(),
+                                                    coverUrl = pageMedia.coverUrl(),
+                                                    status = "PLANNING",
+                                                    totalEpisodes = pageMedia.episodes,
+                                                    lastWatched = System.currentTimeMillis()
+                                                )
+                                            )
+                                            heroInList = true
+                                        }
+                                    }
+                                },
+                                onPrev = {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(
+                                            (pagerState.currentPage - 1 + trending.size) % trending.size
+                                        )
+                                    }
+                                },
+                                onNext = {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(
+                                            (pagerState.currentPage + 1) % trending.size
+                                        )
+                                    }
+                                },
+                                onDot = { i ->
+                                    scope.launch { pagerState.animateScrollToPage(i) }
+                                }
                             )
                         }
+                    }
+                }
+                item(key = "home-search-entry") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = sidePad, end = sidePad, top = 20.dp)
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(50.dp))
+                            .background(com.xanyme.app.ui.components.Pack.Card)
+                            .clickable { onOpenSearch() }
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = "Search",
+                            tint = com.xanyme.app.ui.components.Pack.Muted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            "Search anime…",
+                            color = com.xanyme.app.ui.components.Pack.Muted,
+                            fontSize = 15.sp,
+                            modifier = Modifier.padding(start = 12.dp)
+                        )
                     }
                 }
                 homeRowsItems(
@@ -4234,14 +4259,14 @@ fun HeroBanner(
     isTv: Boolean,
     onPlay: () -> Unit,
     onMoreInfo: () -> Unit,
-    // Pager position (1.12.0): when pageCount > 1 the button
-    // row carries the page dots (see below). Defaults keep a
-    // lone banner dot-free.
     pageCount: Int = 1,
-    currentPage: Int = 0
+    currentPage: Int = 0,
+    inList: Boolean = false,
+    onToggleList: (() -> Unit)? = null,
+    onPrev: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    onDot: ((Int) -> Unit)? = null
 ) {
-    // Hero entry motion (1.18.2): artwork settles in with
-    // a soft spring scale/fade on first compose.
     var heroIn by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { heroIn = true }
     val heroAlpha by androidx.compose.animation.core.animateFloatAsState(
@@ -4251,24 +4276,24 @@ fun HeroBanner(
         ),
         label = "heroIn"
     )
+    // Pack hero: full-bleed, rounded-b-36, tall (78% class).
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(340.dp)
-            .background(BackgroundDark)
-            // 1.18.2 (owner): tapping the hero poster opens
-            // the show, same as More Info. Buttons inside
-            // consume their own taps first.
+            .height(560.dp)
+            .clip(
+                RoundedCornerShape(
+                    bottomStart = 36.dp, bottomEnd = 36.dp
+                )
+            )
+            .background(com.xanyme.app.ui.components.Pack.Card)
             .clickable { onMoreInfo() }
             .graphicsLayer { alpha = heroAlpha }
     ) {
-        // 1.17.1 (Defect 3): size-bound like every other
-        // hero request — the bare string model decoded the
-        // full-size banner.
         AsyncImage(
             model = ImageRequest.Builder(LocalContext.current)
                 .data(media.bannerImage ?: media.coverUrl())
-                .size(1280, 720)
+                .size(1080, 1440)
                 .build(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
@@ -4280,108 +4305,172 @@ fun HeroBanner(
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.38f),
-                            0.3f to Color.Transparent,
-                            0.62f to Color.Transparent,
-                            1f to MaterialTheme.colorScheme.background
+                            0f to Color.Black.copy(alpha = 0.55f),
+                            0.35f to Color.Transparent,
+                            0.65f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
+                            1f to com.xanyme.app.ui.components.Pack.Bg
                         )
                     )
                 )
         )
+        // Pack top bar: white X tile + Xanyme, inside hero,
+        // below the status bar. No overlay bar above it.
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .androidx.compose.foundation.layout.statusBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(36.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("X", color = Color.Black, fontSize = 19.sp,
+                    fontWeight = FontWeight.ExtraBold)
+            }
+            Text(
+                "Xanyme", color = Color.White, fontSize = 22.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+        }
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 16.dp, end = 16.dp, bottom = 18.dp)
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)
         ) {
-            Text(
-                text = "FEATURED",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 3.sp
-            )
-            Spacer(modifier = Modifier.height(7.dp))
             Text(
                 text = media.titleText(),
                 color = Color.White,
                 fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 34.sp,
+                fontWeight = FontWeight.ExtraBold,
+                lineHeight = 33.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             val info = mediaMetaLine(media)
-            if (info.isNotEmpty()) {
-                Text(text = info, color = Color(0xFFD7D7DE), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            Row(
+                modifier = Modifier.padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (info.isNotEmpty()) {
+                    Text(info, color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+                media.scoreText()?.let { sc ->
+                    Box(
+                        modifier = Modifier.padding(start = 10.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("★ $sc", color = Color.White, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                }
             }
-            val synopsis = cleanSynopsisText(media.description)
-            if (synopsis.isNotBlank()) {
+            val genres = media.genres.orEmpty().take(3)
+            if (genres.isNotEmpty()) {
                 Text(
-                    text = synopsis,
-                    color = Color(0xFFC9C9D1),
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    maxLines = 2,
+                    genres.joinToString(" · "),
+                    color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 13.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 8.dp)
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
+            // Pack actions h54: Play 1.25 / My List 1 / More Info 1.
             Row(
                 modifier = Modifier.padding(top = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
+                Box(
+                    modifier = Modifier.weight(1.25f).height(54.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .clickable { onPlay() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("▶  Play", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("▶  Play", color = MaterialTheme.colorScheme.onPrimary,
+                        fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false)
                 }
-                OutlinedButton(
-                    onClick = onMoreInfo,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f)
+                if (onToggleList != null) {
+                    Box(
+                        modifier = Modifier.weight(1f).height(54.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .clickable { onToggleList() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (inList) "✓ My List" else "+ My List",
+                            color = Color.White, fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier.weight(1f).height(54.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .clickable { onMoreInfo() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("More Info", fontSize = 15.sp, color = Color.White)
+                    Text("More Info", color = Color.White, fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, softWrap = false)
                 }
-                // Page dots (1.12.0, mobile-pass design): they
-                // trail the button row, pushed to the row's end
-                // — the current page is a wide white pill, the
-                // rest small dim circles. Only when the pager
-                // actually has somewhere to go.
-                if (pageCount > 1) {
-                    Spacer(modifier = Modifier.weight(1f))
+            }
+            if (pageCount > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier.size(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable { onPrev?.invoke() },
+                        contentAlignment = Alignment.Center
+                    ) { Text("‹", color = Color.White, fontSize = 20.sp) }
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Cap the dots (1.18.3 audit): a long
-                        // trending set overflowed the button
-                        // row. A 7-dot window follows the page.
                         val dotStart = (currentPage - 3)
                             .coerceIn(0, maxOf(0, pageCount - 7))
                         val dotEnd = minOf(pageCount, dotStart + 7)
                         for (index in dotStart until dotEnd) {
-                            if (index == currentPage) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(16.dp)
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(Color.White)
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(Color.White.copy(alpha = 0.4f))
-                                )
-                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(if (index == currentPage) 24.dp else 8.dp)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (index == currentPage) Color.White
+                                        else Color.White.copy(alpha = 0.35f)
+                                    )
+                                    .clickable { onDot?.invoke(index) }
+                            )
                         }
                     }
+                    Box(
+                        modifier = Modifier.size(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable { onNext?.invoke() },
+                        contentAlignment = Alignment.Center
+                    ) { Text("›", color = Color.White, fontSize = 20.sp) }
                 }
             }
         }
@@ -4415,7 +4504,7 @@ fun ContinueWatchingRow(
         SectionTitle(
             text = "Continue Watching",
             isTv = false,
-            modifier = Modifier.padding(start = sidePad, bottom = 16.dp)
+            modifier = Modifier.padding(start = sidePad, end = sidePad)
         )
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
         androidx.compose.foundation.lazy.LazyRow(
@@ -4424,12 +4513,12 @@ fun ContinueWatchingRow(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
         ) {
             itemsIndexed(items, key = { _, it -> it.first.id }) { _, (m, p) ->
-                Column(modifier = Modifier.width(172.dp)) {
+                Column(modifier = Modifier.width(232.dp)) {
                     Box(
                         modifier = Modifier
-                            .width(172.dp)
-                            .height(97.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .width(232.dp)
+                            .height(130.dp)
+                            .clip(RoundedCornerShape(20.dp))
                             .background(com.xanyme.app.ui.theme.SurfaceFill)
                             .combinedClickable(
                                 onClick = { onOpen(m.id) },
@@ -4539,7 +4628,7 @@ fun HomeRow(
         SectionTitle(
             text = title,
             isTv = false,
-            modifier = Modifier.padding(start = sidePad, bottom = 16.dp)
+            modifier = Modifier.padding(start = sidePad, end = sidePad)
         )
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
         androidx.compose.foundation.lazy.LazyRow(
@@ -4676,7 +4765,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
             }
         }
     }
-    item { Spacer(modifier = Modifier.height(32.dp)) }
+    item { Spacer(modifier = Modifier.height(28.dp)) }
     // Continue Watching (first row, when there is progress).
     // A tap opens the show's Details page (owner ruling,
     // 1.1.9) — never direct play; playback continues from the
@@ -4692,7 +4781,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterLongClick = { onPosterLongClick(it, true) }
             )
         }
-        item { Spacer(modifier = Modifier.height(32.dp)) }
+        item { Spacer(modifier = Modifier.height(28.dp)) }
     }
     // Rows
     if (trending.isNotEmpty()) {
@@ -4702,7 +4791,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterLongClick = { onPosterLongClick(it, false) }
             )
         }
-        item { Spacer(modifier = Modifier.height(32.dp)) }
+        item { Spacer(modifier = Modifier.height(28.dp)) }
     }
     if (topAiring.isNotEmpty()) {
         item {
@@ -4711,7 +4800,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterLongClick = { onPosterLongClick(it, false) }
             )
         }
-        item { Spacer(modifier = Modifier.height(32.dp)) }
+        item { Spacer(modifier = Modifier.height(28.dp)) }
     }
     if (popularSeason.isNotEmpty()) {
         item {
@@ -4720,7 +4809,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterLongClick = { onPosterLongClick(it, false) }
             )
         }
-        item { Spacer(modifier = Modifier.height(32.dp)) }
+        item { Spacer(modifier = Modifier.height(28.dp)) }
     }
     // Rows keep going (mobile redesign): the phone used to
     // stop after three rows while TV carried the full set.
@@ -4732,7 +4821,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterLongClick = { onPosterLongClick(it, false) }
             )
         }
-        item { Spacer(modifier = Modifier.height(32.dp)) }
+        item { Spacer(modifier = Modifier.height(28.dp)) }
     }
     if (upcoming.isNotEmpty()) {
         item {
@@ -4741,7 +4830,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterLongClick = { onPosterLongClick(it, false) }
             )
         }
-        item { Spacer(modifier = Modifier.height(32.dp)) }
+        item { Spacer(modifier = Modifier.height(28.dp)) }
     }
     for ((genre, items) in genreRows) {
         if (items.isEmpty()) continue
@@ -4752,7 +4841,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
             )
         }
         item(key = "genre-gap-$genre") {
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(28.dp))
         }
     }
     item { Spacer(modifier = Modifier.height(16.dp)) }
