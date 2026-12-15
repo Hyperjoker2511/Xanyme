@@ -9,6 +9,8 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -83,14 +85,14 @@ import com.xanyme.app.ui.components.navGlassTier
 import dev.chrisbanes.haze.hazeSource
 
 private fun Modifier.androidxClickable(onClick: () -> Unit): Modifier =
-    this.then(androidx.compose.foundation.clickable(
+    this.then(clickable(
         interactionSource = androidx.compose.foundation.interaction.MutableInteractionSource(),
         indication = null,
         onClick = onClick
     ))
 
 private fun Modifier.androidxScale(scale: Float): Modifier =
-    this.then(androidx.compose.ui.draw.scale(scale))
+    this.then(scale(scale))
 
 fun Context.isTv(): Boolean {
     val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
