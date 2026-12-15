@@ -60,10 +60,10 @@ fun Modifier.navGlass(
 ): Modifier {
     val glass = if (tier == NavGlassTier.Liquid && hazeState != null) {
         Modifier.hazeEffect(state = hazeState) {
-            blurRadius = 24.dp
+            blurRadius = 32.dp
             noiseFactor = 0.04f
-            backgroundColor = base.copy(alpha = 0.35f)
-            tints = listOf(HazeTint(base.copy(alpha = 0.45f)))
+            backgroundColor = base.copy(alpha = 0.55f)
+            tints = listOf(HazeTint(base.copy(alpha = 0.72f)))
             fallbackTint = HazeTint(base.copy(alpha = 0.72f))
         }
     } else {

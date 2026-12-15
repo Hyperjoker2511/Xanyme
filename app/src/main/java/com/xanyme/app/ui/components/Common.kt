@@ -674,12 +674,15 @@ fun PosterCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = if (backed) 10.dp else 0.dp)
+                .height(if (isTv) 48.dp else 34.dp)
         )
         val sub = subtitle ?: run {
             val score = media.scoreText()?.let { "★ $it" }
             val eps = media.episodes?.let { "$it Ep" }
             listOfNotNull(score, eps).joinToString("  •  ")
         }
+        // Always reserve subtitle line (layout-jump fix).
+        Box(modifier = Modifier.height(if (isTv) 22.dp else 16.dp)) {
         if (sub.isNotEmpty()) {
             Text(
                 text = sub,
@@ -689,6 +692,7 @@ fun PosterCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp).padding(horizontal = if (backed) 10.dp else 0.dp)
             )
+        }
         }
     }
 }

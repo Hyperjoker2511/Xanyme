@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -447,6 +448,14 @@ fun HomeScreen(
     var forceReload by remember { mutableStateOf(false) }
     // Long-press / Menu-key poster actions target.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
+    var actionDismissedAt by remember { mutableStateOf(0L) }
+    fun openPosterActions(m: Media, fromCw: Boolean, setFrom: (Boolean) -> Unit) {
+        // One-shot latch (1.22.1): no repeat sheet from
+        // gesture re-trigger right after dismiss.
+        if (actionMedia != null) return
+        if (android.os.SystemClock.uptimeMillis() - actionDismissedAt < 600) return
+        setFrom(fromCw); actionMedia = m
+    }
     // Whether the long-pressed poster came from the Continue
     // Watching row — only those cards offer "Remove from
     // Continue Watching" in the menu (1.3.0).
@@ -726,7 +735,7 @@ fun HomeScreen(
                 },
                 dialogOpen = actionMedia != null,
                 onPosterLongClick = { m, fromCw ->
-                    actionMedia = m; actionFromCw = fromCw
+                    openPosterActions(m, fromCw) { actionFromCw = it }
                 },
                 onOpenSourcePage = onOpenSourcePage
             )
@@ -764,79 +773,62 @@ fun HomeScreen(
                 // global XANYME overlay, nothing overlaps.
                 if (trending.isNotEmpty()) {
                     item(key = "home-hero") {
-                        val pagerState = androidx.compose.foundation.pager.rememberPagerState(
-                            pageCount = { trending.size }
-                        )
-                        LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
-                            if (trending.size > 1 && !pagerState.isScrollInProgress) {
+                        // TV hero behaviour on mobile (1.22.1):
+                        // index state + stage crossfade inside
+                        // HeroBanner; buttons/dots static.
+                        var heroIndex by remember { mutableStateOf(0) }
+                        val safeIndex = heroIndex.coerceIn(0, trending.lastIndex)
+                        val pageMedia = trending[safeIndex]
+                        val heroVisible = listState.firstVisibleItemIndex == 0
+                        LaunchedEffect(safeIndex, trending.size, heroVisible) {
+                            if (trending.size > 1 && heroVisible) {
                                 delay(7_500)
-                                if (!pagerState.isScrollInProgress) {
-                                    pagerState.animateScrollToPage(
-                                        (pagerState.currentPage + 1) % trending.size
-                                    )
-                                }
+                                heroIndex = (safeIndex + 1) % trending.size
                             }
                         }
-                        androidx.compose.foundation.pager.HorizontalPager(
-                            state = pagerState,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { page ->
-                            val pageMedia = trending[page]
-                            var heroInList by remember(pageMedia.id) {
-                                mutableStateOf(false)
-                            }
-                            LaunchedEffect(pageMedia.id) {
-                                heroInList = db.library().get(pageMedia.id) != null
-                            }
-                            HeroBanner(
-                                media = pageMedia,
-                                isTv = tv,
-                                onPlay = { onPlay(pageMedia.id, 1) },
-                                onMoreInfo = { onOpenDetails(pageMedia.id) },
-                                pageCount = trending.size,
-                                currentPage = pagerState.currentPage,
-                                inList = heroInList,
-                                onToggleList = {
-                                    scope.launch {
-                                        if (heroInList) {
-                                            LibraryStore(db).delete(pageMedia.id)
-                                            heroInList = false
-                                        } else {
-                                            LibraryStore(db).upsert(
-                                                LibraryEntry(
-                                                    mediaId = pageMedia.id,
-                                                    title = pageMedia.titleText(),
-                                                    coverUrl = pageMedia.coverUrl(),
-                                                    status = "PLANNING",
-                                                    totalEpisodes = pageMedia.episodes,
-                                                    lastWatched = System.currentTimeMillis()
-                                                )
+                        var heroInList by remember(pageMedia.id) {
+                            mutableStateOf(false)
+                        }
+                        LaunchedEffect(pageMedia.id) {
+                            heroInList = db.library().get(pageMedia.id) != null
+                        }
+                        HeroBanner(
+                            media = pageMedia,
+                            isTv = tv,
+                            onPlay = { onPlay(pageMedia.id, 1) },
+                            onMoreInfo = { onOpenDetails(pageMedia.id) },
+                            pageCount = trending.size,
+                            currentPage = safeIndex,
+                            inList = heroInList,
+                            onToggleList = {
+                                scope.launch {
+                                    if (heroInList) {
+                                        LibraryStore(db).delete(pageMedia.id)
+                                        heroInList = false
+                                    } else {
+                                        LibraryStore(db).upsert(
+                                            LibraryEntry(
+                                                mediaId = pageMedia.id,
+                                                title = pageMedia.titleText(),
+                                                coverUrl = pageMedia.coverUrl(),
+                                                status = "PLANNING",
+                                                totalEpisodes = pageMedia.episodes,
+                                                lastWatched = System.currentTimeMillis()
                                             )
-                                            heroInList = true
-                                        }
-                                    }
-                                },
-                                onPrev = {
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(
-                                            (pagerState.currentPage - 1 + trending.size) % trending.size
                                         )
+                                        heroInList = true
                                     }
-                                },
-                                onNext = {
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(
-                                            (pagerState.currentPage + 1) % trending.size
-                                        )
-                                    }
-                                },
-                                onDot = { i ->
-                                    scope.launch { pagerState.animateScrollToPage(i) }
                                 }
-                            )
-                        }
+                            },
+                            onPrev = {
+                                heroIndex = (safeIndex - 1 + trending.size) % trending.size
+                            },
+                            onNext = {
+                                heroIndex = (safeIndex + 1) % trending.size
+                            },
+                            onDot = { i -> heroIndex = i }
+                        )
                     }
-                }
                 item(key = "home-search-entry") {
                     Row(
                         modifier = Modifier
@@ -884,7 +876,7 @@ fun HomeScreen(
                     },
                     onOpenDetails = onOpenDetails,
                     onPosterLongClick = { m, fromCw ->
-                        actionMedia = m; actionFromCw = fromCw
+                        openPosterActions(m, fromCw) { actionFromCw = it }
                     }
                 )
             }
@@ -894,7 +886,7 @@ fun HomeScreen(
             PosterActionsDialog(
                 title = am.titleText(),
                 isTv = tv,
-                onDismiss = { actionMedia = null },
+                onDismiss = { actionMedia = null; actionDismissedAt = android.os.SystemClock.uptimeMillis() },
                 onPlay = { onPlay(am.id, 1) },
                 libraryLabel = if (actionInList) "Remove from My List" else "Add to My List",
                 onToggleLibrary = {
@@ -4268,126 +4260,134 @@ fun HeroBanner(
     onNext: (() -> Unit)? = null,
     onDot: ((Int) -> Unit)? = null
 ) {
-    var heroIn by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { heroIn = true }
-    val heroAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (heroIn) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.85f, stiffness = 260f
-        ),
-        label = "heroIn"
-    )
-    // Pack hero: full-bleed, rounded-b-36, tall (78% class).
+    // TV hero behaviour copied to mobile (1.22.1, owner:
+    // "TV hero does it better"): backdrop + copy swap through
+    // TvHeroStage (700ms art crossfade, text rises/fades with
+    // 160ms lag); brand, buttons and dots are STATIC siblings
+    // outside the stage — they never slide/ghost with the
+    // slide change. Swipe left/right changes the slide.
+    var dragTotal by remember { mutableStateOf(0f) }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(560.dp)
-            .clip(
-                RoundedCornerShape(
-                    bottomStart = 36.dp, bottomEnd = 36.dp
-                )
-            )
+            .clip(RoundedCornerShape(bottomStart = 36.dp, bottomEnd = 36.dp))
             .background(com.xanyme.app.ui.components.Pack.Card)
             .clickable { onMoreInfo() }
-            .graphicsLayer { alpha = heroAlpha }
+            .pointerInput(pageCount) {
+                androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                    onDragStart = { dragTotal = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount },
+                    onDragEnd = {
+                        if (dragTotal < -80f) onNext?.invoke()
+                        else if (dragTotal > 80f) onPrev?.invoke()
+                        dragTotal = 0f
+                    }
+                )
+            }
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(media.bannerImage ?: media.coverUrl())
-                .size(1080, 1440)
-                .build(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0f to Color.Black.copy(alpha = 0.55f),
-                            0.35f to Color.Transparent,
-                            0.65f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
-                            1f to com.xanyme.app.ui.components.Pack.Bg
+        TvHeroStage(
+            item = media,
+            modifier = Modifier.fillMaxSize(),
+            backdrop = { stageMedia ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(stageMedia.bannerImage ?: stageMedia.coverUrl())
+                            .size(1080, 1440)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0f to Color.Black.copy(alpha = 0.55f),
+                                    0.35f to Color.Transparent,
+                                    0.65f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
+                                    1f to com.xanyme.app.ui.components.Pack.Bg
+                                )
+                            )
                         )
                     )
-                )
+                }
+            },
+            content = { stageMedia ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, bottom = 152.dp)
+                    ) {
+                        Text(
+                            text = stageMedia.titleText(),
+                            color = Color.White, fontSize = 30.sp,
+                            fontWeight = FontWeight.ExtraBold, lineHeight = 33.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                        val info = mediaMetaLine(stageMedia)
+                        Row(
+                            modifier = Modifier.padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (info.isNotEmpty()) {
+                                Text(info, color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            }
+                            stageMedia.scoreText()?.let { sc ->
+                                Box(
+                                    modifier = Modifier.padding(start = 10.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.45f))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("★ $sc", color = Color.White, fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        val genres = stageMedia.genres.orEmpty().take(3)
+                        if (genres.isNotEmpty()) {
+                            Text(
+                                genres.joinToString(" · "),
+                                color = Color.White.copy(alpha = 0.6f),
+                                fontSize = 13.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
         )
-        // Pack top bar: white X tile + Xanyme, inside hero,
-        // below the status bar. No overlay bar above it.
+        // Static brand row (never moves with slides).
         Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 6.dp),
+            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth()
+                .statusBarsPadding().padding(start = 20.dp, end = 20.dp, top = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier.size(36.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
                     .background(Color.White),
                 contentAlignment = Alignment.Center
             ) {
                 Text("X", color = Color.Black, fontSize = 19.sp,
                     fontWeight = FontWeight.ExtraBold)
             }
-            Text(
-                "Xanyme", color = Color.White, fontSize = 22.sp,
+            Text("Xanyme", color = Color.White, fontSize = 22.sp,
                 fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.padding(start = 8.dp)
-            )
+                modifier = Modifier.padding(start = 8.dp))
         }
+        // Static buttons + dots (TV pattern: outside stage).
         Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)
         ) {
-            Text(
-                text = media.titleText(),
-                color = Color.White,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.ExtraBold,
-                lineHeight = 33.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            val info = mediaMetaLine(media)
             Row(
-                modifier = Modifier.padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (info.isNotEmpty()) {
-                    Text(info, color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                }
-                media.scoreText()?.let { sc ->
-                    Box(
-                        modifier = Modifier.padding(start = 10.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.Black.copy(alpha = 0.45f))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("★ $sc", color = Color.White, fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            val genres = media.genres.orEmpty().take(3)
-            if (genres.isNotEmpty()) {
-                Text(
-                    genres.joinToString(" · "),
-                    color = Color.White.copy(alpha = 0.6f),
-                    fontSize = 13.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-            // Pack actions h54: Play 1.25 / My List 1 / More Info 1.
-            Row(
-                modifier = Modifier.padding(top = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -4410,12 +4410,10 @@ fun HeroBanner(
                             .clickable { onToggleList() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            if (inList) "✓ My List" else "+ My List",
+                        Text(if (inList) "✓ My List" else "+ My List",
                             color = Color.White, fontSize = 14.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, softWrap = false
-                        )
+                            maxLines = 1, softWrap = false)
                     }
                 }
                 Box(
@@ -4437,8 +4435,7 @@ fun HeroBanner(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.size(36.dp)
-                            .clip(RoundedCornerShape(50))
+                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(50))
                             .background(Color.White.copy(alpha = 0.12f))
                             .clickable { onPrev?.invoke() },
                         contentAlignment = Alignment.Center
@@ -4452,10 +4449,12 @@ fun HeroBanner(
                             .coerceIn(0, maxOf(0, pageCount - 7))
                         val dotEnd = minOf(pageCount, dotStart + 7)
                         for (index in dotStart until dotEnd) {
+                            // Fixed slot, scale only (no layout animation).
                             Box(
-                                modifier = Modifier
-                                    .width(if (index == currentPage) 24.dp else 8.dp)
-                                    .height(8.dp)
+                                modifier = Modifier.width(24.dp).height(8.dp)
+                                    .graphicsLayer {
+                                        scaleX = if (index == currentPage) 1f else 0.34f
+                                    }
                                     .clip(RoundedCornerShape(50))
                                     .background(
                                         if (index == currentPage) Color.White
@@ -4466,8 +4465,7 @@ fun HeroBanner(
                         }
                     }
                     Box(
-                        modifier = Modifier.size(36.dp)
-                            .clip(RoundedCornerShape(50))
+                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(50))
                             .background(Color.White.copy(alpha = 0.12f))
                             .clickable { onNext?.invoke() },
                         contentAlignment = Alignment.Center

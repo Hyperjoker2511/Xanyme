@@ -96,8 +96,12 @@ fun LibraryScreen(
     // it to the "schedule" route.
     onOpenSchedule: () -> Unit = {}
 ) {
-    val library by db.library().all().collectAsState(initial = emptyList())
-    val history by db.history().all().collectAsState(initial = emptyList())
+    val libraryFlow by db.library().all().collectAsState(initial = null)
+    val historyFlow by db.history().all().collectAsState(initial = null)
+    // Flicker fix (1.22.1): never show empty state before first DB emission.
+    val libraryLoaded = libraryFlow != null && historyFlow != null
+    val library = libraryFlow.orEmpty()
+    val history = historyFlow.orEmpty()
     // Auto tracker pull on library open (1.20.1): throttled
     // + backoff-gated inside the sync facades, IO only —
     // no UI, no focus work, never blocks the screen.
@@ -292,7 +296,7 @@ fun LibraryScreen(
         }
     }
 
-    if (library.isEmpty() && history.isEmpty()) {
+    if (libraryLoaded && library.isEmpty() && history.isEmpty()) {
         // 1.17.10: on TV the page host owns this state's
         // entry focus — the Browse button is its preferred
         // AND fallback target (always composed, visible).

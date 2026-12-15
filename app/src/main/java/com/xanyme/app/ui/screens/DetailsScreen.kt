@@ -218,7 +218,6 @@ fun DetailsScreen(
     // Saved per-episode positions, for the "Left at mm:ss" rows.
     var epProgress by remember { mutableStateOf<Map<Int, com.xanyme.app.data.WatchProgress>>(emptyMap()) }
     // Long-press on the poster opens the actions dialog.
-    var posterActionsOpen by remember { mutableStateOf(false) }
     // Episode-row actions (1.2.0, R2): the episode number whose
     // actions dialog is open (Menu key / long-press on the row).
     var epActionFor by remember { mutableStateOf<Int?>(null) }
@@ -1055,15 +1054,9 @@ fun DetailsScreen(
                                         .onFocusChanged { posterFocused = it.isFocused || it.hasFocus }
                                         .combinedClickable(
                                             onClick = {},
-                                            onLongClick = { posterActionsOpen = true }
+                                            onLongClick = {}
                                         )
                                 )
-                                if (posterFocused) {
-                                    com.xanyme.app.ui.components.PosterActionsButton(
-                                        onClick = { posterActionsOpen = true },
-                                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
-                                    )
-                                }
                             }
                             // "Your progress" under the poster:
                             // watched of the AniList total, or
@@ -2427,6 +2420,10 @@ fun DetailsScreen(
             detailsPlayGate.claim()
         }
     }
+    LaunchedEffect(tab) {
+        // Tab switch lands at tabs, not mid-list (1.22.1).
+        runCatching { listState.scrollToItem(1) }
+    }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
         // Pack Details hero (1.22.0, phone): 440dp full-bleed
@@ -2448,11 +2445,9 @@ fun DetailsScreen(
                             .size(1080, 1320).crossfade(false).build(),
                         contentDescription = m.titleText(),
                         contentScale = ContentScale.Crop,
+                        // Poster tap: nothing (1.22.1 owner:
+                        // action sheet duplicated buttons below).
                         modifier = Modifier.fillMaxSize()
-                            .combinedClickable(
-                                onClick = { posterActionsOpen = true },
-                                onLongClick = { posterActionsOpen = true }
-                            )
                     )
                     Box(
                         modifier = Modifier.fillMaxSize().background(
@@ -3206,146 +3201,8 @@ fun DetailsScreen(
         }
         }
         if (tab == 1) {
-        // The source strip (owner ruling, 1.1.9): the count-and-
-        // choose job lives HERE, above the panes — one focusable
-        // card per source with its coverage of THIS show, Auto
-        // first. His words: "I don't know the anime have how many
-        // sources have separate ep some have more some have less —
-        // it's not user friendly for tv." D-pad up from the episode
-        // rows reaches it; switching reloads the panes below.
-        if (displayMatches.isNotEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().detailsSheet()
-                        .padding(start = sidePad, end = sidePad, top = 24.dp)
-                ) {
-                    DetailsSectionTitle("Watch from", isTv)
-                    // The strip's cards (1.12.0): built ONCE as
-                    // composable lambdas, because the TV and
-                    // phone branches below render the exact same
-                    // cards in different containers. TV keeps its
-                    // LazyRow as shipped. On phone the fixed-
-                    // width cards in a LazyRow ran the second
-                    // card off the screen's right edge, so the
-                    // phone stacks them full-width in a Column.
-                    val autoCard: @Composable () -> Unit = {
-                            val autoResolved = autoResolvedMatch
-                            SourceStripCard(
-                                name = "Auto",
-                                line1 = if (autoResolved != null) {
-                                    "Plays from ${autoResolved.source.name}"
-                                } else {
-                                    "No match found yet"
-                                },
-                                line2 = null,
-                                selected = pickChoice == "auto" || pickChoice == null,
-                                isTv = isTv,
-                                onClick = {
-                                    pickChoice = "auto"
-                                    scope.launch {
-                                        db.source().setPick(AnimeSourcePick(mediaId, "auto"))
-                                    }
-                                }
-                            )
-                    }
-                    val matchCard: @Composable (SourceMatch) -> Unit = { match ->
-                            val cardSelected = pickChoice == match.source.id.toString() ||
-                                (pickChoice == "auto" && selected?.source?.id == match.source.id)
-                            when (match) {
-                                is SourceMatch.Has -> SourceStripCard(
-                                    name = match.source.name,
-                                    line1 = com.xanyme.app.data.coverageText(
-                                        match.episodes.count { ep ->
-                                            ep.episode_number % 1f == 0f &&
-                                                (spineCount == null ||
-                                                    ep.episode_number.toInt() in 1..(spineCount ?: Int.MAX_VALUE))
-                                        },
-                                        spineCount
-                                    ),
-                                    line2 = when {
-                                        // Item 8 (1.2.0): the failed
-                                        // check warns on the card too —
-                                        // and the card stays tappable.
-                                        match.checkFailed -> "Didn't pass its check — you can still try it"
-                                        match.paired -> "Paired by you"
-                                        match.anime.title.isNotBlank() &&
-                                            !match.anime.title.equals(m.titleText(), ignoreCase = true) ->
-                                            "Listed as “${match.anime.title}”"
-                                        else -> null
-                                    },
-                                    selected = cardSelected,
-                                    isTv = isTv,
-                                    onClick = {
-                                        pickChoice = match.source.id.toString()
-                                        scope.launch {
-                                            db.source().setPick(
-                                                AnimeSourcePick(mediaId, match.source.id.toString())
-                                            )
-                                        }
-                                    }
-                                )
-                                is SourceMatch.NoMatch -> SourceStripCard(
-                                    name = match.source.name,
-                                    line1 = "Couldn't find it on ${match.source.name}",
-                                    line2 = null,
-                                    selected = false,
-                                    isTv = isTv,
-                                    onClick = null,
-                                    actionLabel = "Find it on ${match.source.name}",
-                                    onAction = { pairingSource = match.source }
-                                )
-                                is SourceMatch.Errored -> SourceStripCard(
-                                    name = match.source.name,
-                                    line1 = showableReason(match.reason)
-                                        ?.let { "Couldn't check — $it" }
-                                        ?: "Couldn't check",
-                                    line2 = null,
-                                    selected = false,
-                                    isTv = isTv,
-                                    onClick = null,
-                                    actionLabel = "Find it on ${match.source.name}",
-                                    onAction = { pairingSource = match.source }
-                                )
-                                is SourceMatch.HealthFailed -> SourceStripCard(
-                                    name = match.source.name,
-                                    line1 = "Didn't pass its check",
-                                    line2 = showableReason(match.reason),
-                                    selected = false,
-                                    isTv = isTv,
-                                    onClick = null
-                                )
-                                is SourceMatch.Checking -> SourceStripCard(
-                                    name = match.source.name,
-                                    line1 = "Checking…",
-                                    line2 = null,
-                                    selected = false,
-                                    isTv = isTv,
-                                    onClick = null
-                                )
-                            }
-                    }
-                    if (isTv) {
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            item { autoCard() }
-                            items(displayMatches, key = { it.source.id }) { match ->
-                                matchCard(match)
-                            }
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            autoCard()
-                            displayMatches.forEach { match -> matchCard(match) }
-                        }
-                    }
-                }
-            }
-        }
+        // Episodes tab = episode list only (1.22.1 owner:
+        // tabs must be distinct; Watch-from lives in Sources).
         // Episodes — AniList-anchored (1.1.9), in ranges of 50,
         // each row carrying the real episode title + thumbnail
         // AniList has for it when it has them.
@@ -3802,42 +3659,6 @@ fun DetailsScreen(
         }
         item { Spacer(modifier = Modifier.fillMaxWidth().detailsSheet().height(48.dp)) }
     }
-    }
-    // Long-press poster actions: Play / library toggle (Details is
-    // where the viewer already is, so no Details action here).
-    if (posterActionsOpen) {
-        PosterActionsDialog(
-            title = m.titleText(),
-            isTv = isTv,
-            onDismiss = { posterActionsOpen = false },
-            onPlay = { playEpisode((watchedEp + 1).coerceAtLeast(1)) },
-            playLabel = "Play Episode ${(watchedEp + 1).coerceAtLeast(1)}",
-            libraryLabel = if (inLibrary) "Remove from Library" else "Add to Library",
-            onToggleLibrary = {
-                scope.launch {
-                    if (inLibrary) {
-                        LibraryStore(db).delete(mediaId)
-                        inLibrary = false
-                        libraryStatus = null
-                        libraryScore = null
-                    } else {
-                        LibraryStore(db).upsert(
-                            LibraryEntry(
-                                mediaId = mediaId,
-                                title = m.titleText(),
-                                coverUrl = m.coverUrl(),
-                                status = "PLANNING",
-                                watchedEpisode = watchedEp,
-                                totalEpisodes = m.episodes,
-                                lastWatched = System.currentTimeMillis()
-                            )
-                        )
-                        inLibrary = true
-                        libraryStatus = "PLANNING"
-                    }
-                }
-            }
-        )
     }
     // Episode actions (1.2.0, R2): Play, or mark this episode
     // watched / unwatched — the library state, the rows' watched
