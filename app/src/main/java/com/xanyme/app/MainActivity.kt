@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -320,7 +322,7 @@ fun XanymeApp(db: AppDatabase) {
     // phone's Haze source is the content box; TV's shell
     // owns its own.
     val glassTier = remember(context) { context.navGlassTier() }
-    val hazeState = dev.chrisbanes.haze.rememberHazeState()
+    val hazeState = remember { dev.chrisbanes.haze.HazeState() }
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: "home"
@@ -934,9 +936,9 @@ fun XanymeApp(db: AppDatabase) {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .androidx.compose.foundation.layout.navigationBarsPadding()
+                    .navigationBarsPadding()
                     .padding(bottom = 14.dp)
-                    .androidx.compose.ui.draw.shadow(18.dp, barShape)
+                    .shadow(18.dp, barShape)
                     .navGlass(glassTier, hazeState, barShape)
             ) {
                 NavigationBar(

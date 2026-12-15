@@ -113,7 +113,7 @@ fun TvShell(
     // under the rail (Haze source = the content box below);
     // the 2 GB box gets light frosted, no blur cost.
     val glassTier = remember(context) { context.navGlassTier() }
-    val hazeState = dev.chrisbanes.haze.rememberHazeState()
+    val hazeState = remember { dev.chrisbanes.haze.HazeState() }
 
     // The focus coordinator (1.17.10 — the nav-trap round):
     // one counted gate per rail item, the active page's host
