@@ -115,7 +115,7 @@ val BOTTOM_NAV = listOf(
     NavItem("installed", "Sources", Icons.Filled.Source),
     NavItem("settings", "Settings", Icons.Filled.Settings)
 )
-val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountCircle)
+val TOP_NAV = BOTTOM_NAV
 
 /**
  * The route bases the phone top bar covers (1.11.0): the
@@ -127,7 +127,7 @@ val TOP_NAV = BOTTOM_NAV + NavItem("settings", "Settings", Icons.Filled.AccountC
  * source pages, the player and the details screens keep their
  * own chrome.
  */
-internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "sources", "installed", "history", "downloads", "settings")
+internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "sources", "installed", "history", "downloads")
 
 /**
  * The phone top bar's visibility rule (1.11.0), kept pure so
@@ -989,10 +989,12 @@ fun XanymeApp(db: AppDatabase) {
             // (owner motion addendum); frosted-tier phones
             // get a short tween instead of the spring.
             val barShape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
+            // -1 on pushed non-door routes (search/browse/
+            // source page): no door falsely selected, every
+            // door tappable (re-check H1).
             val selectedIndex = BOTTOM_NAV.indexOfFirst {
-                it.route == currentRouteBase ||
-                    (it.route == "installed" && currentRouteBase == "sources")
-            }.coerceAtLeast(0)
+                it.route == currentRouteBase
+            }
             val pillFraction by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = selectedIndex.toFloat(),
                 animationSpec = if (glassTier == NavGlassTier.Liquid) {
@@ -1022,7 +1024,7 @@ fun XanymeApp(db: AppDatabase) {
                     val cellW = maxWidth / BOTTOM_NAV.size
                     // Sliding selected pill (white surface,
                     // black icon — owner's rule).
-                    Box(
+                    if (selectedIndex >= 0) Box(
                         modifier = Modifier
                             .offset(x = cellW * pillFraction)
                             .size(width = cellW, height = maxHeight)
@@ -1049,7 +1051,7 @@ fun XanymeApp(db: AppDatabase) {
                                     .fillMaxSize()
                                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp))
                                     .androidxClickable {
-                                        if (!selected) {
+                                        if (currentRouteBase != item.route) {
                                             navController.navigate(item.route) {
                                                 popUpTo("home") { inclusive = false }
                                                 launchSingleTop = true
@@ -1076,6 +1078,7 @@ fun XanymeApp(db: AppDatabase) {
                                     fontSize = 10.sp,
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (selected) {
                                         androidx.compose.ui.graphics.Color.Black

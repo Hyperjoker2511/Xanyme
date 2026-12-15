@@ -783,6 +783,15 @@ private data class TrackOption(
 )
 
 /** AniList road: resolve by AniList id + episode number. */
+/** Which player core currently owns fullscreen state
+ *  (1.18.2): next-episode navigation composes the new
+ *  core before disposing the old; only the owner may
+ *  restore orientation/bars on dispose, or episode 2+
+ *  un-fullscreens itself. */
+private object PlayerFullscreenOwner {
+    @Volatile var token: Any? = null
+}
+
 @Composable
 fun PlayerScreen(
     mediaId: Int,
@@ -1724,13 +1733,15 @@ private fun PlayerCore(
     // again. The button is the mechanism (owner's word):
     // rotation alone was "very bad".
     val view = LocalView.current
+    val fullscreenToken = remember { Any() }
     LaunchedEffect(fullScreen) {
         if (isTv) return@LaunchedEffect
+        PlayerFullscreenOwner.token = fullscreenToken
         val activity = context.findActivity() ?: return@LaunchedEffect
         activity.requestedOrientation = if (fullScreen) {
             // 1.18.2: portrait allowed too — full sensor,
             // rotation respected, never forced landscape.
-            ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
@@ -1748,7 +1759,10 @@ private fun PlayerCore(
     // orientation and the bars are restored on dispose.
     DisposableEffect(Unit) {
         onDispose {
-            if (fullScreen && !isTv) {
+            if (fullScreen && !isTv &&
+                PlayerFullscreenOwner.token === fullscreenToken
+            ) {
+                PlayerFullscreenOwner.token = null
                 val activity = context.findActivity()
                 if (activity != null) {
                     activity.requestedOrientation =

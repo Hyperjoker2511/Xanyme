@@ -52,6 +52,7 @@ object BackupStore {
         "buffer_preset",
         "delete_watched_downloads",
         "dns_mode",
+        "dns_custom_url",
         "player_audio_lang",
         "player_autoplay_next",
         "player_resize",

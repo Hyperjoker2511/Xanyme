@@ -77,14 +77,14 @@ class PhoneSettingsDoorContractTest {
         // The five bottom-nav tabs; the Sources tab's route base
         // is "installed", and "sources" is kept beside it.
         assertEquals(
-            setOf("home", "browse", "search", "library", "sources", "installed"),
+            setOf("home", "browse", "search", "library", "sources", "installed", "history", "downloads"),
             PHONE_BAR_ROUTES
         )
     }
 
     @Test
     fun phoneBarVisible_trueOnEveryTabRoute() {
-        for (route in listOf("home", "browse", "search", "library", "sources", "installed")) {
+        for (route in listOf("home", "browse", "search", "library", "sources", "installed", "history", "downloads")) {
             assertTrue(
                 "the phone bar must show on $route",
                 phoneBarVisible(route, isPlayer = false, isDetails = false)
