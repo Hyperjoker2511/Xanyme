@@ -90,7 +90,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -116,13 +115,13 @@ import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvRowFocus as tvFrameRowFocus
+import com.xanyme.app.ui.tv.tvPillFocus
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.tv.LocalTvShellFocus
 import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.components.focusGate
-import com.xanyme.app.ui.components.trackFocusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRowFocus
@@ -232,7 +231,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     DisposableEffect(context) {
         val activity = context as? ComponentActivity
         if (activity == null) {
-            onDispose { }
+            onDispose {}
         } else {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
@@ -279,22 +278,13 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var phoneSelfTestStatus by remember { mutableStateOf<String?>(null) }
     var phoneUpdateStatus by remember { mutableStateOf<String?>(null) }
 
-    // Initial focus, LATCHED (1.5.0 Part B sweep — the same
-    // rider DetailsScreen got): the first row's claim used to
-    // ride inside its LazyColumn item via tvInitialFocus(), so
-    // scrolling to the bottom of this long page and travelling
-    // back up re-fired the claim when the item recomposed —
-    // focus snapped to the top row mid-travel. The latch lives
-    // in the screen body: the claim fires exactly once per
-    // screen entry.
-    var initialFocusClaimed by remember { mutableStateOf(false) }
-    val firstRowGate = remember { FocusGate() }
-    LaunchedEffect(Unit) {
-        if (isTv && !initialFocusClaimed) {
-            initialFocusClaimed = true
-            firstRowGate.claim()
-        }
-    }
+    // Entry focus: the TV hub owns it (hubGate inside
+    // TvSettingsHub, hosted by TvPageFocusHost). The phone list
+    // is touch-first and claims nothing. (Audit fix: a latched
+    // first-row gate used to live here, but the phone list only
+    // attached it inside a dead isTv branch and the TV face
+    // never composed this list at all — the claim fired on a
+    // gate with no node.)
 
     // Material 3 rebuild (1.6.0, workstream S): one grouped list,
     // ~60% of the screen wide on TV. Rows are M3 Surfaces speaking
@@ -420,31 +410,20 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     LazyColumn(
         modifier = Modifier
             .fillMaxHeight()
-            .then(if (isTv) Modifier.fillMaxWidth(0.6f) else Modifier.fillMaxWidth())
+            .fillMaxWidth()
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 48.dp else 130.dp
+            bottom = 130.dp
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
-            if (isTv) {
-                Text(
-                    "Settings",
-                    color = MaterialTheme.colorScheme.onBackground,
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontSize = 32.sp
-                    ),
-                    modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
-                )
-            } else {
-                // Mobile redesign (1.21.0).
-                com.xanyme.app.ui.components.MobileHeader(
-                    title = "Settings",
-                    subtitle = "Make Xanyme yours",
-                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)
-                )
-            }
+            // Mobile redesign (1.21.0).
+            com.xanyme.app.ui.components.MobileHeader(
+                title = "Settings",
+                subtitle = "Make Xanyme yours",
+                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)
+            )
         }
         // Accounts first (1.18.3, owner: sign-in was "way
         // bottom can't find"): AniList + MyAnimeList cards
@@ -465,10 +444,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             MalDoor(
                 isTv = isTv,
                 authTick = malAuthTick,
-                primaryTracker = primaryTracker,
                 showGroup = false,
                 onOpenSignIn = { malPanelOpen = true },
-                onAuthChanged = { malAuthTick++ },
+                onAuthChanged = { malAuthTick++ }
+            )
+        }
+        item {
+            PrimaryTrackerSegmented(
+                primaryTracker = primaryTracker,
                 onPrimaryTrackerChange = {
                     primaryTracker = it
                     MalAuth.setPrimaryTracker(context, it)
@@ -477,14 +460,9 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         item { SettingGroup("Playback") }
         item {
-            // The first row now carries the screen's latched
-            // initial-focus claim (it rode the Playback group's
-            // old first row, removed as a dead row by the 1.6.0
-            // honesty pass).
             SettingSwitch(
                 "Autoplay next episode", "Start the next episode automatically", autoplay,
-                isTv = isTv,
-                modifier = if (isTv) Modifier.focusGate(firstRowGate) else Modifier
+                isTv = isTv
             ) {
                 autoplay = it
                 playerPrefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
@@ -582,7 +560,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         item {
             SettingChoiceRow(
                 "DNS-over-HTTPS",
-                "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites. Default uses your network's DNS; Cloudflare is Xanyme's shipped choice.",
+                if (
+                    dnsMode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM &&
+                    dnsCustomUrl.isNotBlank()
+                ) {
+                    "Your own DNS: $dnsCustomUrl — tap Custom to change it"
+                } else {
+                    "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites. Default uses your network's DNS; Cloudflare is Xanyme's shipped choice."
+                },
                 options = listOf(
                     eu.kanade.tachiyomi.network.DNS_MODE_OFF to "Default",
                     eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE to "Cloudflare",
@@ -608,18 +593,10 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             }
         }
         item { SettingGroup("Screen") }
-        item {
-            SettingRow(
-                "Screen edges",
-                "Show a test frame and set the margin your TV actually displays — it applies across the app",
-                "${SafeMargins.storedDp(context)}dp",
-                isTv = isTv,
-                trailingButton = "Adjust"
-            ) {
-                edgesCandidate = SafeMargins.storedDp(context)
-                edgesOpen = true
-            }
-        }
+        // No phone "Screen edges" row: SafeMargins.margin() is a
+        // fixed 20dp on phone, so the calibration changed
+        // nothing here — a dead control. It stays on the TV
+        // Interface page, where overscan is real.
         item {
             SettingChoiceRow(
                 "Poster size",
@@ -635,15 +612,16 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         item { SettingGroup("Theme") }
         item {
-            SettingChoiceRow(
+            // One row + the swatch dialog (the dialog existed but
+            // only the TV hub could open it; the phone showed a
+            // wall of preset chips instead).
+            SettingRow(
                 "Accent colour",
                 "The colour used for buttons, focus and progress",
-                options = AccentStore.presets.map { it.name to it.name },
-                selected = AccentStore.current.name
-            ) { name ->
-                AccentStore.presets.firstOrNull { it.name == name }
-                    ?.let { AccentStore.select(context, it) }
-            }
+                AccentStore.current.name,
+                isTv = isTv,
+                trailingButton = "Change"
+            ) { accentOpen = true }
         }
         item { SettingGroup("Help") }
         item {
@@ -1158,21 +1136,229 @@ private fun AccentPickerDialog(
 }
 
 /**
- * The AniList door (1.10.0, Package B — spec 190 §4): a new
- * group between "Your data" and "About", built only from the
- * existing SettingGroup / SettingRow / SettingInfoRow
- * components. Three states, all read live from [AniListAuth]
- * (the dedicated token store) plus [AniListSync.uiState]:
+ * One compact account card (accounts declutter): the tracker
+ * name and account on the header line, the last-sync line
+ * under it, and the actions — Sync now / Sign in (again) and
+ * Sign out — as buttons INSIDE the same card. This replaces
+ * the old three separate rows per tracker (account info row +
+ * Sync now row + Sign out row) on the phone list; the TV hub
+ * draws the same shape in frame units ([TvAccountCard]).
+ * Presentation only: sign-in, sync and sign-out still run
+ * through the exact callbacks the doors pass in.
+ */
+@Composable
+private fun AccountCard(
+    trackerName: String,
+    signedIn: Boolean,
+    expired: Boolean,
+    username: String,
+    signedOutLine: String,
+    lastSyncLine: String?,
+    syncRunning: Boolean,
+    isTv: Boolean,
+    onOpenSignIn: () -> Unit,
+    onSync: () -> Unit,
+    onSignOutRequest: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
+    Surface(
+        shape = cardShape,
+        color = if (isTv) MaterialTheme.colorScheme.surface
+            else com.xanyme.app.ui.components.Pack.Card,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (signedIn && username.isNotBlank()) {
+                        Text(
+                            username.take(1).uppercase(),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .padding(start = 12.dp)
+                        .weight(1f)
+                ) {
+                    Text(
+                        if (signedIn) "$trackerName account" else trackerName,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = if (isTv) 20.sp else 18.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        when {
+                            !signedIn -> signedOutLine
+                            expired -> "Sign-in expired"
+                            username.isNotBlank() -> username
+                            else -> "Signed in to $trackerName"
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = if (isTv) 16.sp else 15.sp
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (signedIn && !expired && lastSyncLine != null) {
+                        Text(
+                            lastSyncLine,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = if (isTv) 15.sp else 14.sp
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when {
+                    !signedIn -> {
+                        Button(
+                            onClick = onOpenSignIn,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
+                        ) {
+                            Text("Sign in", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    expired -> {
+                        TextButton(
+                            onClick = onSignOutRequest,
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
+                        ) {
+                            Text("Sign out", maxLines = 1, softWrap = false)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenSignIn,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
+                        ) {
+                            Text("Sign in again", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    else -> {
+                        TextButton(
+                            onClick = onSignOutRequest,
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
+                        ) {
+                            Text("Sign out", maxLines = 1, softWrap = false)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = onSync,
+                            // A run in flight disables the button
+                            // (the doors also guard re-entry), so
+                            // the state reads at a glance instead
+                            // of a tap that silently does nothing.
+                            enabled = !syncRunning,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
+                        ) {
+                            Icon(
+                                Icons.Filled.Sync,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (syncRunning) "Syncing…" else "Sync now",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The primary-tracker choice as one simple segmented control
+ * (accounts declutter): AniList | MyAnimeList in a single
+ * pill, the current one filled. AniList is the default
+ * primary; progress still goes to both when both are
+ * connected — the choice only settles a status difference at
+ * equal progress (the sync facades' rule, unchanged).
+ */
+@Composable
+private fun PrimaryTrackerSegmented(
+    primaryTracker: String,
+    onPrimaryTrackerChange: (String) -> Unit
+) {
+    val cardShape = RoundedCornerShape(24.dp)
+    Surface(
+        shape = cardShape,
+        color = com.xanyme.app.ui.components.Pack.Card,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text(
+                "Primary tracker",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp)
+            )
+            Text(
+                "Your main list — progress still goes to both when both are connected",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp)
+            )
+            com.xanyme.app.ui.components.MobileSegmented(
+                options = listOf("AniList", "MyAnimeList"),
+                selectedIndex = if (primaryTracker == MalAuth.TRACKER_MAL) 1 else 0,
+                onSelect = { index ->
+                    onPrimaryTrackerChange(
+                        if (index == 1) MalAuth.TRACKER_MAL else MalAuth.TRACKER_ANILIST
+                    )
+                },
+                modifier = Modifier.padding(top = 12.dp)
+            )
+        }
+    }
+}
+
+/**
+ * The AniList door (1.10.0, Package B — spec 190 §4), now one
+ * compact [AccountCard]. Three states, all read live from
+ * [AniListAuth] (the dedicated token store) plus
+ * [AniListSync.uiState]:
  *
- *  - Signed out: one row, "Sign in" → the sign-in panel.
- *  - Signed in: the account as a display-only info row (the
- *    Version-row pattern), "Sync now" (its description is the
- *    last-sync summary, or the running text while a run is in
- *    flight — activating it then starts no second run), and
- *    "Sign out" behind a confirm dialog.
- *  - Expired: the account row's value becomes "Sign-in
- *    expired" and Sync now is replaced by "Sign in again";
- *    Sign out remains.
+ *  - Signed out: the card offers "Sign in" → the sign-in panel.
+ *  - Signed in: account name, the last-sync line (or the
+ *    running text while a run is in flight), "Sync now" and
+ *    "Sign out" (behind a confirm dialog) inside the card.
+ *  - Expired: "Sign-in expired" and "Sign in again" replace
+ *    Sync now; Sign out remains.
  *
  * [authTick] is the caller's re-read counter: it changes when
  * the panel completes a sign-in or a sign-out confirms, and
@@ -1199,75 +1385,33 @@ internal fun AniListDoor(
     val signedIn = stateTick.let { AniListAuth.isSignedIn(context) }
     val expired = signedIn && AniListAuth.isExpired(context)
     val username = AniListAuth.username(context).orEmpty()
+    val running = syncUiState as? SyncUiState.Running
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showGroup) SettingGroup("AniList", isTv)
-        when {
-            !signedIn -> {
-                SettingRow(
-                    "AniList",
-                    "Not signed in — sync your library with your AniList list",
-                    "Sign in",
-                    isTv = isTv,
-                    trailingButton = "Sign in"
-                ) { onOpenSignIn() }
-            }
-            expired -> {
-                SettingInfoRow(
-                    "AniList account",
-                    "Signed in to AniList",
-                    "Sign-in expired",
-                    isTv = isTv
-                )
-                SettingRow(
-                    "Sign in again",
-                    "Your AniList sign-in has expired",
-                    "Sign in",
-                    isTv = isTv,
-                    trailingButton = "Sign in"
-                ) { onOpenSignIn() }
-                SettingRow(
-                    "Sign out",
-                    "Stop syncing with AniList — your library stays on this device",
-                    "Sign out",
-                    isTv = isTv,
-                    trailingButton = "Sign out"
-                ) { signOutConfirmOpen = true }
-            }
-            else -> {
-                SettingInfoRow(
-                    "AniList account",
-                    "Signed in to AniList",
-                    username,
-                    isTv = isTv
-                )
-                val running = syncUiState as? SyncUiState.Running
-                SettingRow(
-                    "Sync now",
-                    running?.text
-                        ?: AniListAuth.lastSyncSummary(context)
-                        ?: "Not synced yet",
-                    "Sync",
-                    isTv = isTv,
-                    trailingButton = "Sync"
-                ) {
-                    // A run already in flight is not re-entered:
-                    // the facade's uiState is the guard.
-                    if (syncUiState !is SyncUiState.Running) {
-                        doorScope.launch {
-                            AniListSync.syncNow(context, full = true)
-                            localTick++
-                        }
+        AccountCard(
+            trackerName = "AniList",
+            signedIn = signedIn,
+            expired = expired,
+            username = username,
+            signedOutLine = "Sync your library with your AniList list",
+            lastSyncLine = running?.text
+                ?: AniListAuth.lastSyncSummary(context)
+                ?: "Not synced yet",
+            syncRunning = running != null,
+            isTv = isTv,
+            onOpenSignIn = onOpenSignIn,
+            onSync = {
+                // A run already in flight is not re-entered:
+                // the facade's uiState is the guard.
+                if (syncUiState !is SyncUiState.Running) {
+                    doorScope.launch {
+                        AniListSync.syncNow(context, full = true)
+                        localTick++
                     }
                 }
-                SettingRow(
-                    "Sign out",
-                    "Stop syncing with AniList — your library stays on this device",
-                    "Sign out",
-                    isTv = isTv,
-                    trailingButton = "Sign out"
-                ) { signOutConfirmOpen = true }
-            }
-        }
+            },
+            onSignOutRequest = { signOutConfirmOpen = true }
+        )
     }
     if (signOutConfirmOpen) {
         AlertDialog(
@@ -1327,23 +1471,19 @@ internal fun AniListDoor(
 
 /**
  * The MyAnimeList door (Round 1): AniListDoor's three states
- * for the optional second tracker, plus the primary-tracker
- * choice. AniList is the default primary; signing in to MAL
- * never changes that by itself. When both are connected,
- * progress goes to both and the higher episode count wins —
- * the primary choice only settles a status difference at equal
- * progress. [authTick] is the caller's re-read counter, exactly
- * as in AniListDoor.
+ * for the optional second tracker, as one compact
+ * [AccountCard]. AniList is the default primary; signing in
+ * to MAL never changes that by itself — the choice lives in
+ * [PrimaryTrackerSegmented] beside the cards. [authTick] is
+ * the caller's re-read counter, exactly as in AniListDoor.
  */
 @Composable
 internal fun MalDoor(
     isTv: Boolean,
     authTick: Int = 0,
-    primaryTracker: String,
     showGroup: Boolean = true,
     onOpenSignIn: () -> Unit,
-    onAuthChanged: () -> Unit,
-    onPrimaryTrackerChange: (String) -> Unit
+    onAuthChanged: () -> Unit
 ) {
     val context = LocalContext.current
     val doorScope = rememberCoroutineScope()
@@ -1354,100 +1494,31 @@ internal fun MalDoor(
     val signedIn = stateTick.let { MalAuth.isSignedIn(context) }
     val expired = signedIn && MalAuth.isExpired(context)
     val username = MalAuth.username(context).orEmpty()
+    val running = syncUiState as? SyncUiState.Running
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showGroup) SettingGroup("MyAnimeList", isTv)
-        when {
-            !signedIn -> {
-                SettingRow(
-                    "MyAnimeList",
-                    "Not signed in — optional second list, sync your library with MyAnimeList too",
-                    "Sign in",
-                    isTv = isTv,
-                    trailingButton = "Sign in"
-                ) { onOpenSignIn() }
-            }
-            expired -> {
-                SettingInfoRow(
-                    "MyAnimeList account",
-                    "Signed in to MyAnimeList",
-                    "Sign-in expired",
-                    isTv = isTv
-                )
-                SettingRow(
-                    "Sign in again",
-                    "Your MyAnimeList sign-in has expired",
-                    "Sign in",
-                    isTv = isTv,
-                    trailingButton = "Sign in"
-                ) { onOpenSignIn() }
-                SettingRow(
-                    "Sign out",
-                    "Stop syncing with MyAnimeList — your library stays on this device",
-                    "Sign out",
-                    isTv = isTv,
-                    trailingButton = "Sign out"
-                ) { signOutConfirmOpen = true }
-            }
-            else -> {
-                SettingInfoRow(
-                    "MyAnimeList account",
-                    "Signed in to MyAnimeList",
-                    username,
-                    isTv = isTv
-                )
-                val running = syncUiState as? SyncUiState.Running
-                SettingRow(
-                    "Sync now",
-                    running?.text
-                        ?: MalAuth.lastSyncSummary(context)
-                        ?: "Not synced yet",
-                    "Sync",
-                    isTv = isTv,
-                    trailingButton = "Sync"
-                ) {
-                    if (syncUiState !is SyncUiState.Running) {
-                        doorScope.launch {
-                            MalSync.syncNow(context, full = true, manual = true)
-                            localTick++
-                        }
+        AccountCard(
+            trackerName = "MyAnimeList",
+            signedIn = signedIn,
+            expired = expired,
+            username = username,
+            signedOutLine = "Optional second list — sync your library with MyAnimeList too",
+            lastSyncLine = running?.text
+                ?: MalAuth.lastSyncSummary(context)
+                ?: "Not synced yet",
+            syncRunning = running != null,
+            isTv = isTv,
+            onOpenSignIn = onOpenSignIn,
+            onSync = {
+                if (syncUiState !is SyncUiState.Running) {
+                    doorScope.launch {
+                        MalSync.syncNow(context, full = true, manual = true)
+                        localTick++
                     }
                 }
-                SettingRow(
-                    "Sign out",
-                    "Stop syncing with MyAnimeList — your library stays on this device",
-                    "Sign out",
-                    isTv = isTv,
-                    trailingButton = "Sign out"
-                ) { signOutConfirmOpen = true }
-            }
-        }
-        if (isTv) {
-            SettingRow(
-                "Primary tracker",
-                "Your main list — progress still goes to both when both are connected, and the higher episode count wins",
-                if (primaryTracker == MalAuth.TRACKER_MAL) "MyAnimeList" else "AniList",
-                isTv = isTv
-            ) {
-                onPrimaryTrackerChange(
-                    if (primaryTracker == MalAuth.TRACKER_MAL) {
-                        MalAuth.TRACKER_ANILIST
-                    } else {
-                        MalAuth.TRACKER_MAL
-                    }
-                )
-            }
-        } else {
-            SettingChoiceRow(
-                "Primary tracker",
-                "Your main list — progress still goes to both when both are connected, and the higher episode count wins",
-                options = listOf(
-                    MalAuth.TRACKER_ANILIST to "AniList",
-                    MalAuth.TRACKER_MAL to "MyAnimeList"
-                ),
-                selected = primaryTracker,
-                onSelect = onPrimaryTrackerChange
-            )
-        }
+            },
+            onSignOutRequest = { signOutConfirmOpen = true }
+        )
     }
     if (signOutConfirmOpen) {
         AlertDialog(
@@ -1823,7 +1894,7 @@ internal fun SettingSwitch(
 // C-B14). Single column: wordmark header, the AniList account card,
 // then ONE card with one row per section; a section tap pushes a
 // full page (toolbar 72u, title 18u/700, hairline). The section set
-// is Xanyme's real one only — Account & sync · Sources · Playback ·
+// is Xanyme's real one only — Backup & restore · Sources · Playback ·
 // Interface · Advanced · About — and every live row from the old
 // list is homed in one of them (the mapping is in the build log).
 // All values are design units through the foundation's du/su; the
@@ -1874,7 +1945,7 @@ object PosterSizeSetting {
 }
 
 private enum class TvSettingsPage(val title: String) {
-    ACCOUNT("Account & sync"),
+    ACCOUNT("Backup & restore"),
     SOURCES("Sources"),
     PLAYBACK("Playback"),
     INTERFACE("Interface"),
@@ -1949,6 +2020,10 @@ private fun TvSettingsHub(
     // never as "Up to date".
     var updateFailed by remember { mutableStateOf(false) }
     val health by SourceHealth.statuses.collectAsState()
+    // The account cards' Sync pills + last-sync lines read the
+    // same facade state the phone doors read.
+    val aniListSyncState by AniListSync.uiState.collectAsState()
+    val malSyncState by MalSync.uiState.collectAsState()
 
     val hubGate = remember { FocusGate() }
     val pageGate = remember { FocusGate() }
@@ -2005,15 +2080,16 @@ private fun TvSettingsHub(
                     )
                 }
                 // Both trackers at the top (1.18.3, owner:
-                // sign-in was buried): AniList + MyAnimeList
-                // cards with sign-in state, then the Primary
-                // tracker choice with them. A signed-out card
-                // opens its sign-in panel directly; a signed-in
-                // card opens Account & sync (sync / sign out).
-                // The hub gate rides the FIRST card now — the
-                // counted FocusGate, no raw requestFocus.
+                // sign-in was buried), one compact card each
+                // (accounts declutter): name, last-sync line,
+                // Sync now / Sign in and Sign out inside the
+                // card — no duplicate Account page behind it.
+                // The hub gate rides the AniList card's main
+                // action — the counted FocusGate, no raw
+                // requestFocus.
                 item { TvGroupLabel("Accounts & sync") }
                 item {
+                    val running = aniListSyncState as? SyncUiState.Running
                     TvAccountCard(
                         trackerName = "AniList",
                         signedIn = aniListAuthTick.let {
@@ -2024,24 +2100,40 @@ private fun TvSettingsHub(
                         username = AniListAuth.username(context).orEmpty(),
                         signedOutText =
                             "Not signed in — sign in to sync your library",
-                        lastSync = AniListAuth.lastSyncSummary(context),
-                        modifier = Modifier.focusGate(hubGate)
+                        lastSyncLine = running?.text
+                            ?: AniListAuth.lastSyncSummary(context)
+                            ?: "Not synced yet",
+                        syncRunning = running != null,
+                        firstActionModifier = Modifier.focusGate(hubGate)
                             .onFocusChanged { state ->
                                 if (state.isFocused) focusReporter?.invoke(hubGate)
                             },
-                        onClick = {
-                            if (AniListAuth.isSignedIn(context) &&
-                                !AniListAuth.isExpired(context)
-                            ) {
-                                page = TvSettingsPage.ACCOUNT
-                            } else {
-                                onOpenAniListPanel()
+                        onOpenSignIn = onOpenAniListPanel,
+                        onSync = {
+                            if (aniListSyncState !is SyncUiState.Running) {
+                                hubScope.launch {
+                                    AniListSync.syncNow(context, full = true)
+                                    onAniListAuthChanged()
+                                }
+                            }
+                        },
+                        onSignOutConfirmed = {
+                            hubScope.launch {
+                                AniListAuth.signOut(context)
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        AppDatabase.get(context)
+                                            .anilistSync().clear()
+                                    }
+                                }
+                                onAniListAuthChanged()
                             }
                         }
                     )
                 }
                 item { Box(modifier = Modifier.height(du(10f))) }
                 item {
+                    val running = malSyncState as? SyncUiState.Running
                     TvAccountCard(
                         trackerName = "MyAnimeList",
                         signedIn = malAuthTick.let {
@@ -2052,52 +2144,43 @@ private fun TvSettingsHub(
                         username = MalAuth.username(context).orEmpty(),
                         signedOutText =
                             "Not signed in — optional second list",
-                        lastSync = MalAuth.lastSyncSummary(context),
-                        onClick = {
-                            if (MalAuth.isSignedIn(context) &&
-                                !MalAuth.isExpired(context)
-                            ) {
-                                page = TvSettingsPage.ACCOUNT
-                            } else {
-                                onOpenMalPanel()
+                        lastSyncLine = running?.text
+                            ?: MalAuth.lastSyncSummary(context)
+                            ?: "Not synced yet",
+                        syncRunning = running != null,
+                        onOpenSignIn = onOpenMalPanel,
+                        onSync = {
+                            if (malSyncState !is SyncUiState.Running) {
+                                hubScope.launch {
+                                    MalSync.syncNow(
+                                        context,
+                                        full = true,
+                                        manual = true
+                                    )
+                                    onMalAuthChanged()
+                                }
                             }
+                        },
+                        onSignOutConfirmed = {
+                            MalAuth.signOut(context)
+                            onMalAuthChanged()
                         }
                     )
                 }
                 item { Box(modifier = Modifier.height(du(10f))) }
                 item {
-                    TvSettingsCard {
-                        TvSettingRow(
-                            icon = Icons.Filled.Sync,
-                            title = "Primary tracker",
-                            subtitle = "Your main list — progress still goes to both when both are connected",
-                            value = if (primaryTracker == MalAuth.TRACKER_MAL) {
-                                "MyAnimeList"
-                            } else {
-                                "AniList"
-                            }
-                        ) {
-                            openPicker(
-                                TvPickerRequest(
-                                    title = "Primary tracker",
-                                    options = listOf(
-                                        MalAuth.TRACKER_ANILIST to "AniList",
-                                        MalAuth.TRACKER_MAL to "MyAnimeList"
-                                    ),
-                                    current = primaryTracker,
-                                    onPick = { onPrimaryTrackerChange(it) }
-                                )
-                            )
-                        }
-                    }
+                    TvPrimaryTrackerSegmented(
+                        primaryTracker = primaryTracker,
+                        onPrimaryTrackerChange = onPrimaryTrackerChange
+                    )
                 }
                 item { TvGroupLabel("Settings") }
                 item {
                     TvSettingsCard {
                         TvSettingRow(
-                            icon = Icons.Filled.Sync,
-                            title = "Account & sync",
-                            subtitle = "AniList and MyAnimeList sign-in, sync and your backup"
+                            icon = Icons.Filled.CloudUpload,
+                            title = "Backup & restore",
+                            subtitle = "Your library, progress and settings in one file"
                         ) { page = TvSettingsPage.ACCOUNT }
                         TvSettingDivider()
                         TvSettingRow(
@@ -2143,54 +2226,10 @@ private fun TvSettingsHub(
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     when (currentPage) {
                         TvSettingsPage.ACCOUNT -> {
-                            item { TvGroupLabel("AniList") }
-                            item {
-                                TvSettingsCard {
-                                    TvAniListRows(
-                                                        firstRowModifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                    if (state.isFocused) focusReporter?.invoke(pageGate)
-                                },
-                                        onOpenSignIn = onOpenAniListPanel,
-                                        onAuthChanged = onAniListAuthChanged
-                                    )
-                                }
-                            }
-                            item { TvGroupLabel("MyAnimeList") }
-                            item {
-                                TvSettingsCard {
-                                    TvMalRows(
-                                                        onOpenSignIn = onOpenMalPanel,
-                                        onAuthChanged = onMalAuthChanged
-                                    )
-                                }
-                            }
-                            item { TvGroupLabel("Trackers") }
-                            item {
-                                TvSettingsCard {
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Sync,
-                                        title = "Primary tracker",
-                                        subtitle = "Your main list — progress still goes to both when both are connected",
-                                        value = if (primaryTracker == MalAuth.TRACKER_MAL) {
-                                            "MyAnimeList"
-                                        } else {
-                                            "AniList"
-                                        }
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Primary tracker",
-                                                options = listOf(
-                                                    MalAuth.TRACKER_ANILIST to "AniList",
-                                                    MalAuth.TRACKER_MAL to "MyAnimeList"
-                                                ),
-                                                current = primaryTracker,
-                                                onPick = { onPrimaryTrackerChange(it) }
-                                            )
-                                        )
-                                    }
-                                }
-                            }
+                            // Backup only: the account cards on
+                            // the hub carry sign-in, sync and
+                            // sign-out themselves now, so this
+                            // page no longer duplicates them.
                             item { TvGroupLabel("Backup & restore") }
                             item {
                                 TvSettingsCard {
@@ -2199,7 +2238,10 @@ private fun TvSettingsHub(
                                         title = "Back up my data",
                                         subtitle = "Library, progress, source picks and settings in one file, at ${com.xanyme.app.data.BackupStore.displayPath(context)}",
                                         value = "Back up",
-                                        showChevron = false
+                                        showChevron = false,
+                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                            if (state.isFocused) focusReporter?.invoke(pageGate)
+                                        }
                                     ) { onBackup() }
                                     TvSettingDivider()
                                     TvSettingRow(
@@ -2669,10 +2711,15 @@ private fun tvFormatBytes(bytes: Long): String = when {
 }
 
 /**
- * The hub's account card (§3.8): the AniList identity — avatar
- * initial in a circle when signed in (the person glyph when
- * signed out), the account name, and the sync state in plain
- * words. Selecting it opens the Account & sync page.
+ * The hub's account card (accounts declutter): ONE compact
+ * card per tracker — avatar initial, tracker + account name,
+ * the last-sync line, and the actions (Sync now / Sign in
+ * (again), Sign out) as pills INSIDE the card. Selecting a
+ * signed-in card no longer pushes a duplicate Account page:
+ * sync and sign-out happen right here, exactly as on the
+ * phone card. Sign-out keeps its confirm dialog; the actual
+ * sign-out/sync work runs through the hub's callbacks, the
+ * same calls the old Account page rows made.
  */
 @Composable
 private fun TvAccountCard(
@@ -2681,94 +2728,302 @@ private fun TvAccountCard(
     expired: Boolean,
     username: String,
     signedOutText: String,
-    lastSync: String?,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    lastSyncLine: String?,
+    syncRunning: Boolean,
+    firstActionModifier: Modifier = Modifier,
+    onOpenSignIn: () -> Unit,
+    onSync: () -> Unit,
+    onSignOutConfirmed: () -> Unit
 ) {
-    val accent = AccentStore.current.color
-    Row(
+    var signOutConfirmOpen by remember { mutableStateOf(false) }
+    Column(
         modifier = Modifier
             .padding(start = du(28f), end = du(20f))
             .fillMaxWidth()
             .clip(RoundedCornerShape(du(16f)))
             .background(TvColors.Card)
-            .then(modifier)
-            .tvFrameRowFocus(accent)
-            .clickable { onClick() }
-            .padding(horizontal = du(15f), vertical = du(12f)),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = du(15f), vertical = du(12f))
     ) {
-        Box(
-            modifier = Modifier
-                .size(du(42f))
-                .clip(CircleShape)
-                .background(TvColors.Surface2),
-            contentAlignment = Alignment.Center
-        ) {
-            if (signedIn && username.isNotBlank()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(du(42f))
+                    .clip(CircleShape)
+                    .background(TvColors.Surface2),
+                contentAlignment = Alignment.Center
+            ) {
+                if (signedIn && username.isNotBlank()) {
+                    Text(
+                        username.take(1).uppercase(),
+                        color = TvColors.Text,
+                        fontSize = su(17f),
+                        fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = TvColors.Secondary,
+                        modifier = Modifier.size(du(22f))
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .padding(start = du(14f))
+                    .weight(1f)
+            ) {
                 Text(
-                    username.take(1).uppercase(),
+                    if (signedIn && username.isNotBlank()) {
+                        "$trackerName — $username"
+                    } else {
+                        trackerName
+                    },
                     color = TvColors.Text,
-                    fontSize = su(17f),
-                    fontWeight = FontWeight.Bold
+                    fontSize = su(15.5f),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-            } else {
-                Icon(
-                    Icons.Filled.Person,
-                    contentDescription = null,
-                    tint = TvColors.Secondary,
-                    modifier = Modifier.size(du(22f))
+                Text(
+                    when {
+                        !signedIn -> signedOutText
+                        expired -> "Sign-in expired — sign in again to keep syncing"
+                        else -> lastSyncLine ?: "Signed in — not synced yet"
+                    },
+                    color = TvColors.Secondary,
+                    fontSize = su(12.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        Column(
+        Row(
             modifier = Modifier
-                .padding(start = du(14f))
-                .weight(1f)
+                .fillMaxWidth()
+                .padding(top = du(10f)),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                if (signedIn && username.isNotBlank()) {
-                    "$trackerName — $username"
-                } else {
-                    trackerName
-                },
-                color = TvColors.Text,
-                fontSize = su(15.5f),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                when {
-                    !signedIn -> signedOutText
-                    expired -> "Sign-in expired — sign in again to keep syncing"
-                    else -> lastSync ?: "Signed in — not synced yet"
-                },
-                color = TvColors.Secondary,
-                fontSize = su(12.8f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Text(
             when {
-                !signedIn -> "Sign in"
-                expired -> "Sign in again"
-                else -> "Signed in"
+                !signedIn -> {
+                    TvAccountActionPill(
+                        label = "Sign in",
+                        primary = true,
+                        modifier = firstActionModifier,
+                        onClick = onOpenSignIn
+                    )
+                }
+                expired -> {
+                    TvAccountActionPill(
+                        label = "Sign out",
+                        primary = false,
+                        onClick = { signOutConfirmOpen = true }
+                    )
+                    Spacer(modifier = Modifier.width(du(8f)))
+                    TvAccountActionPill(
+                        label = "Sign in again",
+                        primary = true,
+                        modifier = firstActionModifier,
+                        onClick = onOpenSignIn
+                    )
+                }
+                else -> {
+                    TvAccountActionPill(
+                        label = "Sign out",
+                        primary = false,
+                        onClick = { signOutConfirmOpen = true }
+                    )
+                    Spacer(modifier = Modifier.width(du(8f)))
+                    TvAccountActionPill(
+                        label = if (syncRunning) "Syncing…" else "Sync now",
+                        primary = true,
+                        modifier = firstActionModifier,
+                        onClick = onSync
+                    )
+                }
+            }
+        }
+    }
+    if (signOutConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { signOutConfirmOpen = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "Sign out of $trackerName",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 24.sp
+                    )
+                )
             },
-            color = TvColors.Text,
+            text = {
+                Text(
+                    "Your library stays on this TV. Xanyme will stop reading and updating your $trackerName list.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        signOutConfirmOpen = false
+                        onSignOutConfirmed()
+                    }
+                ) {
+                    Text(
+                        "Sign out",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { signOutConfirmOpen = false }) {
+                    Text(
+                        "Cancel",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+        )
+    }
+}
+
+/** One in-card action pill: white when it is the card's main
+ *  action, Surface2 for Sign out; focus inverts to the white
+ *  pill with black text (the frame's pill focus). */
+@Composable
+private fun TvAccountActionPill(
+    label: String,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (primary) TvColors.Text else TvColors.Surface2)
+            .tvPillFocus()
+            .onFocusChanged { state -> focused = state.isFocused }
+            .then(
+                if (focused) {
+                    Modifier.border(
+                        2.dp,
+                        AccentStore.current.color,
+                        RoundedCornerShape(50)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clickable { onClick() }
+            .padding(horizontal = du(16f), vertical = du(8f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (primary || focused) Color.Black else TvColors.Text,
             fontSize = su(13f),
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = du(12f))
+            maxLines = 1,
+            softWrap = false
         )
-        Icon(
-            Icons.Filled.ChevronRight,
-            contentDescription = null,
-            tint = TvColors.Tertiary,
+    }
+}
+
+/**
+ * The primary-tracker choice on the TV hub as one simple
+ * segmented control (accounts declutter): AniList |
+ * MyAnimeList in a single pill track, the current side solid
+ * white with black text, each side its own D-pad stop. This
+ * replaces the old picker row (and its duplicate on the
+ * removed Account page).
+ */
+@Composable
+private fun TvPrimaryTrackerSegmented(
+    primaryTracker: String,
+    onPrimaryTrackerChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .padding(start = du(28f), end = du(20f))
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(du(16f)))
+            .background(TvColors.Card)
+            .padding(horizontal = du(15f), vertical = du(12f))
+    ) {
+        Text(
+            "Primary tracker",
+            color = TvColors.Text,
+            fontSize = su(15.5f),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            "Your main list — progress still goes to both when both are connected",
+            color = TvColors.Secondary,
+            fontSize = su(12.8f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(
             modifier = Modifier
-                .padding(start = du(6f))
-                .size(du(20f))
-        )
+                .fillMaxWidth()
+                .padding(top = du(10f))
+                .clip(RoundedCornerShape(50))
+                .background(TvColors.Surface2)
+                .padding(du(4f))
+        ) {
+            listOf(
+                MalAuth.TRACKER_ANILIST to "AniList",
+                MalAuth.TRACKER_MAL to "MyAnimeList"
+            ).forEach { (value, label) ->
+                val selected = value == primaryTracker
+                var focused by remember(value) { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (selected) TvColors.Text else Color.Transparent
+                        )
+                        .tvPillFocus()
+                        .onFocusChanged { state -> focused = state.isFocused }
+                        .then(
+                            if (focused) {
+                                Modifier.border(
+                                    2.dp,
+                                    AccentStore.current.color,
+                                    RoundedCornerShape(50)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable { onPrimaryTrackerChange(value) }
+                        .padding(vertical = du(8f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        label,
+                        color = if (selected || focused) {
+                            Color.Black
+                        } else {
+                            TvColors.Secondary
+                        },
+                        fontSize = su(13f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -3170,304 +3425,5 @@ private fun TvOptionPicker(
                 }
             }
         }
-    }
-}
-
-/**
- * The AniList rows of the TV Account & sync page: the same three
- * states and the same words as the phone list's AniListDoor
- * (signed out / signed in / expired, Sync now guarded against a
- * second run, Sign out behind its confirm), drawn as §3.8 rows.
- * [authTick] is the caller's re-read counter, exactly as in
- * AniListDoor.
- */
-@Composable
-private fun TvAniListRows(
-    authTick: Int = 0,
-    firstRowModifier: Modifier = Modifier,
-    onOpenSignIn: () -> Unit,
-    onAuthChanged: () -> Unit
-) {
-    val context = LocalContext.current
-    val doorScope = rememberCoroutineScope()
-    val syncUiState by AniListSync.uiState.collectAsState()
-    var signOutConfirmOpen by remember { mutableStateOf(false) }
-    var localTick by remember { mutableStateOf(0) }
-    // Read on every recomposition; authTick / localTick /
-    // syncUiState changing is what re-reads them.
-    val stateTick = authTick + localTick
-    val signedIn = stateTick.let { AniListAuth.isSignedIn(context) }
-    val expired = signedIn && AniListAuth.isExpired(context)
-    val username = AniListAuth.username(context).orEmpty()
-    Column {
-        when {
-            !signedIn -> {
-                TvSettingRow(
-                    icon = Icons.Filled.Person,
-                    title = "AniList",
-                    subtitle = "Sync your library with your AniList list",
-                    value = "Sign in",
-                    showChevron = false,
-                    modifier = firstRowModifier
-                ) { onOpenSignIn() }
-            }
-            expired -> {
-                TvInfoRow(
-                    icon = Icons.Filled.Person,
-                    title = "AniList account",
-                    subtitle = "Signed in to AniList",
-                    value = "Sign-in expired"
-                )
-                TvSettingDivider()
-                TvSettingRow(
-                    icon = Icons.Filled.Sync,
-                    title = "Sign in again",
-                    subtitle = "Your AniList sign-in has expired",
-                    value = "Sign in",
-                    showChevron = false,
-                    modifier = firstRowModifier
-                ) { onOpenSignIn() }
-                TvSettingDivider()
-                TvSettingRow(
-                    icon = Icons.Filled.Person,
-                    title = "Sign out",
-                    subtitle = "Stop syncing with AniList — your library stays on this TV",
-                    value = "Sign out",
-                    showChevron = false
-                ) { signOutConfirmOpen = true }
-            }
-            else -> {
-                TvInfoRow(
-                    icon = Icons.Filled.Person,
-                    title = "AniList account",
-                    subtitle = "Signed in to AniList",
-                    value = username
-                )
-                TvSettingDivider()
-                val running = syncUiState as? SyncUiState.Running
-                TvSettingRow(
-                    icon = Icons.Filled.Sync,
-                    title = "Sync now",
-                    subtitle = running?.text
-                        ?: AniListAuth.lastSyncSummary(context)
-                        ?: "Not synced yet",
-                    value = "Sync",
-                    showChevron = false,
-                    modifier = firstRowModifier
-                ) {
-                    // A run already in flight is not re-entered:
-                    // the facade's uiState is the guard.
-                    if (syncUiState !is SyncUiState.Running) {
-                        doorScope.launch {
-                            AniListSync.syncNow(context, full = true)
-                            localTick++
-                        }
-                    }
-                }
-                TvSettingDivider()
-                TvSettingRow(
-                    icon = Icons.Filled.Person,
-                    title = "Sign out",
-                    subtitle = "Stop syncing with AniList — your library stays on this TV",
-                    value = "Sign out",
-                    showChevron = false
-                ) { signOutConfirmOpen = true }
-            }
-        }
-    }
-    if (signOutConfirmOpen) {
-        AlertDialog(
-            onDismissRequest = { signOutConfirmOpen = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    "Sign out of AniList",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 24.sp
-                    )
-                )
-            },
-            text = {
-                Text(
-                    "Your library stays on this TV. Xanyme will stop reading and updating your AniList list.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        signOutConfirmOpen = false
-                        doorScope.launch {
-                            AniListAuth.signOut(context)
-                            withContext(Dispatchers.IO) {
-                                runCatching {
-                                    AppDatabase.get(context).anilistSync().clear()
-                                }
-                            }
-                            localTick++
-                            onAuthChanged()
-                        }
-                    }
-                ) {
-                    Text(
-                        "Sign out",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 16.sp
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { signOutConfirmOpen = false }) {
-                    Text(
-                        "Cancel",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 16.sp
-                    )
-                }
-            }
-        )
-    }
-}
-
-/**
- * The MyAnimeList rows of the TV Account & sync page: the same
- * three states and the same words as the phone list's MalDoor,
- * drawn as §3.8 rows. The primary-tracker row lives beside it
- * in the hub (it needs the frame's option picker).
- */
-@Composable
-private fun TvMalRows(
-    authTick: Int = 0,
-    onOpenSignIn: () -> Unit,
-    onAuthChanged: () -> Unit
-) {
-    val context = LocalContext.current
-    val doorScope = rememberCoroutineScope()
-    val syncUiState by MalSync.uiState.collectAsState()
-    var signOutConfirmOpen by remember { mutableStateOf(false) }
-    var localTick by remember { mutableStateOf(0) }
-    val stateTick = authTick + localTick
-    val signedIn = stateTick.let { MalAuth.isSignedIn(context) }
-    val expired = signedIn && MalAuth.isExpired(context)
-    val username = MalAuth.username(context).orEmpty()
-    Column {
-        when {
-            !signedIn -> {
-                TvSettingRow(
-                    icon = Icons.Filled.Person,
-                    title = "MyAnimeList",
-                    subtitle = "Optional second list — sync your library with MyAnimeList too",
-                    value = "Sign in",
-                    showChevron = false
-                ) { onOpenSignIn() }
-            }
-            expired -> {
-                TvInfoRow(
-                    icon = Icons.Filled.Person,
-                    title = "MyAnimeList account",
-                    subtitle = "Signed in to MyAnimeList",
-                    value = "Sign-in expired"
-                )
-                TvSettingDivider()
-                TvSettingRow(
-                    icon = Icons.Filled.Sync,
-                    title = "Sign in again",
-                    subtitle = "Your MyAnimeList sign-in has expired",
-                    value = "Sign in",
-                    showChevron = false
-                ) { onOpenSignIn() }
-                TvSettingDivider()
-                TvSettingRow(
-                    icon = Icons.Filled.Person,
-                    title = "Sign out",
-                    subtitle = "Stop syncing with MyAnimeList — your library stays on this TV",
-                    value = "Sign out",
-                    showChevron = false
-                ) { signOutConfirmOpen = true }
-            }
-            else -> {
-                TvInfoRow(
-                    icon = Icons.Filled.Person,
-                    title = "MyAnimeList account",
-                    subtitle = "Signed in to MyAnimeList",
-                    value = username
-                )
-                TvSettingDivider()
-                val running = syncUiState as? SyncUiState.Running
-                TvSettingRow(
-                    icon = Icons.Filled.Sync,
-                    title = "Sync now",
-                    subtitle = running?.text
-                        ?: MalAuth.lastSyncSummary(context)
-                        ?: "Not synced yet",
-                    value = "Sync",
-                    showChevron = false
-                ) {
-                    if (syncUiState !is SyncUiState.Running) {
-                        doorScope.launch {
-                            MalSync.syncNow(context, full = true, manual = true)
-                            localTick++
-                        }
-                    }
-                }
-                TvSettingDivider()
-                TvSettingRow(
-                    icon = Icons.Filled.Person,
-                    title = "Sign out",
-                    subtitle = "Stop syncing with MyAnimeList — your library stays on this TV",
-                    value = "Sign out",
-                    showChevron = false
-                ) { signOutConfirmOpen = true }
-            }
-        }
-    }
-    if (signOutConfirmOpen) {
-        AlertDialog(
-            onDismissRequest = { signOutConfirmOpen = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    "Sign out of MyAnimeList",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 24.sp
-                    )
-                )
-            },
-            text = {
-                Text(
-                    "Your library stays on this TV. Xanyme will stop reading and updating your MyAnimeList list.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        signOutConfirmOpen = false
-                        MalAuth.signOut(context)
-                        localTick++
-                        onAuthChanged()
-                    }
-                ) {
-                    Text(
-                        "Sign out",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 16.sp
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { signOutConfirmOpen = false }) {
-                    Text(
-                        "Cancel",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = 16.sp
-                    )
-                }
-            }
-        )
     }
 }

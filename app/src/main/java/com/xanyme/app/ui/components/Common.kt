@@ -12,7 +12,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -48,7 +47,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -254,6 +252,13 @@ fun PosterActionsDialog(
  * solid accent ring, so the viewer can always see where they are.
  * On touch devices this is a no-op. Pair with a clickable/focusable
  * element — the focus state is read from the focusable child.
+ *
+ * Scale AND ring animate (spring in with a whisper of
+ * overshoot, quick settle out — the TvMotion focus clock's
+ * numbers, restated here because components must not depend
+ * on the tv package). Both used to snap in one frame, which
+ * read as no animation anywhere this modifier is used
+ * (Details, player chrome, dialogs).
  */
 @Composable
 fun Modifier.tvFocus(
@@ -263,15 +268,28 @@ fun Modifier.tvFocus(
 ): Modifier {
     if (!isTv) return this
     var focused by remember { mutableStateOf(false) }
+    val scale = animateFloatAsState(
+        targetValue = if (focused) focusedScale else 1f,
+        animationSpec = if (focused) {
+            spring(dampingRatio = 0.8f, stiffness = 420f)
+        } else {
+            spring(dampingRatio = 1f, stiffness = 600f)
+        },
+        label = "tvFocusScale"
+    )
+    val ringAlpha = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 600f),
+        label = "tvFocusRing"
+    )
+    val ringColor = MaterialTheme.colorScheme.primary
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .graphicsLayer {
-            scaleX = if (focused) focusedScale else 1f
-            scaleY = if (focused) focusedScale else 1f
+            scaleX = scale.value
+            scaleY = scale.value
         }
-        .then(
-            if (focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier
-        )
+        .border(3.dp, ringColor.copy(alpha = ringAlpha.value), shape)
 }
 
 /**
@@ -299,9 +317,14 @@ fun Modifier.tvRowFocus(
     // sweep, last site): the ring now follows the live accent
     // (colorScheme.primary) like every other focus ring.
     val ringColor = MaterialTheme.colorScheme.primary
+    val ringAlpha = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 600f),
+        label = "tvRowFocusRingAlpha"
+    )
     return this
         .onFocusChanged { state -> focused = state.hasFocus || state.isFocused }
-        .tvRowFocusRing(focused, shape, ringColor)
+        .tvRowFocusRing(focused, shape, ringColor, ringAlpha.value)
 }
 
 /**
@@ -317,13 +340,16 @@ fun Modifier.tvRowFocus(
 fun Modifier.tvRowFocusRing(
     focused: Boolean,
     shape: Shape,
-    ringColor: androidx.compose.ui.graphics.Color
+    ringColor: androidx.compose.ui.graphics.Color,
+    // Animated by tvRowFocus; the harness's direct call
+    // keeps the settled value for its focused state.
+    ringAlpha: Float = if (focused) 1f else 0f
 ): Modifier =
     then(
-        if (focused) {
+        if (ringAlpha > 0.01f) {
             Modifier
-                .border(3.dp, ringColor, shape)
-                .background(ringColor.copy(alpha = 0.14f), shape)
+                .border(3.dp, ringColor.copy(alpha = ringAlpha), shape)
+                .background(ringColor.copy(alpha = 0.14f * ringAlpha), shape)
         } else {
             Modifier
         }
@@ -382,52 +408,6 @@ fun Modifier.tvPackFocusRing(
         }
     }
 
-/**
- * The TV ambient backdrop: the focused title's artwork washes the
- * whole screen behind the rows. The image is requested tiny
- * (96x54) and stretched full-screen, which reads as a soft blur on
- * every Android version — a real blur filter needs API 31 and the
- * TV box runs Android 11 — and costs the box's small GPU almost
- * nothing. A scrim keeps the rows readable on top.
- */
-@Composable
-fun TvBackdrop(url: String?) {
-    val context = LocalContext.current
-    Box(modifier = Modifier.fillMaxSize()) {
-        androidx.compose.animation.Crossfade(
-            targetState = url,
-            animationSpec = androidx.compose.animation.core.tween(durationMillis = 400),
-            label = "tvBackdrop"
-        ) { target ->
-            if (target != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(target)
-                        .size(96, 54)
-                        .crossfade(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxSize())
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        colors = listOf(
-                            androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.40f),
-                            MaterialTheme.colorScheme.background.copy(alpha = 0.88f)
-                        )
-                    )
-                )
-        )
-    }
-}
 
 /**
  * The visible poster-actions door (1.5.0) — one definition,

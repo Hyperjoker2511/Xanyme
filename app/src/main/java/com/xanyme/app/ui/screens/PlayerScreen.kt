@@ -271,7 +271,13 @@ object VideoResolver {
         episode: Int,
         preferredSourceId: String?,
         db: AppDatabase? = null,
-        exclude: Set<Long> = emptySet()
+        exclude: Set<Long> = emptySet(),
+        // Manual = the viewer's Play/switch tap (videos go
+        // straight through). Prefetch and downloads pass
+        // false: background, yields to manual, never eats
+        // the source's limit. The title matcher is always
+        // background either way.
+        manual: Boolean = true
     ): ResolveOutcome = withContext(Dispatchers.IO) {
         val media = AniListApi.mediaById(mediaId)
             ?: return@withContext ResolveOutcome.Failure(
@@ -327,7 +333,7 @@ object VideoResolver {
                     ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
                 val videos = withTimeoutOrNull(45_000L) {
-                    ExtensionBridge.videos(source, ep)
+                    ExtensionBridge.videos(source, ep, manual)
                 } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
                 // Bridge returns best-first already; keep that order.
@@ -971,7 +977,7 @@ fun PlayerScreen(
                 val preferred = sourceId
                     ?: runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
                         ?.takeUnless { it == "auto" }
-                when (val out = VideoResolver.resolveDetailed(mediaId, episode + 1, preferred, db)) {
+                when (val out = VideoResolver.resolveDetailed(mediaId, episode + 1, preferred, db, manual = false)) {
                     is ResolveOutcome.Success -> out.videos
                     is ResolveOutcome.Failure -> emptyList()
                 }
@@ -1205,7 +1211,7 @@ fun SessionPlayerScreen(
         nextLoader = nextEpObj?.let { nObj ->
             {
                 try {
-                    val videos = ExtensionBridge.videos(navSource, nObj)
+                    val videos = ExtensionBridge.videos(navSource, nObj, manual = false)
                     videos.toLinks(
                         (navSource as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
                     )
@@ -3384,17 +3390,6 @@ private fun PlayerCore(
         },
         onMediaPlay = { exoPlayer.play() },
         onMediaPause = { exoPlayer.pause() },
-        gesturesEnabled = !isTv && !settingsOpen && !sourcesOpen && !episodesOpen && !nextCardVisible && resumePrompt == null,
-        onDoubleTapSeek = { forward ->
-            val delta = skipAmountSec * 1000L * if (forward) 1 else -1
-            val target = (positionMs + delta)
-                .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
-            exoPlayer.seekTo(target); positionMs = target
-            controlsVisible = true
-        },
-        onHoldBoost = { boosting ->
-            exoPlayer.setPlaybackSpeed(if (boosting) 2f else speed)
-        },
         onAnyKeyDown = {
             // Any keypress stops the next-episode countdown (R1).
             if (nextCardVisible && !nextCardStopped) {
@@ -3574,6 +3569,16 @@ private fun PlayerCore(
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = false
+                        // Never a touch/focus target: PlayerView
+                        // installs its own click handling for
+                        // its (disabled) controller, which made
+                        // the full-screen surface swallow every
+                        // phone tap/hold before Compose saw it.
+                        // Gestures belong to PlayerGestureOverlay
+                        // above it; TV focus to the root anchor.
+                        isClickable = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
                         resizeMode = PlayerPrefs.resizeMode(resizePref)
                         // The shutter (what the surface shows
                         // before the first frame and between
@@ -3653,6 +3658,37 @@ private fun PlayerCore(
                     )
                 }
             }
+        }
+
+        // Phone gesture layer: ABOVE the AndroidView surface,
+        // BELOW resume / chrome / panels / skip / next-card
+        // (all later siblings, so their buttons win the hit
+        // test and empty picture falls through to here).
+        // It must not live on the root Box: the root's
+        // clickable + an inner detectTapGestures fought over
+        // the same up-event (the detector consumed it, the
+        // clickable cancelled — tap never toggled), and the
+        // full-screen PlayerView child sat over the root
+        // modifier eating touches before either saw them
+        // (hold never boosted). One detector here owns tap /
+        // double-tap / hold, so nothing can swallow them.
+        if (!isTv && !loading && streamError == null &&
+            !settingsOpen && !sourcesOpen && !episodesOpen &&
+            !nextCardVisible && resumePrompt == null
+        ) {
+            PlayerGestureOverlay(
+                onTap = { controlsVisible = !controlsVisible },
+                onDoubleTapSeek = { forward ->
+                    val delta = skipAmountSec * 1000L * if (forward) 1 else -1
+                    val target = (positionMs + delta)
+                        .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                    exoPlayer.seekTo(target); positionMs = target
+                    controlsVisible = true
+                },
+                onHoldBoost = { boosting ->
+                    exoPlayer.setPlaybackSpeed(if (boosting) 2f else speed)
+                }
+            )
         }
 
         // Source-switch spinner (1.17.0): the existing loading
@@ -6656,9 +6692,6 @@ internal fun PlayerRootBox(
     onMediaPlayPause: (() -> Unit)? = null,
     onMediaPlay: (() -> Unit)? = null,
     onMediaPause: (() -> Unit)? = null,
-    gesturesEnabled: Boolean = false,
-    onDoubleTapSeek: (Boolean) -> Unit = {},
-    onHoldBoost: (Boolean) -> Unit = {},
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
     LaunchedEffect(anchorParked) {
@@ -6697,21 +6730,90 @@ internal fun PlayerRootBox(
                 }
             }
             .focusGate(anchorGate)
-            .clickable { onToggleControls() }
-            .then(
-                if (gesturesEnabled) Modifier.pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = { offset ->
-                            onDoubleTapSeek(offset.x > size.width / 2f)
-                        },
-                        onLongPress = { onHoldBoost(true) },
-                        onPress = {
-                            tryAwaitRelease()
-                            onHoldBoost(false)
-                        }
-                    )
-                } else Modifier
-            ),
+            // Clickable ONLY as the TV focus anchor / OK
+            // toggle. Phone touch gestures deliberately do
+            // NOT ride this node any more (see
+            // PlayerGestureOverlay): a detectTapGestures
+            // chained after clickable consumed the up-event
+            // and cancelled the click, so tap did nothing,
+            // and the PlayerView child covered this node
+            // anyway. The overlay above the surface owns
+            // touch; this anchor owns the remote.
+            .clickable { onToggleControls() },
         content = content
     )
+}
+
+/**
+ * The phone gesture layer, composed by the player core
+ * directly above the video surface and below every
+ * control layer (resume, chrome, panels, skip pill,
+ * next-episode card — later siblings win the hit test,
+ * so buttons stay tappable and only empty picture
+ * reaches here).
+ *
+ * ONE [detectTapGestures] owns all three gestures, so
+ * they can never consume each other's events:
+ *  - single tap toggles the controls (delayed only by
+ *    the double-tap window the detector needs to tell
+ *    the two apart);
+ *  - double-tap on a side seeks by the viewer's skip
+ *    amount (left = back, right = forward);
+ *  - press-and-hold boosts to 2x until release. The
+ *    release runs in a finally, so a cancelled press
+ *    (overlay leaving composition mid-hold, gesture
+ *    interrupted) always restores the chosen speed —
+ *    the old onPress skipped the restore on cancel.
+ */
+@Composable
+private fun PlayerGestureOverlay(
+    onTap: () -> Unit,
+    onDoubleTapSeek: (Boolean) -> Unit,
+    onHoldBoost: (Boolean) -> Unit
+) {
+    var boosting by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = { offset ->
+                        onDoubleTapSeek(offset.x > size.width / 2f)
+                    },
+                    onLongPress = {
+                        boosting = true
+                        onHoldBoost(true)
+                    },
+                    onPress = {
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            if (boosting) {
+                                boosting = false
+                                onHoldBoost(false)
+                            }
+                        }
+                    }
+                )
+            }
+    ) {
+        if (boosting) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 48.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    "2x",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
+            }
+        }
+    }
 }

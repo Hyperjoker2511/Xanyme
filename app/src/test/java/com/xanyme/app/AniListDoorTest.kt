@@ -86,12 +86,10 @@ class AniListDoorTest {
         setDoor()
         composeRule.onNodeWithText("AniList account").assertIsDisplayed()
         composeRule.onNodeWithText("DoorUser").assertIsDisplayed()
+        // One compact card: account name, last-sync line, and
+        // the Sync now + Sign out buttons inside the card.
         composeRule.onNodeWithText("Sync now").assertIsDisplayed()
         composeRule.onNodeWithText("Not synced yet").assertIsDisplayed()
-        composeRule.onNodeWithText("Sync").assertIsDisplayed()
-        // "Sign out" is both the row's label and its value; the
-        // row merges them into ONE semantics node (its text reads
-        // [Sign out, Stop syncing with AniList - ...]).
         composeRule.onAllNodesWithText("Sign out").assertCountEquals(1)
     }
 
@@ -102,11 +100,8 @@ class AniListDoorTest {
         composeRule.onNodeWithText("Sign-in expired").assertIsDisplayed()
         composeRule.onNodeWithText("Sign in again").assertIsDisplayed()
         // Sync now is replaced in the expired state, and Sign
-        // out remains available.
+        // out remains available inside the card.
         composeRule.onNodeWithText("Sync now").assertDoesNotExist()
-        // "Sign out" is both the row's label and its value; the
-        // row merges them into ONE semantics node (its text reads
-        // [Sign out, Stop syncing with AniList - ...]).
         composeRule.onAllNodesWithText("Sign out").assertCountEquals(1)
     }
 }

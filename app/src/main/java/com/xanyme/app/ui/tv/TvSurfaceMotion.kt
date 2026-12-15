@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -106,19 +105,6 @@ fun Modifier.tvHeroDot(active: Boolean): Modifier {
 
 // ── Rail ─────────────────────────────────────────────────────────
 
-/**
- * 0f = collapsed, 1f = expanded. Critically-damped spring (no
- * wobble), ~300 ms. Because it is a spring, flicking focus
- * across the rail edge reverses smoothly from the current
- * position with its velocity preserved.
- */
-@Composable
-fun animateRailProgress(expanded: Boolean): State<Float> =
-    animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
-        animationSpec = TvMotion.Settle,
-        label = "railProgress",
-    )
 
 /**
  * The rail container's width, interpolated in the LAYOUT
@@ -154,18 +140,6 @@ fun Modifier.tvRailLabel(progress: () -> Float): Modifier = graphicsLayer {
 
 // ── Generic ──────────────────────────────────────────────────────
 
-/**
- * Animated 0..1 visibility for small things (selected-item
- * highlights, badges, "NEW" tags). Read it in a graphicsLayer
- * lambda: `graphicsLayer { alpha = a.value }`.
- */
-@Composable
-fun animateTvAlpha(visible: Boolean): State<Float> =
-    animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = if (visible) TvMotion.enter(TvMotion.Duration.Short) else TvMotion.exit(TvMotion.Duration.Focus),
-        label = "tvAlpha",
-    )
 
 // ── Images ───────────────────────────────────────────────────────
 

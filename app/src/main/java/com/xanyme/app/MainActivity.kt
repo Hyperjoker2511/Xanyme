@@ -645,21 +645,6 @@ fun XanymeApp(db: AppDatabase) {
                         },
                         onOpenSearch = {
                             navController.navigate("search") { launchSingleTop = true }
-                        },
-                        onBrowseGenre = { genre ->
-                            // A hero genre chip (1.1.5) opens Browse
-                            // filtered to that genre; "All" opens it
-                            // unfiltered.
-                            if (genre == null) {
-                                navController.navigate("browse") {
-                                    popUpTo("home") { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                            } else {
-                                navController.navigate(
-                                    "browse?genre=${android.net.Uri.encode(genre)}"
-                                )
-                            }
                         }
                     )
                 }
@@ -709,24 +694,6 @@ fun XanymeApp(db: AppDatabase) {
                         onOpenDetails = { id ->
                             com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
                             navController.navigate("details/$id")
-                        },
-                        onPlay = { id, ep ->
-                            // 1.17.1 (Defect 4): Home's Play
-                            // goes STRAIGHT to the player. The
-                            // 1.17.0 wiring ran it through
-                            // guardedPlay, whose in-memory
-                            // SourceHealth gate silently dumped
-                            // the viewer on the Sources page
-                            // whenever the startup self-test
-                            // hadn't marked a source working —
-                            // the hero's Play "opened sources
-                            // instead of playing". The player
-                            // resolves through Auto itself and
-                            // its error view carries the plain
-                            // explanation + the Sources door
-                            // when no source can play. (Details
-                            // keeps guardedPlay — its own rule.)
-                            navController.navigate("player/$id/$ep")
                         },
                         onBrowse = {
                             navController.navigate("browse") {

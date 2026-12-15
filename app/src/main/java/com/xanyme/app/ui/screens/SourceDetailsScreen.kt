@@ -180,7 +180,7 @@ fun SourceDetailsScreen(
         // Full details through the source itself; on failure keep the
         // show we were handed and say so plainly.
         val detailed = try {
-            ExtensionBridge.details(source, anime)
+            ExtensionBridge.details(source, anime, manual = true)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -220,7 +220,7 @@ fun SourceDetailsScreen(
         epsLoading = true
         epsError = null
         try {
-            episodes = ExtensionBridge.episodes(source, detailed)
+            episodes = ExtensionBridge.episodes(source, detailed, manual = true)
                 .sortedBy { it.episode_number }
             epsLoading = false
         } catch (e: CancellationException) {

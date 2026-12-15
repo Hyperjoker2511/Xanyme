@@ -1,6 +1,8 @@
 package com.xanyme.app.ui.tv
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -106,10 +108,19 @@ fun Modifier.tvFloatFocus(
         },
         label = "tvFloatRing"
     )
+    val elevation = animateDpAsState(
+        targetValue = if (focused) 22.dp else 0.dp,
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "tvFloatElevation"
+    )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .shadow(
-            elevation = if (focused) 22.dp else 0.dp,
+            elevation = elevation.value,
             shape = shape,
             clip = false,
             ambientColor = Color.Black.copy(alpha = 0.6f),
@@ -181,11 +192,20 @@ fun Modifier.tvPillFocus(
         animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvPillScale"
     )
+    // Fill fades with the scale — it used to snap white
+    // around the animated grow.
+    val fill = animateColorAsState(
+        targetValue = if (focused) Color.White else Color.Transparent,
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "tvPillFill"
+    )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
-        .then(
-            if (focused) Modifier.background(Color.White, shape) else Modifier
-        )
+        .background(fill.value, shape)
         .graphicsLayer {
             val s = scale.value
             scaleX = s
@@ -215,23 +235,43 @@ fun Modifier.tvBoxFocus(
         animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvBoxScale"
     )
+    // Ring, wash and shadow fade/grow on the focus clock
+    // with the scale — all three used to snap.
+    val ringAlpha = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "tvBoxRing"
+    )
+    val elevation = animateDpAsState(
+        targetValue = if (focused) 14.dp else 0.dp,
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "tvBoxElevation"
+    )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .shadow(
-            elevation = if (focused) 14.dp else 0.dp,
+            elevation = elevation.value,
             shape = shape,
             clip = false,
             ambientColor = Color.Black.copy(alpha = 0.5f),
             spotColor = Color.Black.copy(alpha = 0.5f)
         )
-        .then(
-            if (focused) {
-                Modifier
-                    .background(focusedFill, shape)
-                    .border(2.5.dp, focusedBorder, shape)
-            } else {
-                Modifier
-            }
+        .background(
+            focusedFill.copy(alpha = focusedFill.alpha * ringAlpha.value),
+            shape
+        )
+        .border(
+            2.5.dp,
+            focusedBorder.copy(alpha = focusedBorder.alpha * ringAlpha.value),
+            shape
         )
         .graphicsLayer {
             val s = scale.value
@@ -245,20 +285,22 @@ fun Modifier.tvBoxFocus(
  * 10% + [accent] border at 55%, width 2, radius 10, NO scale
  * and no inversion. This is the one place the viewer's accent
  * appears in the focus language, and it is a wash, never a
- * ring. Instant (the spec names no duration for the row).
+ * ring. The halo fades on the focus clock (it used to snap).
  */
 @Composable
 fun Modifier.tvRowFocus(accent: Color): Modifier {
     var focused by remember { mutableStateOf(false) }
+    val haloAlpha = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "tvRowHalo"
+    )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
-        .then(
-            if (focused) {
-                Modifier
-                    .background(accent.copy(alpha = 0.10f), RowShape)
-                    .border(2.dp, accent.copy(alpha = 0.55f), RowShape)
-            } else {
-                Modifier
-            }
-        )
+        .background(accent.copy(alpha = 0.10f * haloAlpha.value), RowShape)
+        .border(2.dp, accent.copy(alpha = 0.55f * haloAlpha.value), RowShape)
 }

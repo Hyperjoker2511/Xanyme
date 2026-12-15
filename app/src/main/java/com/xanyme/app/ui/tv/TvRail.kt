@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.tv
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateContentSize
@@ -127,8 +128,8 @@ internal object TvRailSpec {
  * the same "settings" route as the Settings item below
  * it — two doors to one place — and the tree has no
  * separate profile/account route for it to own (the
- * account lives inside Settings, in its Account & sync
- * section). One settings door: the gear.
+ * account lives inside Settings, in its Accounts & sync
+ * cards). One settings door: the gear.
  *
  * 1.17.4 (owner ruling): the FOCUSED item EXPANDS into
  * a white pill carrying its word — "Home", "Search",
@@ -321,6 +322,27 @@ private fun RailItem(
     var focused by remember { mutableStateOf(false) }
     val lit = focused || selected
     val pillShape = RoundedCornerShape(percent = 50)
+    // Fill + icon tint fade on the focus clock with the
+    // pill's size spring — they used to snap white/black
+    // in one frame while the width was still growing.
+    val pillFill by animateColorAsState(
+        targetValue = if (lit) Color.White else Color.Transparent,
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "railPillFill"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (lit) Color.Black else Color.White.copy(alpha = 0.62f),
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "railIconTint"
+    )
     Row(
         modifier = Modifier
             .height(du(TvRailSpec.TILE))
@@ -350,13 +372,7 @@ private fun RailItem(
                     stiffness = Spring.StiffnessMediumLow
                 )
             )
-            .then(
-                if (lit) {
-                    Modifier.background(Color.White, pillShape)
-                } else {
-                    Modifier
-                }
-            )
+            .background(pillFill, pillShape)
             // Owner ruling (1.22.0): the 1.21.0 black focus
             // ring is NOT needed — prior rail look restored.
             ,
@@ -369,7 +385,7 @@ private fun RailItem(
             Icon(
                 imageVector = item.icon,
                 contentDescription = item.label,
-                tint = if (lit) Color.Black else Color.White.copy(alpha = 0.62f),
+                tint = iconTint,
                 modifier = Modifier.size(du(TvRailSpec.ICON))
             )
         }

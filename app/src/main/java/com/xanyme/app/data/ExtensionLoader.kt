@@ -559,40 +559,82 @@ object LoadedExtensions {
  */
 
 /** Plain-words rate-limit failure: the message IS the sentence
- *  the viewer reads (plainUserReason passes it through). */
-class SourceRateLimitedException(waitSeconds: Long = 60) :
+ *  the viewer reads (plainUserReason passes it through). A
+ *  countdown is shown ONLY when the server itself stated a
+ *  wait ([waitSeconds] parsed from its own answer); when it
+ *  did not, no number is invented. */
+class SourceRateLimitedException(waitSeconds: Long? = null) :
     Exception(
-        "This source is rate-limiting the app — wait about " +
-            "$waitSeconds seconds and try again"
+        if (waitSeconds != null && waitSeconds > 0) {
+            "This source is rate-limiting the app — wait about " +
+                "$waitSeconds seconds and try again"
+        } else {
+            "This source is rate-limiting the app — " +
+                "try again in a little while"
+        }
     )
 
 /**
- * Per-source request gate (1.18.4, owner photo: a freshly
- * installed AnimePahe answered "You are being rate limited"
- * and the card dead-ended at "Couldn't check"). The app was
- * hammering sources: Details matching runs parallel across
- * sources and searched EVERY AniList name variant per source,
- * the install self-test probed at the same time, and pairing
- * searched again — a strict source 429s under that burst.
+ * Per-source request gate — Aniyomi-shaped (owner order:
+ * source handling SAME AS ANIYOMI; AnimePahe browse was
+ * answering "rate-limited 60s" on his own tap).
  *
- * The gate is the one choke point (ExtensionBridge search /
- * episodes / popular / latest): calls to ONE source are
- * serialised with a minimum spacing, a 429 waits and retries
- * ONCE, and a second 429 cools that source down for a minute
- * — calls in the cooldown fail plainly at once instead of
- * hitting the source again and extending the ban. Different
- * sources still run in parallel; selection is never blocked
- * behind another source.
+ * What Aniyomi actually does (researched, behaviour only):
+ * the app has NO per-source gate and NO cooldown. Tapping a
+ * source calls fetchPopularAnime, searching calls
+ * fetchSearchAnime, scrolling paginates — the request goes
+ * straight to the extension. Rate limiting, where it exists,
+ * lives INSIDE the extension as an OkHttp interceptor the
+ * extension opted into (sliding-window permits/period that
+ * delays, never fail-fast): AnimePahe's own client carries
+ * none, only its search client limits to 2 requests/second.
+ * Our host already provides that interceptor API
+ * (eu.kanade...RateLimitInterceptor), so an extension that
+ * wants pacing paces itself exactly as in Aniyomi.
+ *
+ * What Xanyme adds on top is only what Aniyomi does not
+ * have: background work the viewer never asked for — the
+ * install/startup self-test, the Details title matcher,
+ * next-episode prefetch, download re-resolve. That work
+ * must never eat the limit the viewer's own tap needs, so
+ * ONLY background calls are gated:
+ *
+ *  - MANUAL calls (browse/search the viewer typed or
+ *    tapped, opening a show, Play) bypass the gate
+ *    entirely: no queue behind background work, no spacing,
+ *    no cooldown check, no automatic retry. They register
+ *    as active so background yields, then go straight to
+ *    the extension, Aniyomi-style. If the server still
+ *    answers 429, that real answer is shown plainly.
+ *  - BACKGROUND calls serialise per source with a minimum
+ *    spacing, wait while any manual call to that source is
+ *    active, never retry a 429 (a retry spends the limit
+ *    again), and go quiet for a minute after a real 429
+ *    instead of hammering. The quiet binds background only.
+ *  - A countdown reaches the viewer only when the server
+ *    stated the wait itself (Retry-After / "try again in
+ *    N seconds" in its answer). The old gate invented
+ *    "wait about 60 seconds" after its own retry — that
+ *    number was ours, not the server's, and it blocked the
+ *    viewer's next tap. Both are gone.
  */
 object SourceRateGate {
-    private const val MIN_SPACING_MS = 1_000L
-    private const val RETRY_WAIT_MS = 6_000L
-    private const val COOLDOWN_MS = 60_000L
+    private const val BG_MIN_SPACING_MS = 1_000L
+    private const val BG_QUIET_AFTER_429_MS = 60_000L
+    private const val YIELD_POLL_MS = 150L
 
     private class Gate {
-        val mutex = Mutex()
+        /** Serialises BACKGROUND calls only. Manual calls
+         *  never take it, so they never queue. */
+        val bgMutex = Mutex()
+        var manualActive = 0
         var lastStartAt = 0L
-        var cooldownUntil = 0L
+        /** Background-only quiet after a real 429. */
+        var bgQuietUntil = 0L
+        /** When the server itself stated a wait, background
+         *  also fails fast until then (with its countdown);
+         *  manual still tries — the gate never blocks it. */
+        var serverWaitUntil = 0L
     }
 
     private val gates = ConcurrentHashMap<Long, Gate>()
@@ -611,50 +653,115 @@ object SourceRateGate {
         return false
     }
 
+    /** The wait the SERVER stated, in seconds, or null when
+     *  it stated none. Only explicit shapes count — a bare
+     *  429 carries no number we may show. */
+    private fun serverWaitSeconds(t: Throwable): Long? {
+        var cur: Throwable? = t
+        while (cur != null) {
+            val msg = cur.message.orEmpty()
+            for (pattern in WAIT_PATTERNS) {
+                val m = pattern.find(msg) ?: continue
+                val amount = m.groupValues[1].toLongOrNull() ?: continue
+                val seconds = if (m.groupValues[2].startsWith("min", ignoreCase = true)) {
+                    amount * 60
+                } else {
+                    amount
+                }
+                if (seconds in 1..3600) return seconds
+            }
+            cur = cur.cause
+        }
+        return null
+    }
+
+    private val WAIT_PATTERNS = listOf(
+        Regex(
+            """retry[- ]after[:\s]+(\d+)\s*(seconds?|secs?|s|minutes?|mins?)?""",
+            RegexOption.IGNORE_CASE
+        ),
+        Regex(
+            """(?:try again|wait|retry)\s+(?:in|after)\s+(\d+)\s*(seconds?|secs?|minutes?|mins?)""",
+            RegexOption.IGNORE_CASE
+        )
+    )
+
+    /** Record a real 429: background goes quiet, and a
+     *  server-stated wait is remembered for background
+     *  fail-fast. Returns the plain exception to throw. */
+    private fun onRateLimited(gate: Gate, t: Throwable): SourceRateLimitedException {
+        val wait = serverWaitSeconds(t)
+        val now = System.currentTimeMillis()
+        synchronized(gate) {
+            gate.bgQuietUntil = maxOf(gate.bgQuietUntil, now + BG_QUIET_AFTER_429_MS)
+            if (wait != null) {
+                gate.serverWaitUntil = maxOf(gate.serverWaitUntil, now + wait * 1000)
+            }
+        }
+        return SourceRateLimitedException(wait)
+    }
+
     suspend fun <T> run(
         source: AnimeCatalogueSource,
         manual: Boolean = false,
         block: suspend () -> T
     ): T {
         val gate = gates.computeIfAbsent(source.id) { Gate() }
-        return gate.mutex.withLock {
-            val now = System.currentTimeMillis()
-            // Manual user search has priority (1.22.1, owner
-            // photo): his own tap is never blocked by a cooldown
-            // the background matcher earned — it tries once. If
-            // the source still 429s, the plain countdown below
-            // says how long. Background calls still fail fast.
-            if (now < gate.cooldownUntil && !manual) {
-                throw SourceRateLimitedException(
-                    ((gate.cooldownUntil - now) / 1000).coerceAtLeast(1)
-                )
+        if (manual) {
+            // The viewer's own tap: register so background
+            // yields, then go straight through. No queue, no
+            // spacing, no cooldown, no retry — Aniyomi shape.
+            synchronized(gate) {
+                gate.manualActive++
+                gate.lastStartAt = System.currentTimeMillis()
             }
-            val wait = gate.lastStartAt + MIN_SPACING_MS - now
-            if (wait > 0) delay(wait)
-            gate.lastStartAt = System.currentTimeMillis()
             try {
-                block()
+                val result = block()
+                synchronized(gate) {
+                    gate.bgQuietUntil = 0L
+                    gate.serverWaitUntil = 0L
+                }
+                return result
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                if (!isRateLimited(t)) throw t
-                // Wait, then retry ONCE — still holding the
-                // gate, so queued calls to this source wait
-                // behind the retry instead of piling on.
-                delay(RETRY_WAIT_MS)
-                gate.lastStartAt = System.currentTimeMillis()
-                try {
-                    block()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t2: Throwable) {
-                    if (isRateLimited(t2)) {
-                        gate.cooldownUntil =
-                            System.currentTimeMillis() + COOLDOWN_MS
-                        throw SourceRateLimitedException(COOLDOWN_MS / 1000)
+                if (isRateLimited(t)) throw onRateLimited(gate, t)
+                throw t
+            } finally {
+                synchronized(gate) { gate.manualActive-- }
+            }
+        }
+        // Background: serialised, spaced, yields to manual,
+        // quiet after a real 429, never retries.
+        return gate.bgMutex.withLock {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val waitMs = synchronized(gate) {
+                    when {
+                        now < gate.serverWaitUntil -> throw SourceRateLimitedException(
+                            ((gate.serverWaitUntil - now) / 1000).coerceAtLeast(1)
+                        )
+                        now < gate.bgQuietUntil -> throw SourceRateLimitedException()
+                        gate.manualActive > 0 -> YIELD_POLL_MS
+                        else -> gate.lastStartAt + BG_MIN_SPACING_MS - now
                     }
-                    throw t2
                 }
+                if (waitMs <= 0) break
+                delay(minOf(waitMs, YIELD_POLL_MS))
+            }
+            synchronized(gate) { gate.lastStartAt = System.currentTimeMillis() }
+            try {
+                val result = block()
+                synchronized(gate) {
+                    gate.bgQuietUntil = 0L
+                    gate.serverWaitUntil = 0L
+                }
+                result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (isRateLimited(t)) throw onRateLimited(gate, t)
+                throw t
             }
         }
     }
@@ -698,8 +805,8 @@ object ExtensionBridge {
      * NetworkOnMainThreadException ("app tried to load this
      * the wrong way") and also bypassed the rate gate.
      * Aniyomi always calls catalogue methods off-main; now
-     * browse does too, through the same gate (manual: the
-     * viewer's own tap is never cooldown-blocked).
+     * browse does too, manual: straight to the extension
+     * like Aniyomi, never queued or cooldown-blocked.
      */
     suspend fun browsePage(
         source: AnimeCatalogueSource,
@@ -718,9 +825,15 @@ object ExtensionBridge {
             }
         }
 
-    /** Episodes for a show the caller already holds as an [SAnime]. */
-    suspend fun episodes(source: AnimeCatalogueSource, anime: SAnime): List<SEpisode> =
-        SourceRateGate.run(source) {
+    /** Episodes for a show the caller already holds as an [SAnime].
+     *  [manual] when the viewer opened the show; background
+     *  (matcher, self-test, downloads) leaves it false and yields. */
+    suspend fun episodes(
+        source: AnimeCatalogueSource,
+        anime: SAnime,
+        manual: Boolean = false
+    ): List<SEpisode> =
+        SourceRateGate.run(source, manual) {
             withContext(Dispatchers.IO) { source.getEpisodeList(anime) }
         }
 
@@ -730,11 +843,14 @@ object ExtensionBridge {
         return episodes(source, anime)
     }
 
-    /** Full details for a show, from the source itself. */
-    suspend fun details(source: AnimeCatalogueSource, anime: SAnime): SAnime =
-        // 1.22.2: through the rate gate like every other
-        // source call (details was the ungated hole).
-        SourceRateGate.run(source) {
+    /** Full details for a show, from the source itself.
+     *  [manual] when the viewer opened the show. */
+    suspend fun details(
+        source: AnimeCatalogueSource,
+        anime: SAnime,
+        manual: Boolean = false
+    ): SAnime =
+        SourceRateGate.run(source, manual) {
         withContext(Dispatchers.IO) {
             val detailed = source.getAnimeDetails(anime)
             // Same guard as the host's getAnimeDetails, at the
@@ -754,10 +870,15 @@ object ExtensionBridge {
      * and at least one attempt failed, the first failure is thrown so
      * the caller can show its real reason.
      */
-    suspend fun videos(source: AnimeCatalogueSource, episode: SEpisode): List<Video> =
-        // Manual (the viewer's Play tap): gated for spacing,
-        // never cooldown-blocked.
-        SourceRateGate.run(source, manual = true) {
+    suspend fun videos(
+        source: AnimeCatalogueSource,
+        episode: SEpisode,
+        manual: Boolean = true
+    ): List<Video> =
+        // Manual by default (the viewer's Play tap goes
+        // straight through); prefetch, the self-test and
+        // downloads pass manual = false and yield.
+        SourceRateGate.run(source, manual) {
             withContext(Dispatchers.IO) { videosOnIo(source, episode) }
         }
 

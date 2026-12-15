@@ -154,14 +154,6 @@ data class SourceInfo(
     val versionCode: Int = 0 // the repo index's numeric `code` for the extension (== the extension APK's own versionCode)
 )
 
-// Episode offered by a source
-data class EpisodeInfo(
-    val number: Int,
-    val title: String? = null,
-    val thumbnailUrl: String? = null,
-    val durationMin: Int? = null
-)
-
 // A playable video link from a source
 data class VideoLink(
     val url: String,
@@ -177,4 +169,3 @@ data class VideoLink(
     val hardSubbed: Boolean = false
 )
 
-enum class LibraryStatus { WATCHING, PLANNING, COMPLETED, ON_HOLD, DROPPED }

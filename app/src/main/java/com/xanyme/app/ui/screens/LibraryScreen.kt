@@ -43,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -88,7 +87,6 @@ fun LibraryScreen(
     isTv: Boolean,
     db: AppDatabase,
     onOpenDetails: (Int) -> Unit,
-    onPlay: (Int, Int) -> Unit,
     onBrowse: () -> Unit,
     onOpenSourceShow: (String) -> Unit,
     // The Airing Schedule door (1.7.0): defaulted so every
@@ -109,16 +107,10 @@ fun LibraryScreen(
     LaunchedEffect(Unit) {
         com.xanyme.app.data.AniListSync.onLibraryOpen(libraryContext)
     }
-    // TV ambient backdrop follows the focused poster (debounced).
-    var focusedEntry by remember { mutableStateOf<LibraryEntry?>(null) }
-    var backdropUrl by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(focusedEntry) {
-        val target = focusedEntry
-        if (target != null) {
-            kotlinx.coroutines.delay(150)
-            backdropUrl = target.coverUrl
-        }
-    }
+    // (Audit fix: a focusedEntry/backdropUrl pair lived here,
+    // but nothing ever assigned focusedEntry and nothing read
+    // backdropUrl — the neighbour-focus wiring below runs
+    // through TvLibraryContent's onCardFocused instead.)
     val cardW = if (isTv) 180.dp else 120.dp
     val cardH = if (isTv) 270.dp else 180.dp
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
@@ -263,11 +255,6 @@ fun LibraryScreen(
     LaunchedEffect(cardGateMirror) {
         neighbourFocus.gates.clear()
         neighbourFocus.gates.putAll(cardGateMirror)
-    }
-    LaunchedEffect(focusedEntry) {
-        focusedEntry?.let {
-            neighbourFocus.focusedKey = it.mediaId.toString()
-        }
     }
     com.xanyme.app.ui.components.rememberNeighbourFocusClaim(
         neighbourFocus,

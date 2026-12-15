@@ -228,7 +228,10 @@ val LocalTvFocusReporter = compositionLocalOf<((FocusGate) -> Unit)?> { null }
  *    directions keep the framework default.
  *  - THE ENTRY CLAIM: on entry (and on every fresh token
  *    for this route — a re-select), one bounded loop
- *    (~600 ms, frame-paced) tries the ladder's rungs in
+ *    (frame-paced; ~600 ms, or up to ~2.6 s while a named
+ *    preferred target is still composing — the fallback
+ *    anchor is never claimed ahead of content that is
+ *    merely late) tries the ladder's rungs in
  *    order — preferred, last-focused, fallback, the host
  *    gate itself — until the page OBSERVES focus inside
  *    itself (the group's own hasFocus). It stands down
@@ -270,7 +273,15 @@ fun TvPageFocusHost(
         onDispose { coordinator.unregisterActivePage(route, hostGate) }
     }
 
-    LaunchedEffect(route, token, windowInfo.isWindowFocused) {
+    // Preferred/fallback identity are keys too: a preferred
+    // gate that only appears once data lands (Home's
+    // remembered poster) re-runs the claim under the same
+    // token — still user-cancelable via the rail, so it
+    // can never steal focus from a viewer already driving.
+    LaunchedEffect(
+        route, token, windowInfo.isWindowFocused,
+        preferredTargetGate, fallbackAnchorGate
+    ) {
         if (!windowInfo.isWindowFocused) return@LaunchedEffect
         if (coordinator.wasCancelledByUserRailInput(token)) {
             val outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
@@ -289,7 +300,23 @@ fun TvPageFocusHost(
         if (pageHasFocus) return@LaunchedEffect
 
         hostGate.awaitAttached(500L)
-        val deadline = SystemClock.uptimeMillis() + 600L
+        val claimStart = SystemClock.uptimeMillis()
+        // Preferred grace: when the page HAS a preferred
+        // content target that has not composed yet (Home's
+        // hero Play while the first lists load), WAIT for
+        // it instead of instantly claiming the fallback
+        // anchor. The old ladder claimed the fallback on
+        // the first frame — on Home that is the Anime /
+        // Source switch pill — so the app opened on the
+        // pill (or, once the viewer pressed Right from the
+        // rail, side-jumped to it), pageHasFocus then read
+        // true, and Play never got its claim when it
+        // arrived. The fallback is only for a page whose
+        // preferred target genuinely never appears
+        // (error / empty), so it waits out this grace.
+        val preferredGraceDeadline = claimStart + 2_500L
+        val deadline = claimStart +
+            if (preferredTargetGate != null) 2_600L else 600L
         var triedKind: TvClaimTargetKind? = null
         var triedGate: FocusGate? = null
         var outcome: TvClaimOutcome? = null
@@ -302,11 +329,25 @@ fun TvPageFocusHost(
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.DELIVERED, triedKind, triedGate)
                 break
             }
-            val rungGate: FocusGate? =
-                preferredTargetGate?.takeIf { it.isAttached }
-                    ?: lastFocusedGate.value?.takeIf { it.isAttached }
-                    ?: fallbackAnchorGate?.takeIf { it.isAttached }
-                    ?: hostGate.takeIf { it.isAttached }
+            val rungGate: FocusGate? = when {
+                preferredTargetGate?.isAttached == true ->
+                    preferredTargetGate
+                lastFocusedGate.value?.isAttached == true ->
+                    lastFocusedGate.value
+                // Preferred named but not composed yet:
+                // claim nothing this frame (see the grace
+                // note above) — never the fallback, never
+                // the host group (whose Default enter is
+                // the page's first focusable, on Home the
+                // switch pill again).
+                preferredTargetGate != null &&
+                    SystemClock.uptimeMillis() < preferredGraceDeadline ->
+                    null
+                fallbackAnchorGate?.isAttached == true ->
+                    fallbackAnchorGate
+                hostGate.isAttached -> hostGate
+                else -> null
+            }
             if (rungGate != null) {
                 triedKind = when (rungGate) {
                     preferredTargetGate -> TvClaimTargetKind.PREFERRED

@@ -200,7 +200,7 @@ object DownloadEngine {
             try {
                 val videos = try {
                     withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
-                        ExtensionBridge.videos(source, episode)
+                        ExtensionBridge.videos(source, episode, manual = false)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -283,7 +283,7 @@ object DownloadEngine {
                 }
                 val out = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
                     com.xanyme.app.ui.screens.VideoResolver.resolveDetailed(
-                        mediaId, episodeNumber, pref, database
+                        mediaId, episodeNumber, pref, database, manual = false
                     )
                 }
                 if (out == null) {
@@ -946,7 +946,7 @@ object DownloadEngine {
                 val episode = episodes.firstOrNull { it.url == item.episodeUrl }
                     ?: episodes.firstOrNull { it.episode_number.toInt() == item.episodeNumber }
                     ?: return null
-                val videos = ExtensionBridge.videos(source, episode)
+                val videos = ExtensionBridge.videos(source, episode, manual = false)
                 val video = videos.firstOrNull { v ->
                     excludeUrl == null ||
                         rowFromVideo(row, v, source).videoUrl != excludeUrl
@@ -963,7 +963,7 @@ object DownloadEngine {
             when (val out = com.xanyme.app.ui.screens.VideoResolver.resolveDetailed(
                 item.mediaId, item.episodeNumber,
                 item.sourceId.takeUnless { it.isBlank() || it == "auto" },
-                database
+                database, manual = false
             )) {
                 is com.xanyme.app.ui.screens.ResolveOutcome.Success -> {
                     val link = out.videos.firstOrNull { it.url != excludeUrl }

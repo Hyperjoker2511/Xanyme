@@ -141,7 +141,6 @@ abstract class HeroTwoDensityProofBase {
                         db = db,
                         onOpenDetails = {},
                         onPlay = { _, _ -> },
-                        onBrowseGenre = {},
                         onOpenDiagnostics = {},
                         loadTrending = { trendingFixture },
                         loadTopAiring = { airingFixture },

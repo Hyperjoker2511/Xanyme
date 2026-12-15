@@ -195,7 +195,6 @@ class HeroBackdropProofTest {
                         db = db,
                         onOpenDetails = {},
                         onPlay = { _, _ -> },
-                        onBrowseGenre = {},
                         onOpenDiagnostics = {},
                         loadTrending = { trendingFixture },
                         loadTopAiring = { airingFixture },

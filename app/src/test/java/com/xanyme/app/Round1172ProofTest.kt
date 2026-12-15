@@ -235,7 +235,6 @@ class Round1172ProofTest {
                             db = db,
                             onOpenDetails = {},
                             onPlay = { _, _ -> },
-                            onBrowseGenre = {},
                             onOpenDiagnostics = {},
                             loadTrending = { emptyList() },
                             loadTopAiring = { heroFixture },

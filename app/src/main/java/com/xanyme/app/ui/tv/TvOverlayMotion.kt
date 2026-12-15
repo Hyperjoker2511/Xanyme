@@ -2,27 +2,16 @@ package com.xanyme.app.ui.tv
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 
 /**
  * Overlay motion for the TV face (1.16.0): the player chrome's
@@ -105,59 +94,3 @@ fun <T> TvSwap(
 
 // ── Dialogs ──────────────────────────────────────────────────────
 
-/**
- * Animated replacement for Dialog / AlertDialog hosting.
- *
- *  - scrim fades 200 ms in / 180 ms out (the window's own
- *    instant dim is zeroed and our own is drawn instead)
- *  - panel: fade + scale 94% → 100% over 320 ms (decelerate);
- *    leaves in 150 ms to 97%
- *  - The Dialog window stays alive until the exit finishes,
- *    then is removed — dismissing never cuts the animation,
- *    and re-opening mid-exit reverses it.
- *
- * Call with `visible = showDialog` ALWAYS composed (not inside
- * `if (showDialog)`). [content] is the existing panel
- * composable, unchanged.
- *
- * 1.16.0 note: this lands whole so the motion system is
- * complete, but it is wired NOWHERE this round — no TV dialog
- * surface needs it yet (brief decision D6). It joins the tree
- * as the standing host for the first surface that does.
- */
-@Composable
-fun TvAnimatedDialog(
-    visible: Boolean,
-    onDismissRequest: () -> Unit,
-    modifier: Modifier = Modifier,
-    scrimColor: Color = Color.Black.copy(alpha = 0.6f),
-    properties: DialogProperties = DialogProperties(usePlatformDefaultWidth = false),
-    content: @Composable () -> Unit,
-) {
-    val state = remember { MutableTransitionState(false) }
-    state.targetState = visible
-
-    if (state.currentState || state.targetState) {
-        Dialog(onDismissRequest = onDismissRequest, properties = properties) {
-            val view = LocalView.current
-            SideEffect {
-                (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
-            }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                AnimatedVisibility(
-                    visibleState = state,
-                    enter = fadeIn(TvMotion.enter(200)),
-                    exit = fadeOut(TvMotion.exit(180)),
-                ) { Box(Modifier.fillMaxSize().background(scrimColor)) }
-
-                AnimatedVisibility(
-                    visibleState = state,
-                    modifier = modifier,
-                    enter = fadeIn(TvMotion.enter(TvMotion.Duration.Medium, 40)) +
-                        scaleIn(TvMotion.enter(TvMotion.Duration.Medium, 40), initialScale = 0.94f),
-                    exit = fadeOut(TvMotion.exit(150)) + scaleOut(TvMotion.exit(150), targetScale = 0.97f),
-                ) { content() }
-            }
-        }
-    }
-}

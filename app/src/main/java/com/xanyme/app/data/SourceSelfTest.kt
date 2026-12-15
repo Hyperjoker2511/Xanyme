@@ -384,7 +384,7 @@ object SourceSelfTest {
             if (ep == null) {
                 Leg(false, "No episode to open — the episodes leg found nothing")
             } else {
-                val videos = ExtensionBridge.videos(source, ep)
+                val videos = ExtensionBridge.videos(source, ep, manual = false)
                 firstVideo = videos.firstOrNull()
                 if (videos.isEmpty()) {
                     Leg(false, "No video links came back")

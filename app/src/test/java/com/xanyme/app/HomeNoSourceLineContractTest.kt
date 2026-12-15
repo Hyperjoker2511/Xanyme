@@ -233,7 +233,6 @@ class HomeNoSourceLineContractTest {
                         db = db,
                         onOpenDetails = {},
                         onPlay = { _, _ -> },
-                        onBrowseGenre = {},
                         onOpenDiagnostics = { diagnosticsOpened.set(true) },
                         loadTrending = { rowItems },
                         loadTopAiring = { listOf(hero) + rowItems },

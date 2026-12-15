@@ -319,7 +319,7 @@ fun SourceBrowseScreen(
     fun playAnime(anime: SAnime) {
         scope.launch {
             try {
-                val eps = com.xanyme.app.data.ExtensionBridge.episodes(source, anime)
+                val eps = com.xanyme.app.data.ExtensionBridge.episodes(source, anime, manual = true)
                     .sortedBy { it.episode_number }
                 if (eps.isEmpty()) {
                     actionNote = "${source.name} lists no episodes for ${anime.title}."
@@ -419,7 +419,8 @@ fun SourceBrowseScreen(
             loadingMore = true; moreError = null
         }
         try {
-            // 1.22.2: through the bridge (IO + rate gate).
+            // Through the bridge on IO, manual: straight to
+            // the extension like Aniyomi, never gated.
             // Direct calls here ran on the main thread and
             // AnimePahe-type sources failed with
             // NetworkOnMainThreadException.

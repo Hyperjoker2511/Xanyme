@@ -304,7 +304,9 @@ fun SearchScreen(
         for (source in LoadedExtensions.enabled()) {
             if (SourceHealth.statusOf(source.id) is SourceStatus.Failed) continue
             try {
-                val found = ExtensionBridge.search(source, q)
+                // Manual: the viewer's own search goes straight
+                // to the source (Aniyomi shape), never gated.
+                val found = ExtensionBridge.search(source, q, manual = true)
                 if (found.isNotEmpty()) {
                     hits += source to found
                     sourceResults = hits.toList()

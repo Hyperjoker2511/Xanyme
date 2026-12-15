@@ -132,7 +132,6 @@ fun MalSignInPanel(
 
     var webView by remember { mutableStateOf<WebView?>(null) }
     var showWebView by remember { mutableStateOf(false) }
-    var webViewFailed by remember { mutableStateOf(false) }
     var manualVisible by remember { mutableStateOf(false) }
     var statusLine by remember { mutableStateOf<String?>(null) }
     var codeField by remember { mutableStateOf("") }
@@ -324,7 +323,6 @@ fun MalSignInPanel(
             webView = created
             showWebView = true
         } catch (t: Throwable) {
-            webViewFailed = true
             manualVisible = true
             statusLine = "This device can't show the MyAnimeList sign-in page — " +
                 "use the code option below"

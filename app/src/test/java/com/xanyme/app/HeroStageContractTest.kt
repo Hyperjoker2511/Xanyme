@@ -179,7 +179,6 @@ class HeroStageContractTest {
                 db = db,
                 onOpenDetails = onOpenDetails,
                 onPlay = onPlay,
-                onBrowseGenre = {},
                 onOpenDiagnostics = {},
                 loadTrending = { if (hangLoads) gate.await() else trendingFixture },
                 loadTopAiring = { if (hangLoads) gate.await() else airingFixture },

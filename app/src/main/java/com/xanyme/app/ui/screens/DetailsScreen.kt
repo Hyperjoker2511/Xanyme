@@ -4,14 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -30,9 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Movie
@@ -60,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -104,8 +96,6 @@ import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.cleanSynopsisText
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
-import com.xanyme.app.ui.components.trackFocusGate
-import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
@@ -122,7 +112,6 @@ import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvBoxFocus
 import com.xanyme.app.ui.tv.tvFloatFocus
 import com.xanyme.app.ui.tv.tvPillFocus
-import com.xanyme.app.ui.tv.tvRowFocus as tvFrameRowFocus
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
@@ -1039,7 +1028,6 @@ fun DetailsScreen(
                 item {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(24f))) {
                         Column(modifier = Modifier.width(du(144f))) {
-                            var posterFocused by remember { mutableStateOf(false) }
                             Box {
                                 AsyncImage(
                                     model = coil.request.ImageRequest.Builder(tvContext)
@@ -5242,100 +5230,6 @@ internal fun DetailsWatchedToggle(
         )
     }
 }
-/**
- * One card of the Episodes source strip (1.1.9): the source's
- * name, its coverage of this show in one line ("9 of 12
- * episodes" for a match, "Couldn't find it on X" for an honest
- * non-match), and a second small line when there's more to say
- * (the source's own title for the show, or "Paired by you"). The
- * selected card carries the accent border — the active-tab job.
- * An unmatched card carries its "Find it on X" action instead of
- * a pick action.
- */
-@Composable
-private fun SourceStripCard(
-    name: String,
-    line1: String,
-    line2: String?,
-    selected: Boolean,
-    isTv: Boolean,
-    onClick: (() -> Unit)?,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
-) {
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        modifier = Modifier
-            // Width (1.12.0): TV keeps its fixed 250dp in the
-            // strip's LazyRow. On phone the strip is now a
-            // full-width stacked Column, so the card fills the
-            // width its container gives it instead of the old
-            // fixed 210dp that left the row half-empty. (This
-            // strip is the card's only caller.)
-            .then(if (isTv) Modifier.width(250.dp) else Modifier.fillMaxWidth())
-            .clip(shape)
-            .background(SurfaceVariantDark)
-            .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
-            .then(
-                if (onClick != null) {
-                    Modifier.tvRowFocus(isTv, shape).clickable { onClick() }
-                } else {
-                    Modifier
-                }
-            )
-            .padding(14.dp)
-    ) {
-        Text(
-            name,
-            color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            line1,
-            color = TextSecondary,
-            fontSize = 13.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 3.dp)
-        )
-        if (line2 != null) {
-            Text(
-                line2,
-                color = TextSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-        }
-        if (actionLabel != null && onAction != null) {
-            Button(
-                onClick = onAction,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = SurfaceDark,
-                    contentColor = Color.White
-                ),
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .height(40.dp)
-                    .tvFocus(isTv, RoundedCornerShape(24.dp))
-            ) { Text(actionLabel, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-        }
-        if (selected) {
-            Text(
-                "Selected",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-    }
-}
 
 // ---- TV Details frame components (1.15.0, §3.5) ----
 // These belong to the TV two-pane presentation only; the phone
@@ -5353,163 +5247,6 @@ private fun prettyLibraryStatus(status: String?): String = when (status?.upperca
     else -> "My List"
 }
 
-/**
- * One full-width left-pane action (1.15.0, §3.5): height 52u,
- * radius 8u, box focus. The leading icon is 24u (Play passes
- * 26u); the label is 16u/600. An "active" action (My List while
- * the title is in the list) passes the accent as its content
- * colour — accent icon + label, per the frame's icon-action
- * rule.
- */
-@Composable
-private fun TvDetailsActionButton(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector?,
-    fill: Color,
-    contentColor: Color,
-    iconSize: Float = 24f,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(du(52f))
-            .clip(RoundedCornerShape(du(8f)))
-            .background(fill)
-            .tvBoxFocus(RoundedCornerShape(du(8f)))
-            .clickable { onClick() }
-            .padding(horizontal = du(16f)),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (icon != null) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(du(iconSize))
-            )
-            Spacer(modifier = Modifier.width(du(12f)))
-        }
-        Text(
-            label,
-            color = contentColor,
-            fontSize = su(16f),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-/**
- * One episode's download action (1.16.0), composed by the TV
- * Episodes list under the shared DetailsEpisodeRow — the row
- * itself is shared with the phone face, which gains no
- * download UI, so the action lives in the TV wrapper. Its face
- * follows the engine's item for this (mediaId, episode, source
- * pick), and every face is ONE press with no confirm step:
- *  - no item yet → "Download"; the tap enqueues through the
- *    current pick (wired by the caller, which holds the pick's
- *    live source / anime / episode objects);
- *  - QUEUED / DOWNLOADING → the state in plain words
- *    ("Queued" / "Downloading · n%" — the percent only when
- *    the engine knows the total size); the tap cancels;
- *  - DONE → "Downloaded"; the tap deletes (files + row, the
- *    engine's one-press delete);
- *  - FAILED → "Failed — tap to retry"; the tap retries.
- * An episode the picked source doesn't carry ([available] =
- * false) renders the plain unavailable face; its tap raises
- * the caller's plain-words note — never a silent dead button.
- * Focus follows the pane's discipline: its own stop under the
- * row, box focus, the row's own stops untouched.
- */
-@Composable
-private fun TvEpisodeDownloadAction(
-    item: DownloadItem?,
-    available: Boolean,
-    onDownload: () -> Unit,
-    onUnavailable: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val actionContext = androidx.compose.ui.platform.LocalContext.current
-    val itemId = item?.id
-    val label: String
-    val icon: androidx.compose.ui.graphics.vector.ImageVector?
-    val onClick: () -> Unit
-    when {
-        !available -> {
-            label = "Download unavailable"
-            icon = null
-            onClick = onUnavailable
-        }
-        item == null -> {
-            label = "Download"
-            icon = Icons.Filled.Download
-            onClick = onDownload
-        }
-        item.state == DownloadState.QUEUED -> {
-            label = "Queued — tap to cancel"
-            icon = null
-            onClick = { if (itemId != null) DownloadEngine.cancel(itemId) }
-        }
-        item.state == DownloadState.DOWNLOADING -> {
-            val pct = when {
-                item.progressPercent >= 0 -> item.progressPercent
-                item.totalBytes > 0 ->
-                    (item.downloadedBytes * 100 / item.totalBytes).toInt()
-                else -> null
-            }
-            label = if (pct != null) {
-                "Downloading · $pct% — tap to cancel"
-            } else {
-                "Downloading — tap to cancel"
-            }
-            icon = null
-            onClick = { if (itemId != null) DownloadEngine.cancel(itemId) }
-        }
-        item.state == DownloadState.DONE -> {
-            label = "Downloaded — tap to delete"
-            icon = Icons.Filled.Check
-            onClick = { if (itemId != null) DownloadEngine.deleteItem(actionContext, itemId) }
-        }
-        else -> {
-            // FAILED — the engine's plain-words reason lives
-            // on the Downloads screen; here the face is the
-            // retry door, one press.
-            label = "Failed — tap to retry"
-            icon = null
-            onClick = { if (itemId != null) DownloadEngine.retry(itemId) }
-        }
-    }
-    Row(
-        modifier = modifier
-            .height(du(40f))
-            .clip(RoundedCornerShape(du(8f)))
-            .background(TvColors.Surface2)
-            .tvBoxFocus(RoundedCornerShape(du(8f)))
-            .clickable { onClick() }
-            .padding(horizontal = du(14f)),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (icon != null) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = TvColors.Text,
-                modifier = Modifier.size(du(18f))
-            )
-            Spacer(modifier = Modifier.width(du(8f)))
-        }
-        Text(
-            label,
-            color = if (available) TvColors.Text else TvColors.Secondary,
-            fontSize = su(13f),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
-    }
-}
 
 /** A compact frame-metrics button for the TV pane's tab bodies
  *  and sheets' inner actions (Go / Search / pairing doors). */
@@ -5539,15 +5276,6 @@ private fun TvSmallButton(
     }
 }
 
-/**
- * TvMotion.tab's index lookup for the Details tabs (1.16.0):
- * the tab state IS the tab's index — Overview 0, Episodes 1,
- * Sources 2, Related 3 (Related simply never becomes the
- * state when the show has no relations) — so the lookup is
- * the identity and the transform's direction comes straight
- * from the tab order.
- */
-private fun tabIndexOf(tab: Int): Int = tab
 
 /**
  * One segment of the TV tab bar (1.15.0, §3.5): padding H14/V8,
@@ -6388,23 +6116,3 @@ internal fun TvDetailsEpRow(
     }
 }
 
-/** One label/value fact row of the TV Overview tab (C-B5:
- *  only fetched data ever reaches one of these). */
-@Composable
-private fun TvFactRow(label: String, value: String, valueColor: Color = TvColors.Text) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            label.uppercase(),
-            color = TvColors.Tertiary,
-            fontSize = su(12f),
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(du(110f))
-        )
-        Text(
-            value,
-            color = valueColor,
-            fontSize = su(15f),
-            fontWeight = FontWeight.SemiBold
-        )
-    }
-}
