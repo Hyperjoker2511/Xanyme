@@ -81,6 +81,7 @@ android {
     defaultConfig {
         buildConfigField("String", "ANILIST_SECRET_XOR", "\"$obfuscated\"")
         buildConfigField("String", "ANILIST_SECRET_KEY", "\"$xorKey\"")
+        buildConfigField("boolean", "ANILIST_SECRET_PRESENT", if (anilistSecret.isNotEmpty()) "true" else "false")
     }
 
     packaging {
