@@ -1853,6 +1853,13 @@ private fun TvHomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(TvColors.Bg)
+            // 1.22.2: ANY remote key is interaction — restart
+            // the hero clock even when focus does not move
+            // (OK / arrow at an edge). Never consumes.
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) heroResetKey++
+                false
+            }
     ) {
         // D2 (1.16.0): the hero's height is a fraction of
         // the REAL window height from LocalTvWindow (780 of
@@ -4570,16 +4577,23 @@ fun HeroBanner(
                                 animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
                                 label = "heroDotMorph"
                             )
+                            // Tap target stays the full fixed
+                            // slot; only the visual morphs.
                             Box(
-                                modifier = Modifier.width(24.dp).height(8.dp)
-                                    .graphicsLayer {
-                                        scaleX = 0.34f + 0.66f * dotP
-                                        alpha = 0.35f + 0.65f * dotP
-                                    }
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.White)
-                                    .clickable { onDot?.invoke(index) }
-                            )
+                                modifier = Modifier.width(24.dp).height(24.dp)
+                                    .clickable { onDot?.invoke(index) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().height(8.dp)
+                                        .graphicsLayer {
+                                            scaleX = 0.34f + 0.66f * dotP
+                                            alpha = 0.35f + 0.65f * dotP
+                                        }
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White)
+                                )
+                            }
                         }
                     }
                     Box(

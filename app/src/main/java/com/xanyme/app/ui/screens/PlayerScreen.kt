@@ -3620,7 +3620,20 @@ private fun PlayerCore(
                                 null
                             )
                         )
-                        setBottomPaddingFraction(PlayerPrefs.subtitleBottomPaddingFraction(subPos))
+                        // 1.22.2: bottomPaddingFraction only
+                        // applies to UNPOSITIONED cues — ASS
+                        // cues with their own line position
+                        // pinned to the edge past it. Inset
+                        // the whole SubtitleView by bottom
+                        // padding instead: positioned and
+                        // plain cues both land inside the
+                        // safe frame. Size ladder unchanged.
+                        val bottomFrac =
+                            PlayerPrefs.subtitleBottomPaddingFraction(subPos)
+                        setBottomPaddingFraction(0f)
+                        post {
+                            setPadding(0, 0, 0, (height * bottomFrac).toInt())
+                        }
                         setFractionalTextSize(PlayerPrefs.subtitleTextSizeFraction(subSize))
                     }
                 },

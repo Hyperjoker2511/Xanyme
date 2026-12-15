@@ -142,9 +142,10 @@ object AniZip {
     /** AniList id → enrichment (non-empty only). */
     private val cache = ConcurrentHashMap<Int, Map<Int, AniZipEpisode>>()
 
-    /** AniList id → empty-result expiry (elapsed ms). */
-    private val negativeCache = ConcurrentHashMap<Int, Long>()
-    private const val NEGATIVE_TTL_MS = 10 * 60 * 1000L
+    // 1.22.2: NO negative cache. A 10-minute empty-result
+    // cache contradicted the rule below and made Details'
+    // retry loop return empty instantly after one transient
+    // failure — synopses gone for 10 minutes.
 
     /**
      * The enrichment for one show, or an empty map when
@@ -155,10 +156,6 @@ object AniZip {
         withContext(Dispatchers.IO) {
             if (anilistId <= 0) return@withContext emptyMap()
             cache[anilistId]?.let { return@withContext it }
-            val now = android.os.SystemClock.elapsedRealtime()
-            if ((negativeCache[anilistId] ?: 0L) > now) {
-                return@withContext emptyMap()
-            }
             val fetched = fetch(anilistId)
             // 1.22.0 (owner bug): NEVER cache an empty/failed
             // result. Caching failure for the process lifetime
@@ -170,9 +167,6 @@ object AniZip {
             // by AniList id, retried on the next open.
             if (fetched.isNotEmpty()) {
                 cache[anilistId] = fetched
-                negativeCache.remove(anilistId)
-            } else {
-                negativeCache[anilistId] = now + NEGATIVE_TTL_MS
             }
             fetched
         }
