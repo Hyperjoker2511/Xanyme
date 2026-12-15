@@ -583,17 +583,16 @@ fun PosterCard(
                 .background(SurfaceFill)
         ) {
             val density = LocalDensity.current
-            val imageModel: Any = if (isTv) {
-                // Sized, no-crossfade requests keep the TV box's small
-                // GPU from stuttering while rows scroll.
+            // Sized, no-crossfade requests (TV since 1.x,
+            // phone from 1.21.0): decoding full-size covers
+            // for 120dp cards was list jank + memory on the
+            // 2 GB phone for no visible gain.
+            val imageModel: Any =
                 ImageRequest.Builder(LocalContext.current)
                     .data(media.coverUrl().orEmpty())
                     .size(with(density) { width.roundToPx() }, with(density) { height.roundToPx() })
                     .crossfade(false)
                     .build()
-            } else {
-                media.coverUrl().orEmpty()
-            }
             AsyncImage(
                 model = imageModel,
                 contentDescription = media.titleText(),

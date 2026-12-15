@@ -54,8 +54,6 @@ const val MAL_PARTIAL_PUSH_LINE =
     "Some shows couldn't be updated on MyAnimeList — they're saved here and will be tried again"
 const val MAL_RATE_LIMIT_LINE =
     "MyAnimeList asked the app to slow down — sync paused and will try again later"
-const val MAL_ID_LOOKUP_LINE =
-    "Couldn't match your shows to MyAnimeList just now — nothing was sent; it will try again"
 
 /** Local status → MAL `my_list_status` status. */
 fun mapLocalStatusToMal(local: String): String? = when (local) {
