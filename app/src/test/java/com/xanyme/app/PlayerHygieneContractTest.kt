@@ -321,9 +321,9 @@ class PlayerHygieneContractTest {
     fun subtitleLadder_exactFractions() {
         // The stored preference is the position index — the name —
         // so these fractions are where existing picks land.
-        assertEquals(0.13f, PlayerPrefs.subtitleBottomPaddingFraction(0), 0.0001f)
-        assertEquals(0.20f, PlayerPrefs.subtitleBottomPaddingFraction(1), 0.0001f)
-        assertEquals(0.28f, PlayerPrefs.subtitleBottomPaddingFraction(2), 0.0001f)
+        assertEquals(0.14f, PlayerPrefs.subtitleBottomPaddingFraction(0), 0.0001f)
+        assertEquals(0.22f, PlayerPrefs.subtitleBottomPaddingFraction(1), 0.0001f)
+        assertEquals(0.30f, PlayerPrefs.subtitleBottomPaddingFraction(2), 0.0001f)
     }
 
     // ---- Screen-edges margin (R3) ----

@@ -70,6 +70,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -5191,63 +5192,30 @@ internal fun DetailsWatchedToggle(
     onToggle: () -> Unit
 ) {
     if (isTv) {
-        // 1.17.0: the commissioned design's toggle pill — a
-        // circle (emerald-filled with a check when watched,
-        // an outline ring when not) beside a state label
-        // ("Watched" / "Mark watched"), in design units. The
-        // write path is unchanged: onToggle is the caller's
-        // markEpisode call, exactly as the phone pill's.
-        Row(
+        // 1.22.2 owner rule: icon-only on TV too (no big
+        // "Mark watched" words). Emerald check = watched,
+        // eye = mark watched; semantics carry the words.
+        Box(
             modifier = Modifier
                 .padding(start = du(6f))
-                .height(du(30f))
-                .clip(RoundedCornerShape(du(15f)))
+                .size(du(40f))
+                .clip(RoundedCornerShape(du(20f)))
                 .background(
-                    if (isWatched) {
-                        TvEmerald.copy(alpha = 0.25f)
-                    } else {
-                        Color.White.copy(alpha = 0.07f)
-                    }
+                    if (isWatched) TvEmerald else Color.White.copy(alpha = 0.10f)
                 )
                 .tvPillFocus()
-                // One semantics node, like the Material Button
-                // this pill replaces: the label and the click
-                // action read as a single stop.
-                .semantics(mergeDescendants = true) {}
-                .clickable { onToggle() }
-                .padding(horizontal = du(10f)),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(du(15f))
-                    .clip(RoundedCornerShape(du(8f)))
-                    .background(if (isWatched) TvEmerald else Color.Transparent)
-                    .then(
-                        if (isWatched) {
-                            Modifier
-                        } else {
-                            Modifier.border(
-                                du(1.5f),
-                                Color.White.copy(alpha = 0.40f),
-                                RoundedCornerShape(du(8f))
-                            )
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isWatched) {
-                    Text("✓", color = Color.Black, fontSize = su(9f), fontWeight = FontWeight.ExtraBold)
+                .semantics(mergeDescendants = true) {
+                    contentDescription =
+                        if (isWatched) "Mark unwatched" else "Mark watched"
                 }
-            }
-            Spacer(modifier = Modifier.width(du(6f)))
-            Text(
-                if (isWatched) "Watched" else "Mark watched",
-                color = if (isWatched) Color(0xFF6EE7B7) else Color.White.copy(alpha = 0.65f),
-                fontSize = su(10f),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false
+                .clickable { onToggle() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
+                contentDescription = null,
+                tint = if (isWatched) Color.Black else Color.White,
+                modifier = Modifier.size(du(20f))
             )
         }
         return

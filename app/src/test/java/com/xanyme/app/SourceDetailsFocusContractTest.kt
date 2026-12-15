@@ -12,6 +12,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -145,7 +146,7 @@ class SourceDetailsFocusContractTest {
         // and the toggle button. A third would mean a focusable
         // crept back inside another (the focus trap); fewer
         // would mean the toggle or the play door vanished.
-        composeRule.onNodeWithText("Mark watched")
+        composeRule.onNodeWithContentDescription("Mark watched")
             .assertIsDisplayed().assertHasClickAction()
         assertTrue(
             composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes().isNotEmpty()
@@ -177,10 +178,10 @@ class SourceDetailsFocusContractTest {
                 }
             }
         }
-        composeRule.onNodeWithText("Mark unwatched")
+        composeRule.onNodeWithContentDescription("Mark unwatched")
             .assertIsDisplayed().assertHasClickAction()
-        composeRule.onNodeWithText("Mark watched").assertDoesNotExist()
-        composeRule.onNodeWithText("Mark unwatched").performClick()
+        composeRule.onNodeWithContentDescription("Mark watched").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Mark unwatched").performClick()
         composeRule.waitForIdle()
         org.junit.Assert.assertEquals(1, toggles)
     }

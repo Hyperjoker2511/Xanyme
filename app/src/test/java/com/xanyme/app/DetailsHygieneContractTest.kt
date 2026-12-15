@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
@@ -169,15 +170,14 @@ class DetailsHygieneContractTest {
         // Episode 3 is watched (watchedEp 5): the toggle shows
         // the watched state (1.17.0 pill label "Watched"), and
         // only that label exists.
-        composeRule.onNodeWithText("Watched")
+        composeRule.onNodeWithContentDescription("Mark unwatched")
             .assertIsDisplayed().assertHasClickAction()
-        composeRule.onNodeWithText("Mark watched").assertDoesNotExist()
-        composeRule.onNodeWithText("Mark unwatched").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Mark watched").assertDoesNotExist()
         assertEquals(
             2,
             composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes().size
         )
-        composeRule.onNodeWithText("Watched").performClick()
+        composeRule.onNodeWithContentDescription("Mark unwatched").performClick()
         composeRule.waitForIdle()
         assertEquals(3, toggledEp)
         composeRule.onNodeWithText("E3 - Title 3", useUnmergedTree = true).performClick()
@@ -206,9 +206,9 @@ class DetailsHygieneContractTest {
                 }
             }
         }
-        composeRule.onNodeWithText("Mark watched")
+        composeRule.onNodeWithContentDescription("Mark watched")
             .assertIsDisplayed().assertHasClickAction()
-        composeRule.onNodeWithText("Mark unwatched").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Mark unwatched").assertDoesNotExist()
         assertTrue(
             composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes().isNotEmpty()
         )
@@ -443,7 +443,7 @@ class DetailsHygieneContractTest {
         }
         composeRule.onNodeWithText("EPISODE 3").assertIsDisplayed()
         composeRule.onNodeWithText("Downloaded ✓").assertIsDisplayed()
-        composeRule.onNodeWithText("Mark watched").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Mark watched").assertIsDisplayed()
         // Two stops: the main surface and the watched toggle.
         val stops = composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes()
         assertEquals(2, stops.size)
@@ -470,7 +470,7 @@ class DetailsHygieneContractTest {
                 }
             }
         }
-        composeRule.onNodeWithText("Mark watched").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Mark watched").assertDoesNotExist()
         composeRule.onNodeWithText("✓").assertIsDisplayed()
         val stops = composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes()
         assertEquals(1, stops.size)

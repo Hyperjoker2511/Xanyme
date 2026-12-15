@@ -499,7 +499,11 @@ fun SourceDetailsScreen(
                 genre = fullAnime.genre,
                 description = fullAnime.description,
                 detailsNote = detailsNote,
-                posterUrl = fullAnime.thumbnail_url,
+                // 1.22.2 poster fallback chain: detailed ->
+                // handed-in -> paired AniList cover.
+                posterUrl = fullAnime.thumbnail_url?.takeIf { it.isNotBlank() }
+                    ?: anime.thumbnail_url?.takeIf { it.isNotBlank() }
+                    ?: pairedMedia?.coverUrl(),
                 isTv = isTv,
                 sidePad = sidePad
             )
@@ -519,9 +523,12 @@ fun SourceDetailsScreen(
                 if (playTarget != null) {
                     Button(
                         onClick = { play(playTarget) },
+                        // 1.22.2: explicit white/black — accent
+                        // primary can be white and washed the
+                        // label out white-on-white (owner photo).
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = Color.White,
+                            contentColor = Color.Black
                         ),
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
@@ -642,7 +649,9 @@ fun SourceDetailsScreen(
                     SourceEpisodeRow(
                         ep = ep,
                         isTv = isTv,
-                        coverUrl = fullAnime.thumbnail_url,
+                        coverUrl = fullAnime.thumbnail_url?.takeIf { it.isNotBlank() }
+                            ?: anime.thumbnail_url?.takeIf { it.isNotBlank() }
+                            ?: pairedMedia?.coverUrl(),
                         sidePad = sidePad,
                         watchedEp = watchedEp,
                         isNext = ep.episode_number.toInt() == watchedEp + 1,
@@ -739,8 +748,8 @@ fun SourceDetailsScreen(
                             play(ep)
                         },
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = Color.White,
+                            contentColor = Color.Black
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -819,7 +828,8 @@ internal fun SourceDetailsHeader(
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center
         ) {
-            if (!posterUrl.isNullOrBlank()) {
+            var posterFailed by remember(posterUrl) { mutableStateOf(false) }
+            if (!posterUrl.isNullOrBlank() && !posterFailed) {
                 AsyncImage(
                     // Sized to the slot (2x), the same decode
                     // discipline as the episode rows.
@@ -828,7 +838,16 @@ internal fun SourceDetailsHeader(
                     ).data(posterUrl).size(208, 312).crossfade(false).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    onError = { posterFailed = true },
                     modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                // Designed placeholder, never a bare blue box.
+                Text(
+                    title.trim().take(1).uppercase().ifBlank { "?" },
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = if (isTv) 40.sp else 32.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
         }
@@ -848,7 +867,7 @@ internal fun SourceDetailsHeader(
                 fontSize = if (isTv) 14.sp else 13.sp,
                 modifier = Modifier.padding(top = 4.dp)
             )
-            genre?.takeIf { it.isNotBlank() }?.let { g ->
+            genre?.let { cleanSourceMeta(it) }?.takeIf { it.isNotBlank() }?.let { g ->
                 Text(
                     g,
                     color = Color(0xFFCCCCCC),
@@ -859,7 +878,7 @@ internal fun SourceDetailsHeader(
                 )
             }
             description?.let { raw ->
-                val clean = cleanSynopsisText(raw)
+                val clean = cleanSourceMeta(cleanSynopsisText(raw))
                 if (clean.isNotBlank()) {
                     Text(
                         text = clean,
@@ -962,14 +981,15 @@ internal fun SourceEpisodeRow(
       ) {
         Box(
             modifier = Modifier
-                .width(if (isTv) 150.dp else 112.dp)
-                .height(if (isTv) 84.dp else 63.dp)
+                .width(if (isTv) 124.dp else 112.dp)
+                .height(if (isTv) 70.dp else 63.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center
         ) {
             val preview = ep.preview_url
-            if (!preview.isNullOrBlank()) {
+            var previewFailed by remember(preview) { mutableStateOf(false) }
+            if (!preview.isNullOrBlank() && !previewFailed) {
                 AsyncImage(
                     // Sized request, as on the Details rows: 2x
                     // the slot is plenty, and a bare URL here
@@ -980,6 +1000,7 @@ internal fun SourceEpisodeRow(
                     ).data(preview).size(300, 168).crossfade(false).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    onError = { previewFailed = true },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -1008,7 +1029,7 @@ internal fun SourceEpisodeRow(
                 overflow = TextOverflow.Ellipsis
             )
             ep.summary?.let { raw ->
-                val clean = cleanSynopsisText(raw)
+                val clean = cleanSourceMeta(cleanSynopsisText(raw))
                 if (clean.isNotBlank()) {
                     EpisodeSynopsis(clean, isTv)
                 }
@@ -1048,7 +1069,7 @@ internal fun SourceEpisodeRow(
                 .padding(horizontal = sidePad, vertical = 4.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -1136,47 +1157,54 @@ internal fun SourceWatchedToggle(
         }
         return
     }
-    if (isWatched) {
-        Button(
-            onClick = onToggle,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ),
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier
-                .padding(start = 12.dp)
-                .height(44.dp)
-                .tvFocus(isTv, RoundedCornerShape(24.dp))
-        ) {
-            Icon(
-                Icons.Filled.Check,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
+    // 1.22.2 owner rule: icon-only on TV too (no big
+    // "Mark watched" words); contentDescription keeps the
+    // plain-words label for accessibility/tests.
+    androidx.compose.material3.IconButton(
+        onClick = onToggle,
+        modifier = Modifier
+            .padding(start = 12.dp)
+            .size(48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                if (isWatched) Color.White else SurfaceVariantDark
             )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Mark unwatched", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-        }
-    } else {
-        OutlinedButton(
-            onClick = onToggle,
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = SurfaceVariantDark,
-                contentColor = Color.White
-            ),
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier
-                .padding(start = 12.dp)
-                .height(44.dp)
-                .tvFocus(isTv, RoundedCornerShape(24.dp))
-        ) {
-            Icon(
-                Icons.Filled.Visibility,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Mark watched", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-        }
+            .tvFocus(isTv, RoundedCornerShape(24.dp))
+    ) {
+        Icon(
+            if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
+            contentDescription = if (isWatched) "Mark unwatched" else "Mark watched",
+            tint = if (isWatched) Color.Black else Color.White,
+            modifier = Modifier.size(22.dp)
+        )
     }
+}
+
+/**
+ * 1.22.2: clean a source's raw metadata dump
+ * ("Duration ? | Episodes ? | UNKNOWN") into plain meta —
+ * segments whose value is unknown (?, UNKNOWN, N/A, -) are
+ * dropped, known segments keep their words, and a dump with
+ * nothing known becomes empty so the caller hides it.
+ */
+internal fun cleanSourceMeta(raw: String): String {
+    // Only a metadata-shaped dump is cleaned; a real
+    // synopsis passes through untouched.
+    val looksMeta = raw.contains('|') ||
+        Regex("(?i)(duration|episodes|status|type|released)\\s*[:?]").containsMatchIn(raw)
+    if (!looksMeta) return raw.trim()
+    val unknown = setOf("?", "unknown", "n/a", "na", "-", "null", "none")
+    return raw.split('|', '•', '\n')
+        .map { it.trim().trim(',', ';') }
+        .filter { seg ->
+            if (seg.isBlank()) return@filter false
+            val value = seg.substringAfter(':', seg)
+                .substringAfter(' ', seg).trim()
+            val whole = seg.lowercase()
+            whole !in unknown &&
+                value.lowercase() !in unknown &&
+                !seg.endsWith("?") &&
+                !(whole.contains("unknown") && seg.length < 40)
+        }
+        .joinToString("  •  ")
 }

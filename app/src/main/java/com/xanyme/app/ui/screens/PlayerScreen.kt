@@ -472,6 +472,9 @@ internal object PlayerPrefs {
 
     /** Caption text height as a fraction of the video view height
      *  (SubtitleView's own default is 0.0533 — our Medium). */
+    // 1.22.2 owner correction: subtitle SIZE is okay —
+    // ladder unchanged; only the bottom cut is fixed
+    // (position ladder + embedded styles below).
     fun subtitleTextSizeFraction(size: Int): Float = when (size) {
         0 -> 0.042f
         2 -> 0.068f
@@ -489,10 +492,16 @@ internal object PlayerPrefs {
      *  INDEX — the name — so an existing pick keeps its name and
      *  simply lands at the name's new height; nothing migrates by
      *  raw fraction. */
+    // 1.22.2 (owner: second line cut at the bottom edge):
+    // ladder raised — Low 0.14 / Raised (default) 0.22 /
+    // High 0.30 — well inside the TV safe frame (bottom
+    // inset 32/540 = 0.059), so a two-line cue at the
+    // unchanged default size sits fully above the crop.
+    // Stored index keeps its name; user offset still works.
     fun subtitleBottomPaddingFraction(position: Int): Float = when (position) {
-        0 -> 0.13f
-        2 -> 0.28f
-        else -> 0.20f
+        0 -> 0.14f
+        2 -> 0.30f
+        else -> 0.22f
     }
 
     fun resizeMode(mode: Int): Int = when (mode) {
@@ -3556,6 +3565,29 @@ private fun PlayerCore(
                     // applied instead, at the persisted text size.
                     view.resizeMode = PlayerPrefs.resizeMode(resizePref)
                     view.subtitleView?.apply {
+                        // 1.22.2: embedded (ASS) font sizes /
+                        // positioning overrode the viewer's
+                        // position setting — cues pinned to
+                        // the bottom edge, second line cut.
+                        // The viewer's offset now always wins;
+                        // plain white on a translucent black
+                        // backing reads on any scene.
+                        // Embedded font SIZES stay (owner:
+                        // size is okay); embedded styles /
+                        // positioning go, so cues cannot pin
+                        // themselves to the bottom edge past
+                        // the viewer's offset setting.
+                        setApplyEmbeddedStyles(false)
+                        setStyle(
+                            androidx.media3.ui.CaptionStyleCompat(
+                                android.graphics.Color.WHITE,
+                                android.graphics.Color.argb(140, 0, 0, 0),
+                                android.graphics.Color.TRANSPARENT,
+                                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                android.graphics.Color.BLACK,
+                                null
+                            )
+                        )
                         setBottomPaddingFraction(PlayerPrefs.subtitleBottomPaddingFraction(subPos))
                         setFractionalTextSize(PlayerPrefs.subtitleTextSizeFraction(subSize))
                     }
