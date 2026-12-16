@@ -528,7 +528,7 @@ internal fun parseQualityTypeMemory(
 
 internal fun encodeQualityTypeMemory(
     memory: Map<String, String>
-): String = memory.entries.takeLast(200)
+): String = memory.entries.toList().takeLast(200)
     .joinToString("\n") { (key, type) -> "$key\t$type" }
 
 /**
@@ -5109,7 +5109,7 @@ private fun PlayerCore(
             return@LaunchedEffect
         }
         val updated = (rememberedQualityTypes + (key to type))
-            .entries.takeLast(200)
+            .entries.toList().takeLast(200)
             .associate { it.key to it.value }
         rememberedQualityTypes = updated
         prefs.edit()
