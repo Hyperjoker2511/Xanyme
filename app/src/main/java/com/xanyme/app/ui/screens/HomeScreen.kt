@@ -4940,8 +4940,8 @@ fun HeroBanner(
                                     0f to Color.Black.copy(alpha = 0.48f),
                                     0.22f to Color.Transparent,
                                     0.55f to Color.Transparent,
-                                    0.72f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
-                                    0.88f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.85f),
+                                    0.72f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.30f),
+                                    0.88f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.60f),
                                     1f to com.xanyme.app.ui.components.Pack.Bg
                                 )
                             )
@@ -4995,8 +4995,8 @@ fun HeroBanner(
                             .height(150.dp)
                             .background(Brush.verticalGradient(colorStops = arrayOf(
                                 0f to Color.Transparent,
-                                0.28f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
-                                0.85f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
+                                0.28f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.22f),
+                                0.85f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.22f),
                                 1f to Color.Transparent
                             )))
                     )

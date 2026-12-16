@@ -230,7 +230,15 @@ class TvShellFocusCoordinator {
     var railFocusGeneration: Int = 0
         private set
 
-    val railFocused: Boolean get() = railFocusCount > 0
+    // 1.22.18: the count alone can stick >0 when a focused
+    // rail node is disposed without its focus-loss callback
+    // (idle / chat return / activity recreate) — then every
+    // recovery claim stood down forever and Home nav read
+    // stuck. The gates' own focused flags are the witness:
+    // a detached gate reports not-focused.
+    val railFocused: Boolean
+        get() = railFocusCount > 0 &&
+            railGates.values.any { it.isFocused }
 
     fun noteRailFocusChanged(focused: Boolean) {
         if (focused) {
@@ -577,6 +585,51 @@ fun TvPageFocusHost(
             )
         }
         onClaimOutcome(settled)
+    }
+
+    // 1.22.18 idle / chat-return recovery (owner: Home nav
+    // stuck after idle, returning from chat): the focused
+    // node can die while the app sits idle (hero rotation,
+    // data republish) or the window loses/regains focus
+    // (chat app in front), leaving focus NOWHERE — Left
+    // never reaches the rail because no node holds focus
+    // to move from. The entry ladder only ran on token /
+    // window-focus changes, and its delivered/cancelled
+    // guards then stood it down. Watchdog: once this
+    // token's claim has delivered (or the viewer cancelled
+    // it on the rail), if focus is in neither page nor
+    // rail nor the deliberate outside control for a grace
+    // beat while the window is focused, mint a fresh entry
+    // token — the ladder returns to the last place, and
+    // Left-to-rail works again. Dialogs take window focus,
+    // so the window guard keeps this from stealing behind
+    // a sheet; initial entry (not yet delivered) is left
+    // to the first claim alone.
+    LaunchedEffect(pageHasFocus, windowInfo.isWindowFocused, token) {
+        if (!claimEnabled || pageHasFocus ||
+            !windowInfo.isWindowFocused
+        ) {
+            return@LaunchedEffect
+        }
+        if (!coordinator.claimDeliveredFor(route, token) &&
+            !coordinator.wasCancelledByUserRailInput(token)
+        ) {
+            return@LaunchedEffect
+        }
+        delay(700L)
+        if (!pageHasFocus && !externalFocusHeldNow &&
+            !coordinator.railFocused &&
+            windowInfo.isWindowFocused
+        ) {
+            coordinator.probeDeduped(
+                "claim:$route:idle-recovery", "Focus claim",
+                "Focus claim on $route: idle recovery — focus was nowhere",
+                "After idle/window return focus held by neither page " +
+                    "nor rail; minting a fresh entry token to restore " +
+                    "the last place so nav is reachable again."
+            )
+            coordinator.requestEnterCurrentPage()
+        }
     }
 
     // Enter-restore state (fresh review; time-windowed

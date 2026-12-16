@@ -1,7 +1,10 @@
 package com.xanyme.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
@@ -527,6 +530,82 @@ fun DetailsScreen(
                     if (it.source.id == source.id) result else it
                 }
             }
+        }
+    }
+
+    // 1.22.18 (owner TV photo): two working sources said
+    // "Couldn't check" and their cards did nothing on OK — a
+    // background check failure locked manual selection out,
+    // against the Aniyomi rule (manual use never gate-blocked).
+    // Picking such a card now stores the pick AND re-probes
+    // that one source as MANUAL (never gate-blocked, long
+    // timeout); only its own card returns to Checking, the
+    // other matches stand.
+    val reprobeJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    fun reprobeSource(source: AnimeCatalogueSource, previousPick: String?) {
+        val mm = media ?: return
+        val generation = matchGeneration
+        reprobeJob[0]?.cancel()
+        matches = matches.map {
+            if (it.source.id == source.id) SourceMatch.Checking(source) else it
+        }
+        reprobeJob[0] = scope.launch {
+            val health = SourceHealth.statusOf(source.id)
+            val out = withTimeoutOrNull(110_000L) {
+                com.xanyme.app.data.TitleMatcher.match(
+                    source, mm, db, manual = true
+                )
+            }
+            if (generation != matchGeneration) return@launch
+            val result: SourceMatch = when (out) {
+                is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
+                    SourceMatch.Has(
+                        source, out.anime, out.episodes, paired = out.paired,
+                        checkFailed = health is SourceStatus.Failed
+                    )
+                is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
+                    SourceMatch.NoMatch(source)
+                is com.xanyme.app.data.TitleMatcher.Outcome.Errored ->
+                    SourceMatch.Errored(source, out.error.plainUserReason())
+                null -> SourceMatch.Errored(
+                    source,
+                    java.util.concurrent.TimeoutException().plainUserReason()
+                )
+            }
+            matches = matches.map {
+                if (it.source.id == source.id) result else it
+            }
+            // Persist only on Found (review P1): a failed
+            // manual try restores the previous pick instead
+            // of leaving selected==null banners lying while
+            // another source has the anime.
+            if (result is SourceMatch.Has) {
+                db.source().setPick(
+                    AnimeSourcePick(mediaId, source.id.toString())
+                )
+            } else if (pickChoice == source.id.toString()) {
+                pickChoice = previousPick
+                if (previousPick != null) {
+                    db.source().setPick(
+                        AnimeSourcePick(mediaId, previousPick)
+                    )
+                }
+            }
+        }
+    }
+    fun pickSource(match: SourceMatch) {
+        val previousPick = pickChoice
+        pickChoice = match.source.id.toString()
+        if (match is SourceMatch.Has) {
+            scope.launch {
+                db.source().setPick(
+                    AnimeSourcePick(mediaId, match.source.id.toString())
+                )
+            }
+        } else {
+            // Checking too: tapping upgrades the background
+            // probe to a manual one now, not after it fails.
+            reprobeSource(match.source, previousPick)
         }
     }
 
@@ -1156,11 +1235,23 @@ fun DetailsScreen(
             tvCollapsed = false
             tvTabScrollJob[0]?.cancel()
             tvTabScrollJob[0] = scope.launch {
-                // Recheck: focus already reached the body
-                // (fast Down) — the viewer chose the body;
-                // never scroll under them.
-                if (!tvBodyFocused[0]) {
-                    runCatching { tvListState.scrollToItem(0) }
+                // 1.22.18 (owner: selecting Episodes lands
+                // on Ep 1, then suddenly jumps to top): the
+                // focus claim into the body is async, so an
+                // immediate scroll could win the race before
+                // tvBodyFocused flipped. Wait, then recheck —
+                // body focus gain also cancels this job.
+                if (com.xanyme.app.ui.tv.TvMotion.reduced ||
+                    com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+                ) {
+                    if (!tvBodyFocused[0]) {
+                        runCatching { tvListState.scrollToItem(0) }
+                    }
+                } else {
+                    kotlinx.coroutines.delay(180)
+                    if (!tvBodyFocused[0]) {
+                        runCatching { tvListState.animateScrollToItem(0) }
+                    }
                 }
             }
         }
@@ -1265,8 +1356,17 @@ fun DetailsScreen(
             // dispose the node the viewer just landed on.
             tvTabScrollJob[0]?.cancel()
             tvTabScrollJob[0] = scope.launch {
-                if (!tvBodyFocused[0]) {
-                    runCatching { tvListState.scrollToItem(0) }
+                if (com.xanyme.app.ui.tv.TvMotion.reduced ||
+                    com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+                ) {
+                    if (!tvBodyFocused[0]) {
+                        runCatching { tvListState.scrollToItem(0) }
+                    }
+                } else {
+                    kotlinx.coroutines.delay(180)
+                    if (!tvBodyFocused[0]) {
+                        runCatching { tvListState.animateScrollToItem(0) }
+                    }
                 }
             }
         }
@@ -1858,9 +1958,40 @@ fun DetailsScreen(
                         )
                     }
                 }
+                // 1.22.18 smooth transitions (owner: abrupt,
+                // no smoothness): tab body fades/rises in on
+                // a spring, transform only — single tree, no
+                // focus disposal. Reduced motion snaps.
+                val tvBodyIn = remember(tab) {
+                    Animatable(
+                        if (com.xanyme.app.ui.tv.TvMotion.reduced ||
+                            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+                        ) 1f else 0f
+                    )
+                }
+                LaunchedEffect(tab) {
+                    if (tvBodyIn.value < 1f) {
+                        tvBodyIn.animateTo(
+                            1f,
+                            spring(dampingRatio = 0.85f, stiffness = 420f)
+                        )
+                    }
+                }
                 LazyColumn(
                     state = tvListState,
                     modifier = Modifier.weight(1f).fillMaxWidth()
+                        .then(
+                            if (tvBodyIn.value < 1f) {
+                                Modifier.graphicsLayer {
+                                    alpha = (0.35f + 0.65f * tvBodyIn.value)
+                                        .coerceIn(0f, 1f)
+                                    translationY =
+                                        (1f - tvBodyIn.value) * 28f
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .onFocusChanged { state ->
                             tvBodyFocused[0] = state.hasFocus
                             if (state.hasFocus) {
@@ -2478,13 +2609,16 @@ fun DetailsScreen(
                                                     selectableEpisodeNumbers(epChunks[ci], downloadedEps)
                                                 )
                                             }
-                                            scope.launch {
-                                                // Land on the new range's
-                                                // first rows, like a
-                                                // top-rail selection: the
-                                                // top rail is item 2 of
-                                                // the body list.
-                                                runCatching { tvListState.animateScrollToItem(2) }
+                                            // 1.22.18: land focus on the
+                                            // new range's first episode
+                                            // row (jump target claims
+                                            // focus + scrolls) instead
+                                            // of scrolling to item 2,
+                                            // which disposed this rail
+                                            // and yanked focus to top.
+                                            if (!selectMode && ci != activeChunkIdx) {
+                                                pendingJumpEp =
+                                                    epChunks[ci].firstOrNull()?.number
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth()
@@ -2626,16 +2760,16 @@ fun DetailsScreen(
                                                 "Didn't pass its check — you can still try it"
                                             match is SourceMatch.Has && match.paired ->
                                                 "Paired by you"
+                                            match is SourceMatch.Errored ||
+                                                match is SourceMatch.NoMatch ||
+                                                match is SourceMatch.HealthFailed ->
+                                                "Select to try this source"
                                             else -> null
                                         },
                                         selected = pickChoice == match.source.id.toString(),
                                         good = good,
                                         dim = dim,
-                                        onClick = if (match is SourceMatch.Has) {
-                                            { setPick(match.source.id.toString()) }
-                                        } else {
-                                            null
-                                        }
+                                        onClick = { pickSource(match) }
                                     )
                                 }
                             }
@@ -3648,20 +3782,7 @@ fun DetailsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .tvRowFocus(isTv, RoundedCornerShape(16.dp))
-                        .then(
-                            if (match is SourceMatch.Has) {
-                                Modifier.clickable {
-                                    pickChoice = match.source.id.toString()
-                                    scope.launch {
-                                        db.source().setPick(
-                                            AnimeSourcePick(mediaId, match.source.id.toString())
-                                        )
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            }
-                        )
+                        .clickable { pickSource(match) }
                         .padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3706,7 +3827,7 @@ fun DetailsScreen(
                                 // nothing does NOT prove the source
                                 // lacks the show — and the pairing
                                 // action below is the answer to it.
-                                stateText = "Couldn't find it on ${match.source.name}"
+                                stateText = "Couldn't find it on ${match.source.name} · tap to try it"
                                 stateColor = MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             is SourceMatch.Errored -> {
@@ -3719,9 +3840,9 @@ fun DetailsScreen(
                                 // is for genuine check failures.
                                 val r = showableReason(match.reason)
                                 stateText = if (r != null) {
-                                    "Couldn't check — $r"
+                                    "Couldn't check — $r · tap to try it"
                                 } else {
-                                    "Couldn't check"
+                                    "Couldn't check · tap to try it"
                                 }
                                 stateColor = MaterialTheme.colorScheme.onSurfaceVariant
                             }
@@ -5076,17 +5197,24 @@ internal fun DetailsTabButton(
 ) {
     val shape = RoundedCornerShape(22.dp)
     var focused by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(
+        targetValue = if (selected) {
+            if (isTv) MaterialTheme.colorScheme.primary
+            else com.xanyme.app.ui.components.Pack.Card2
+        } else Color.Transparent,
+        animationSpec = if (com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations) {
+            tween(0)
+        } else {
+            spring(dampingRatio = 0.85f, stiffness = 380f)
+        },
+        label = "detailsTabBg"
+    )
     Box(
         modifier = modifier
             .height(if (isTv) 52.dp else 44.dp)
             .tvFocus(isTv, shape, focusedScale = 1.04f)
             .clip(shape)
-            .background(
-                if (selected) {
-                    if (isTv) MaterialTheme.colorScheme.primary
-                    else com.xanyme.app.ui.components.Pack.Card2
-                } else Color.Transparent
-            )
+            .background(bg)
             .onFocusChanged { state ->
                 focused = state.isFocused
                 if (isTv && state.isFocused) onClick()
@@ -5934,20 +6062,30 @@ private fun TvDetailsTab(
     onSelect: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(
+        targetValue = when {
+            focused -> AccentStore.current.color
+            selected -> AccentStore.current.color.copy(alpha = 0.22f)
+            else -> Color.Transparent
+        },
+        animationSpec = if (com.xanyme.app.ui.tv.TvMotion.reduced ||
+            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+        ) {
+            tween(0)
+        } else {
+            spring(dampingRatio = 0.82f, stiffness = 380f)
+        },
+        label = "tvDetailsTabBg"
+    )
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(du(24f)))
             // 1.17.0: the SELECTED tab carries a white 12% fill
             // at rest, so the active tab reads even when focus
             // sits elsewhere on the page; focus still takes the
-            // full white pill.
-            .background(
-                when {
-                    focused -> AccentStore.current.color
-                    selected -> AccentStore.current.color.copy(alpha = 0.22f)
-                    else -> Color.Transparent
-                }
-            )
+            // full white pill. 1.22.18: colour springs between
+            // states instead of snapping.
+            .background(bg)
             .tvPillFocus()
             .onFocusChanged { state ->
                 focused = state.isFocused

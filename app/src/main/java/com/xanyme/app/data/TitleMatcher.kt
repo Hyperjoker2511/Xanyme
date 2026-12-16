@@ -126,7 +126,13 @@ object TitleMatcher {
 
         // 2. Cached answer (see cache note above).
         val cacheKey = "${media.id}:${source.id}"
-        cached(cacheKey)?.let { return it }
+        // 1.22.18: a MANUAL try (viewer picked the card)
+        // bypasses a cached NotFound — "Select to try this
+        // source" must actually search again, not replay the
+        // ten-minute-old miss. Found cache still serves.
+        cached(cacheKey)?.let {
+            if (!(manual && it is Outcome.NotFound)) return it
+        }
 
         // 3. Search the name set — but stop early (1.18.4):
         // searching english+romaji+native+every synonym on

@@ -68,6 +68,9 @@ import androidx.navigation.navArgument
 import com.xanyme.app.data.AppDatabase
 import kotlinx.coroutines.flow.firstOrNull
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.navigation.NavBackStackEntry
@@ -667,6 +670,47 @@ fun XanymeApp(db: AppDatabase) {
                     }
                 }
             ) {
+            // 1.22.18 smooth transitions (owner: abrupt, no
+            // animations): TV NavHost specs stay None (1.17.10
+            // dual-tree focus-trap rule), so the incoming
+            // screen itself fades/rises/scales in on a spring
+            // — ONE tree at a time, transform only, focus
+            // claims untouched. Player route excluded (video
+            // must appear at once). Reduced motion snaps.
+            val tvRouteIn = androidx.compose.runtime.remember(currentRoute) {
+                Animatable(
+                    if (!isTv || isPlayer ||
+                        com.xanyme.app.ui.tv.TvMotion.reduced ||
+                        com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+                    ) 1f else 0f
+                )
+            }
+            androidx.compose.runtime.LaunchedEffect(currentRoute) {
+                if (tvRouteIn.value < 1f) {
+                    tvRouteIn.animateTo(
+                        1f,
+                        spring(dampingRatio = 0.85f, stiffness = 420f)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier.fillMaxSize().then(
+                    if (tvRouteIn.value < 1f) {
+                        Modifier.graphicsLayer {
+                            val v = tvRouteIn.value
+                            // Alpha floor: autofocus claims
+                            // land inside; focus ring must
+                            // never be invisible (review P1).
+                            alpha = (0.35f + 0.65f * v).coerceIn(0f, 1f)
+                            translationY = (1f - v) * 36f
+                            scaleX = 0.985f + 0.015f * v
+                            scaleY = 0.985f + 0.015f * v
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+            ) {
             NavHost(navController = navController, startDestination = "home") {
                 composable(
                     "home",
@@ -1064,6 +1108,7 @@ fun XanymeApp(db: AppDatabase) {
                     )
                 }
             }
+            } // 1.22.18 TV route-enter Box
             }
             }
         }
