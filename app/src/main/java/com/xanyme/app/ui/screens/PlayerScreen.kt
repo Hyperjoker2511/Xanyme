@@ -2801,7 +2801,7 @@ private fun PlayerCore(
         if (isTv && tvPillFocused && controlsVisible && !nextCardVisible) {
             tvPillFocused = false
             controlsTick++
-            seekGate.claim()
+            scope.launch { seekGate.claim() }
             return@BackHandler
         }
         when (PlayerBackDiscipline.onBack(settingsOpen, nextCardVisible)) {
