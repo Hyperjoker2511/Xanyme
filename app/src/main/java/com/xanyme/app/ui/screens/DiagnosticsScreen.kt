@@ -33,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -209,7 +208,9 @@ fun DiagnosticsScreen(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = com.xanyme.app.ui.theme
                                 .SurfaceVariantDark,
-                            contentColor = Color.White
+                            // SurfaceVariantDark flips light in
+                            // Light theme; content follows it.
+                            contentColor = com.xanyme.app.ui.theme.TextPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -293,7 +294,7 @@ fun DiagnosticsScreen(
                     SelectionContainer {
                         Text(
                             entry.detail,
-                            color = Color(0xFFCCCCCC),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier

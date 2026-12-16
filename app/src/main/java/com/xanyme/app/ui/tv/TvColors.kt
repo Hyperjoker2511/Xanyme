@@ -71,6 +71,17 @@ object TvColors {
             Color(0xFF8A8A96)
         }
 
+    /** Focus ring/border (1.22.8 audit): white on dark,
+     *  near-black on light — a white ring on the light Bg
+     *  was invisible. Text over backdrop art/scrims keeps
+     *  its own white; this is only for rings over Bg/surface. */
+    val FocusRing: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+            Color.White
+        } else {
+            Color(0xFF141419)
+        }
+
     /** The score star's gold (spec §3.3) — the frame's only
      *  saturated colour, and only in that one job. */
     val Gold: Color = Color(0xFFFFC53D)

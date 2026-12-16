@@ -397,7 +397,7 @@ private fun RailItem(
         if (focused) {
             Text(
                 text = item.label,
-                color = Color.Black,
+                color = AccentStore.onColor,
                 fontSize = su(TvRailSpec.LABEL_TEXT),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,

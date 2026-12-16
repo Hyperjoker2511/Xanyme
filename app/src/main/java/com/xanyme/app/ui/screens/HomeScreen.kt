@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1294,9 +1296,14 @@ internal val HOME_GENRES: List<String> =
  * known) · ★ score, joined " · ", drawn uppercase at 13
  * w700 ls 1.6 with the ★ in gold (TvHero styles the glyph).
  */
-internal fun heroMetaLine(media: Media): String {
+internal fun heroMetaLine(
+    media: Media,
+    // 1.22.8: genres ONCE on TV too — when the genre chips
+    // show, the meta line drops them (phone rule, row 68).
+    includeGenres: Boolean = true
+): String {
     val parts = mutableListOf<String>()
-    media.genres?.take(3)?.let { parts += it }
+    if (includeGenres) media.genres?.take(3)?.let { parts += it }
     val tail = media.seasonYear?.toString() ?: media.episodes?.let { "$it episodes" }
     if (tail != null) parts += tail
     media.scoreText()?.let { parts += "★ $it" }
@@ -2941,6 +2948,7 @@ private fun TvHeaderTab(
  * seam (the FullBleedHero seam, kept): production claims
  * Play through TvHomeScreen's requesters instead.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TvHero(
     media: Media,
@@ -3141,7 +3149,13 @@ fun TvHero(
                             )
                         )
                         Spacer(modifier = Modifier.height(du(TvHomeSpec.HERO_TITLE_TO_META_GAP)))
-                        val meta = heroMetaLine(stageMedia)
+                        val heroChipsShown =
+                            com.xanyme.app.ui.theme.AppearanceStore.heroChips &&
+                                !stageMedia.genres.isNullOrEmpty()
+                        val meta = heroMetaLine(
+                            stageMedia,
+                            includeGenres = !heroChipsShown
+                        )
                         if (meta.isNotEmpty()) {
                             // The ★ carries the GOLD star
                             // (design v2); the rest of the
@@ -3170,6 +3184,64 @@ fun TvHero(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        // Genre chips (1.22.8): the Settings
+                        // toggle now reaches TV — pills under
+                        // the meta line, genres shown ONCE
+                        // (meta drops them above; off = genres
+                        // back in the meta line, as the row
+                        // promises). Display pills over the
+                        // art scrim, deliberately NOT focus
+                        // stops: the hero's D-pad order
+                        // (Play/My List/More Info) is settled,
+                        // and genre browsing lives in Browse.
+                        // Black-alpha fill + white words read
+                        // over art in both themes.
+                        if (heroChipsShown) {
+                            Spacer(modifier = Modifier.height(du(10f)))
+                            // Wrap/overflow guard (fresh
+                            // review): three long genre names
+                            // in a plain Row pushed chips past
+                            // the copy block; FlowRow wraps to
+                            // a second line (the block is
+                            // bottom-anchored, so it grows up,
+                            // never into the buttons) and each
+                            // chip ellipsizes past du(200).
+                            FlowRow(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(du(8f)),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(du(6f)),
+                                modifier = Modifier.widthIn(max = du(560f))
+                            ) {
+                                stageMedia.genres.orEmpty().take(3).forEach { g ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.Black.copy(alpha = 0.45f))
+                                            .border(
+                                                1.dp,
+                                                Color.White.copy(alpha = 0.35f),
+                                                RoundedCornerShape(50)
+                                            )
+                                            .padding(
+                                                horizontal = du(12f),
+                                                vertical = du(5f)
+                                            )
+                                    ) {
+                                        Text(
+                                            g,
+                                            color = Color.White,
+                                            fontSize = su(12f),
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .widthIn(max = du(200f))
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3607,7 +3679,18 @@ private fun TvPosterCard(
     val focusReporter = LocalTvFocusReporter.current
     val w = TvHomeSpec.POSTER_W * posterScale
     val h = TvHomeSpec.POSTER_H * posterScale
-    val artShape = RoundedCornerShape(du(TvHomeSpec.POSTER_RADIUS))
+    // Card roundness (1.22.8): the Settings pick reaches
+    // Home's TV poster cards too (Library/Search cells
+    // already read it) — focus ring follows the same shape.
+    // du()-scaled like every other TV length here (fresh
+    // review): raw dp made the radius grow relative to the
+    // card on a sub-540dp-high window.
+    val artShape = RoundedCornerShape(
+        du(
+            com.xanyme.app.ui.theme.AppearanceStore
+                .cardRoundnessDp.toFloat()
+        )
+    )
     // Row entrance (1.16.0, Part B): the pack's stagger —
     // first 6 items, 40 ms steps, keyed on the row's title
     // so a re-entered Home replays it.
@@ -3622,7 +3705,7 @@ private fun TvPosterCard(
                 .clip(artShape)
                 .background(TvColors.Surface2)
                 .focusGate(focusTarget)
-                .tvFloatFocus(1.06f)
+                .tvFloatFocus(1.06f, artShape)
                 .focusLink(upTarget = upTarget)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .onFocusChanged { state ->
@@ -3765,16 +3848,44 @@ private fun TvPosterCard(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(du(TvHomeSpec.POSTER_TITLE_GAP)))
-        Text(
-            text = media.titleText(),
-            color = TvColors.Secondary,
-            fontSize = su(TvHomeSpec.POSTER_TITLE),
-            fontWeight = FontWeight.W600,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth()
-        )
+        // Card title / episode count (1.22.8): both Settings
+        // toggles reach Home's TV cards, mirroring
+        // TvMediaPosterCell — title left, "n Ep" right,
+        // the row gone entirely when both are off.
+        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle ||
+            (com.xanyme.app.ui.theme.AppearanceStore.cardEpisodes &&
+                media.episodes != null)
+        ) {
+            Spacer(modifier = Modifier.height(du(TvHomeSpec.POSTER_TITLE_GAP)))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
+                    Text(
+                        text = media.titleText(),
+                        color = TvColors.Secondary,
+                        fontSize = su(TvHomeSpec.POSTER_TITLE),
+                        fontWeight = FontWeight.W600,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (com.xanyme.app.ui.theme.AppearanceStore.cardEpisodes &&
+                    media.episodes != null
+                ) {
+                    Text(
+                        text = "${media.episodes} Ep",
+                        color = TvColors.Tertiary,
+                        fontSize = su(TvHomeSpec.POSTER_TITLE),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
     }
 }
 

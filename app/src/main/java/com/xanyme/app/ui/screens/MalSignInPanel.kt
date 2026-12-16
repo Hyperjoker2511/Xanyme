@@ -14,6 +14,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
@@ -145,7 +146,16 @@ fun MalSignInPanel(
     // handed to the exchange and never send it again.
     var lastExchangedCode by remember { mutableStateOf<String?>(null) }
 
-    BackHandler { onDismiss() }
+    // Back closes the WebView FIRST (1.22.8), then the
+    // panel — one press must not throw away the whole
+    // sign-in when only the web page is in the way.
+    BackHandler {
+        if (showWebView) {
+            showWebView = false
+        } else {
+            onDismiss()
+        }
+    }
 
     fun recordFailure(summary: String, detail: String) {
         scope.launch {
@@ -431,15 +441,16 @@ fun MalSignInPanel(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = {
+                                if (busy) return@Button
                                 copyText(
                                     "MyAnimeList sign-in code",
                                     receivedCode.first,
                                     "Code copied"
                                 )
                             },
-                            enabled = !busy,
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
+                                .alpha(if (busy) 0.55f else 1f)
                                 .height(52.dp)
                                 .tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) {
@@ -450,15 +461,20 @@ fun MalSignInPanel(
                         ) {
                             Button(
                                 onClick = {
-                                    exchangeAndFinish(receivedCode.first, receivedCode.second)
+                                    if (!busy) {
+                                        exchangeAndFinish(
+                                            receivedCode.first,
+                                            receivedCode.second
+                                        )
+                                    }
                                 },
-                                enabled = !busy,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 modifier = Modifier
+                                    .alpha(if (busy) 0.55f else 1f)
                                     .height(52.dp)
                                     .tvFocus(isTv, RoundedCornerShape(24.dp))
                             ) {
@@ -481,15 +497,22 @@ fun MalSignInPanel(
                         )
                     )
                 }
+                // Busy never disables (fresh review): the
+                // TV claimant keeps focus, click is guarded,
+                // the button dims.
                 Button(
-                    onClick = { if (isTv) openWebView() else openBrowser() },
-                    enabled = !busy,
+                    onClick = {
+                        if (!busy) {
+                            if (isTv) openWebView() else openBrowser()
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AccentStore.current.color,
                         contentColor = AccentStore.onColor
                     ),
                     shape = RoundedCornerShape(50.dp),
                     modifier = Modifier
+                        .alpha(if (busy) 0.55f else 1f)
                         .height(60.dp)
                         .fillMaxWidth()
                         .tvFocus(isTv, RoundedCornerShape(50.dp))
@@ -526,6 +549,7 @@ fun MalSignInPanel(
                     ) {
                         Button(
                             onClick = {
+                                if (busy) return@Button
                                 // Each copied link is a fresh
                                 // attempt (unique verifier),
                                 // committed before it leaves.
@@ -536,9 +560,9 @@ fun MalSignInPanel(
                                     "Link copied — open it in a browser"
                                 )
                             },
-                            enabled = !busy,
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
+                                .alpha(if (busy) 0.55f else 1f)
                                 .height(48.dp)
                                 .tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) {
@@ -546,11 +570,12 @@ fun MalSignInPanel(
                         }
                         TextButton(
                             onClick = {
+                                if (busy) return@TextButton
                                 pending = MalAuth.beginPendingAuth(context)
                                 statusLine = "Fresh link made"
                             },
-                            enabled = !busy,
                             modifier = Modifier
+                                .alpha(if (busy) 0.55f else 1f)
                                 .height(48.dp)
                                 .tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) {
@@ -570,6 +595,7 @@ fun MalSignInPanel(
                     )
                     Button(
                         onClick = {
+                            if (busy) return@Button
                             val candidate = codeField.trim()
                             codeField = ""
                             val parsed = parseMalRedirect(candidate)
@@ -584,13 +610,13 @@ fun MalSignInPanel(
                                 exchangeAndFinish(parsed.first, parsed.second)
                             }
                         },
-                        enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
+                            .alpha(if (busy) 0.55f else 1f)
                             .height(52.dp)
                             .tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {

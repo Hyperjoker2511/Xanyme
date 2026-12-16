@@ -121,6 +121,38 @@ private val START_HERE_NAMES = setOf("123Anime", "1MinDrama")
 private fun isStartHere(src: SourceInfo): Boolean =
     START_HERE_NAMES.any { it.equals(src.name, ignoreCase = true) }
 
+/**
+ * Pull-to-refresh for the phone Sources lists (1.22.8, row
+ * 79: owner's "It should be pull to refresh" — the Refresh
+ * button alone, a screen deep in Manage sources, was not
+ * enough). Phone only: TV keeps its D-pad Refresh button and
+ * this wrapper composes the list exactly as before, so no TV
+ * focus path moves. The pull calls the SAME refresh the
+ * button calls; the button stays. PullToRefreshBox is in
+ * the material3 this BOM resolves (2024.12.01 -> 1.3.1,
+ * verified in the cached AAR), experimental opt-in here.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun PhonePullToRefresh(
+    isTv: Boolean,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    if (isTv) {
+        content()
+    } else {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            content()
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SourcesScreen(
@@ -164,6 +196,13 @@ fun SourcesScreen(
     val healthStatuses by SourceHealth.statuses.collectAsState()
     var available by remember { mutableStateOf<List<SourceInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    // Pull indicator only for an actual pull (1.22.8): the
+    // initial catalogue load also runs through loading, and
+    // the pull spinner must not greet the viewer on entry.
+    var pullRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(loading) {
+        if (!loading) pullRefreshing = false
+    }
     var lastChecked by remember { mutableStateOf("Not checked yet") }
     // Round 1: installs/updates in flight are SETS, not single
     // slots — one source installing or checking never disables
@@ -479,6 +518,23 @@ fun SourcesScreen(
     // (the behaviour the screen shipped with).
     val installClaimsFocus = claimInitialFocus && isTv && guidanceVisible && nothingInstalled && firstStartHereId != null
 
+    // 1.22.8 (row 79): pull down = the same refresh() the
+    // Refresh button calls (button kept, both faces; TV
+    // wrapper is a pass-through). Guarded while a check is
+    // already running, like the disabled button. A failed
+    // check keeps the catalogue (refresh() already holds
+    // that line) and the status line above the search says
+    // so. Row-65 list keys below are untouched.
+    PhonePullToRefresh(
+        isTv = isTv,
+        isRefreshing = pullRefreshing,
+        onRefresh = {
+            if (!loading) {
+                pullRefreshing = true
+                refresh()
+            }
+        }
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
@@ -495,10 +551,15 @@ fun SourcesScreen(
                     Text("Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = 32.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.weight(1f))
                     Button(
-                        onClick = { refresh() },
-                        enabled = !loading,
+                        // Never disabled (1.22.8): this is the
+                        // page's initial-focus claimant — a
+                        // disabled claimant strands the D-pad
+                        // while a check runs. Busy = dimmed +
+                        // guarded in onClick, still focusable.
+                        onClick = { if (!loading) refresh() },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
+                            containerColor = MaterialTheme.colorScheme.primary
+                                .copy(alpha = if (loading) 0.55f else 1f),
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
@@ -529,8 +590,11 @@ fun SourcesScreen(
                     Box(
                         modifier = Modifier.height(44.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary)
-                            .clickable(enabled = !loading) { refresh() }
+                            .background(
+                                MaterialTheme.colorScheme.primary
+                                    .copy(alpha = if (loading) 0.55f else 1f)
+                            )
+                            .clickable { if (!loading) refresh() }
                             .padding(horizontal = 18.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1219,7 +1283,7 @@ fun SourcesScreen(
                                                 .background(MaterialTheme.colorScheme.onBackground)
                                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                                         ) {
-                                            Text("Start here", fontSize = 12.sp, color = Color.Black, fontWeight = FontWeight.Bold)
+                                            Text("Start here", fontSize = 12.sp, color = MaterialTheme.colorScheme.background, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -1361,6 +1425,7 @@ fun SourcesScreen(
             }
         }
     }
+    } // PhonePullToRefresh
 
     // Uninstall confirmation (1.1.4): two big choices, and focus
     // starts on Cancel — removing a source is never one stray press
@@ -1735,12 +1800,12 @@ fun InstalledSourceRow(
                 // the checked thumb was coloured and the off
                 // state all but vanished on the dark card.
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                     checkedTrackColor = MaterialTheme.colorScheme.primary,
                     checkedBorderColor = MaterialTheme.colorScheme.primary,
-                    uncheckedThumbColor = Color.White,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    uncheckedBorderColor = Color.White.copy(alpha = 0.55f)
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
                 ),
                 modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
             )

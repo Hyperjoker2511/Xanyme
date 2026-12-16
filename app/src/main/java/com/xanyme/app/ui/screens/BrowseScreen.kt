@@ -51,6 +51,12 @@ import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
+import androidx.compose.ui.focus.focusGroup
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.FocusRequester
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 
@@ -196,6 +202,23 @@ internal fun BrowseBody(
     // each opens its full list as a picker panel instead of the
     // permanent chip rows that ate the top half of the screen.
     var picker by remember { mutableStateOf<String?>(null) }
+    // Return claim (1.22.8): closing the picker lands focus
+    // back on the chip that opened it, never stranded.
+    val genreGate = remember { FocusGate() }
+    val sortGate = remember { FocusGate() }
+    val pickerScope = androidx.compose.runtime.rememberCoroutineScope()
+    fun closePicker() {
+        val was = picker
+        picker = null
+        if (isTv) {
+            pickerScope.launch {
+                when (was) {
+                    "genre" -> genreGate.claim()
+                    "sort" -> sortGate.claim()
+                }
+            }
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.testTag("browse_header")) {
@@ -236,13 +259,15 @@ internal fun BrowseBody(
                     selected = genre != null,
                     isTv = isTv,
                     onClick = { picker = "genre" },
-                    modifier = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
+                    modifier = (if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier)
+                        .then(if (isTv) Modifier.focusGate(genreGate) else Modifier)
                 )
                 TvChip(
                     label = "Sort: ${SORTS.firstOrNull { it.first == sort }?.second ?: "Trending"}",
                     selected = sort != "TRENDING_DESC",
                     isTv = isTv,
-                    onClick = { picker = "sort" }
+                    onClick = { picker = "sort" },
+                    modifier = if (isTv) Modifier.focusGate(sortGate) else Modifier
                 )
                 if (genre != null || sort != "TRENDING_DESC") {
                     TextButton(
@@ -347,9 +372,9 @@ internal fun BrowseBody(
                 isTv = isTv,
                 onPick = { idx ->
                     onGenreChange(if (idx == 0) null else GENRES[idx - 1])
-                    picker = null
+                    closePicker()
                 },
-                onDismiss = { picker = null }
+                onDismiss = { closePicker() }
             )
             "sort" -> BrowsePickerOverlay(
                 title = "Sort by",
@@ -359,9 +384,9 @@ internal fun BrowseBody(
                 isTv = isTv,
                 onPick = { idx ->
                     onSortChange(SORTS[idx].first)
-                    picker = null
+                    closePicker()
                 },
-                onDismiss = { picker = null }
+                onDismiss = { closePicker() }
             )
         }
         actionMedia?.let { am ->
@@ -398,6 +423,9 @@ private fun BrowsePickerOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f))
+            // Scrim is a tap target, never a D-pad stop
+            // (1.22.8): focus belongs to the options only.
+            .focusProperties { canFocus = false }
             .clickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
@@ -413,6 +441,13 @@ private fun BrowsePickerOverlay(
                     com.xanyme.app.ui.theme.SurfaceVariantDark,
                     androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
                 )
+                // Panel traps D-pad focus (1.22.8) and is
+                // itself non-focusable: options are the stops.
+                .focusGroup()
+                .focusProperties {
+                    canFocus = false
+                    exit = { FocusRequester.Cancel }
+                }
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null

@@ -177,7 +177,7 @@ fun ScheduleScreen(
                 onClick = onBack,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = SurfaceVariantDark,
-                    contentColor = Color.White
+                    contentColor = com.xanyme.app.ui.theme.TextPrimary
                 ),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
@@ -541,7 +541,7 @@ private fun TvScheduleContent(
                             .padding(horizontal = du(20f), vertical = du(10f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("Try again", color = Color.Black, fontSize = su(15f), fontWeight = FontWeight.SemiBold)
+                        Text("Try again", color = AccentStore.onColor, fontSize = su(15f), fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -727,7 +727,7 @@ private fun TvScheduleCard(
             val pillFg: Color
             when (pillLabel) {
                 "Aired" -> { pillBg = Color.Black.copy(alpha = 0.54f); pillFg = TvColors.Tertiary }
-                "Soon" -> { pillBg = accent; pillFg = Color.White }
+                "Soon" -> { pillBg = accent; pillFg = AccentStore.onColor }
                 else -> { pillBg = Color.Black.copy(alpha = 0.54f); pillFg = Color.White }
             }
             Box(

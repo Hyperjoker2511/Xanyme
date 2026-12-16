@@ -252,6 +252,7 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "data anilist about credits"
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // DNS-over-HTTPS (1.1.4): the real mode, read from the network
@@ -1201,7 +1202,9 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         onValueChange = { draft = it },
                         singleLine = true,
                         label = { Text("DNS-over-HTTPS URL") },
-                        modifier = Modifier.fillMaxWidth().padding(top = 14.dp)
+                        modifier = Modifier
+                            .tvInitialFocusIf(isTv)
+                            .fillMaxWidth().padding(top = 14.dp)
                     )
                     if (draft.isNotBlank() && !valid) {
                         Text(
@@ -1267,8 +1270,13 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         enter = fadeIn(tween(durationMillis = 300, easing = SettingsEmphasizedDecelerate)),
         exit = fadeOut(tween(durationMillis = 200, easing = SettingsEmphasizedAccelerate))
     ) {
-        // The edges overlay: a frame in the primary colour at the
-        // candidate margin over black. If any side of the frame is
+        // The edges overlay: a bright frame at the
+        // candidate margin over black. NOT the primary
+        // colour: in Light theme the white/monochrome accent
+        // darkens to near-black, so a primary frame and the
+        // onSurfaceVariant hint vanished on the black overlay
+        // (fresh review). Fixed light colours, both themes.
+        // If any side of the frame is
         // cut off by the TV, "Bring the frame in" steps the margin
         // up until the whole frame is visible; confirming saves it
         // as the app-wide TV margin. This stays a full-screen
@@ -1283,7 +1291,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(edgesCandidate.dp)
-                    .border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                    .border(3.dp, Color(0xFFB388FF), RoundedCornerShape(6.dp))
             ) {
                 Text(
                     "TOP LEFT",
@@ -1327,18 +1335,28 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    "Margin: ${edgesCandidate}dp — if the frame is cut off, bring it in until it fits.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "Margin: ${edgesCandidate}dp — if the frame is cut off, bring it in until it fits. Push it out or reset if you went too far.",
+                    color = Color(0xFFCCCCCC),
                     fontSize = 15.sp,
                     modifier = Modifier.padding(top = 6.dp, bottom = 16.dp)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     OutlinedButton(
                         onClick = {
-                            edgesCandidate = (edgesCandidate + 8)
-                                .coerceAtMost(SafeMargins.MAX_DP)
+                            edgesCandidate = SafeMargins.steppedDp(
+                                edgesCandidate, 8
+                            )
                         },
                         shape = RoundedCornerShape(24.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp, Color.White.copy(alpha = 0.7f)
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color.White
+                        ),
                         modifier = Modifier
                             .height(52.dp)
                             .tvInitialFocusIf(isTv)
@@ -1346,14 +1364,53 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     ) {
                         Text("Bring the frame in", color = Color.White, fontSize = 16.sp)
                     }
+                    OutlinedButton(
+                        onClick = {
+                            edgesCandidate = SafeMargins.steppedDp(
+                                edgesCandidate, -8
+                            )
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp, Color.White.copy(alpha = 0.7f)
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .height(52.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Push the frame out", color = Color.White, fontSize = 16.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            edgesCandidate = SafeMargins.resetDp()
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp, Color.White.copy(alpha = 0.7f)
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .height(52.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Reset", color = Color.White, fontSize = 16.sp)
+                    }
                     Button(
                         onClick = {
                             SafeMargins.save(context, edgesCandidate)
                             edgesOpen = false
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            // Fixed bright fill on the black
+                            // overlay (primary is near-black
+                            // in Light with the white accent).
+                            containerColor = Color(0xFFB388FF),
+                            contentColor = Color(0xFF0B0B10)
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -1841,7 +1898,12 @@ internal fun AniListDoor(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { signOutConfirmOpen = false }) {
+                // Safe action claims first (1.22.8): a stray
+                // OK must never sign the viewer out.
+                TextButton(
+                    onClick = { signOutConfirmOpen = false },
+                    modifier = Modifier.tvInitialFocusIf(isTv)
+                ) {
                     Text(
                         "Cancel",
                         color = MaterialTheme.colorScheme.primary,
@@ -1941,7 +2003,12 @@ internal fun MalDoor(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { signOutConfirmOpen = false }) {
+                // Safe action claims first (1.22.8): a stray
+                // OK must never sign the viewer out.
+                TextButton(
+                    onClick = { signOutConfirmOpen = false },
+                    modifier = Modifier.tvInitialFocusIf(isTv)
+                ) {
                     Text(
                         "Cancel",
                         color = MaterialTheme.colorScheme.primary,
@@ -2666,11 +2733,21 @@ private fun TvSettingsHub(
                                 TvSettingsCard {
                                     val loaded = LoadedExtensions.all()
                                     if (loaded.isEmpty()) {
-                                        TvInfoRow(
+                                        // Fallback claimant
+                                        // (1.22.8): pageGate must
+                                        // attach to a real focusable
+                                        // row even when empty — OK
+                                        // returns to the hub.
+                                        TvSettingRow(
                                             icon = Icons.Filled.Extension,
                                             title = "No sources installed yet",
-                                            subtitle = "Add one from the Sources tab — installed sources and their health will be listed here"
-                                        )
+                                            subtitle = "Add one from the Sources tab — installed sources and their health will be listed here",
+                                            value = "Back",
+                                            showChevron = false,
+                                            modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                                if (state.isFocused) focusReporter?.invoke(pageGate)
+                                            }
+                                        ) { page = null }
                                     } else {
                                         loaded.forEachIndexed { index, source ->
                                             if (index > 0) TvSettingDivider()
@@ -3501,7 +3578,12 @@ private fun TvAccountCard(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { signOutConfirmOpen = false }) {
+                // Safe action claims first (1.22.8): a stray
+                // OK must never sign the viewer out.
+                TextButton(
+                    onClick = { signOutConfirmOpen = false },
+                    modifier = Modifier.tvInitialFocusIf(true) // TV-only card
+                ) {
                     Text(
                         "Cancel",
                         color = MaterialTheme.colorScheme.primary,

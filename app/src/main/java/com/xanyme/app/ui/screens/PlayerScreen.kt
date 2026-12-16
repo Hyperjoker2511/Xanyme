@@ -222,14 +222,149 @@ private const val STALL_THRESHOLD_MS = 20_000L
 
 
 /**
+ * True when one separate-audio track's own lang words name a
+ * dub (1.22.8, row 77): an explicit dub marker ("English
+ * Dub", "Dubbed", plain "Dub"), or a recognised language that
+ * is not the original/Japanese audio ("English", "en",
+ * "Hindi", "hi-IN", "Spanish"…). Japanese/original/default
+ * audio is NOT dub evidence — a soft-sub stream's own audio
+ * track must never relabel it Dub. Generic words ("Audio",
+ * "Default", "Unknown", "Main") name no language and count
+ * for nothing: only real language names/codes (the Locale
+ * tables) qualify, never [canonicalLanguageName]'s
+ * any-long-word fallback.
+ */
+internal fun audioTrackIsDub(lang: String): Boolean {
+    val s = lang.lowercase().trim()
+    if (s.isEmpty()) return false
+    if (Regex("""\bdub(bed|bing)?\b""").containsMatchIn(s)) return true
+    // Original-audio words outrank a stray language word
+    // ("Japanese (Original)", "Original audio").
+    if (Regex("""\b(original|japanese|jpn|ja)\b""").containsMatchIn(s)) {
+        return false
+    }
+    // A bare code ("en", "hi-IN", "spa") reads by its primary
+    // subtag only — 2-letter codes like it/as/or/he are also
+    // English words and must never match inside a phrase.
+    val primary = s.substringBefore('-').substringBefore('_')
+    if (primary in DUB_LANGUAGE_CODES &&
+        s.matches(Regex("""[a-z]{2,3}([-_][a-z0-9]+)*"""))
+    ) {
+        return true
+    }
+    val tokens = s.split(Regex("""[^a-z]+""")).filter { it.isNotEmpty() }
+    return tokens.any { it in DUB_LANGUAGE_NAMES }
+}
+
+/**
+ * Which separate/embedded audio track a Dub-labelled server
+ * must actually play (fresh-review fix, label = playback):
+ * the first track whose own words name a dub
+ * ([audioTrackIsDub] — non-Japanese language or an explicit
+ * dub marker), preferring [preferredLangs] in order (the
+ * viewer's manual pick this session, then per-show memory,
+ * then the preferred-language setting) when one of them
+ * names a dub track that is really there. -1 when the
+ * server carries no dub track at all (its picture may
+ * already be dubbed; nothing to switch).
+ */
+internal fun dubAudioPickIndex(
+    trackLangs: List<String>,
+    preferredLangs: List<String>
+): Int {
+    val dubIndices = trackLangs.indices.filter {
+        audioTrackIsDub(trackLangs[it])
+    }
+    if (dubIndices.isEmpty()) return -1
+    for (preferred in preferredLangs) {
+        if (preferred.isBlank() || preferred == "orig") continue
+        val hit = dubIndices.firstOrNull {
+            languageMatches(preferred, trackLangs[it])
+        }
+        if (hit != null) return hit
+    }
+    return dubIndices.first()
+}
+
+/**
+ * Which embedded track is the original audio (the Soft/Hard
+ * switch-back target): the first Japanese/original track,
+ * or -1 when none is named (the stream default then stands
+ * — never guess a language a track didn't declare).
+ */
+internal fun originalAudioPickIndex(trackLangs: List<String>): Int =
+    trackLangs.indexOfFirst {
+        Regex("""\b(original|japanese|jpn|ja)\b""")
+            .containsMatchIn(it.lowercase())
+    }
+
+/** Server-type audio intent for a link becoming current:
+ *  "dub" / "original" / null (type unknown — no intent,
+ *  the previous audio choice rides as before). */
+internal fun serverAudioIntentFor(subType: String): String? =
+    when (subType) {
+        "dub" -> "dub"
+        "soft", "hard" -> "original"
+        else -> null
+    }
+
+/** Language names a dub audio track may carry (lowercase,
+ *  Locale English display names, Japanese excluded). */
+private val DUB_LANGUAGE_NAMES: Set<String> by lazy {
+    java.util.Locale.getISOLanguages()
+        .mapNotNull { code ->
+            java.util.Locale.forLanguageTag(code)
+                .getDisplayLanguage(java.util.Locale.ENGLISH)
+                .lowercase().takeIf { it.isNotBlank() && it != "japanese" }
+        }
+        .toSet() + setOf(
+            // Names sources write that Locale spells otherwise
+            // or that are not ISO display names.
+            "mandarin", "cantonese", "filipino", "tagalog",
+            "brazilian", "latino", "castilian"
+        )
+}
+
+/** Language codes a dub audio track may carry (ISO 639-1/2,
+ *  Japanese ja/jpn excluded). Only a bare code value matches,
+ *  read by its primary subtag ("en-US" -> en). */
+private val DUB_LANGUAGE_CODES: Set<String> = setOf(
+    "en", "eng", "hi", "hin", "te", "tel", "ta", "tam",
+    "ml", "mal", "kn", "kan", "bn", "ben", "mr", "mar",
+    "pa", "pan", "ur", "urd", "gu", "guj", "or", "ori",
+    "as", "asm", "es", "spa", "pt", "por", "fr", "fra",
+    "de", "deu", "it", "ita", "ru", "rus", "ar", "ara",
+    "id", "ind", "th", "tha", "vi", "vie", "ko", "kor",
+    "zh", "zho", "chi", "tl", "fil", "tr", "tur", "pl",
+    "pol", "nl", "nld", "sv", "swe", "da", "dan", "no",
+    "nor", "fi", "fin", "cs", "ces", "hu", "hun", "ro",
+    "ron", "uk", "ukr", "el", "ell", "he", "heb", "fa",
+    "fas", "ms", "msa", "my", "mya", "km", "khm", "si",
+    "sin", "ne", "nep", "ps", "pus", "sw", "swa"
+)
+
+/**
  * Sub-type from the source's own server title (1.22.7, rows
  * 69-71): the extension API has no hard-sub flag, so the words
  * the site itself shows (SUB / DUB / H-SUB servers) are parsed
  * here, once. Hard wins over sub ("H-SUB" contains "SUB").
- * No marker + separate subtitle files = soft; no marker and
- * no files = "" (the source didn't say — never guessed).
+ * 1.22.8 (row 77): a dub carried as separate audioTracks with
+ * no dub word in the title fell through to the subtitle-files
+ * fallback and was labelled Soft sub. Dub evidence from the
+ * audio tracks' own lang words ([audioTrackIsDub]) now wins
+ * over that fallback — but never over an explicit title
+ * marker: a server the source itself calls SUB stays Soft
+ * (its dub audio file is an Audio-menu option, and the
+ * default playback is still the original audio + subs), and
+ * H-SUB stays Hard. No marker + Japanese/original audio +
+ * subtitle files = soft; no marker and no files = "" (the
+ * source didn't say — never guessed).
  */
-internal fun parseSubType(title: String, hasSubtitleFiles: Boolean): String {
+internal fun parseSubType(
+    title: String,
+    hasSubtitleFiles: Boolean,
+    audioTrackLangs: List<String> = emptyList()
+): String {
     val s = title.lowercase()
     return when {
         Regex("""\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|burned[- ]?in)\b""")
@@ -237,10 +372,48 @@ internal fun parseSubType(title: String, hasSubtitleFiles: Boolean): String {
         Regex("""\bdub(bed)?\b""").containsMatchIn(s) -> "dub"
         Regex("""\b(soft\s?-?sub|sub(titles?|bed|s)?)\b""")
             .containsMatchIn(s) -> "soft"
+        audioTrackLangs.any { audioTrackIsDub(it) } -> "dub"
         hasSubtitleFiles -> "soft"
         else -> ""
     }
 }
+
+/**
+ * Skip Intro/Outro pill visibility (1.22.8, row 78): the
+ * pill is part of the player controls. [chromeWanted] is the
+ * one controls-visibility truth (controlsVisible + lock +
+ * PiP + loading + error + resume terms), so tap-off and the
+ * auto-hide hide pill and controls together on both faces,
+ * and tap-on inside the interval brings both back.
+ * Auto-skip keeps its own rule (no pill ever, segment
+ * skipped) and an open overlay (settings/episodes/sources/
+ * next card) still outranks the pill.
+ */
+/** Which 50-block of the episodes panel holds [current]
+ *  (1.22.8): the panel opens on the playing episode's
+ *  block, never block 0 with the claimant uncomposed.
+ *  Current absent (special/decimal numbering): the nearest
+ *  block at-or-before it, else the first. Empty list: 0. */
+internal fun episodeRangeFor(
+    episodeNumbers: List<Int>,
+    current: Int
+): Int {
+    if (episodeNumbers.isEmpty()) return 0
+    val chunks = episodeNumbers.chunked(50)
+    val exact = chunks.indexOfFirst { current in it }
+    if (exact >= 0) return exact
+    val before = chunks.indexOfLast { chunk ->
+        chunk.any { it < current }
+    }
+    return if (before >= 0) before else 0
+}
+
+internal fun skipPillVisible(
+    chromeWanted: Boolean,
+    hasActiveSkip: Boolean,
+    autoSkip: Boolean,
+    overlayOpen: Boolean
+): Boolean = chromeWanted && hasActiveSkip && !autoSkip && !overlayOpen
 
 /** Plain group name for a sub-type ("" = the source didn't say). */
 internal fun subTypeLabel(subType: String): String = when (subType) {
@@ -317,7 +490,14 @@ private fun Video.toLink(baseUrl: String?): VideoLink? {
     // made usable is skipped by the caller (per-item tolerance) —
     // one malformed link never kills the whole list.
     val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(videoUrl, baseUrl) ?: return null
-    val subType = parseSubType(videoTitle, subtitleTracks.isNotEmpty())
+    // 1.22.8 (row 77): the audio tracks' own lang words ride
+    // into the parse, so a dub carried as separate audio is
+    // grouped/labelled Dub, never Soft sub by fallback.
+    val subType = parseSubType(
+        videoTitle,
+        subtitleTracks.isNotEmpty(),
+        audioTracks.map { it.lang }
+    )
     return VideoLink(
         url = url,
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
@@ -1091,6 +1271,61 @@ private fun Modifier.focusTrap(): Modifier =
     this.focusGroup().focusProperties {
         exit = { FocusRequester.Cancel }
     }
+
+/** Panel activity observer (1.22.8): reports pointer
+ *  activity inside an open panel WITHOUT consuming it
+ *  (Initial pass), so touch browsing restarts the 15 s
+ *  auto-close exactly as remote keys do via the root
+ *  preview. Fresh-review fix: a long drag/scroll or a
+ *  hovering pointer (air-mouse) is activity too — the
+ *  down-only observer let the panel auto-close mid-drag.
+ *  Move/scroll reports are throttled to one per 2 s so a
+ *  drag cannot recompose the player per pointer event;
+ *  the 15 s window only needs the restart, not the stream. */
+private fun Modifier.panelActivityObserver(
+    onActivity: () -> Unit
+): Modifier = this.pointerInput(onActivity) {
+    awaitPointerEventScope {
+        var lastMoveReportMs = 0L
+        while (true) {
+            val event = awaitPointerEvent(
+                androidx.compose.ui.input.pointer.PointerEventPass.Initial
+            )
+            val down = event.changes.any {
+                it.pressed && !it.previousPressed
+            }
+            if (down) {
+                lastMoveReportMs =
+                    event.changes.firstOrNull()?.uptimeMillis ?: 0L
+                onActivity()
+            } else if (
+                event.type ==
+                androidx.compose.ui.input.pointer.PointerEventType.Move ||
+                event.type ==
+                androidx.compose.ui.input.pointer.PointerEventType.Scroll
+            ) {
+                // Drag (pressed move), hover move and wheel
+                // scroll all count; position must actually
+                // change for a move, so a resting pointer's
+                // duplicate events never keep the panel open.
+                val moved = event.changes.any {
+                    it.position != it.previousPosition
+                }
+                val nowMs =
+                    event.changes.firstOrNull()?.uptimeMillis ?: 0L
+                if ((moved ||
+                        event.type ==
+                        androidx.compose.ui.input.pointer
+                            .PointerEventType.Scroll) &&
+                    nowMs - lastMoveReportMs >= 2_000L
+                ) {
+                    lastMoveReportMs = nowMs
+                    onActivity()
+                }
+            }
+        }
+    }
+}
 
 /** AniList road: resolve by AniList id + episode number. */
 /** Which player core currently owns fullscreen state
@@ -1871,6 +2106,11 @@ private fun PlayerCore(
     // the 5 s auto-hide clock (navigating the pills used
     // to hide the chrome mid-travel).
     var controlsTick by remember { mutableStateOf(0) }
+    // Panel activity (1.22.8): any key (root preview) or
+    // touch inside an open panel restarts the 15 s panel
+    // auto-close — browsing a panel must not close it
+    // mid-choice on either face.
+    var panelActivityTick by remember { mutableStateOf(0) }
     // Per-show playback speed (Round 1): a speed chosen while
     // watching a show is remembered FOR THAT SHOW (the
     // player_sub_pref_$mediaId precedent) and restored when it
@@ -1911,6 +2151,19 @@ private fun PlayerCore(
     // resize / subtitle choices from PlayerPrefs.
     var tracks by remember { mutableStateOf<Tracks?>(null) }
     var audioPick by remember { mutableStateOf(-1) }
+    // Dub label = playback (fresh-review fix): picking a
+    // Dub-labelled server auto-picks its dub audio track;
+    // picking Soft/Hard returns to the original audio.
+    // [serverAudioIntent] carries that intent into
+    // onTracksChanged, where embedded tracks first exist;
+    // [manualAudioThisSession]/[manualAudioLang] remember a
+    // deliberate Audio-menu pick, which outranks the
+    // Soft/Hard return (and names the dub language a Dub
+    // pick should prefer). Auto-picks never write per-show
+    // memory, so switch-back is clean.
+    var serverAudioIntent by remember { mutableStateOf<String?>(null) }
+    var manualAudioThisSession by remember { mutableStateOf(false) }
+    var manualAudioLang by remember { mutableStateOf<String?>(null) }
     var subSize by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1)) }
     // Read in composition (1.22.7): a subtitle colour/background
     // pick recomposes the core so the AndroidView update
@@ -2535,6 +2788,50 @@ private fun PlayerCore(
         }
     }
 
+    /**
+     * A server the viewer picked becomes current (quality
+     * pick, source pick): set the audio intent from its
+     * label and the separate-file pick that goes with it.
+     * Dub -> its dub audio file (preferred languages first);
+     * Soft/Hard -> original (-1), unless the viewer picked
+     * audio manually this session, whose dub file rides by
+     * language; unknown type -> the shipped preserve-by-
+     * language. Per-show memory / preferred language still
+     * re-apply in onTracksChanged and win over the
+     * Soft/Hard return there. Embedded-track intent is
+     * finished in onTracksChanged (tracks don't exist yet).
+     */
+    fun applyServerAudioIntent(link: VideoLink, prevDubLang: String?) {
+        serverAudioIntent = serverAudioIntentFor(link.subType)
+        val memoryLang = showAudioKey
+            ?.let { prefs.getString(it, null) }
+            ?.removePrefix("ext:")?.removePrefix("lang:")
+            ?.takeIf { it.isNotBlank() && it != "orig" }
+        audioPick = when (serverAudioIntent) {
+            "dub" -> dubAudioPickIndex(
+                link.audioUrls.map { it.first },
+                listOfNotNull(
+                    manualAudioLang?.takeIf { it != "orig" },
+                    memoryLang,
+                    prefAudioLang.takeIf { it.isNotBlank() }
+                )
+            )
+            "original" -> if (manualAudioThisSession &&
+                prevDubLang != null
+            ) {
+                link.audioUrls.indexOfFirst { it.first == prevDubLang }
+            } else {
+                -1
+            }
+            else -> if (prevDubLang == null) {
+                -1
+            } else {
+                link.audioUrls.indexOfFirst { it.first == prevDubLang }
+            }
+        }
+        if (audioPick >= 0) mergeFallbackUsed = false
+    }
+
     fun prepare(
         link: VideoLink,
         startAtMs: Long,
@@ -2790,20 +3087,17 @@ private fun PlayerCore(
                         hlsRetriedIndex = -1
                         untypedRetriedIndex = -1
                         mergeFallbackUsed = false
-                        // Keep the dub pick only when the new
-                        // source carries a separate audio file
-                        // under the SAME language name (doubt
-                        // review: keeping the same SLOT played a
-                        // different language's dub, and rode over
-                        // an "original audio" memory). Absent ->
-                        // original; per-show memory re-picks by
-                        // language from the new stream's tracks.
-                        audioPick = if (oldDubLang == null) {
-                            -1
-                        } else {
-                            outcome.videos[0].audioUrls.map { it.first }
-                                .indexOf(oldDubLang)
-                        }
+                        // Label = playback (fresh-review fix):
+                        // the picked source's first server sets
+                        // the audio intent — Dub plays its dub
+                        // track, Soft/Hard returns to original
+                        // unless a manual pick this session /
+                        // memory / preferred language wins in
+                        // onTracksChanged. Unknown type keeps
+                        // the dub by language name, never slot.
+                        applyServerAudioIntent(
+                            outcome.videos[0], oldDubLang
+                        )
                         streamError = null
                         showSourceOffer = false
                         prefetchLaunched = false
@@ -3104,6 +3398,7 @@ private fun PlayerCore(
                     // the video's own audio (nothing to do).
                     val audioMemory = showAudioKey?.let { prefs.getString(it, null) }
                     var memoryApplied = false
+                    var memorySelectedLang: String? = null
                     if (audioMemory != null && audioMemory != "orig") {
                         if (audioMemory.startsWith("ext:") && link != null) {
                             val lang = audioMemory.removePrefix("ext:")
@@ -3113,8 +3408,10 @@ private fun PlayerCore(
                                 mergeFallbackUsed = false
                                 prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
                                 memoryApplied = true
+                                memorySelectedLang = lang
                             } else if (idx >= 0) {
                                 memoryApplied = true
+                                memorySelectedLang = lang
                             }
                         } else if (audioMemory.startsWith("lang:")) {
                             val lang = audioMemory.removePrefix("lang:")
@@ -3136,6 +3433,7 @@ private fun PlayerCore(
                                             )
                                             .build()
                                     memoryApplied = true
+                                    memorySelectedLang = lang
                                     break
                                 }
                             }
@@ -3154,6 +3452,7 @@ private fun PlayerCore(
                     // own audio on its own (the 1.1.6 machinery),
                     // so preferring a dub at start is safe.
                     var prefApplied = false
+                    var prefSelectedLang: String? = null
                     if (!memoryApplied && audioMemory == null &&
                         prefAudioLang.isNotBlank() && link != null
                     ) {
@@ -3166,6 +3465,8 @@ private fun PlayerCore(
                                 prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
                             }
                             prefApplied = true
+                            prefSelectedLang =
+                                link.audioUrls[extIdx].first
                         } else {
                             for (g in audioGroups) {
                                 var hit = -1
@@ -3187,12 +3488,197 @@ private fun PlayerCore(
                                             )
                                             .build()
                                     prefApplied = true
+                                    prefSelectedLang =
+                                        g.getTrackFormat(hit).language
+                                            ?: g.getTrackFormat(hit).label
                                     break
                                 }
                             }
                         }
                     }
-                    if (!memoryApplied && !prefApplied) {
+                    // Server-label intent (fresh-review fix,
+                    // label = playback): a picked Dub server
+                    // plays its dub track, a picked Soft/Hard
+                    // server returns to the original audio.
+                    // Precedence: a manual Audio-menu pick
+                    // this session and per-show memory /
+                    // preferred language win over the
+                    // Soft/Hard return; an explicit Dub pick
+                    // still beats an "orig" memory. Consumed
+                    // once per prepared item; re-prepare paths
+                    // clear it first so it can never loop.
+                    var intentApplied = false
+                    val intent = serverAudioIntent
+                    if (intent != null && link != null) {
+                        val embedded = mutableListOf<
+                            Triple<Tracks.Group, Int, String>>()
+                        val embeddedSelected = mutableSetOf<Int>()
+                        for (g in audioGroups) {
+                            for (t in 0 until g.length) {
+                                if (!g.isTrackSupported(t)) continue
+                                val fmt = g.getTrackFormat(t)
+                                if (g.isTrackSelected(t)) {
+                                    embeddedSelected += embedded.size
+                                }
+                                embedded += Triple(
+                                    g, t,
+                                    listOfNotNull(fmt.language, fmt.label)
+                                        .joinToString(" ")
+                                )
+                            }
+                        }
+                        fun overrideEmbedded(pos: Int) {
+                            val (g, t, _) = embedded[pos]
+                            exoPlayer.trackSelectionParameters =
+                                exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(
+                                        C.TRACK_TYPE_AUDIO, false
+                                    )
+                                    .setOverrideForType(
+                                        TrackSelectionOverride(
+                                            g.mediaTrackGroup, listOf(t)
+                                        )
+                                    )
+                                    .build()
+                        }
+                        val preferredLangs = listOfNotNull(
+                            manualAudioLang?.takeIf { it != "orig" },
+                            audioMemory
+                                ?.removePrefix("ext:")
+                                ?.removePrefix("lang:")
+                                ?.takeIf {
+                                    it.isNotBlank() && it != "orig"
+                                },
+                            prefAudioLang.takeIf { it.isNotBlank() }
+                        )
+                        val memoryOrPrefLang =
+                            memorySelectedLang ?: prefSelectedLang
+                        val memoryOrPrefIsDub = memoryOrPrefLang
+                            ?.let { audioTrackIsDub(it) } == true
+                        when (intent) {
+                            "dub" -> {
+                                val extDubPlaying = audioPick >= 0 &&
+                                    link.audioUrls
+                                        .getOrNull(audioPick)
+                                        ?.let { audioTrackIsDub(it.first) } ==
+                                    true
+                                if (extDubPlaying || memoryOrPrefIsDub) {
+                                    intentApplied = true
+                                } else {
+                                    val extIdx = dubAudioPickIndex(
+                                        link.audioUrls.map { it.first },
+                                        preferredLangs
+                                    )
+                                    if (extIdx >= 0) {
+                                        if (audioPick != extIdx) {
+                                            audioPick = extIdx
+                                            mergeFallbackUsed = false
+                                            serverAudioIntent = null
+                                            prepare(
+                                                link,
+                                                maxOf(
+                                                    exoPlayer
+                                                        .currentPosition
+                                                        .coerceAtLeast(0L),
+                                                    pendingSeekMs
+                                                ),
+                                                exoPlayer.playWhenReady
+                                            )
+                                        }
+                                        intentApplied = true
+                                    } else {
+                                        val pos = dubAudioPickIndex(
+                                            embedded.map { it.third },
+                                            preferredLangs
+                                        )
+                                        if (pos >= 0) {
+                                            overrideEmbedded(pos)
+                                            intentApplied = true
+                                        }
+                                    }
+                                }
+                            }
+                            "original" -> when {
+                                manualAudioThisSession -> {
+                                    val manual = manualAudioLang
+                                    if (manual != null &&
+                                        manual != "orig" &&
+                                        audioPick < 0
+                                    ) {
+                                        val pos = embedded
+                                            .indexOfFirst {
+                                                languageMatches(
+                                                    manual, it.third
+                                                )
+                                            }
+                                        if (pos >= 0) {
+                                            overrideEmbedded(pos)
+                                            intentApplied = true
+                                        }
+                                    } else if (manual == "orig") {
+                                        val pos =
+                                            originalAudioPickIndex(
+                                                embedded.map { it.third }
+                                            )
+                                        if (pos >= 0) {
+                                            overrideEmbedded(pos)
+                                            intentApplied = true
+                                        }
+                                    } else {
+                                        // Manual separate-file dub
+                                        // preserved by language at
+                                        // pick time.
+                                        intentApplied = audioPick >= 0
+                                    }
+                                }
+                                memoryApplied || prefApplied -> {
+                                    // Per-show memory / preferred
+                                    // language wins over the
+                                    // Soft/Hard return.
+                                    intentApplied = true
+                                }
+                                audioPick >= 0 -> {
+                                    audioPick = -1
+                                    serverAudioIntent = null
+                                    prepare(
+                                        link,
+                                        maxOf(
+                                            exoPlayer.currentPosition
+                                                .coerceAtLeast(0L),
+                                            pendingSeekMs
+                                        ),
+                                        exoPlayer.playWhenReady
+                                    )
+                                    intentApplied = true
+                                }
+                                else -> {
+                                    // Selector landed on a dub
+                                    // track by default: return
+                                    // to the named original.
+                                    val pos = originalAudioPickIndex(
+                                        embedded.map { it.third }
+                                    )
+                                    val selectedIsDub =
+                                        embeddedSelected.any {
+                                            audioTrackIsDub(
+                                                embedded[it].third
+                                            )
+                                        }
+                                    if (pos >= 0 && selectedIsDub) {
+                                        overrideEmbedded(pos)
+                                        intentApplied = true
+                                    }
+                                }
+                            }
+                        }
+                        if (serverAudioIntent == intent) {
+                            serverAudioIntent = null
+                        }
+                    }
+                    if (!memoryApplied && !prefApplied &&
+                        !intentApplied
+                    ) {
                         val anySelected = audioGroups.any { g ->
                             (0 until g.length).any { g.isTrackSelected(it) }
                         }
@@ -3298,6 +3784,9 @@ private fun PlayerCore(
                     // episode (the 1.1.6 breakage).
                     audioPick >= 0 && !mergeFallbackUsed -> {
                         mergeFallbackUsed = true
+                        // The dub file itself failed: intent
+                        // must not re-pick it on the retry.
+                        serverAudioIntent = null
                         audioPick = -1
                         playerNote = "That audio track wouldn't play — switched to the video's own audio."
                         if (failedLink != null) {
@@ -3549,12 +4038,26 @@ private fun PlayerCore(
 
     // Menus hide at 15 s (spec §3.7): an open panel left alone
     // closes itself; the episodes panel rides the same rule.
-    LaunchedEffect(settingsOpen, episodesOpen, sourcesOpen) {
+    LaunchedEffect(
+        settingsOpen, episodesOpen, sourcesOpen,
+        controlsTick, panelActivityTick
+    ) {
         if (settingsOpen || episodesOpen || sourcesOpen) {
             delay(15_000)
             settingsOpen = false
             episodesOpen = false
             sourcesOpen = false
+        }
+    }
+
+    // Episodes panel opens on the playing episode's block
+    // (1.22.8): sync on every open, so the current row —
+    // the panel's focus claimant — is always composed.
+    LaunchedEffect(episodesOpen) {
+        if (episodesOpen) {
+            episodeRange = episodeRangeFor(
+                episodeNumbers, episodeNumber
+            )
         }
     }
 
@@ -3821,6 +4324,19 @@ private fun PlayerCore(
     }
 
     fun selectAudio(option: TrackOption) {
+        // A deliberate Audio-menu pick outranks server-label
+        // intent for the rest of this session (fresh-review
+        // fix): Soft/Hard switch-back keeps it, a Dub pick
+        // prefers its language. Any pending intent is done.
+        manualAudioThisSession = true
+        serverAudioIntent = null
+        manualAudioLang = when {
+            option.externalAudioIndex >= 0 -> currentLink
+                ?.audioUrls?.map { it.first }
+                ?.elementAtOrNull(option.externalAudioIndex)
+            option.externalAudioIndex == -1 -> "orig"
+            else -> option.format?.language ?: option.format?.label
+        }
         // Per-show memory (1.2.0, R5) is written BEFORE any
         // re-prepare, so the once-per-item application that the
         // prepare triggers re-applies THIS choice, never a stale
@@ -4029,12 +4545,16 @@ private fun PlayerCore(
     )
     // When the pill's interval ends while the pill holds focus,
     // focus goes home to the seek bar — it never dies with the
-    // pill (see skipPillFocused).
+    // pill (see skipPillFocused). 1.22.8 (row 78): the pill
+    // only exists while the controls show, so the seek bar is
+    // claimed only then; with controls hidden the anchor
+    // already holds focus (anchorParked) and a claim here
+    // would target a disposed seek bar.
     LaunchedEffect(activeSkip) {
         if (activeSkip != null) lastSkip = activeSkip
         if (activeSkip == null && skipPillFocused) {
             skipPillFocused = false
-            seekGate.claim()
+            if (controlsVisible) seekGate.claim()
         }
     }
     // Auto-skip (Round 1): with the Settings switch on, entering
@@ -4104,6 +4624,31 @@ private fun PlayerCore(
             seekGate.claim()
         }
     }
+    // 1.22.8 (row 78): the skip pill rides the chrome now, so
+    // hiding the controls (tap off, 5 s auto-hide, lock, PiP,
+    // loading/error/resume) hides the pill in the same frame.
+    // A hidden pill must never hold or steal D-pad focus: if
+    // it held focus, hand it to the always-composed anchor
+    // (the controls-hidden resting place — anchorParked also
+    // claims it on tap-off/auto-hide; this covers the hides
+    // anchorParked does not, e.g. loading while controls were
+    // up). Overlays that own focus (settings/episodes/sources,
+    // next card, resume prompt) are never stolen from — the
+    // pill is gated off under them already, so it cannot be
+    // the focused node then. The pill never claims focus on
+    // reappear (1.17.9); controls returning claim the seek
+    // bar via the effect above.
+    LaunchedEffect(chromeWanted) {
+        if (!chromeWanted && skipPillFocused) {
+            skipPillFocused = false
+            if (isTv && !settingsOpen && !sourcesOpen &&
+                !episodesOpen && !nextCardVisible &&
+                resumePrompt == null
+            ) {
+                controlsAnchorGate.claim()
+            }
+        }
+    }
     var chromeMounted by remember { mutableStateOf(false) }
     LaunchedEffect(chromeWanted) {
         if (chromeWanted) {
@@ -4158,10 +4703,15 @@ private fun PlayerCore(
         // Park focus on the anchor whenever nothing else should
         // hold it: the controls are hidden (the 5 s auto-hide has
         // disposed the focused seek bar) and no overlay is up.
+        // 1.22.8 (row 78): no skip-interval term here any more.
+        // The pill used to stay visible/focusable with controls
+        // hidden, so the anchor yielded during a manual skip
+        // interval; the pill now hides WITH the controls, so
+        // the anchor parks (and takes focus off the exiting
+        // pill) even inside an intro/outro.
         anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible &&
-            resumePrompt == null &&
-            (activeSkip == null || autoSkipFor(activeSkip?.type)) && streamError == null,
+            resumePrompt == null && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
         // anchor's click IS the pause gesture — the TV chrome
         // has never carried a play/pause button (TvChromeBottomBar's
@@ -4191,6 +4741,7 @@ private fun PlayerCore(
             if (nextCardVisible && !nextCardStopped) {
                 nextCardStopped = true
             }
+            panelActivityTick++
             if (isTv) {
                 controlsTick++
                 // 1.22.2 CRITICAL focus fix: an arrow press
@@ -5165,6 +5716,7 @@ private fun PlayerCore(
                 }
             ) {
                 PlayerSettingsPanel(
+                    onActivity = { panelActivityTick++ },
                     initialExpanded = settingsSection,
                     isTv = isTv,
                     episodeLabel = episodeLabel,
@@ -5181,18 +5733,20 @@ private fun PlayerCore(
                     onQuality = { idx ->
                         if (idx != currentIndex && idx in videos.indices) {
                             val link = videos[idx]
-                            // Dub preserved by language name,
-                            // never by slot (see switchSource).
+                            // Label = playback (fresh-review
+                            // fix): Dub auto-picks its dub
+                            // audio track, Soft/Hard returns
+                            // to original (manual pick this
+                            // session / memory / preferred
+                            // language win in onTracksChanged);
+                            // unknown type preserves the dub
+                            // by language name, never by slot.
                             val dubLang = videos
                                 .getOrNull(currentIndex)
                                 ?.audioUrls?.map { it.first }
                                 ?.elementAtOrNull(audioPick)
                             currentIndex = idx
-                            audioPick = if (dubLang == null) {
-                                -1
-                            } else {
-                                link.audioUrls.indexOfFirst { it.first == dubLang }
-                            }
+                            applyServerAudioIntent(link, dubLang)
                             // Sub/dub often rides as separate
                             // quality links: same truth rule as
                             // audio — player's position +
@@ -5340,14 +5894,17 @@ private fun PlayerCore(
                 TvSourcesPanel(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
-                    onSelect = { key -> switchSource(key) }
+                    onSelect = { key -> switchSource(key) },
+                    onDismiss = { sourcesOpen = false },
+                    onActivity = { panelActivityTick++ }
                 )
             } else {
                 PhoneSourcesPanel(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
                     onSelect = { key -> switchSource(key) },
-                    onDismiss = { sourcesOpen = false }
+                    onDismiss = { sourcesOpen = false },
+                    onActivity = { panelActivityTick++ }
                 )
             }
         }
@@ -5361,7 +5918,9 @@ private fun PlayerCore(
                     onSelect = { n ->
                         episodesOpen = false
                         onSelectEpisode?.invoke(n)
-                    }
+                    },
+                    onDismiss = { episodesOpen = false },
+                    onActivity = { panelActivityTick++ }
                 )
             } else {
                 PhoneEpisodesPanel(
@@ -5371,7 +5930,8 @@ private fun PlayerCore(
                         episodesOpen = false
                         onSelectEpisode?.invoke(n)
                     },
-                    onDismiss = { episodesOpen = false }
+                    onDismiss = { episodesOpen = false },
+                    onActivity = { panelActivityTick++ }
                 )
             }
         }
@@ -5408,19 +5968,25 @@ private fun PlayerCore(
         // Skip pill (1.3.0, Part B; OWN LAYER since 1.5.0):
         // while the play head is inside a length-matched skip
         // interval, this focusable pill offers the jump to the
-        // interval's end. It used to compose only inside the
-        // awake chrome (audit break 3): with the controls hidden
-        // — the normal state mid-episode — entering an intro
-        // showed nothing at all. Its layer is independent of
-        // chrome visibility now; the panel, the next-episode
-        // card, the resume prompt, loading and errors still
-        // outrank it. It animates in and out on the M3 tokens
-        // (fade + rise). Focus: it claims initial focus as it
-        // composes (the anchor yields while an interval is
-        // active — see anchorParked); when the interval passes,
-        // the hand-off effect on activeSkip sends focus home to
-        // the seek bar, and the anchor parks it when the chrome
-        // is hidden, so focus never dies with the pill.
+        // interval's end. 1.22.8 (row 78, owner's rule): the
+        // pill is part of the player controls — it shows only
+        // while the controls show (chromeWanted, which already
+        // carries controlsVisible + lock + PiP + loading +
+        // error + resume terms), so tap-off and the 5 s
+        // auto-hide take controls and pill together, and
+        // tap-on inside the interval brings both back. (The
+        // 1.5.0–1.22.7 layer was chrome-independent and the
+        // pill stayed on screen with controls off — the
+        // regression the owner reported.) The panel, the
+        // next-episode card and auto-skip still outrank it;
+        // auto-skip and lock gates are unchanged. It animates
+        // in and out on the M3 tokens (fade + rise), input off
+        // while exiting. Focus: it never claims focus on
+        // appear (1.17.9); when the interval passes or the
+        // chrome hides while it holds focus, the hand-off
+        // effects send focus to the seek bar / anchor, so
+        // focus never dies with the pill and a hidden pill
+        // never holds it.
         // 1.17.1 (Defect 5, owner's correction): the layer is
         // visible ONLY while an interval is active — 1.17.0's
         // gate carried `|| isTv` (to keep the MegaSkip pill
@@ -5435,10 +6001,16 @@ private fun PlayerCore(
         // only renders the label through the exit fade; it
         // never keeps the layer alive.
         AnimatedVisibility(
-            visible = !screenLocked && activeSkip != null && !autoSkipFor(activeSkip?.type) &&
-                !nextCardVisible && !settingsOpen &&
-                !episodesOpen && !sourcesOpen &&
-                !loading && streamError == null && resumePrompt == null,
+            // chromeWanted = controlsVisible && !screenLocked &&
+            // !inPip && !loading && no error && no resume
+            // prompt: one visibility truth for controls + pill.
+            visible = skipPillVisible(
+                chromeWanted = chromeWanted,
+                hasActiveSkip = activeSkip != null,
+                autoSkip = autoSkipFor(activeSkip?.type),
+                overlayOpen = nextCardVisible || settingsOpen ||
+                    episodesOpen || sourcesOpen
+            ),
             enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
                 slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
             exit = fadeOut(tween(200, easing = M3EmphasizedAccelerate)) +
@@ -5578,13 +6150,18 @@ private fun PlayerCore(
             ) {
                 Text(
                     "Up next",
-                    color = if (isTv) TvColors.Text else MaterialTheme.colorScheme.onSurfaceVariant,
+                    // TV card is black in both themes.
+                    color = if (isTv) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = if (isTv) su(16f) else 14.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                 )
                 Text(
                     "Episode ${episodeNumbers.firstOrNull { it > episodeNumber } ?: (episodeNumber + 1)}",
-                    color = Color.White,
+                    color = if (isTv) {
+                        Color.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     fontSize = if (isTv) su(16f) else 20.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     modifier = Modifier.padding(top = 4.dp)
@@ -5595,7 +6172,7 @@ private fun PlayerCore(
                     } else {
                         "Playing in $nextCountdown s — any key stops the countdown."
                     },
-                    color = if (isTv) Color.White.copy(alpha = 0.7f) else Color(0xFFCCCCCC),
+                    color = if (isTv) Color.White.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = if (isTv) su(13f) else 14.sp,
                     modifier = Modifier.padding(top = 6.dp)
                 )
@@ -5729,7 +6306,8 @@ private fun PlayerSettingsPanel(
     onDownloadEpisode: (() -> Unit)? = null,
     onExternalPlayer: (() -> Unit)? = null,
     onEpisodeList: (() -> Unit)? = null,
-    exiting: Boolean = false
+    exiting: Boolean = false,
+    onActivity: () -> Unit = {}
 ) {
     val focusRestore = remember { PanelFocusRestore() }
     val rowGates = remember { mutableMapOf<String, FocusGate>() }
@@ -5779,6 +6357,7 @@ private fun PlayerSettingsPanel(
                 .fillMaxHeight()
                 .width(if (isTv) du(420f) else 360.dp)
                 .background(Color(0xFF121216))
+                .panelActivityObserver(onActivity)
                 .focusTrap()
                 .focusProperties { canFocus = false }
                 .clickable(
@@ -5887,16 +6466,26 @@ private fun PlayerSettingsPanel(
                                 }
                             }
                             if (qualities.isEmpty()) {
+                                // Non-clickable note + a real
+                                // Close claimant (1.22.8): a
+                                // focusable row whose OK does
+                                // nothing is a dead button.
+                                item {
+                                    PlayerSettingsNote(
+                                        "Loading servers…",
+                                        isTv
+                                    )
+                                }
                                 item {
                                     PlayerSettingsRow(
-                                        label = "Loading servers…",
+                                        label = "Close",
                                         selected = false,
                                         isTv = isTv,
                                         claimFocus = quick,
-                                        onClick = {},
-                                        focusKey = "q:loading",
+                                        onClick = onDismiss,
+                                        focusKey = "q:close",
                                         focusRestore = focusRestore,
-                                        focusGate = gateFor("q:loading")
+                                        focusGate = gateFor("q:close")
                                     )
                                 }
                             }
@@ -6080,15 +6669,21 @@ private fun PlayerSettingsPanel(
                             }
                             if (audioOptions.isEmpty()) {
                                 item {
+                                    PlayerSettingsNote(
+                                        currentAudioLabel,
+                                        isTv
+                                    )
+                                }
+                                item {
                                     PlayerSettingsRow(
-                                        label = currentAudioLabel,
-                                        selected = true,
+                                        label = "Close",
+                                        selected = false,
                                         isTv = isTv,
                                         claimFocus = quick,
-                                        onClick = {},
-                                        focusKey = "aud:only",
+                                        onClick = onDismiss,
+                                        focusKey = "aud:close",
                                         focusRestore = focusRestore,
-                                        focusGate = gateFor("aud:only")
+                                        focusGate = gateFor("aud:close")
                                     )
                                 }
                             }
@@ -6153,17 +6748,24 @@ private fun PlayerSettingsPanel(
                         if (tracksReady && subtitleOptions.isEmpty()) {
                             // Hard subs: no soft choice exists —
                             // Off/Auto rows would be fake doors.
-                            // One claimable honest row instead.
+                            // Honest note + Close claimant
+                            // (1.22.8), never a dead OK row.
+                            item {
+                                PlayerSettingsNote(
+                                    "Hard subs (built into the video)",
+                                    isTv
+                                )
+                            }
                             item {
                                 PlayerSettingsRow(
-                                    label = "Hard subs (built into the video)",
-                                    selected = true,
+                                    label = "Close",
+                                    selected = false,
                                     isTv = isTv,
                                     claimFocus = quick,
-                                    onClick = {},
-                                    focusKey = "submode:hard",
+                                    onClick = onDismiss,
+                                    focusKey = "submode:close",
                                     focusRestore = focusRestore,
-                                    focusGate = gateFor("submode:hard")
+                                    focusGate = gateFor("submode:close")
                                 )
                             }
                         }
@@ -7321,7 +7923,8 @@ private fun TvChromeTopBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     title.ifBlank { episodeLabel },
-                    color = TvColors.Text,
+                    // Over the black top scrim in both themes.
+                    color = Color.White,
                     fontSize = su(26f),
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     maxLines = 2,
@@ -7665,7 +8268,7 @@ private fun TvControlPill(
 ) {
     var focused by remember { mutableStateOf(false) }
     val accent = AccentStore.current.color
-    val content = if (focused) Color(0xFF0B0B10) else Color.White
+    val content = if (focused) AccentStore.onColor else Color.White
     val focusScale by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (focused) 1.15f else 1f,
         animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
@@ -7736,11 +8339,48 @@ private fun TvEpisodesPanel(
     currentEpisode: Int,
     rangeIndex: Int,
     onRange: (Int) -> Unit,
-    onSelect: (Int) -> Unit
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit = {},
+    onActivity: () -> Unit = {}
 ) {
     val accent = AccentStore.current.color
     val ranges = remember(episodeNumbers) { episodeNumbers.chunked(50) }
     val safeRange = rangeIndex.coerceIn(0, (ranges.size - 1).coerceAtLeast(0))
+    // Initial claim fires ONCE per panel open (1.22.8):
+    // switching range chips must not let a re-composed
+    // current/first row steal focus back from the chip.
+    var initialClaimDone by remember { mutableStateOf(false) }
+    // Claimant below the fold (fresh-review HIGH): the
+    // current episode can sit deep in its 50-block, where
+    // the LazyColumn never composes it and the claim modifier
+    // never attaches — focus stranded under the panel. The
+    // list opens scrolled to the claimant and the claim is
+    // armed only after that scroll, so the claimant row is
+    // composed when it claims.
+    val initialChunk = ranges.getOrNull(safeRange) ?: emptyList()
+    val claimantIndex = initialChunk.indexOf(currentEpisode)
+        .takeIf { it >= 0 } ?: 0
+    val listState = androidx.compose.foundation.lazy
+        .rememberLazyListState(
+            initialFirstVisibleItemIndex =
+                if (initialChunk.isEmpty()) 0 else claimantIndex
+        )
+    var claimArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (initialChunk.isNotEmpty()) {
+            listState.scrollToItem(claimantIndex)
+        }
+        claimArmed = true
+    }
+    // A range-chip switch shows the new block from its top,
+    // not from the claimant's depth in the old block.
+    var rangeSeen by remember { mutableStateOf(safeRange) }
+    LaunchedEffect(safeRange) {
+        if (safeRange != rangeSeen) {
+            rangeSeen = safeRange
+            listState.scrollToItem(0)
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -7748,6 +8388,7 @@ private fun TvEpisodesPanel(
                 .fillMaxHeight()
                 .width(du(520f))
                 .background(Color.Black)
+                .panelActivityObserver(onActivity)
                 .focusTrap()
                 // 1.17.1 (Defect 1): the panel's right and
                 // bottom edges floor at the safe frame —
@@ -7761,7 +8402,8 @@ private fun TvEpisodesPanel(
         ) {
             Text(
                 "Episodes",
-                color = TvColors.Text,
+                // Panel is black in both themes.
+                color = Color.White,
                 fontSize = su(24f),
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
@@ -7801,7 +8443,7 @@ private fun TvEpisodesPanel(
                         ) {
                             Text(
                                 "${chunk.first()}–${chunk.last()}",
-                                color = if (chipFocused) Color(0xFF0B0B10) else Color.White,
+                                color = if (chipFocused) AccentStore.onColor else Color.White,
                                 fontSize = su(14f),
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                             )
@@ -7811,8 +8453,73 @@ private fun TvEpisodesPanel(
             }
             val chunk = ranges.getOrNull(safeRange) ?: emptyList()
             androidx.compose.foundation.lazy.LazyColumn(
+                state = listState,
                 modifier = Modifier.padding(top = du(18f))
             ) {
+                if (chunk.isEmpty()) {
+                    // No claimant row exists: Close is the
+                    // focusable landing, never a dead panel.
+                    item(key = "ep:close") {
+                        var closeFocused by remember {
+                            mutableStateOf(false)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = du(8f))
+                                .clip(
+                                    androidx.compose.foundation.shape
+                                        .RoundedCornerShape(du(10f))
+                                )
+                                .background(
+                                    if (closeFocused) {
+                                        Color.White
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                )
+                                .onFocusChanged {
+                                    closeFocused = it.isFocused
+                                }
+                                .then(
+                                    if (claimArmed &&
+                                        !initialClaimDone
+                                    ) {
+                                        Modifier
+                                            .tvClaimFocusUntilDelivered(
+                                                true
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        initialClaimDone = true
+                                    }
+                                }
+                                .clickable { onDismiss() }
+                                .padding(
+                                    horizontal = du(20f),
+                                    vertical = du(14f)
+                                ),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Close",
+                                color = if (closeFocused) {
+                                    Color(0xFF0B0B10)
+                                } else {
+                                    Color.White
+                                },
+                                fontSize = su(16f),
+                                fontWeight = androidx.compose.ui.text
+                                    .font.FontWeight.Medium
+                            )
+                        }
+                    }
+                }
                 items(chunk.size) { i ->
                     val n = chunk[i]
                     val current = n == currentEpisode
@@ -7854,14 +8561,28 @@ private fun TvEpisodesPanel(
                             // delivered — the single-shot
                             // claim could lose the race and
                             // leave focus on the chrome
-                            // UNDER the panel.
+                            // UNDER the panel. 1.22.8: when
+                            // the current episode is in NO
+                            // block (special numbering), the
+                            // first row of the open block is
+                            // the fallback claimant — focus
+                            // always lands inside the panel.
                             .then(
-                                if (current) {
+                                if (claimArmed && !initialClaimDone &&
+                                    (current ||
+                                        (currentEpisode !in episodeNumbers &&
+                                            i == 0))
+                                ) {
                                     Modifier.tvClaimFocusUntilDelivered(true)
                                 } else {
                                     Modifier
                                 }
                             )
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    initialClaimDone = true
+                                }
+                            }
                             .clickable { onSelect(n) }
                             .padding(horizontal = du(20f), vertical = du(14f)),
                         verticalAlignment = Alignment.CenterVertically
@@ -7908,10 +8629,38 @@ private fun TvEpisodesPanel(
 private fun TvSourcesPanel(
     options: List<PlayerSourceOption>,
     activeKey: String?,
-    onSelect: (String) -> Unit
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit = {},
+    onActivity: () -> Unit = {}
 ) {
     val accent = AccentStore.current.color
     val activeIndex = options.indexOfFirst { it.key == activeKey }
+    // Claimant (1.22.8): the active row when it can take
+    // focus, else the first AVAILABLE row — never an
+    // unavailable (non-clickable) row.
+    val claimantIndex = when {
+        activeIndex >= 0 && options[activeIndex].available ->
+            activeIndex
+        else -> options.indexOfFirst { it.available }
+    }
+    // Claimant below the fold (fresh-review HIGH): with many
+    // sources the active row can sit past the first screenful,
+    // uncomposed, its claim never attaching. Open scrolled to
+    // the claimant; arm the claim after the scroll. When NO
+    // source is available claimantIndex is -1 and the Close
+    // row below is the claimant instead.
+    val listState = androidx.compose.foundation.lazy
+        .rememberLazyListState(
+            initialFirstVisibleItemIndex =
+                claimantIndex.coerceAtLeast(0)
+        )
+    var claimArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (claimantIndex > 0) {
+            listState.scrollToItem(claimantIndex)
+        }
+        claimArmed = true
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -7919,6 +8668,7 @@ private fun TvSourcesPanel(
                 .fillMaxHeight()
                 .width(du(520f))
                 .background(Color.Black)
+                .panelActivityObserver(onActivity)
                 .focusTrap()
                 // 1.17.1 (Defect 1): the panel's right and
                 // bottom edges floor at the safe frame —
@@ -7932,13 +8682,91 @@ private fun TvSourcesPanel(
         ) {
             Text(
                 "Source",
-                color = TvColors.Text,
+                // Panel is black in both themes.
+                color = Color.White,
                 fontSize = su(24f),
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
             androidx.compose.foundation.lazy.LazyColumn(
+                state = listState,
                 modifier = Modifier.padding(top = du(18f))
             ) {
+                if (claimantIndex < 0) {
+                    // All unavailable (or none): Close is the
+                    // first, focusable claimant row — the
+                    // D-pad always lands inside the panel.
+                    item(key = "src:close") {
+                        var closeFocused by remember {
+                            mutableStateOf(false)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = du(8f))
+                                .clip(
+                                    androidx.compose.foundation.shape
+                                        .RoundedCornerShape(du(10f))
+                                )
+                                .background(
+                                    if (closeFocused) {
+                                        Color.White
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                )
+                                .onFocusChanged {
+                                    closeFocused = it.isFocused
+                                }
+                                .then(
+                                    if (claimArmed) {
+                                        Modifier
+                                            .tvClaimFocusUntilDelivered(
+                                                true
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable { onDismiss() }
+                                .padding(
+                                    horizontal = du(20f),
+                                    vertical = du(14f)
+                                ),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    "Close",
+                                    color = if (closeFocused) {
+                                        Color(0xFF0B0B10)
+                                    } else {
+                                        Color.White
+                                    },
+                                    fontSize = su(16f),
+                                    fontWeight = androidx.compose.ui
+                                        .text.font.FontWeight.Medium
+                                )
+                                Text(
+                                    "No source is available for " +
+                                        "this episode.",
+                                    color = if (closeFocused) {
+                                        Color(0xFF0B0B10)
+                                            .copy(alpha = 0.7f)
+                                    } else {
+                                        Color.White
+                                            .copy(alpha = 0.6f)
+                                    },
+                                    fontSize = su(13f),
+                                    modifier = Modifier
+                                        .padding(top = du(2f))
+                                )
+                            }
+                        }
+                    }
+                }
                 items(options.size) { i ->
                     val option = options[i]
                     val active = option.key == activeKey
@@ -7973,10 +8801,12 @@ private fun TvSourcesPanel(
                             )
                             .onFocusChanged { rowFocused = it.isFocused }
                             .then(
-                                if (active || (activeIndex < 0 && i == 0)) {
+                                if (claimArmed && i == claimantIndex) {
                                     // 1.17.1 (Item 8): retrying
                                     // claim, same reason as the
-                                    // Episodes panel above.
+                                    // Episodes panel above —
+                                    // armed after the open scroll
+                                    // so this row is composed.
                                     Modifier.tvClaimFocusUntilDelivered(true)
                                 } else {
                                     Modifier
@@ -8057,7 +8887,8 @@ private fun PhoneEpisodesPanel(
     episodeNumbers: List<Int>,
     currentEpisode: Int,
     onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onActivity: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
@@ -8072,6 +8903,7 @@ private fun PhoneEpisodesPanel(
                 .fillMaxHeight()
                 .width(300.dp)
                 .background(Color(0xFF121216))
+                .panelActivityObserver(onActivity)
                 .focusTrap()
                 .clickable(
                     interactionSource = remember {
@@ -8089,6 +8921,15 @@ private fun PhoneEpisodesPanel(
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
             androidx.compose.foundation.lazy.LazyColumn(
+                // Open at the playing episode, not episode 1
+                // (the TV panel's claimant scroll, touch form).
+                state = androidx.compose.foundation.lazy
+                    .rememberLazyListState(
+                        initialFirstVisibleItemIndex =
+                            episodeNumbers
+                                .indexOf(currentEpisode)
+                                .coerceAtLeast(0)
+                    ),
                 modifier = Modifier.padding(top = 8.dp)
             ) {
                 items(episodeNumbers.size) { i ->
@@ -8142,7 +8983,8 @@ private fun PhoneSourcesPanel(
     options: List<PlayerSourceOption>,
     activeKey: String?,
     onSelect: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onActivity: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
@@ -8156,6 +8998,7 @@ private fun PhoneSourcesPanel(
                 .fillMaxHeight()
                 .width(300.dp)
                 .background(com.xanyme.app.ui.theme.SurfaceDark)
+                .panelActivityObserver(onActivity)
                 .focusTrap()
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -8165,11 +9008,17 @@ private fun PhoneSourcesPanel(
         ) {
             Text(
                 "Source",
-                color = Color.White,
+                color = com.xanyme.app.ui.theme.TextPrimary,
                 fontSize = 22.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
             androidx.compose.foundation.lazy.LazyColumn(
+                state = androidx.compose.foundation.lazy
+                    .rememberLazyListState(
+                        initialFirstVisibleItemIndex = options
+                            .indexOfFirst { it.key == activeKey }
+                            .coerceAtLeast(0)
+                    ),
                 modifier = Modifier.padding(top = 8.dp)
             ) {
                 items(options.size) { i ->
@@ -8200,9 +9049,10 @@ private fun PhoneSourcesPanel(
                             Text(
                                 option.name,
                                 color = if (option.available) {
-                                    Color.White
+                                    com.xanyme.app.ui.theme.TextPrimary
                                 } else {
-                                    Color.White.copy(alpha = 0.45f)
+                                    com.xanyme.app.ui.theme.TextPrimary
+                                        .copy(alpha = 0.45f)
                                 },
                                 fontSize = 16.sp,
                                 fontWeight = if (active) {
@@ -8214,7 +9064,8 @@ private fun PhoneSourcesPanel(
                             if (option.note != null) {
                                 Text(
                                     option.note,
-                                    color = Color.White.copy(alpha = 0.6f),
+                                    color = com.xanyme.app.ui.theme.TextPrimary
+                                        .copy(alpha = 0.6f),
                                     fontSize = 13.sp,
                                     modifier = Modifier.padding(top = 2.dp)
                                 )

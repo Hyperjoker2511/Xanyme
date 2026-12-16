@@ -97,6 +97,7 @@ import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.components.tvRestoreFocusKey
 import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.trackFocusGate
 import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.tv.LocalTvShellFocus
@@ -776,6 +777,37 @@ fun SearchScreen(
 
 // ---- TV Search (1.15.0, spec §3.6 + C-B11) ----
 
+/**
+ * Whether hiding the TV keyboard may claim the first-result
+ * gate (fresh-review fix): the gate exists ONLY in the
+ * branch the results zone actually composes, so existence
+ * must mirror that branch order exactly — searching / error
+ * / blank query compose no result gate at all, Episodes
+ * (kind 1) composes it only when an episode TITLE matches
+ * the needle (streamingEpisodes merely existing composed
+ * the "No episode titles match" box), Series (kind 0) only
+ * with a non-empty grid. Anything else claims the reopen
+ * pill, which is always composed while the keyboard hides.
+ */
+internal fun searchHideClaimsFirstResult(
+    searching: Boolean,
+    error: Boolean,
+    query: String,
+    kind: Int,
+    resultsCount: Int,
+    episodeTitles: List<String>
+): Boolean {
+    if (searching || error || query.isBlank()) return false
+    return if (kind == 1) {
+        val needle = query.trim().lowercase()
+        needle.isNotEmpty() && episodeTitles.any {
+            it.lowercase().contains(needle)
+        }
+    } else {
+        resultsCount > 0
+    }
+}
+
 /** One small filter chip under the keyboard: height 24u, radius 8u, 12u text. */
 @Composable
 private fun TvSearchChip(
@@ -797,7 +829,7 @@ private fun TvSearchChip(
     ) {
         Text(
             label,
-            color = if (selected) androidx.compose.ui.graphics.Color.Black else TvColors.Text,
+            color = if (selected) AccentStore.onColor else TvColors.Text,
             fontSize = su(12f),
             fontWeight = FontWeight.SemiBold
         )
@@ -852,6 +884,53 @@ private fun TvSearchContent(
     // host's preferred AND fallback target (the field is
     // always composed on this page).
     val fieldGate = remember { FocusGate() }
+    // Keyboard-hide landing (1.22.8): hiding the zone
+    // disposed the focused node and stranded the D-pad,
+    // with no door back. Hide now claims the first result
+    // (or the reopen pill when there is none), and the
+    // pill reopens the zone claiming the field.
+    val firstResultGate = remember { FocusGate() }
+    val reopenGate = remember { FocusGate() }
+    var hideTick by remember { mutableStateOf(0) }
+    var reopenTick by remember { mutableStateOf(0) }
+    fun hideKeyboard() {
+        keyboardVisible = false
+        hideTick++
+    }
+    LaunchedEffect(hideTick) {
+        if (hideTick > 0 && !keyboardVisible) {
+            // Gate existence mirrors the composed branch
+            // (searchHideClaimsFirstResult); a claim that
+            // still cannot land (results changed under it)
+            // falls back to the reopen pill instead of
+            // waiting out the gate timeout stranded.
+            val claimFirst = searchHideClaimsFirstResult(
+                searching = searching,
+                error = error,
+                query = query,
+                kind = kind,
+                resultsCount = results.size,
+                episodeTitles = if (kind == 1) {
+                    results.flatMap { m ->
+                        m.streamingEpisodes.orEmpty()
+                            .mapNotNull { it.title }
+                    }
+                } else {
+                    emptyList()
+                }
+            )
+            if (!claimFirst ||
+                !firstResultGate.claim(timeoutMs = 1_500L)
+            ) {
+                reopenGate.claim()
+            }
+        }
+    }
+    LaunchedEffect(reopenTick) {
+        if (reopenTick > 0 && keyboardVisible) {
+            fieldGate.claim()
+        }
+    }
     val focusReporter = LocalTvFocusReporter.current
     val shellFocus = LocalTvShellFocus.current
 
@@ -867,7 +946,7 @@ private fun TvSearchContent(
                     if (keyboardVisible && event.key == Key.Back &&
                         event.type == KeyEventType.KeyDown
                     ) {
-                        keyboardVisible = false
+                        hideKeyboard()
                         true
                     } else {
                         false
@@ -904,7 +983,7 @@ private fun TvSearchContent(
                             .background(TvColors.Surface)
                             .border(
                                 if (fieldFocused) du(2f) else du(1f),
-                                if (fieldFocused) accent else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f),
+                                if (fieldFocused) accent else TvColors.Text.copy(alpha = 0.25f),
                                 fieldShape
                             )
                             .focusRequester(fieldGate.requester)
@@ -932,7 +1011,7 @@ private fun TvSearchContent(
                     TvKeyboard(
                         onChar = { ch -> onQueryChange(query + ch) },
                         onDelete = { onQueryChange(query.dropLast(1)) },
-                        onDone = { keyboardVisible = false }
+                        onDone = { hideKeyboard() }
                     )
                     Spacer(modifier = Modifier.height(du(16f)))
                     // Filter chips under the keyboard (height
@@ -983,7 +1062,44 @@ private fun TvSearchContent(
 
             // Results zone: the My List poster grid under the
             // one column rule, computed from the zone's own width.
-            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxSize()) {
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            if (!keyboardVisible) {
+                // The reopen door: always composed while the
+                // keyboard is hidden, so focus (and the
+                // viewer) can always get back to typing.
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = du(12f))
+                        .clip(RoundedCornerShape(du(999f)))
+                        .background(TvColors.Surface2)
+                        .tvFloatFocus(1.0f, RoundedCornerShape(du(999f)))
+                        .focusGate(reopenGate)
+                        .clickable {
+                            keyboardVisible = true
+                            reopenTick++
+                        }
+                        .padding(
+                            horizontal = du(18f),
+                            vertical = du(10f)
+                        )
+                ) {
+                    Text(
+                        if (query.isBlank()) {
+                            "⌨  Search anime…"
+                        } else {
+                            "⌨  $query"
+                        },
+                        color = TvColors.Text,
+                        fontSize = su(15f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            BoxWithConstraints(
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
                 val scale = LocalTvScale.current
                 val zoneWidthU = maxWidth.value / scale
                 val columns = tvGridColumns(posterSizeSettingCount(context), zoneWidthU)
@@ -1076,9 +1192,18 @@ private fun TvSearchContent(
                                 contentPadding = PaddingValues(vertical = du(12f)),
                                 verticalArrangement = Arrangement.spacedBy(du(10f))
                             ) {
-                                itemsIndexed(episodeHits, key = { i, it -> "ephit-${it.first.id}-${it.second}-$i" }) { _, (m, num, ep) ->
+                                itemsIndexed(episodeHits, key = { i, it -> "ephit-${it.first.id}-${it.second}-$i" }) { idx, (m, num, ep) ->
                                     Row(
                                         modifier = Modifier
+                                            .then(
+                                                if (idx == 0) {
+                                                    Modifier.focusGate(
+                                                        firstResultGate
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                             .fillMaxWidth()
                                             .tvRowFocus(true, RoundedCornerShape(du(12f)))
                                             .clip(RoundedCornerShape(du(12f)))
@@ -1145,12 +1270,17 @@ private fun TvSearchContent(
                             verticalArrangement = Arrangement.spacedBy(du(22f)),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            gridItemsIndexed(results, key = { i, it -> "search-${it.id}-$i" }) { _, m ->
+                            gridItemsIndexed(results, key = { i, it -> "search-${it.id}-$i" }) { idx, m ->
                                 TvMediaPosterCell(
                                     media = m,
                                     cellWidthU = cellWidthU,
                                     onClick = { onOpenDetails(m) },
-                                    onLongClick = { onLongClickMedia(m) }
+                                    onLongClick = { onLongClickMedia(m) },
+                                    modifier = if (idx == 0) {
+                                        Modifier.focusGate(firstResultGate)
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                             }
                             if (sourceResults.isNotEmpty()) {
@@ -1206,6 +1336,7 @@ private fun TvSearchContent(
                     }
                 }
             }
+            }
         }
         // Long-press poster actions (same dialogs as phone).
         actionMedia?.let { am ->
@@ -1233,7 +1364,10 @@ private fun TvSearchContent(
             route = "search",
             coordinator = shellFocus,
             preferredTargetGate = fieldGate,
-            fallbackAnchorGate = fieldGate,
+            // Distinct fallback (fresh review): the field
+            // disposes with the keyboard zone; the reopen
+            // pill is the always-composed anchor then.
+            fallbackAnchorGate = reopenGate,
             modifier = Modifier.fillMaxSize()
         ) { _ ->
             searchBody()

@@ -18,11 +18,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -137,10 +141,52 @@ fun HistoryScreen(
     // when they don't (both always composed in their case).
     val firstRowGate = remember { FocusGate() }
     val emptyGate = remember { FocusGate() }
+    // Distinct host fallback (fresh review): preferred and
+    // fallback were the SAME gate, so a claimant that never
+    // composed left the ladder with no second rung. The
+    // fallback gate rides the first row (always composed
+    // when rows exist, made focusable below) whenever the
+    // claimant is deeper in the list.
+    val fallbackRowGate = remember { FocusGate() }
+    // Claimant row (1.22.8): first focusable row, not
+    // blindly row 0 (a mediaId<=0 first row stranded it).
+    val claimIndex = historyClaimIndex(animeRows.map { it.mediaId })
     val shellFocus = LocalTvShellFocus.current
+    // Claimant below the fold (fresh review): many
+    // unopenable rows first can push the claimant past the
+    // first screenful, uncomposed, its gate never attaching.
+    // Scroll it into composition once on entry (only when it
+    // is not already visible, so the normal top-of-list
+    // landing never jumps); the host claim then lands on a
+    // composed row, with the first-row fallback behind it.
+    val listState = rememberLazyListState()
+    var claimScrollDone by remember { mutableStateOf(false) }
+    LaunchedEffect(claimIndex, animeRows.size) {
+        if (claimIndex > 0 && !claimScrollDone) {
+            var frames = 0
+            while (listState.layoutInfo.visibleItemsInfo.isEmpty() &&
+                frames < 30
+            ) {
+                withFrameNanos { }
+                frames++
+            }
+            // Lazy index: header item, then the rows (the
+            // empty-state item only composes when claim < 0).
+            val claimantLazyIndex = 1 + claimIndex
+            val visible = listState.layoutInfo.visibleItemsInfo
+                .map { it.index }
+            if (visible.isNotEmpty() &&
+                claimantLazyIndex !in visible
+            ) {
+                listState.scrollToItem(claimantLazyIndex)
+            }
+            claimScrollDone = true
+        }
+    }
 
     val historyList: @Composable () -> Unit = {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = sidePad),
@@ -174,11 +220,15 @@ fun HistoryScreen(
                 )
             }
         }
-        if (animeRows.isEmpty()) {
+        if (animeRows.isEmpty() || claimIndex < 0) {
             item {
                 Column {
                     Text(
-                        "Nothing here yet. Anime you watch will appear in this list.",
+                        if (animeRows.isEmpty()) {
+                            "Nothing here yet. Anime you watch will appear in this list."
+                        } else {
+                            "These entries can't be opened from here."
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = if (isTv) su(15f) else 15.sp,
                         modifier = Modifier.padding(top = 24.dp)
@@ -204,7 +254,10 @@ fun HistoryScreen(
                 }
             }
         }
-        itemsIndexed(animeRows, key = { _, e -> e.mediaId }) { index, entry ->
+        itemsIndexed(
+            animeRows,
+            key = { i, e -> "${e.mediaId}-$i" }
+        ) { index, entry ->
             val progress = progressByMedia[entry.mediaId]?.let { rows ->
                 rows.firstOrNull { it.episode == entry.episode } ?: rows.firstOrNull()
             }
@@ -213,8 +266,15 @@ fun HistoryScreen(
                 progress = progress,
                 watchedLabel = timeFormat.format(Date(entry.watchedAt)),
                 isTv = isTv,
-                claimFocus = isTv && index == 0,
-                gate = if (isTv && index == 0) firstRowGate else null,
+                claimFocus = isTv && index == claimIndex,
+                gate = when {
+                    isTv && index == claimIndex -> firstRowGate
+                    // First row carries the distinct fallback
+                    // gate while the claimant sits deeper.
+                    isTv && index == 0 && claimIndex > 0 ->
+                        fallbackRowGate
+                    else -> null
+                },
                 onClick = if (entry.mediaId > 0) {
                     { onOpenDetails(entry.mediaId) }
                 } else {
@@ -230,8 +290,16 @@ fun HistoryScreen(
         TvPageFocusHost(
             route = "history",
             coordinator = shellFocus,
-            preferredTargetGate = if (animeRows.isEmpty()) emptyGate else firstRowGate,
-            fallbackAnchorGate = if (animeRows.isEmpty()) emptyGate else firstRowGate,
+            preferredTargetGate = if (claimIndex < 0) emptyGate else firstRowGate,
+            // Always a DISTINCT gate from the preferred one:
+            // first-row fallback when the claimant is deep,
+            // otherwise the other state's gate (unattached
+            // then, and the host-group rung covers entry).
+            fallbackAnchorGate = when {
+                claimIndex > 0 -> fallbackRowGate
+                claimIndex == 0 -> emptyGate
+                else -> firstRowGate
+            },
             modifier = Modifier.fillMaxSize()
         ) { _ ->
             historyList()
@@ -275,7 +343,18 @@ private fun HistoryRow(
             .tvRowFocus(isTv, shape)
             .clip(shape)
             .background(SurfaceFill)
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .then(
+                when {
+                    onClick != null ->
+                        Modifier.clickable { onClick() }
+                    // Fallback-gate row (unopenable entry):
+                    // focusable so the host fallback can land
+                    // and D-pad travel can pass through it to
+                    // the real rows below.
+                    gate != null -> Modifier.focusable()
+                    else -> Modifier
+                }
+            )
             .padding(if (isTv) du(12f) else 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -345,6 +424,12 @@ private fun HistoryRow(
         }
     }
 }
+
+/** First row that can take focus (1.22.8): rows with
+ *  mediaId <= 0 have no click and cannot hold the claim —
+ *  the claimant is the first real row, or -1 when none. */
+internal fun historyClaimIndex(mediaIds: List<Int>): Int =
+    mediaIds.indexOfFirst { it > 0 }
 
 private fun historyClock(ms: Long): String {
     if (ms <= 0) return "0:00"

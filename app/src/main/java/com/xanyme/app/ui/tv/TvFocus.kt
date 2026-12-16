@@ -153,7 +153,7 @@ fun Modifier.tvFloatFocus(
                     }
                 }
                 translate(inset, inset) {
-                    drawPath(path, color = Color.White, alpha = a, style = Stroke(stroke))
+                    drawPath(path, color = TvColors.FocusRing, alpha = a, style = Stroke(stroke))
                 }
             }
         }
@@ -227,8 +227,8 @@ fun Modifier.tvBoxFocus(
     // black border + no wash — the default white border and
     // white 8% fill on a white button washed its text out
     // and hid focus entirely (owner TV photo).
-    focusedBorder: Color = Color.White,
-    focusedFill: Color = Color.White.copy(alpha = 0.08f)
+    focusedBorder: Color = TvColors.FocusRing,
+    focusedFill: Color = TvColors.FocusRing.copy(alpha = 0.08f)
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(

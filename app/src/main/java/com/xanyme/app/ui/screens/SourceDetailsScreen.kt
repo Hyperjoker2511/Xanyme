@@ -49,7 +49,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +78,7 @@ import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceVariantDark
+import com.xanyme.app.ui.theme.TextPrimary
 import com.xanyme.app.ui.theme.TextSecondary
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
@@ -584,7 +584,9 @@ fun SourceDetailsScreen(
                 ) {
                     Text(
                         "Back",
-                        color = Color.White,
+                        // Theme token, not white: white on the
+                        // Light page was invisible (fresh review).
+                        color = TextPrimary,
                         fontSize = 16.sp,
                         maxLines = 1,
                         softWrap = false
@@ -623,7 +625,7 @@ fun SourceDetailsScreen(
                 item {
                     Text(
                         "Episodes  •  ${episodes.size} episodes",
-                        color = Color.White,
+                        color = TextPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
@@ -736,7 +738,7 @@ fun SourceDetailsScreen(
             title = {
                 Text(
                     "Episode $n",
-                    color = Color.White,
+                    color = com.xanyme.app.ui.theme.TextPrimary,
                     fontSize = if (isTv) 24.sp else 20.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -770,7 +772,7 @@ fun SourceDetailsScreen(
                         shape = RoundedCornerShape(24.dp),
                         colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = Color.White
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -786,7 +788,7 @@ fun SourceDetailsScreen(
                         onClick = { epActionFor = null },
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
-                        Text("Cancel", color = Color.White, fontSize = 16.sp)
+                        Text("Cancel", color = TextPrimary, fontSize = 16.sp)
                     }
                 }
             },
@@ -846,7 +848,7 @@ internal fun SourceDetailsHeader(
                 // Designed placeholder, never a bare blue box.
                 Text(
                     title.trim().take(1).uppercase().ifBlank { "?" },
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = TextPrimary.copy(alpha = 0.85f),
                     fontSize = if (isTv) 40.sp else 32.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
@@ -856,7 +858,7 @@ internal fun SourceDetailsHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
-                color = Color.White,
+                color = TextPrimary,
                 fontSize = if (isTv) 28.sp else 24.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
@@ -871,7 +873,7 @@ internal fun SourceDetailsHeader(
             genre?.let { cleanSourceMeta(it) }?.takeIf { it.isNotBlank() }?.let { g ->
                 Text(
                     g,
-                    color = Color(0xFFCCCCCC),
+                    color = TextSecondary,
                     fontSize = if (isTv) 14.sp else 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -883,7 +885,7 @@ internal fun SourceDetailsHeader(
                 if (clean.isNotBlank()) {
                     Text(
                         text = clean,
-                        color = Color(0xFFCCCCCC),
+                        color = TextSecondary,
                         fontSize = 15.sp,
                         lineHeight = 22.sp,
                         maxLines = 3,
@@ -1023,7 +1025,7 @@ internal fun SourceEpisodeRow(
                 } else {
                     "Episode ${episodeLabel(ep.episode_number)}"
                 },
-                color = Color.White,
+                color = TextPrimary,
                 fontSize = if (isTv) 17.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = if (isTv) 1 else 2,
@@ -1152,7 +1154,7 @@ internal fun SourceWatchedToggle(
             Icon(
                 if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
                 contentDescription = if (isWatched) "Mark unwatched" else "Mark watched",
-                tint = if (isWatched) MaterialTheme.colorScheme.onPrimary else Color.White,
+                tint = if (isWatched) MaterialTheme.colorScheme.onPrimary else TextPrimary,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -1168,14 +1170,18 @@ internal fun SourceWatchedToggle(
             .size(48.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(
-                if (isWatched) Color.White else SurfaceVariantDark
+                // Primary, not white: a white pill vanished
+                // on the Light page (fresh review); in Dark
+                // the default accent IS white, unchanged.
+                if (isWatched) MaterialTheme.colorScheme.primary
+                else SurfaceVariantDark
             )
             .tvFocus(isTv, RoundedCornerShape(24.dp))
     ) {
         Icon(
             if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
             contentDescription = if (isWatched) "Mark unwatched" else "Mark watched",
-            tint = if (isWatched) Color.Black else Color.White,
+            tint = if (isWatched) MaterialTheme.colorScheme.onPrimary else TextPrimary,
             modifier = Modifier.size(22.dp)
         )
     }

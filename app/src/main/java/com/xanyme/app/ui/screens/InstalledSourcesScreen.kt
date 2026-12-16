@@ -50,6 +50,8 @@ import androidx.core.graphics.drawable.toBitmap
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionLoader
 import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.RepoIndex
+import com.xanyme.app.data.SourceUpdates
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SourceTestStore
@@ -65,6 +67,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The Installed Sources page (owner ruling, 1.1.9 — "just like
@@ -138,6 +141,61 @@ fun InstalledSourcesScreen(
     // (they start open, exactly as they rendered before the fix).
     var collapsedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+    // Pull-to-refresh (1.22.8, row 79): pulling this list down
+    // runs the same catalogue/update check the Manage-sources
+    // Refresh button runs (RepoIndex.fetchAll + the shared
+    // SourceUpdates verdict), with the same plain status line
+    // — the owner no longer has to open Manage sources just
+    // to check. Phone only (TV keeps the D-pad button there);
+    // Check all above is untouched. A failed check changes
+    // nothing on screen but the status words: the installed
+    // list is Room/registry truth and is never wiped by a
+    // refresh, here or in Manage sources.
+    var pullRefreshing by remember { mutableStateOf(false) }
+    var pullStatus by remember { mutableStateOf<String?>(null) }
+    fun refreshForUpdates() {
+        if (pullRefreshing) return
+        scope.launch {
+            pullRefreshing = true
+            pullStatus = "Checking for source updates…"
+            val fetched = withContext(Dispatchers.IO) { RepoIndex.fetchAll() }
+            pullStatus = if (fetched.isEmpty()) {
+                "Couldn't check for updates — check the connection and pull down again"
+            } else {
+                val repoByPkg = fetched.filter { it.pkg.isNotBlank() }
+                    .groupBy { it.pkg }
+                    .mapValues { it.value.first() }
+                val updates = withContext(Dispatchers.IO) {
+                    installed.filter { it.pkg.isNotBlank() }
+                        .distinctBy { it.pkg }
+                        .count { row ->
+                            val repo = repoByPkg[row.pkg]
+                            repo != null && SourceUpdates.isUpdateAvailable(
+                                row.version,
+                                if (row.versionCode > 0) {
+                                    row.versionCode
+                                } else {
+                                    ExtensionLoader.installedApkVersionCode(
+                                        context, row.pkg
+                                    )
+                                },
+                                repo.version,
+                                repo.versionCode
+                            )
+                        }
+                }
+                when {
+                    updates > 0 ->
+                        "$updates source update" +
+                            (if (updates == 1) "" else "s") +
+                            " available — open Manage sources to update"
+                    installed.isNotEmpty() -> "All sources up to date"
+                    else -> "No sources installed yet"
+                }
+            }
+            pullRefreshing = false
+        }
+    }
 
     val loaded = remember(installed) { LoadedExtensions.all() }
     // Installed DB row per loaded source, matched by name (the same
@@ -235,11 +293,14 @@ fun InstalledSourcesScreen(
             health is SourceStatus.Testing ->
                 "Checking…" to MaterialTheme.colorScheme.onSurfaceVariant
             test != null && test.allOk ->
-                "Working — passed its check" to Color.White
+                // onBackground, not white: invisible on
+                // the Light page (fresh review).
+                "Working — passed its check" to
+                    MaterialTheme.colorScheme.onBackground
             test != null ->
                 test.summaryLine() to MaterialTheme.colorScheme.error
             health is SourceStatus.Working ->
-                "Working" to Color.White
+                "Working" to MaterialTheme.colorScheme.onBackground
             health is SourceStatus.Failed ->
                 health.reason to MaterialTheme.colorScheme.error
             health is SourceStatus.Testing ->
@@ -249,6 +310,11 @@ fun InstalledSourcesScreen(
         }
     }
 
+    PhonePullToRefresh(
+        isTv = isTv,
+        isRefreshing = pullRefreshing,
+        onRefresh = { refreshForUpdates() }
+    ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -280,6 +346,13 @@ fun InstalledSourcesScreen(
                 }
                 OutlinedButton(
                     onClick = {
+                        if (loaded.isEmpty() ||
+                            healthStatuses.values.any {
+                                it is SourceStatus.Testing
+                            }
+                        ) {
+                            return@OutlinedButton
+                        }
                         // Re-run the four-leg check on every source.
                         scope.launch {
                             // Round 1: every source checks in
@@ -298,14 +371,14 @@ fun InstalledSourcesScreen(
                         }
                     },
                     // Round 1: while any check runs the button
-                    // says so and waits; the moment every check
-                    // lands (hard timeout included) it re-enables
-                    // — checking visibly ends. Rows stay tappable
+                    // says so and waits; checking visibly ends
+                    // when every check lands. Rows stay tappable
                     // throughout: selection is never blocked.
-                    enabled = loaded.isNotEmpty() &&
-                        healthStatuses.values.none {
-                            it is SourceStatus.Testing
-                        },
+                    // Never disabled (1.22.8): this button is
+                    // the page's initial-focus claimant, and a
+                    // disabled claimant (empty list / checking)
+                    // strands the D-pad. Guarded in onClick
+                    // instead, always focusable.
                     modifier = Modifier
                         .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
                         .tvFocus(isTv, RoundedCornerShape(24.dp))
@@ -323,6 +396,21 @@ fun InstalledSourcesScreen(
                         softWrap = false
                     )
                 }
+            }
+        }
+        // Pull-to-refresh status (1.22.8, row 79), phone
+        // only: the gesture's own hint until first pulled,
+        // then checking / updates / up to date / failed —
+        // the same words as Manage sources, never silent.
+        if (!isTv) {
+            item {
+                Text(
+                    pullStatus ?: "Pull down to check for source updates",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
             }
         }
         if (loaded.isEmpty()) {
@@ -390,7 +478,7 @@ fun InstalledSourcesScreen(
                     healthColor = when {
                         failed > 0 && working == 0 -> MaterialTheme.colorScheme.error
                         failed > 0 -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> Color.White
+                        else -> MaterialTheme.colorScheme.onBackground
                     }
                 }
                 // The row itself is InstalledEntryRow (next-patch
@@ -521,6 +609,7 @@ fun InstalledSourcesScreen(
             }
         }
     }
+    } // PhonePullToRefresh
 
     // Uninstall confirmation: the same shape and the same
     // safety as the management screen's — focus starts on
@@ -709,7 +798,9 @@ internal fun InstalledEntryRow(
                 } else {
                     Text(
                         name.trim().firstOrNull()?.uppercase() ?: "?",
-                        color = Color.White,
+                        // Letter tile sits on SurfaceVariantDark,
+                        // which is pale in Light: theme ink.
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )

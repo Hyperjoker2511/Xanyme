@@ -12,6 +12,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
@@ -265,7 +266,16 @@ fun AniListSignInPanel(
     var awaitingBrowserReturn by remember { mutableStateOf(false) }
     var lastTriedToken by remember { mutableStateOf<String?>(null) }
 
-    BackHandler { onDismiss() }
+    // Back closes the WebView FIRST (1.22.8), then the
+    // panel — one press must not throw away the whole
+    // sign-in when only the web page is in the way.
+    BackHandler {
+        if (showWebView) {
+            showWebView = false
+        } else {
+            onDismiss()
+        }
+    }
 
     fun recordFailure(summary: String, detail: String) {
         scope.launch {
@@ -701,15 +711,23 @@ fun AniListSignInPanel(
                         )
                     )
                 }
+                // Busy never disables (fresh review): this
+                // button is the TV claimant — disabling it
+                // while focused dumped D-pad focus. Guard
+                // the click, dim instead, keep focus.
                 Button(
-                    onClick = { if (isTv) openWebView() else openBrowser() },
-                    enabled = !busy,
+                    onClick = {
+                        if (!busy) {
+                            if (isTv) openWebView() else openBrowser()
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AccentStore.current.color,
                         contentColor = AccentStore.onColor
                     ),
                     shape = RoundedCornerShape(50.dp),
                     modifier = Modifier
+                        .alpha(if (busy) 0.55f else 1f)
                         .fillMaxWidth()
                         .height(60.dp)
                         .tvFocus(isTv, RoundedCornerShape(50.dp))
@@ -723,10 +741,10 @@ fun AniListSignInPanel(
                 }
                 if (!isTv && awaitingBrowserReturn) {
                     Button(
-                        onClick = { finishFromClipboard(manual = true) },
-                        enabled = !busy,
+                        onClick = { if (!busy) finishFromClipboard(manual = true) },
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
+                            .alpha(if (busy) 0.55f else 1f)
                             .height(52.dp)
                             .tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
@@ -739,9 +757,10 @@ fun AniListSignInPanel(
                 }
                 if (!isTv) {
                     TextButton(
-                        onClick = { openWebView() },
-                        enabled = !busy,
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                        onClick = { if (!busy) openWebView() },
+                        modifier = Modifier
+                            .alpha(if (busy) 0.55f else 1f)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
                         Text(
                             "Sign in inside Xanyme instead",
@@ -777,6 +796,7 @@ fun AniListSignInPanel(
                     )
                     Button(
                         onClick = {
+                            if (busy) return@Button
                             val candidate = tokenField.trim()
                             // The field is cleared after EVERY
                             // attempt, success or failure.
@@ -802,13 +822,13 @@ fun AniListSignInPanel(
                                 }
                             }
                         },
-                        enabled = !busy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
+                            .alpha(if (busy) 0.55f else 1f)
                             .height(52.dp)
                             .tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {

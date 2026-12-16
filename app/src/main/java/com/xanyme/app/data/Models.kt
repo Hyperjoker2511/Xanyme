@@ -166,7 +166,8 @@ data class VideoLink(
     // Separate audio files (usually dub), same list shape.
     val audioUrls: List<Pair<String, String>> = emptyList(),
     val hardSubbed: Boolean = false,
-    // Sub-type parsed from the source's server title (1.22.7):
+    // Sub-type parsed from the source's server title and its
+    // audio tracks' lang words (1.22.7, dub audio 1.22.8):
     // "hard" / "dub" / "soft" / "" (source didn't say).
     val subType: String = "",
     val resolution: Int? = null

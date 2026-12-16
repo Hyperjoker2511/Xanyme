@@ -36,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,7 +119,7 @@ fun PairingSearchDialog(
         title = {
             Text(
                 "Find it on ${source.name}",
-                color = Color.White,
+                color = com.xanyme.app.ui.theme.TextPrimary,
                 fontSize = if (isTv) 24.sp else 20.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -276,7 +275,7 @@ fun PairingSearchDialog(
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Text(
                                             anime.title,
-                                            color = Color.White,
+                                            color = com.xanyme.app.ui.theme.TextPrimary,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 2,
@@ -291,7 +290,7 @@ fun PairingSearchDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White) }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary) }
         },
         dismissButton = {}
     )

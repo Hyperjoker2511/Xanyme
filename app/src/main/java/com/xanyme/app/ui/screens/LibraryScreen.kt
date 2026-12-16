@@ -1099,7 +1099,7 @@ private fun TvLibraryContent(
                 ) {
                     Text(
                         "$label (${group.size})",
-                        color = if (selected) androidx.compose.ui.graphics.Color.Black else TvColors.Text,
+                        color = if (selected) AccentStore.onColor else TvColors.Text,
                         fontSize = su(15f),
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1149,9 +1149,11 @@ private fun TvLibraryContent(
                             .tvFloatFocus(1.02f)
                             .clip(
                                 RoundedCornerShape(
-                                    com.xanyme.app.ui.theme
-                                        .AppearanceStore
-                                        .cardRoundnessDp.dp
+                                    du(
+                                        com.xanyme.app.ui.theme
+                                            .AppearanceStore
+                                            .cardRoundnessDp.toFloat()
+                                    )
                                 )
                             )
                             .background(TvColors.Card)
@@ -1173,9 +1175,11 @@ private fun TvLibraryContent(
                                 .height(du(76f))
                                 .clip(
                                     RoundedCornerShape(
-                                        com.xanyme.app.ui.theme
-                                            .AppearanceStore
-                                            .cardRoundnessDp.dp
+                                        du(
+                                            com.xanyme.app.ui.theme
+                                                .AppearanceStore
+                                                .cardRoundnessDp.toFloat()
+                                        )
                                     )
                                 )
                                 .background(TvColors.Surface2)
@@ -1309,8 +1313,13 @@ internal fun TvMediaPosterCell(
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    // du()-scaled radius, consistent with TvPosterCard
+    // and this cell's du() width (fresh review).
     val posterShape = RoundedCornerShape(
-        com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp
+        du(
+            com.xanyme.app.ui.theme.AppearanceStore
+                .cardRoundnessDp.toFloat()
+        )
     )
     Column(
         modifier = Modifier
@@ -1326,7 +1335,7 @@ internal fun TvMediaPosterCell(
             modifier = modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .tvFloatFocus(1.06f)
+                .tvFloatFocus(1.06f, posterShape)
                 .clip(posterShape)
                 .background(TvColors.Surface2)
                 .then(

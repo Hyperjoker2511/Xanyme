@@ -141,7 +141,9 @@ fun SectionTitle(text: String, isTv: Boolean, modifier: Modifier = Modifier) {
     if (isTv) {
         Text(
             text = text,
-            color = androidx.compose.ui.graphics.Color.White,
+            // 1.22.8 audit: TV titles sit on TvColors.Bg —
+            // white vanished in Light theme.
+            color = com.xanyme.app.ui.tv.TvColors.Text,
             fontSize = 26.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
             modifier = modifier
@@ -181,7 +183,9 @@ fun PosterActionsDialog(
         title = {
             Text(
                 title,
-                color = androidx.compose.ui.graphics.Color.White,
+                // SurfaceDark is theme-aware (white in Light):
+                // the title follows it, never fixed white.
+                color = com.xanyme.app.ui.theme.TextPrimary,
                 fontSize = if (isTv) 26.sp else 20.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                 maxLines = 2,
@@ -403,7 +407,7 @@ fun Modifier.tvPackFocusRing(
         onDrawBehind {
             if (focused) {
                 translate(-off, -off) {
-                    drawPath(path, color = Color.White, style = Stroke(stroke))
+                    drawPath(path, color = com.xanyme.app.ui.tv.TvColors.FocusRing, style = Stroke(stroke))
                 }
             }
         }
@@ -1259,6 +1263,15 @@ object SafeMargins {
         prefs(context).edit().putInt(EXTRA_KEY, extra).apply()
     }
 
+    /** One calibration step (1.22.8): +/- [deltaDp], clamped
+     *  to the floor..MAX band — decrease is as legal as
+     *  increase, so an over-corrected frame can come back. */
+    fun steppedDp(candidateDp: Int, deltaDp: Int): Int =
+        (candidateDp + deltaDp).coerceIn(MIN_DP, MAX_DP)
+
+    /** The reset target: the design floor, no extra. */
+    fun resetDp(): Int = DESIGN_MIN_DP
+
     fun margin(context: android.content.Context, isTv: Boolean): Dp =
         if (isTv) storedDp(context).dp else 20.dp
 }
@@ -1319,7 +1332,7 @@ fun TvChip(
     ) {
         Text(
             label,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else androidx.compose.ui.graphics.Color.White,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else com.xanyme.app.ui.theme.TextPrimary,
             fontSize = if (isTv) 16.sp else 14.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
         )
