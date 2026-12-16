@@ -77,12 +77,48 @@ import org.json.JSONObject
 /**
  * QR sign-in (1.22.10): an OPTIONAL door beside signing in
  * on this device (WebView/browser) and code paste — none
- * is mandatory. TV shows the QR; phone approves AniList +
- * MyAnimeList in its browser and forwards one-time codes
- * encrypted over the home Wi-Fi; the TV exchanges them,
- * confirms the username, stores its own tokens, then sync
- * starts automatically (on login, on open, after watching).
+ * is mandatory. TV shows the QR; phone approves in its
+ * browser and forwards a one-time code encrypted over the
+ * home Wi-Fi; the TV exchanges it, confirms the username,
+ * stores its own tokens, then sync starts automatically
+ * (on login, on open, after watching).
+ *
+ * Scoped per tracker (1.22.15, owner TV proof): AniList
+ * sign-in has its OWN QR option and MyAnimeList its own —
+ * there is no combined QR door. A QR made from AniList
+ * sign-in can only sign in to AniList, and a MyAnimeList
+ * QR only to MyAnimeList: the phone panel shows only that
+ * tracker, and this panel refuses the other tracker's
+ * code outright (including from the no-app browser page,
+ * which is served by QrPairing and still lists both).
+ *
+ * How the scope reaches the phone: the pairing server and
+ * its deep link live in data/QrPairing.kt and carry no
+ * scope field, but they treat the session nonce as opaque
+ * and pass it through verbatim (QR -> browser page ->
+ * xanyme://pair deep link -> phone panel). So the scope
+ * rides as a nonce prefix minted here and read back by
+ * [QrPhonePanel] — both ends are in this file. The prefix
+ * is not a secret and changes nothing about the nonce's
+ * job: the random part is untouched, and every check
+ * (server nonce match, encryption, expiry) uses the whole
+ * string on both sides.
  */
+enum class QrTracker(val kind: String, val displayName: String) {
+    ANILIST("anilist", "AniList"),
+    MAL("mal", "MyAnimeList");
+
+    /** Nonce prefix carrying this scope to the phone. */
+    val noncePrefix: String get() = "$kind-"
+
+    val other: QrTracker get() = if (this == ANILIST) MAL else ANILIST
+}
+
+/** Scope minted into a pairing nonce, or null for a QR
+ *  made before scoping existed (phone shows both then,
+ *  exactly as it used to). */
+private fun qrTrackerFromNonce(nonce: String): QrTracker? =
+    QrTracker.entries.firstOrNull { nonce.startsWith(it.noncePrefix) }
 
 private sealed interface QrConfirm {
     data class Ani(val token: String, val userId: Int, val username: String) : QrConfirm
@@ -104,6 +140,7 @@ private fun qrBitmap(text: String, size: Int = 640): Bitmap? = runCatching {
 @Composable
 fun QrSignInPanel(
     isTv: Boolean,
+    tracker: QrTracker,
     onDismiss: () -> Unit,
     onAuthChanged: () -> Unit
 ) {
@@ -112,9 +149,16 @@ fun QrSignInPanel(
     val db = remember(context) { AppDatabase.get(context) }
     var regenerateTick by remember { mutableStateOf(0) }
     val host = remember { lanIpv4() }
+    // This panel now opens from each tracker's sign-in on
+    // BOTH faces; on a phone another phone does the
+    // approving, so the plain lines name the right device.
+    val deviceWord = if (isTv) "TV" else "phone"
     val session = remember(regenerateTick) {
         QrSession(
-            nonce = QrCrypto.randomNonce(),
+            // Scope prefix + the same random nonce as
+            // before (see QrTracker): the phone panel
+            // reads the scope back off this string.
+            nonce = tracker.noncePrefix + QrCrypto.randomNonce(),
             match = QrCrypto.matchDigits(),
             expiresAtMs = System.currentTimeMillis() + 5 * 60_000L,
             keyPair = QrCrypto.generateKeyPair(),
@@ -137,7 +181,7 @@ fun QrSignInPanel(
             secondsLeft = ((session.expiresAtMs - System.currentTimeMillis()) / 1000)
                 .toInt().coerceAtLeast(0)
             if (secondsLeft == 0) {
-                status = "That QR expired. Make a new one, or sign in on this TV instead."
+                status = "That QR expired. Make a new one, or sign in on this $deviceWord instead."
                 break
             }
             delay(1000)
@@ -145,11 +189,23 @@ fun QrSignInPanel(
     }
 
     fun handlePayload(kind: String, code: String?, state: String?, backup: String?) {
+        // Scoped QR (1.22.15): this QR signs in to ONE
+        // tracker only. The other tracker's code is
+        // refused here even if it arrives — the no-app
+        // browser page still lists both trackers, so this
+        // refusal is what makes the scope real on that
+        // road too. The library copy ("backup") is not a
+        // sign-in and stays available from either QR.
+        if (kind == tracker.other.kind) {
+            status = "This QR is only for ${tracker.displayName} sign-in. " +
+                "For ${tracker.other.displayName}, open its sign-in and use its own QR."
+            return
+        }
         // One payload at a time: while a confirm is waiting
         // on the TV, further payloads do not queue behind
         // it or replace it.
         if (confirm != null) {
-            status = "Confirm on this TV first, then send the next one."
+            status = "Confirm on this $deviceWord first, then send the next one."
             return
         }
         scope.launch {
@@ -219,12 +275,12 @@ fun QrSignInPanel(
             }
             runCatching { created.start() }
                 .onFailure {
-                    status = "Couldn't start pairing on this TV — sign in on this TV instead."
+                    status = "Couldn't start pairing on this $deviceWord — sign in on this $deviceWord instead."
                 }
             server = created
         } else {
-            status = "This TV isn't on Wi-Fi, so a phone can't reach it. " +
-                "Connect both to the same Wi-Fi, or sign in on this TV instead."
+            status = "This $deviceWord isn't on Wi-Fi, so the other phone can't reach it. " +
+                "Connect both to the same Wi-Fi, or sign in on this $deviceWord instead."
         }
         onDispose {
             runCatching { created?.stop() }
@@ -312,117 +368,176 @@ fun QrSignInPanel(
         }
     }
 
+    // Layout (1.22.15, owner TV proof: "QR cut off bottom
+    // can't scroll"): the old single column was taller
+    // than a TV viewport and nothing held D-pad focus, so
+    // the bottom buttons could never be reached. TV is
+    // now two columns that fit the viewport — QR and match
+    // numbers left, words and buttons right — Done holds
+    // initial focus, and the surface still scrolls as a
+    // safety net on smaller/overscanned screens (focus
+    // movement scrolls the focused button into view).
+    // Phone keeps the single scrolling column.
+    val qrText = server?.takeIf { secondsLeft > 0 }?.qrText()
+    val bmp = remember(qrText) { qrText?.let { qrBitmap(it) } }
+
+    val headerBlock: @Composable () -> Unit = {
+        Text(
+            if (isTv) "${tracker.displayName} sign-in with your phone"
+            else "${tracker.displayName} sign-in with another phone",
+            fontSize = 28.sp, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (isTv) {
+                "Optional — you can also sign in on this TV, or paste a code. " +
+                    "Scan with your phone camera, check the numbers match, " +
+                    "approve ${tracker.displayName} on the phone. " +
+                    "This QR signs in to ${tracker.displayName} only. " +
+                    "Your password never touches Xanyme, and this TV gets its own sign-in. " +
+                    "Phone and TV must be on the same Wi-Fi."
+            } else {
+                "Optional — you can also sign in on this phone, or paste a code. " +
+                    "Scan this with another phone's camera, check the numbers match, " +
+                    "approve ${tracker.displayName} there. " +
+                    "This QR signs in to ${tracker.displayName} only. " +
+                    "Your password never touches Xanyme, and this phone gets its own sign-in. " +
+                    "Both phones must be on the same Wi-Fi."
+            },
+            fontSize = 16.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    val qrBlock: @Composable () -> Unit = {
+        if (bmp != null) {
+            Box(
+                modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                    .background(Color.White).padding(14.dp)
+            ) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "${tracker.displayName} pairing QR code",
+                    modifier = Modifier.size(if (isTv) 248.dp else 240.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Match numbers: ${session.match}",
+            fontSize = 30.sp, fontWeight = FontWeight.ExtraBold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Text(
+            if (secondsLeft > 0) "QR works for ${secondsLeft / 60}:${"%02d".format(secondsLeft % 60)}"
+            else "QR expired",
+            fontSize = 15.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    val actionsBlock: @Composable () -> Unit = {
+        if (busy) {
+            Spacer(Modifier.height(8.dp))
+            Text("Working…", fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
+        }
+        status?.let {
+            Spacer(Modifier.height(10.dp))
+            Text(it, fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
+        }
+        confirm?.let { pending ->
+            val name = when (pending) {
+                is QrConfirm.Ani -> "AniList as ${pending.username}"
+                is QrConfirm.Mal -> "MyAnimeList as ${pending.exchanged.username}"
+                is QrConfirm.Backup -> "the library copy from your phone"
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                if (pending is QrConfirm.Backup) {
+                    "Copy library, history and settings from your phone to this $deviceWord? " +
+                        "It merges — nothing here is deleted."
+                } else {
+                    "Sign in on this $deviceWord to $name?"
+                },
+                fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(
+                    onClick = { finishConfirm() },
+                    modifier = Modifier.height(52.dp)
+                        .tvInitialFocusIf(isTv)
+                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                ) {
+                    Text(
+                        if (pending is QrConfirm.Backup) "Yes, copy" else "Yes, sign in",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        confirm = null
+                        status = "Cancelled — nothing was saved."
+                    },
+                    modifier = Modifier.height(52.dp)
+                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                ) { Text("Cancel") }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+                onClick = { regenerateTick++ },
+                modifier = Modifier.height(52.dp)
+                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+            ) { Text("New QR") }
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.height(52.dp)
+                    // Initial D-pad focus (and focus return
+                    // after a confirm closes): without a
+                    // focused button the remote could not
+                    // scroll this panel at all.
+                    .tvInitialFocusIf(isTv && confirm == null)
+                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+            ) { Text("Done", fontWeight = FontWeight.Bold) }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+
     Box(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                "Sign in with your phone",
-                fontSize = 28.sp, fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Optional — you can also sign in on this TV, or paste a code. " +
-                    "Scan with your phone camera, check the numbers match, " +
-                    "approve AniList and MyAnimeList on the phone. " +
-                    "Your password never touches Xanyme, and this TV gets its own sign-in. " +
-                    "Phone and TV must be on the same Wi-Fi.",
-                fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(16.dp))
-            val qrText = server?.takeIf { secondsLeft > 0 }?.qrText()
-            val bmp = remember(qrText) { qrText?.let { qrBitmap(it) } }
-            if (bmp != null) {
-                Box(
-                    modifier = Modifier.clip(RoundedCornerShape(16.dp))
-                        .background(Color.White).padding(16.dp)
-                ) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Pairing QR code",
-                        modifier = Modifier.size(if (isTv) 320.dp else 260.dp)
-                    )
+        if (isTv) {
+            Row(
+                modifier = Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 40.dp, vertical = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(36.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(0.9f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) { qrBlock() }
+                Column(modifier = Modifier.weight(1.1f)) {
+                    headerBlock()
+                    actionsBlock()
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "Match numbers: ${session.match}",
-                fontSize = 30.sp, fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Text(
-                if (secondsLeft > 0) "QR works for ${secondsLeft / 60}:${"%02d".format(secondsLeft % 60)}"
-                else "QR expired",
-                fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (busy) {
-                Spacer(Modifier.height(8.dp))
-                Text("Working…", fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
-            }
-            status?.let {
-                Spacer(Modifier.height(10.dp))
-                Text(it, fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
-            }
-            confirm?.let { pending ->
-                val name = when (pending) {
-                    is QrConfirm.Ani -> "AniList as ${pending.username}"
-                    is QrConfirm.Mal -> "MyAnimeList as ${pending.exchanged.username}"
-                    is QrConfirm.Backup -> "the library copy from your phone"
-                }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                headerBlock()
                 Spacer(Modifier.height(16.dp))
-                Text(
-                    if (pending is QrConfirm.Backup) {
-                        "Copy library, history and settings from your phone to this TV? " +
-                            "It merges — nothing here is deleted."
-                    } else {
-                        "Sign in on this TV to $name?"
-                    },
-                    fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = { finishConfirm() },
-                        modifier = Modifier.height(52.dp)
-                            .tvInitialFocusIf(isTv)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
-                    ) {
-                        Text(
-                            if (pending is QrConfirm.Backup) "Yes, copy" else "Yes, sign in",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            confirm = null
-                            status = "Cancelled — nothing was saved."
-                        },
-                        modifier = Modifier.height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
-                    ) { Text("Cancel") }
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
-                    onClick = { regenerateTick++ },
-                    modifier = Modifier.height(52.dp)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
-                ) { Text("New QR") }
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.height(52.dp)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
-                ) { Text("Done", fontWeight = FontWeight.Bold) }
+                qrBlock()
+                actionsBlock()
             }
         }
     }
@@ -444,6 +559,11 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     val malState = uri.getQueryParameter("ms").orEmpty()
     val expiresAt = uri.getQueryParameter("exp")?.toLongOrNull() ?: 0L
     val linkValid = remember(uriText) { isValidPairUri(uriText) }
+    // Which tracker this QR is for (1.22.15): minted into
+    // the nonce by QrSignInPanel. Null only for a QR made
+    // before scoping existed — both trackers show then,
+    // as they used to.
+    val tracker = remember(nonce) { qrTrackerFromNonce(nonce) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var copyLibrary by remember { mutableStateOf(false) }
@@ -455,6 +575,14 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     BackHandler { onDismiss() }
 
     fun send(kind: String, code: String? = null, state: String? = null, backup: String? = null) {
+        // Scoped QR: never even send the other tracker's
+        // code (the TV would refuse it anyway). The
+        // library copy is not a sign-in and still sends.
+        if (tracker != null && kind == tracker.other.kind) {
+            status = "This QR is only for ${tracker.displayName} sign-in. " +
+                "For ${tracker.other.displayName}, open its sign-in on the TV and scan its own QR."
+            return
+        }
         if (!linkValid) {
             status = "That pairing link isn't valid — scan the QR on your TV again."
             return
@@ -496,6 +624,9 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     val busRedirect by MalRedirectBus.redirects.collectAsState()
     LaunchedEffect(busRedirect) {
         val redirect = busRedirect ?: return@LaunchedEffect
+        // AniList-scoped QR: a MyAnimeList redirect is not
+        // this pairing's to forward or consume.
+        if (tracker == QrTracker.ANILIST) return@LaunchedEffect
         MalRedirectBus.consume()
         if (redirect.denied || redirect.code == null) {
             status = "MyAnimeList approval was cancelled — tap Approve to try again."
@@ -528,7 +659,11 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                 .padding(24.dp)
         ) {
             Text(
-                "Sign your TV in",
+                if (tracker != null) {
+                    "Sign your TV in to ${tracker.displayName}"
+                } else {
+                    "Sign your TV in"
+                },
                 fontSize = 26.sp, fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -550,12 +685,22 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
             }
             Text(
-                "Approve each account in your browser (you're probably already " +
-                    "signed in there). Codes go to the TV encrypted over your Wi-Fi; " +
-                    "the TV signs in itself and syncs automatically. " +
-                    "This is optional — signing in on the TV or pasting a code also works.",
+                if (tracker != null) {
+                    "Approve ${tracker.displayName} in your browser (you're probably " +
+                        "already signed in there). The code goes to the TV encrypted " +
+                        "over your Wi-Fi; the TV signs in itself and syncs automatically. " +
+                        "This QR is for ${tracker.displayName} only — " +
+                        "${tracker.other.displayName} has its own QR in its sign-in. " +
+                        "This is optional — signing in on the TV or pasting a code also works."
+                } else {
+                    "Approve each account in your browser (you're probably already " +
+                        "signed in there). Codes go to the TV encrypted over your Wi-Fi; " +
+                        "the TV signs in itself and syncs automatically. " +
+                        "This is optional — signing in on the TV or pasting a code also works."
+                },
                 fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (tracker != QrTracker.MAL) {
             Spacer(Modifier.height(18.dp))
             Button(
                 onClick = {
@@ -587,6 +732,8 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) { Text("2. Send copied AniList code to TV") }
+            }
+            if (tracker != QrTracker.ANILIST) {
             Spacer(Modifier.height(18.dp))
             Button(
                 onClick = {
@@ -601,6 +748,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) { Text("Approve MyAnimeList in browser", fontWeight = FontWeight.Bold) }
+            }
             Spacer(Modifier.height(18.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

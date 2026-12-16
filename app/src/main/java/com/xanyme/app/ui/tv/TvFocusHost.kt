@@ -175,9 +175,70 @@ class TvShellFocusCoordinator {
         }
     }
 
-    /** The rail Right link's target: the active page's host gate, attach-aware. */
+    /**
+     * The rail Right link's target: the active page's host
+     * gate, attach-aware. 1.22.15: with no page registered
+     * (mid-transition) this is Cancel — stay on the rail —
+     * never Default, whose geometric search could land on
+     * any focusable on screen (the "suddenly goes to nav /
+     * forgets place" class). The page's entry claim enters
+     * the page when it registers; Right works from then on.
+     */
     fun activePageHostGateOrDefault(): FocusRequester =
-        activePageHostGate?.requesterOrDefault() ?: FocusRequester.Default
+        activePageHostGate?.requesterOrDefault() ?: FocusRequester.Cancel
+
+    // ── Place memory (1.22.15, owner: "all pages suddenly
+    // goes to nav bar, forgets page/place"). The host's
+    // last-focused gate used to live in the host's own
+    // remember(route): navigating to another tab disposed
+    // the host and the place with it, and the claim ladder
+    // preferred the page's entry target over the last
+    // control anyway. The coordinator (shell-lifetime)
+    // now holds each route's last-focused gate, which
+    // token's claim already delivered there, and whether
+    // the rail currently holds focus — the three facts the
+    // host needs to return to the same place and to never
+    // steal focus back from a viewer driving the rail.
+    private val lastFocusedByRoute = mutableMapOf<String, FocusGate>()
+    private val deliveredTokenByRoute = mutableMapOf<String, Int>()
+
+    fun noteLastFocused(route: String, gate: FocusGate) {
+        lastFocusedByRoute[route] = gate
+    }
+
+    fun lastFocusedFor(route: String): FocusGate? =
+        lastFocusedByRoute[route]
+
+    fun noteClaimDelivered(route: String, token: Int) {
+        deliveredTokenByRoute[route] = token
+    }
+
+    fun claimDeliveredFor(route: String, token: Int): Boolean =
+        deliveredTokenByRoute[route] == token
+
+    private var railFocusCount: Int = 0
+
+    /**
+     * Bumped on every rail item focus GAIN. A row restore
+     * captures it when invoked and only claims focus if it
+     * is unchanged when the row lands — the viewer pressing
+     * Up/Down on the rail meanwhile (a new item gains
+     * focus) cancels the steal; Right (enter, focus stays)
+     * does not.
+     */
+    var railFocusGeneration: Int = 0
+        private set
+
+    val railFocused: Boolean get() = railFocusCount > 0
+
+    fun noteRailFocusChanged(focused: Boolean) {
+        if (focused) {
+            railFocusCount++
+            railFocusGeneration++
+        } else {
+            railFocusCount = (railFocusCount - 1).coerceAtLeast(0)
+        }
+    }
 
     // ── Diagnostics probes (deduped: the same key inside its
     // window is recorded once, so a probe can never flood
@@ -289,7 +350,15 @@ fun TvPageFocusHost(
     content: @Composable (onChildFocused: (FocusGate) -> Unit) -> Unit
 ) {
     val hostGate = remember(route) { FocusGate() }
-    val lastFocusedGate = remember(route) { mutableStateOf<FocusGate?>(null) }
+    // Seeded from the coordinator's place memory (1.22.15):
+    // a return to this tab starts from the control the
+    // viewer last used here, not from a blank slate. The
+    // gate may be detached (its page was disposed); the
+    // ladders below only claim it attached or via a LIVE
+    // restore, and otherwise fall through in order.
+    val lastFocusedGate = remember(route) {
+        mutableStateOf(coordinator.lastFocusedFor(route))
+    }
     var pageHasFocus by remember(route) { mutableStateOf(false) }
     var hostBounds by remember(route) { mutableStateOf<Rect?>(null) }
     val windowInfo = LocalWindowInfo.current
@@ -329,6 +398,22 @@ fun TvPageFocusHost(
         // outside control (Home's pill): no claim runs,
         // nothing to report.
         if (pageHasFocus || externalFocusHeldNow) return@LaunchedEffect
+        // 1.22.15: this token's claim already delivered once
+        // and the viewer has since taken the rail (Left from
+        // the page's first item): a re-run of this effect
+        // (preferred/fallback gate identity churn as data
+        // republishes) must never steal focus back off the
+        // rail. A FRESH token (route change, re-select) is
+        // not delivered yet, so entry still claims from the
+        // rail exactly as before; and if focus is nowhere
+        // (not page, not rail — a focused node was disposed
+        // under the viewer), the recovery claim still runs
+        // and returns to the last place.
+        if (coordinator.claimDeliveredFor(route, token) &&
+            coordinator.railFocused
+        ) {
+            return@LaunchedEffect
+        }
 
         hostGate.awaitAttached(500L)
         val claimStart = SystemClock.uptimeMillis()
@@ -346,7 +431,12 @@ fun TvPageFocusHost(
         // preferred target genuinely never appears
         // (error / empty), so it waits out this grace.
         val preferredGraceDeadline = claimStart + 2_500L
-        val deadline = claimStart +
+        // Var, not val (1.22.15): invoking a deep-row
+        // restore extends the deadline past its pending
+        // window — the old fixed 600 ms (no preferred gate)
+        // timed out before a 1.2 s restore could land, and
+        // the fallback then stole the return.
+        var deadline = claimStart +
             if (preferredTargetGate != null) 2_600L else 600L
         var triedKind: TvClaimTargetKind? = null
         var triedGate: FocusGate? = null
@@ -373,25 +463,38 @@ fun TvPageFocusHost(
                 break
             }
             val lastGate = lastFocusedGate.value
+            // LIVE restore only (1.22.15): a gate whose page
+            // was disposed scrolls nothing, so it must not
+            // hold the ladder in restore-pending while the
+            // preferred entry waits — the page's own identity
+            // memory (Home's row/poster record) is the return
+            // path then.
             val restorable = lastGate != null && !lastGate.isAttached &&
-                lastGate.restoreAction != null
+                lastGate.hasLiveRestore
             if (restorable && restoreInvokedAt == 0L) {
                 restoreInvokedAt = SystemClock.uptimeMillis()
+                deadline = maxOf(deadline, restoreInvokedAt + 2_200L)
                 runCatching { lastGate?.restoreAction?.invoke() }
             }
+            // No fallback stealing while a restore is in
+            // flight (row 129): the pending window covers a
+            // column scroll + row scroll + recomposition on
+            // the 2 GB box; only after it expires may the
+            // preferred/fallback rungs claim.
             val restorePending = restorable &&
-                SystemClock.uptimeMillis() - restoreInvokedAt < 1_200L
+                SystemClock.uptimeMillis() - restoreInvokedAt < 1_600L
             val rungGate: FocusGate? = when {
-                // A restorable last-focused row outranks the
-                // preferred entry: returning from the rail
-                // lands back on the row the viewer left.
-                lastGate?.isAttached == true &&
-                    lastGate.restoreAction != null -> lastGate
+                // The last place FIRST (1.22.15 — the ladder
+                // used to claim the preferred entry ahead of
+                // an attached last-focused control that had
+                // no restoreAction, so re-entering a page
+                // forgot where the viewer was): returning
+                // lands back on the control the viewer left,
+                // deep row or not.
+                lastGate?.isAttached == true -> lastGate
                 restorePending -> null
                 preferredTargetGate?.isAttached == true ->
                     preferredTargetGate
-                lastFocusedGate.value?.isAttached == true ->
-                    lastFocusedGate.value
                 // Preferred named but not composed yet:
                 // claim nothing this frame (see the grace
                 // note above) — never the fallback, never
@@ -437,12 +540,15 @@ fun TvPageFocusHost(
         }
         val settled = outcome ?: TvClaimOutcome(TvClaimOutcomeKind.TIMEOUT, triedKind, null)
         when (settled.kind) {
-            TvClaimOutcomeKind.DELIVERED -> coordinator.probeDeduped(
-                "claim:$route:delivered:${settled.target}", "Focus claim",
-                "Focus claim on $route: focus landed in the page (${settled.target})",
-                "The entry claim for token $token on $route delivered; the page " +
-                    "observed focus inside itself, on the ${settled.target} rung."
-            )
+            TvClaimOutcomeKind.DELIVERED -> {
+                coordinator.noteClaimDelivered(route, token)
+                coordinator.probeDeduped(
+                    "claim:$route:delivered:${settled.target}", "Focus claim",
+                    "Focus claim on $route: focus landed in the page (${settled.target})",
+                    "The entry claim for token $token on $route delivered; the page " +
+                        "observed focus inside itself, on the ${settled.target} rung."
+                )
+            }
             TvClaimOutcomeKind.TIMEOUT -> {
                 val rail = coordinator.lastFocusedRailBounds
                 val railText = if (rail != null) {
@@ -472,14 +578,24 @@ fun TvPageFocusHost(
         onClaimOutcome(settled)
     }
 
-    // Enter-restore attempts (fresh review): the first
-    // enter on a detached restorable row scrolls + stays;
-    // a SECOND enter must reach the fallback ladder
-    // (Refresh/preferred) instead of Cancel every time.
-    var restoreEnterGate by remember(route) { mutableStateOf<FocusGate?>(null) }
-    var restoreEnterAttempts by remember(route) { mutableStateOf(0) }
-    val reporter: (FocusGate) -> Unit = remember(route) {
-        { gate -> lastFocusedGate.value = gate }
+    // Enter-restore state (fresh review; time-windowed
+    // 1.22.15): the first enter on a detached restorable
+    // row scrolls + stays, and enters inside the restore's
+    // pending window keep staying — the old attempt count
+    // let a fast second Right fall through to the fallback
+    // (the row above / page top) while the scroll was
+    // still in flight. Only an enter AFTER the window,
+    // with the row still detached, reaches the fallback
+    // ladder instead of Cancel every time. Plain holder,
+    // not snapshot state: enter runs inside the framework's
+    // focus search, and writing state there recomposed the
+    // page mid-search.
+    val restoreEnter = remember(route) { RestoreEnterState() }
+    val reporter: (FocusGate) -> Unit = remember(route, coordinator) {
+        { gate ->
+            lastFocusedGate.value = gate
+            coordinator.noteLastFocused(route, gate)
+        }
     }
     Box(
         modifier = modifier
@@ -489,33 +605,56 @@ fun TvPageFocusHost(
             .focusRequester(hostGate.requester)
             .focusProperties {
                 enter = {
-                    // Detached but restorable last row: scroll
-                    // it back (its restore claims focus once
-                    // attached); stay this frame, never trap —
-                    // the fallback below is reached on the
-                    // next enter if the row never returns.
+                    // Detached but LIVE-restorable last row:
+                    // scroll it back (its restore claims focus
+                    // once attached, guarded so it cannot steal
+                    // from a viewer who drove the rail on);
+                    // stay this frame, never trap. Enters
+                    // inside the pending window stay too — no
+                    // fallback stealing while the scroll is in
+                    // flight (row 129); the fallback below is
+                    // reached only by an enter after the window
+                    // with the row still detached.
                     val last = lastFocusedGate.value
+                    val now = SystemClock.uptimeMillis()
+                    val restorePending = last != null &&
+                        !last.isAttached && last.hasLiveRestore &&
+                        restoreEnter.gate === last &&
+                        now - restoreEnter.invokedAtMs < 1_600L
                     if (last != null && !last.isAttached &&
-                        last.restoreAction != null &&
-                        !(restoreEnterGate === last &&
-                            restoreEnterAttempts >= 1)
+                        last.hasLiveRestore &&
+                        (restoreEnter.gate !== last || restorePending)
                     ) {
-                        if (restoreEnterGate !== last) {
-                            restoreEnterGate = last
-                            restoreEnterAttempts = 0
+                        if (restoreEnter.gate !== last) {
+                            restoreEnter.gate = last
+                            restoreEnter.invokedAtMs = now
+                            runCatching { last.restoreAction?.invoke() }
                         }
-                        restoreEnterAttempts += 1
-                        runCatching { last.restoreAction?.invoke() }
                         FocusRequester.Cancel
                     } else {
                     if (last == null || last.isAttached) {
-                        restoreEnterGate = null
-                        restoreEnterAttempts = 0
+                        restoreEnter.gate = null
+                        restoreEnter.invokedAtMs = 0L
                     }
+                    // Same place first, then the page's entry,
+                    // then its anchor — the stable rule on
+                    // every screen (1.22.15).
                     lastFocusedGate.value?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: preferredTargetGate?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: fallbackAnchorGate?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: if (enterFallbackStay) {
+                            // Stay-enter pages (Home): with no
+                            // named gate attached, enter STAYS
+                            // on the rail instead of geometric
+                            // search landing anywhere (1.22.15 —
+                            // this branch used to return Default
+                            // despite its name, one of the
+                            // sudden-jump paths). Left/Right and
+                            // the entry claim remain the roads
+                            // in; the claim's ladder claims the
+                            // first gate that attaches.
+                            FocusRequester.Cancel
+                        } else {
                             // 1.22.10 anti-trap audit: every
                             // named gate detached (scrolled
                             // lazy content) must never strand
@@ -527,16 +666,34 @@ fun TvPageFocusHost(
                             // deliberate-only controls are only
                             // reached when nothing else exists.
                             FocusRequester.Default
-                        } else {
-                            FocusRequester.Default
                         }
                     }
                 }
                 exit = { direction ->
-                    if (direction == FocusDirection.Left) {
-                        coordinator.railGateFor(route).requesterOrDefault()
-                    } else {
-                        FocusRequester.Default
+                    when (direction) {
+                        // Left from the page's boundary is the
+                        // ONE road to the nav bar, wired to
+                        // this route's rail item.
+                        FocusDirection.Left ->
+                            coordinator.railGateFor(route)
+                                .requesterOrDefault()
+                        // Enter/Exit are the framework's own
+                        // redirect directions (focus() re-enter
+                        // rides Enter — cancelling it killed
+                        // Left-to-rail in 1.22.13); never cancel.
+                        FocusDirection.Enter,
+                        FocusDirection.Exit -> FocusRequester.Default
+                        // Up/Down/Right at the page boundary
+                        // STAY (1.22.15, the stable rule every
+                        // screen): geometric exit used to find
+                        // the rail items below-left of a deep
+                        // poster and jump to the nav bar
+                        // mid-scroll. The host wraps the whole
+                        // page body, so nothing focusable the
+                        // viewer needs lives beyond these
+                        // edges except the rail — reached by
+                        // Left, as ruled.
+                        else -> FocusRequester.Cancel
                     }
                 }
             }
@@ -547,4 +704,11 @@ fun TvPageFocusHost(
             content(reporter)
         }
     }
+}
+
+/** Enter-restore bookkeeping for [TvPageFocusHost] (plain
+ *  holder — written inside the framework's focus search). */
+private class RestoreEnterState {
+    var gate: FocusGate? = null
+    var invokedAtMs: Long = 0L
 }

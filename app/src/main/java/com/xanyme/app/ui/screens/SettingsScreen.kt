@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
@@ -210,8 +209,8 @@ internal fun settingsSearchMatches(query: String, keywords: String): Boolean {
 /** Every searchable row's keywords, for the empty state. */
 internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "accounts sync anilist myanimelist tracker",
-    "anilist account sync sign in",
-    "myanimelist mal account sync sign in",
+    "anilist account sync sign in qr phone",
+    "myanimelist mal account sync sign in qr phone",
     "primary tracker anilist myanimelist",
     "playback autoplay auto-skip buffer cache audio",
     "autoplay next episode",
@@ -356,10 +355,10 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var malPanelOpen by remember { mutableStateOf(false) }
     var malAuthTick by remember { mutableStateOf(0) }
     BackHandler(enabled = malPanelOpen) { malPanelOpen = false }
-    // QR sign-in (1.22.10): optional third door beside
-    // sign-in here and code paste; none is mandatory.
-    var qrPanelOpen by remember { mutableStateOf(false) }
-    BackHandler(enabled = qrPanelOpen) { qrPanelOpen = false }
+    // QR sign-in (1.22.15): no combined QR door here any
+    // more — AniList sign-in and MyAnimeList sign-in each
+    // carry their OWN QR option inside their panels, so a
+    // QR can only ever sign in to its own tracker.
     var primaryTracker by remember { mutableStateOf(MalAuth.primaryTracker(context)) }
     // Accounts cards must show the signed-in state the moment
     // the viewer is back (browser sign-in completes while
@@ -498,7 +497,6 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             onOpenAniListPanel = { aniListPanelOpen = true },
             onAniListAuthChanged = { aniListAuthTick++ },
             onOpenMalPanel = { malPanelOpen = true },
-            onOpenQrPanel = { qrPanelOpen = true },
             onMalAuthChanged = { malAuthTick++ },
             onAutoSkipOpChange = {
                 autoSkipOp = it
@@ -662,7 +660,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) { phoneSection = null }
         }
         if (settingsMatches("accounts sync anilist myanimelist tracker") && sectionVisible("account")) item { SettingGroup("Account") }
-        if (settingsMatches("anilist account sync sign in") && sectionVisible("account")) item {
+        if (settingsMatches("anilist account sync sign in qr phone") && sectionVisible("account")) item {
             AniListDoor(
                 isTv = isTv,
                 authTick = aniListAuthTick,
@@ -671,28 +669,13 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 onAuthChanged = { aniListAuthTick++ }
             )
         }
-        if (settingsMatches("myanimelist mal account sync sign in") && sectionVisible("account")) item {
+        if (settingsMatches("myanimelist mal account sync sign in qr phone") && sectionVisible("account")) item {
             MalDoor(
                 isTv = isTv,
                 authTick = malAuthTick,
                 showGroup = false,
                 onOpenSignIn = { malPanelOpen = true },
                 onAuthChanged = { malAuthTick++ }
-            )
-        }
-        if (settingsMatches("qr sign in phone tv pair") && sectionVisible("account")) item {
-            androidx.compose.material3.OutlinedButton(
-                onClick = { qrPanelOpen = true },
-                modifier = Modifier.fillMaxWidth().height(54.dp)
-            ) {
-                Text("Sign in with phone QR (for a TV) — optional")
-            }
-            Text(
-                "Or sign in here, or paste a code — use whichever you like. " +
-                    "Sync runs automatically after sign-in, on open and after watching.",
-                fontSize = 13.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp)
             )
         }
         if (settingsMatches("primary tracker anilist myanimelist") && sectionVisible("account")) item {
@@ -1628,20 +1611,6 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             onDismiss = { malPanelOpen = false },
             onSignedIn = {
                 malPanelOpen = false
-                malAuthTick++
-            }
-        )
-    }
-    AnimatedVisibility(
-        visible = qrPanelOpen,
-        enter = fadeIn(tween(durationMillis = 300, easing = SettingsEmphasizedDecelerate)),
-        exit = fadeOut(tween(durationMillis = 200, easing = SettingsEmphasizedAccelerate))
-    ) {
-        QrSignInPanel(
-            isTv = isTv,
-            onDismiss = { qrPanelOpen = false },
-            onAuthChanged = {
-                aniListAuthTick++
                 malAuthTick++
             }
         )
@@ -2643,7 +2612,11 @@ private fun Modifier.tvHubLink(
                 // Not composed yet: scroll its item into the
                 // column and stay this press; the next press
                 // lands on it. Cancel, never geometric search.
-                runCatching { gate.restoreAction?.invoke() }
+                // Only a LIVE restore is invoked — a gate from
+                // a disposed hub visit scrolls nothing.
+                if (gate.hasLiveRestore) {
+                    runCatching { gate.restoreAction?.invoke() }
+                }
                 FocusRequester.Cancel
             }
         when (direction) {
@@ -2715,7 +2688,6 @@ private fun TvSettingsHub(
     onAniListAuthChanged: () -> Unit,
     onOpenMalPanel: () -> Unit,
     onMalAuthChanged: () -> Unit,
-    onOpenQrPanel: () -> Unit = {},
     onAutoSkipOpChange: (Boolean) -> Unit,
     onAutoSkipEdChange: (Boolean) -> Unit,
     onDeleteWatchedDownloadsChange: (Boolean) -> Unit,
@@ -2772,13 +2744,14 @@ private fun TvSettingsHub(
     val pageGate = remember { FocusGate() }
     // 1.22.13 row-by-row hub chain: one counted gate per
     // hub stop, in visual order — AniList actions, MAL
-    // actions, QR row, primary-tracker segments, then the
-    // six settings rows. hubGate stays the AniList main
-    // action (the entry claim's target, unchanged).
+    // actions, primary-tracker segments, then the six
+    // settings rows. (The combined QR row left in
+    // 1.22.15: each tracker sign-in carries its own QR
+    // option now.) hubGate stays the AniList main action
+    // (the entry claim's target, unchanged).
     val aniSignOutGate = remember { FocusGate() }
     val malGate = remember { FocusGate() }
     val malSignOutGate = remember { FocusGate() }
-    val qrGate = remember { FocusGate() }
     val primaryAniGate = remember { FocusGate() }
     val primaryMalGate = remember { FocusGate() }
     val backupGate = remember { FocusGate() }
@@ -2798,14 +2771,28 @@ private fun TvSettingsHub(
         page = target
     }
     val hubListState = rememberLazyListState()
+    // Restore liveness (1.22.15, the Home alive-holder
+    // pattern): the hub gates below can outlive this page
+    // in the coordinator's place memory; after a tab switch
+    // disposes Settings their restore scrolls a dead list,
+    // so the host must not wait on it (the returning visit
+    // seeds fresh gates). Within the page — hub list below
+    // the fold, or a sub-page open over the hub — this
+    // composition is alive and the deep restore stands.
+    val hubAlive = remember { booleanArrayOf(true) }
+    DisposableEffect(hubAlive) {
+        hubAlive[0] = true
+        onDispose { hubAlive[0] = false }
+    }
     // A chain neighbour below the fold is not composed:
     // its restore scrolls the hub item that holds it into
     // the column (item order in the hub LazyColumn below:
     // header, label, AniList card, spacer, MAL card,
-    // spacer, QR card, spacer, primary card, label,
-    // settings card, spacer).
+    // spacer, primary card, label, settings card,
+    // spacer).
     LaunchedEffect(hubListState) {
         fun restore(gate: FocusGate, item: Int) {
+            gate.restoreLive = { hubAlive[0] }
             gate.restoreAction = {
                 hubScope.launch {
                     runCatching { hubListState.scrollToItem(item) }
@@ -2816,15 +2803,14 @@ private fun TvSettingsHub(
         restore(aniSignOutGate, 2)
         restore(malGate, 4)
         restore(malSignOutGate, 4)
-        restore(qrGate, 6)
-        restore(primaryAniGate, 8)
-        restore(primaryMalGate, 8)
-        restore(backupGate, 10)
-        restore(sourcesGate, 10)
-        restore(playbackGate, 10)
-        restore(appearanceGate, 10)
-        restore(advancedGate, 10)
-        restore(aboutGate, 10)
+        restore(primaryAniGate, 6)
+        restore(primaryMalGate, 6)
+        restore(backupGate, 8)
+        restore(sourcesGate, 8)
+        restore(playbackGate, 8)
+        restore(appearanceGate, 8)
+        restore(advancedGate, 8)
+        restore(aboutGate, 8)
     }
     LaunchedEffect(page) {
         if (page != null) {
@@ -2839,7 +2825,9 @@ private fun TvSettingsHub(
             // it, scrolling its item back first when the
             // hub recomposed without it (below the fold).
             val returnGate = hubReturnGate
-            if (returnGate != null && !returnGate.isAttached) {
+            if (returnGate != null && !returnGate.isAttached &&
+                returnGate.hasLiveRestore
+            ) {
                 runCatching { returnGate.restoreAction?.invoke() }
             }
             (returnGate ?: hubGate).claim(1_500L)
@@ -2991,7 +2979,7 @@ private fun TvSettingsHub(
                             malGate,
                             Modifier.tvHubLink(
                                 up = hubGate,
-                                down = qrGate,
+                                down = primaryAniGate,
                                 left = if (malSignedIn) malSignOutGate else null,
                                 rightCancel = true
                             )
@@ -3000,7 +2988,7 @@ private fun TvSettingsHub(
                             malSignOutGate,
                             Modifier.tvHubLink(
                                 up = if (aniSignedIn) aniSignOutGate else hubGate,
-                                down = qrGate,
+                                down = primaryAniGate,
                                 right = malGate
                             )
                         ),
@@ -3025,32 +3013,13 @@ private fun TvSettingsHub(
                 }
                 item { Box(modifier = Modifier.height(du(10f))) }
                 item {
-                    TvSettingsCard {
-                        TvSettingRow(
-                            icon = Icons.Filled.QrCode2,
-                            title = "Sign in with phone",
-                            subtitle = "Optional QR door — or sign in on this TV, or paste a code. Sync is automatic after sign-in.",
-                            modifier = hubStop(
-                                qrGate,
-                                Modifier.tvHubLink(
-                                    up = malGate,
-                                    down = primaryAniGate,
-                                    left = shellFocus?.railGateFor("settings"),
-                                    rightCancel = true
-                                )
-                            )
-                        ) { onOpenQrPanel() }
-                    }
-                }
-                item { Box(modifier = Modifier.height(du(10f))) }
-                item {
                     TvPrimaryTrackerSegmented(
                         primaryTracker = primaryTracker,
                         onPrimaryTrackerChange = onPrimaryTrackerChange,
                         aniModifier = hubStop(
                             primaryAniGate,
                             Modifier.tvHubLink(
-                                up = qrGate,
+                                up = malGate,
                                 down = backupGate,
                                 right = primaryMalGate
                             )
@@ -3058,7 +3027,7 @@ private fun TvSettingsHub(
                         malModifier = hubStop(
                             primaryMalGate,
                             Modifier.tvHubLink(
-                                up = qrGate,
+                                up = malGate,
                                 down = backupGate,
                                 left = primaryAniGate,
                                 rightCancel = true

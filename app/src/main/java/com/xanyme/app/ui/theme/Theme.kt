@@ -99,18 +99,27 @@ val XanymeShapes = Shapes(
     extraLarge = RoundedCornerShape(32.dp)
 )
 
+// 1.22.15 (row 124): the dark scheme's colours are the
+// tokens' DARK values stated literally, not read back
+// through AppearanceStore.darkActive. A scheme built for
+// darkTheme=true must never be able to pick up a light
+// token (or the reverse) in a frame where the store and
+// the composition disagree — that mix is the faint-titles
+// photo. Values mirror BackgroundDark/SurfaceDark/
+// SurfaceVariantDark/TextPrimary/TextSecondary/DividerDark
+// in their dark, non-AMOLED state exactly.
 private fun darkColors(accent: Color, onAccent: Color) = darkColorScheme(
     primary = accent,
     onPrimary = onAccent,
-    background = BackgroundDark,
-    onBackground = TextPrimary,
-    surface = SurfaceDark,
-    onSurface = TextPrimary,
-    surfaceVariant = SurfaceVariantDark,
-    onSurfaceVariant = TextSecondary,
+    background = Color(0xFF050507),
+    onBackground = Color(0xFFF4F2FA),
+    surface = Color(0xFF101014),
+    onSurface = Color(0xFFF4F2FA),
+    surfaceVariant = Color(0xFF1B1B22),
+    onSurfaceVariant = Color(0xFFA7A3B8),
     secondary = accent,
     onSecondary = onAccent,
-    outline = DividerDark
+    outline = Color(0xFF23232B)
 )
 
 private fun lightColors(accent: Color, onAccent: Color) = lightColorScheme(
@@ -150,11 +159,12 @@ fun XanymeTheme(
             primary = accent,
             onPrimary = onAccent,
             background = Color.Black,
-            onBackground = TextPrimary,
+            // Literal dark token values (see darkColors).
+            onBackground = Color(0xFFF4F2FA),
             surface = Color(0xFF0A0A0A),
-            onSurface = TextPrimary,
+            onSurface = Color(0xFFF4F2FA),
             surfaceVariant = Color(0xFF1A1A1A),
-            onSurfaceVariant = TextSecondary,
+            onSurfaceVariant = Color(0xFFA7A3B8),
             secondary = accent,
             onSecondary = onAccent,
             outline = Color(0xFF222222)

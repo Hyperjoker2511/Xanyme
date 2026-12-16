@@ -4,6 +4,7 @@ import com.xanyme.app.ui.theme.AppearanceStore
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -13,6 +14,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -66,11 +68,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import coil.Coil
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.size.Precision
 import com.xanyme.app.data.Media
@@ -463,6 +470,153 @@ fun PosterActionsButton(
     }
 }
 
+/**
+ * The canonical small poster decode a hero/CW placeholder can
+ * point at (1.22.15, rows 123/124): Home rows decode covers
+ * into the 320x480 bucket (see [posterDecodeBucket]), so a
+ * hero asking Coil for that memory-cache entry as its
+ * placeholder paints the row's already-paid decode instantly
+ * instead of a blank box while its own larger decode runs.
+ * A miss is harmless — the title placeholder below shows.
+ */
+fun posterPlaceholderCacheKey(url: String?): String? =
+    url?.takeIf { it.isNotBlank() }?.let { "$it@320x480" }
+
+/**
+ * Poster decode buckets (1.22.15): the decode request is
+ * capped at the AniList cover's real ceiling (~460x650,
+ * stated as 460x690 for the 2:3 slot) and bucketed, so the
+ * same cover in the same bucket shares ONE memory-cache
+ * decode across rows instead of one entry per exact slot px,
+ * and no request ever asks Coil to upscale-decode past the
+ * source (the 1.22.13 EXACT full-slot requests did exactly
+ * that on the hero — ~6 MB bitmaps against a 24 MB cache).
+ */
+internal fun posterDecodeBucket(slotWidthPx: Int): Pair<Int, Int> = when {
+    slotWidthPx <= 240 -> 240 to 360
+    slotWidthPx <= 320 -> 320 to 480
+    else -> 460 to 690
+}
+
+/**
+ * Art that can never be silently blank (1.22.15, row 123):
+ * tries [urls] in order (cover -> banner, or banner ->
+ * cover for landscape slots), and under every attempt — and
+ * after the last one fails — paints [placeholderBackground]
+ * with the show's [title], so a loading or failed request
+ * reads as a named placeholder, never an empty box with a
+ * score badge floating on it (the owner's 1.22.14 photo).
+ *
+ * Decode discipline: INEXACT at the caller's capped
+ * [decodeWidthPx]x[decodeHeightPx] — Coil returns at most
+ * the source's own pixels (no upscale decode balloon), the
+ * GPU scales to the slot, and the size stays in the
+ * memory-cache key so a small decode can never serve a big
+ * slot as its FINAL image (the 1.22.13 blur). A smaller
+ * already-cached decode may still serve as the PLACEHOLDER
+ * via [placeholderCacheKey] — visible instantly, replaced
+ * by the real decode, never the resting picture.
+ *
+ * [imageModifier] receives the loaded fact for reveal
+ * treatments (TV's tvImageReveal); it must be a composable
+ * lambda because those treatments animate.
+ */
+@Composable
+fun ArtImageWithFallback(
+    urls: List<String?>,
+    title: String,
+    decodeWidthPx: Int,
+    decodeHeightPx: Int,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.TopCenter,
+    placeholderBackground: Color,
+    placeholderText: Color,
+    placeholderCacheKey: String? = null,
+    placeholderFontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
+    imageModifier: @Composable (Boolean) -> Modifier = { Modifier }
+) {
+    val candidates = remember(urls) {
+        urls.filterNotNull().filter { it.isNotBlank() }.distinct()
+    }
+    var attempt by remember(candidates) { mutableStateOf(0) }
+    val url = candidates.getOrNull(attempt)
+    val context = LocalContext.current
+    val request = remember(url, decodeWidthPx, decodeHeightPx, placeholderCacheKey) {
+        url?.let { u ->
+            val key = "$u@${decodeWidthPx}x$decodeHeightPx"
+            ImageRequest.Builder(context)
+                .data(u)
+                .size(decodeWidthPx, decodeHeightPx)
+                .precision(Precision.INEXACT)
+                .memoryCacheKey(key)
+                .apply {
+                    val ph = placeholderCacheKey
+                    if (ph != null && ph != key) {
+                        placeholderMemoryCacheKey(MemoryCache.Key(ph))
+                    }
+                }
+                .crossfade(false)
+                .build()
+        }
+    }
+    val attemptAtRequest = attempt
+    val painter = rememberAsyncImagePainter(
+        model = request,
+        onState = { state ->
+            // Cover failed -> banner; banner failed -> the
+            // title placeholder stays. Guarded to the attempt
+            // this painter was built for, so a late error from
+            // a superseded request can never skip a candidate.
+            if (state is AsyncImagePainter.State.Error &&
+                attempt == attemptAtRequest &&
+                attemptAtRequest < candidates.lastIndex
+            ) {
+                attempt = attemptAtRequest + 1
+            }
+        }
+    )
+    // Seeded from the memory cache (the 1.17.8 lesson): a
+    // cached poster is visible from the first frame and its
+    // reveal does not replay on every lazy recycle; the
+    // painter's own Success state covers fresh arrivals.
+    val cachedSeed = remember(request) {
+        val key = request?.memoryCacheKey
+        key != null && runCatching {
+            Coil.imageLoader(context).memoryCache
+                ?.get(MemoryCache.Key(key)) != null
+        }.getOrDefault(false)
+    }
+    val loaded = cachedSeed ||
+        painter.state is AsyncImagePainter.State.Success
+    Box(
+        modifier = modifier.background(placeholderBackground),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!loaded && title.isNotBlank()) {
+            Text(
+                text = title,
+                color = placeholderText,
+                fontSize = placeholderFontSize,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        }
+        if (url != null) {
+            Image(
+                painter = painter,
+                contentDescription = title.ifBlank { null },
+                contentScale = contentScale,
+                alignment = alignment,
+                modifier = Modifier.fillMaxSize().then(imageModifier(loaded))
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PosterCard(
@@ -605,36 +759,33 @@ fun PosterCard(
                 .background(SurfaceFill)
         ) {
             val density = LocalDensity.current
-            // Sized, no-crossfade requests (TV since 1.x,
-            // phone from 1.21.0): decoding full-size covers
-            // for 120dp cards was list jank + memory on the
-            // 2 GB phone for no visible gain.
-            // 1.22.13 blur fix: Coil 2.7's memory-cache key
-            // is the URL alone (size is NOT in the key) and
-            // AsyncImage defaults to Precision.INEXACT, so
-            // whichever decode landed first — a 216px
-            // Library row, a 240px related card — was served
-            // to every larger slot, hero included. The key
-            // now carries the decode size and precision is
-            // EXACT, so a small bitmap can never serve a
-            // bigger slot (disk cache still holds the
-            // original bytes; only the decode repeats).
+            // 1.22.15 (row 123): cover -> banner -> title
+            // placeholder, never blank; INEXACT decode in a
+            // capped bucket (see ArtImageWithFallback /
+            // posterDecodeBucket). The size stays in the
+            // memory-cache key, so the 1.22.13 blur (a small
+            // decode serving a bigger slot as its final
+            // image) cannot return, but no card asks Coil to
+            // upscale-decode past the ~460x650 source either.
+            // A landscape slot (wider than tall) keeps its
+            // own capped size instead of the portrait bucket.
             val artWpx = with(density) { width.roundToPx() }
             val artHpx = with(density) { height.roundToPx() }
-            val artUrl = media.coverUrl().orEmpty()
-            val imageModel: Any =
-                ImageRequest.Builder(LocalContext.current)
-                    .data(artUrl)
-                    .size(artWpx, artHpx)
-                    .precision(Precision.EXACT)
-                    .memoryCacheKey("$artUrl@${artWpx}x$artHpx")
-                    .crossfade(false)
-                    .build()
-            AsyncImage(
-                model = imageModel,
-                contentDescription = media.titleText(),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().height(height)
+            val (decodeW, decodeH) = if (artWpx > artHpx) {
+                artWpx.coerceAtMost(960) to artHpx.coerceAtMost(540)
+            } else {
+                posterDecodeBucket(artWpx)
+            }
+            ArtImageWithFallback(
+                urls = listOf(media.coverUrl(), media.bannerImage),
+                title = media.titleText(),
+                decodeWidthPx = decodeW,
+                decodeHeightPx = decodeH,
+                modifier = Modifier.fillMaxWidth().height(height),
+                placeholderBackground =
+                    MaterialTheme.colorScheme.surfaceVariant,
+                placeholderText =
+                    MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (!isTv && badge == null && AppearanceStore.cardScore) {
                 media.scoreText()?.let { sc ->
@@ -958,6 +1109,27 @@ class FocusGate {
     // page host invokes this (scroll the list back to the
     // row) instead of treating the detached gate as a trap.
     var restoreAction: (() -> Unit)? = null
+
+    // 1.22.15: whether [restoreAction]'s scope is still
+    // alive. A gate remembered by the host/coordinator can
+    // outlive its page (tab switch disposes the page; its
+    // coroutine scope and list state die with it), and a
+    // restore invoked then scrolls nothing — the host used
+    // to wait out its whole restore-pending window on that
+    // dead gate before falling back, which read as the page
+    // forgetting the viewer's place. Every restoreAction
+    // site wires this beside the action (Home rows, the
+    // Settings hub chain, the Sources catalogue rows — the
+    // page's DisposableEffect boolean holder), so null now
+    // means NO liveness proof and the restore is treated
+    // as dead: an unwired gate can never seed the host's
+    // place memory and hold the rail in restore-pending.
+    var restoreLive: (() -> Boolean)? = null
+
+    /** True when a restore exists AND its scope is proven alive. */
+    val hasLiveRestore: Boolean
+        get() = restoreAction != null &&
+            restoreLive?.invoke() == true
 
     fun noteFocusChanged(focused: Boolean) {
         focusedFlow.value = focused

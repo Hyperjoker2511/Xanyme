@@ -249,6 +249,26 @@ private const val DEFAULT_UA =
  */
 private const val STALL_THRESHOLD_MS = 20_000L
 
+/** Cue-heal watch window (1.22.15, row 128; reviewer P1-2):
+ *  45 s of accumulated PLAYING (episode) time with a
+ *  selected text track and zero cues before the
+ *  twin/next-language swap. 10 s false-healed silent
+ *  openings/OPs and quiet resume scenes — a healthy track
+ *  was swapped away before its first line. 45 s of actual
+ *  playback, restarted by any seek, is the evidence bar;
+ *  a truly dead track still heals inside the first scene
+ *  or so, and the cap/tried set bound the cost. */
+private const val CUE_HEAL_WINDOW_MS = 45_000L
+
+/** Position jump (reviewer P1-2) that restarts the cue-heal
+ *  watch: the ticker runs every 500 ms, so honest playback
+ *  (even 2x hold-boost, speed changes mid-tick) moves the
+ *  position within ~1 s of the expected advance; a seek
+ *  (±10 s skip, slider, resume jump) lands far outside it.
+ *  A sub-2.5 s nudge does not restart — the silent stretch
+ *  it crosses is too small to change the evidence. */
+private const val CUE_HEAL_SEEK_JUMP_MS = 2_500L
+
 
 /**
  * True when one separate-audio track's own lang words name a
@@ -618,30 +638,25 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
     else -> "Type not stated"
 }
 
-/**
- * One server row's plain label (1.22.7): type first, then the
- * server name with the type/resolution words stripped, then
- * the resolution — "Soft sub · HD-2 · 1080p", "Hard sub ·
- * 1080p". Two 1080p rows always say which is which. A title
- * with no type marker keeps its own words.
- */
-internal fun videoLinkLabel(
-    link: VideoLink,
-    // The row's effective type (effectiveSubType): the
-    // embedded/remembered evidence may name a type the
-    // link itself never carried.
-    effectiveType: String = link.subType
-): String {
-    val res = link.resolution
+/** Resolution a link states, in its field or its title. */
+internal fun videoLinkResolution(link: VideoLink): Int? =
+    link.resolution
         ?: Regex("""(\d{3,4})\s?p\b""", RegexOption.IGNORE_CASE)
             .find(link.quality)?.groupValues?.get(1)?.toIntOrNull()
+
+/**
+ * Server name alone (1.22.15, row 126): the source title with
+ * the type/resolution words stripped when the type is known.
+ * Unknown type keeps the source's own words — a dual
+ * "SUB/DUB" server must not be flattened (1.22.11, row 98).
+ * "" when the title named only a type/resolution.
+ */
+internal fun videoLinkServerName(
+    link: VideoLink,
+    effectiveType: String = link.subType
+): String {
     var server = link.quality
         .replace(
-            // Type words are stripped only when the type is
-            // KNOWN (it leads the label instead). Unknown:
-            // the source's own words stay — a dual
-            // "SUB/DUB" server must not be flattened into
-            // a bare resolution (1.22.11, row 98).
             if (effectiveType.isNotEmpty()) {
                 Regex(
                     """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|soft\s?-?sub|multi\s?-?sub|sub(bed)?|subs|dub(bed)?)\b""",
@@ -656,44 +671,162 @@ internal fun videoLinkLabel(
         .replace(Regex("""\s+"""), " ")
         .trim()
     if (server.equals("auto", ignoreCase = true)) server = ""
-    val parts = mutableListOf<String>()
-    // Every row names its type — or plainly that the
-    // source didn't state one (1.22.11, row 98).
-    parts += subTypeLabel(effectiveType)
-    if (server.isNotEmpty()) parts += server
-    if (res != null) parts += "${res}p"
-    return parts.joinToString(" · ").ifBlank { link.quality.ifBlank { "Auto" } }
+    return server
 }
 
-/** Aniyomi-clear server detail (1.22.14): counts and
- *  languages the source actually stated for this server —
- *  never invented. Embedded tracks are named after play. */
-internal fun videoLinkDetail(
+/**
+ * One Quality ROW (1.22.15, row 126): server + resolution
+ * only. The type is stated ONCE, in its section header
+ * (Hard sub / Soft sub / Dub / Type not stated) — repeating
+ * it on every row under that header is what made the list
+ * read mixed. [videoLinkLabel] keeps the type for notes,
+ * Diagnostics and the Quality summary, where no header
+ * stands above it.
+ */
+internal fun videoLinkRowLabel(
     link: VideoLink,
     effectiveType: String = link.subType
 ): String {
-    val subLangs = link.subtitleUrls.mapNotNull {
-        canonicalLanguageName(cleanSubtitleLabel(it.first))
-    }.distinctBy { it.lowercase() }
-    val audioLangs = link.audioUrls.mapNotNull {
-        canonicalLanguageName(cleanSubtitleLabel(it.first))
-    }.distinctBy { it.lowercase() }
+    val server = videoLinkServerName(link, effectiveType)
+        .ifBlank { "Server" }
+    val res = videoLinkResolution(link)
+    return if (res != null) "$server · ${res}p" else server
+}
+
+/**
+ * One server row's plain label with its type (1.22.7):
+ * "Soft sub · HD-2 · 1080p". Used where the row stands
+ * alone (notes, Diagnostics, summary) — never inside the
+ * Quality sections, whose header already names the type.
+ */
+internal fun videoLinkLabel(
+    link: VideoLink,
+    // The row's effective type (effectiveSubType): the
+    // embedded/remembered evidence may name a type the
+    // link itself never carried.
+    effectiveType: String = link.subType
+): String {
+    val parts = mutableListOf<String>()
+    // Every standalone label names its type — or plainly
+    // that the source didn't state one (1.22.11, row 98).
+    parts += subTypeLabel(effectiveType)
+    val server = videoLinkServerName(link, effectiveType)
+    if (server.isNotEmpty()) parts += server
+    videoLinkResolution(link)?.let { parts += "${it}p" }
+    return parts.joinToString(" · ")
+        .ifBlank { link.quality.ifBlank { "Auto" } }
+}
+
+/**
+ * Quality rows after collapsing exact duplicates (1.22.15,
+ * row 126; reviewer P1-3): same server + same type + same
+ * resolution + same stated subtitle-language set + same
+ * stated audio-language set + same URL host is ONE choice
+ * in the list, however many URLs the source returned for
+ * it. Server/type/resolution alone hid real choices: two
+ * unnamed 1080p soft-sub links on different hosts, or one
+ * carrying Hindi subs and one not, collapsed into a single
+ * row and the other link was unreachable by hand. A blank
+ * (unnamed) server now stays blank in the key instead of
+ * reading "server", so unnamed links collapse ONLY when
+ * host and language sets truly match too. The failover
+ * ladder still holds every link — only the list collapses.
+ * When the playing link is one of a duplicate set it is
+ * the representative, so the current row is always the
+ * claimed/selected one and switching back lands on the
+ * same row. Order is each set's first appearance.
+ */
+internal fun qualityRowIndices(
+    links: List<VideoLink>,
+    types: List<String>,
+    currentIndex: Int
+): List<Int> {
+    // Stated languages as a normalised SET: order and
+    // duplicate same-language files do not make a new
+    // choice; a different language on offer does.
+    fun langSet(pairs: List<Pair<String, String>>): String =
+        pairs.map { (raw, _) ->
+            (canonicalLanguageName(cleanSubtitleLabel(raw))
+                ?: cleanSubtitleLabel(raw)).lowercase()
+        }.filter { it.isNotBlank() }
+            .toSortedSet().joinToString(",")
+    // Host only (no path/query): mirror URLs of one server
+    // on one host are duplicates; another host is another
+    // link even when the source named neither. Parsed by
+    // hand so this stays a pure, JVM-testable function.
+    fun hostOf(url: String): String =
+        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)""")
+            .find(url.trim())?.groupValues?.get(1)
+            ?.substringAfterLast('@')
+            ?.substringBefore(':')
+            ?.lowercase() ?: ""
+    val groups = linkedMapOf<String, MutableList<Int>>()
+    links.forEachIndexed { idx, link ->
+        val type = types.getOrNull(idx) ?: link.subType
+        val server = videoLinkServerName(link, type).lowercase()
+        val res = videoLinkResolution(link)?.toString() ?: "auto"
+        val key = listOf(
+            type, server, res,
+            langSet(link.subtitleUrls),
+            langSet(link.audioUrls),
+            hostOf(link.url)
+        ).joinToString("|")
+        groups.getOrPut(key) { mutableListOf() } += idx
+    }
+    return groups.values.map { dupes ->
+        if (currentIndex in dupes) currentIndex else dupes.first()
+    }
+}
+
+/**
+ * Honest server detail (1.22.15, rows 126/128): subtitle
+ * and audio languages the source actually stated for this
+ * server, or plainly "not stated by source" — never
+ * "shown after play" as the only information, which
+ * promised dub subtitles the server may not carry. For
+ * the CURRENT link the caller may pass the languages its
+ * own embedded tracks reported at play time; those are
+ * observed fact for that row only.
+ */
+internal fun videoLinkDetail(
+    link: VideoLink,
+    effectiveType: String = link.subType,
+    embeddedSubtitleLangs: List<String> = emptyList(),
+    embeddedAudioLangs: List<String> = emptyList()
+): String {
+    fun langs(raws: List<String>): List<String> = raws
+        .mapNotNull { raw ->
+            canonicalLanguageName(cleanSubtitleLabel(raw))
+                ?: cleanSubtitleLabel(raw).takeIf {
+                    it.isNotBlank() &&
+                        it.lowercase() !in setOf(
+                            "und", "unknown", "default", "cc"
+                        )
+                }
+        }
+        .distinctBy { it.lowercase() }
+    // Stated files plus (current row only) observed
+    // embedded languages — neither hides the other.
+    val subLangs = langs(
+        link.subtitleUrls.map { it.first } + embeddedSubtitleLangs
+    )
+    val audioLangs = langs(
+        link.audioUrls.map { it.first } + embeddedAudioLangs
+    )
     val parts = mutableListOf<String>()
     when {
+        effectiveType == "hard" ->
+            parts += "Subtitles built into video"
         subLangs.isNotEmpty() -> parts +=
             "Subtitles (${subLangs.size}): " +
                 subLangs.joinToString(", ")
-        effectiveType == "hard" ->
-            parts += "Subtitles built into video"
-        effectiveType == "dub" ->
-            parts += "Dub audio · subtitle languages shown after play"
-        effectiveType == "soft" ->
-            parts += "Soft sub · subtitle languages shown after play"
-        else -> parts += "Subtitle type not stated"
+        else -> parts += "Subtitles: not stated by source"
     }
     if (audioLangs.isNotEmpty()) {
         parts += "Audio (${audioLangs.size}): " +
             audioLangs.joinToString(", ")
+    } else {
+        parts += "Audio: not stated by source"
     }
     return parts.joinToString(" · ")
 }
@@ -1205,27 +1338,84 @@ internal object PlayerPrefs {
         else -> 0.0533f
     }
 
-    /** Caption block's distance from the bottom edge, as a fraction
-     *  of the view height. SubtitleView's built-in default is 0.08,
-     *  which a TV's overscan crop eats into — captions rendered
-     *  half buried (owner, 1.1.5 box proof). The 1.1.6 ladder
-     *  (0.06 / 0.13 / 0.22) still sat too low on the owner's TV
-     *  (1.1.9 box proof: "Subtitles is very below"), so 1.2.0
-     *  shifts the whole ladder up: Low 0.13, Raised (the default)
-     *  0.20, High 0.28. The stored preference is the position
-     *  INDEX — the name — so an existing pick keeps its name and
-     *  simply lands at the name's new height; nothing migrates by
-     *  raw fraction. */
-    // 1.22.2 (owner: second line cut at the bottom edge):
-    // ladder raised — Low 0.14 / Raised (default) 0.22 /
-    // High 0.30 — well inside the TV safe frame (bottom
-    // inset 32/540 = 0.059), so a two-line cue at the
-    // unchanged default size sits fully above the crop.
-    // Stored index keeps its name; user offset still works.
+    /**
+     * ONE bottom-offset budget (1.22.15, row 127). The old
+     * ladder (Low 0.14 / Raised 0.22 / High 0.30) PLUS a
+     * separate chrome lift (+104dp TV / +84dp phone) stacked
+     * to ~41% of screen height with controls up — subtitles
+     * in the middle of the video. Now the TOTAL distance
+     * from the bottom edge is the budget, controls up or
+     * down: Low 10%→12%, Raised (default) 12%→14%,
+     * High 14%→15%. The chrome value REPLACES the base
+     * (capped at 15%), never adds to it. Every value sits
+     * above a TV overscan crop (safe inset 32/540 ≈ 6%), so
+     * a two-line cue's bottom line stays inside the frame.
+     * The stored preference is the position INDEX — an
+     * existing pick keeps its name at the new height.
+     */
     fun subtitleBottomPaddingFraction(position: Int): Float = when (position) {
-        0 -> 0.14f
-        2 -> 0.30f
-        else -> 0.22f
+        0 -> 0.10f
+        2 -> 0.14f
+        else -> 0.12f
+    }
+
+    /** Total bottom offset while the controls are up. */
+    fun subtitleChromeBottomFraction(position: Int): Float = when (position) {
+        0 -> 0.12f
+        2 -> 0.15f
+        else -> 0.14f
+    }
+
+    /** The one budget the SubtitleView padding reads. */
+    fun subtitleBottomBudgetFraction(
+        position: Int,
+        chromeUp: Boolean
+    ): Float = if (chromeUp) {
+        maxOf(
+            subtitleBottomPaddingFraction(position),
+            subtitleChromeBottomFraction(position)
+        ).coerceAtMost(0.15f)
+    } else {
+        subtitleBottomPaddingFraction(position)
+    }
+
+    /** Phone bottom chrome height the cue must clear while
+     *  it is up (reviewer P2): 6dp pad + 28dp seek + 40dp
+     *  icon row + 6dp pad = 80dp, plus a 12dp gap — the
+     *  same 92dp the player note already parks at. */
+    const val PHONE_CHROME_CLEAR_DP = 92f
+
+    /** Sensible cap for the phone floor below: cues clear
+     *  the bar, they never climb to the middle (row 127). */
+    const val PHONE_CHROME_BUDGET_CAP = 0.30f
+
+    /**
+     * Budget with the phone chrome floor (reviewer P2).
+     * A pure fraction cannot clear a fixed-height bar on a
+     * short landscape phone: 14% of a 360dp-tall screen is
+     * ~50dp, under the 80dp bottom bar, so cues sat ON the
+     * seek/doors. Chrome-up on phone therefore takes
+     * max(fraction, 92dp as a fraction of the view height),
+     * capped at 30% — view heights from ~307dp up clear the
+     * bar fully (360dp -> ~25.6%, 411dp -> ~22.4%); below
+     * that the cap wins over clearance by design, so cues
+     * stay in the bottom area. TV is untouched and stays
+     * <=15% exactly as row 127 pinned it, and chrome-down
+     * keeps the plain position fraction on both faces.
+     * [viewHeightDp] <= 0 (unknown yet) falls back to the
+     * plain fraction rather than guessing a height.
+     */
+    fun subtitleBottomBudgetFraction(
+        position: Int,
+        chromeUp: Boolean,
+        viewHeightDp: Float,
+        isTv: Boolean
+    ): Float {
+        val budget = subtitleBottomBudgetFraction(position, chromeUp)
+        if (!chromeUp || isTv || viewHeightDp <= 0f) return budget
+        val floor = PHONE_CHROME_CLEAR_DP / viewHeightDp
+        return maxOf(budget, floor)
+            .coerceAtMost(PHONE_CHROME_BUDGET_CAP)
     }
 
     fun resizeMode(mode: Int): Int = when (mode) {
@@ -1778,6 +1968,94 @@ internal fun subtitleAutoPickIndex(
         usable.firstOrNull(tier)?.let { return it }
     }
     return -1
+}
+
+/** One text track of the playing stream, addressed for an
+ *  override and named for Diagnostics (1.22.15, row 128). */
+internal data class PlayerTextTrack(
+    val group: Tracks.Group,
+    val index: Int,
+    val format: Format,
+    val key: String,
+    val selected: Boolean,
+    val supported: Boolean
+) {
+    val external: Boolean
+        get() = format.id?.startsWith("external:") == true
+    val languageName: String?
+        get() = canonicalLanguageName(format.language)
+            ?: canonicalLanguageName(format.label)
+}
+
+/** Every text track the stream reports, supported or not —
+ *  Diagnostics records all of them; selection uses the
+ *  supported ones. Key = group/track address + identity,
+ *  stable for one prepared item. */
+internal fun playerTextTracks(current: Tracks?): List<PlayerTextTrack> =
+    current?.groups.orEmpty()
+        .withIndex()
+        .filter { it.value.type == C.TRACK_TYPE_TEXT }
+        .flatMap { (gi, group) ->
+            (0 until group.length).map { i ->
+                val fmt = group.getTrackFormat(i)
+                PlayerTextTrack(
+                    group = group,
+                    index = i,
+                    format = fmt,
+                    key = "$gi:$i:${fmt.id}|${fmt.language}|${fmt.label}",
+                    selected = group.isTrackSelected(i),
+                    supported = group.isTrackSupported(i)
+                )
+            }
+        }
+
+/** One text track as the cue-heal pick sees it (row 128). */
+internal data class CueHealCandidate(
+    val key: String,
+    val languageName: String?,
+    val external: Boolean,
+    val forced: Boolean,
+    val sdh: Boolean,
+    val supported: Boolean
+)
+
+/**
+ * Next track when the selected one produced ZERO cues
+ * while playing (1.22.15, row 128): its same-language twin
+ * first (embedded before external, full before SDH), then
+ * the preferred language, then English, then any other
+ * full track; forced (signs-only) last. Tried tracks and
+ * the current one never repeat, so the heal cannot cycle
+ * back onto a dead track. Null = nothing left to try.
+ */
+internal fun cueHealNextKey(
+    candidates: List<CueHealCandidate>,
+    currentKey: String,
+    currentLanguage: String?,
+    triedKeys: Set<String>,
+    preferredLang: String
+): String? {
+    fun tier(c: CueHealCandidate): Int = when {
+        currentLanguage != null &&
+            c.languageName.equals(currentLanguage, ignoreCase = true) -> 0
+        preferredLang.isNotBlank() &&
+            c.languageName.equals(preferredLang, ignoreCase = true) -> 1
+        c.languageName.equals("English", ignoreCase = true) -> 2
+        else -> 3
+    }
+    return candidates.withIndex()
+        .filter { (_, c) ->
+            c.supported && c.key != currentKey &&
+                c.key !in triedKeys
+        }
+        .sortedWith(
+            compareBy<IndexedValue<CueHealCandidate>> { tier(it.value) }
+                .thenBy { it.value.forced }
+                .thenBy { it.value.sdh }
+                .thenBy { it.value.external }
+                .thenBy { it.index }
+        )
+        .firstOrNull()?.value?.key
 }
 
 /** Input off for an EXITING layer: taps/keys/focus-entry are
@@ -2895,6 +3173,32 @@ private fun PlayerCore(
     var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
     var subTwinAttempt by remember { mutableStateOf(0) }
     var subHealAttempts by remember { mutableStateOf(0) }
+    // Cue heal (1.22.15, row 128): selection is not cues. A
+    // selected text track that produces ZERO cues while the
+    // video actually plays for the watch window is swapped
+    // for its twin / next language, capped per prepared
+    // item; tried tracks never repeat. Reset in prepare()
+    // and on a manual subtitle pick; Off and hard-sub
+    // servers never heal (text stays disabled there).
+    var cueHealAttempts by remember { mutableStateOf(0) }
+    var cueTriedTrackKeys by remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var cueSeenTrackKey by remember { mutableStateOf<String?>(null) }
+    var cueWatchTrackKey by remember { mutableStateOf<String?>(null) }
+    // Accumulated PLAYING (episode) time with zero cues for
+    // the watched track (reviewer P1-2), the last ticker
+    // instant it was accumulated at, and the position then —
+    // together they tell honest playback from a seek, which
+    // restarts the accumulation. Paused/buffering ticks
+    // accumulate nothing.
+    var cueWatchAccumMs by remember { mutableLongStateOf(0L) }
+    var cueWatchLastTickMs by remember { mutableLongStateOf(0L) }
+    var cueWatchLastPositionMs by remember { mutableLongStateOf(-1L) }
+    // Diagnostics text-track record de-dupe (row 128): one
+    // record per link + track set + selection, so a heal or
+    // manual switch records its new selection as evidence.
+    var textTrackDiagKey by remember { mutableStateOf<String?>(null) }
     var appliedAudioKey by remember { mutableStateOf<String?>(null) }
     // Preferred track languages (1.3.0, C5): the Settings-level
     // defaults, consulted at episode start under the per-show
@@ -3757,6 +4061,19 @@ private fun PlayerCore(
         tracks = null
         appliedSubPrefKey = null
         appliedAudioKey = null
+        // Fresh item, fresh cue watch (row 128): the new
+        // stream's selected track must prove its cues again,
+        // and its text tracks get their own Diagnostics
+        // record. Switching back re-prepares, so the
+        // subtitle choice re-applies clean there too.
+        cueHealAttempts = 0
+        cueTriedTrackKeys = emptySet()
+        cueSeenTrackKey = null
+        cueWatchTrackKey = null
+        cueWatchAccumMs = 0L
+        cueWatchLastTickMs = 0L
+        cueWatchLastPositionMs = -1L
+        textTrackDiagKey = null
         // 1.22.6 (owner: source1 soft subs -> source2 hard subs
         // showed stale subtitle options; changing subtitles
         // stopped playing): track overrides from the OLD stream
@@ -4205,6 +4522,297 @@ private fun PlayerCore(
         exoPlayer.trackSelectionParameters = builder.build()
     }
 
+    /**
+     * Diagnostics text-track record per play (1.22.15,
+     * row 128): every text track the stream reported —
+     * language, embedded/external, selected, supported —
+     * so the next proof convicts from evidence (selected-
+     * but-dead vs nothing carried) instead of guessing.
+     * De-duped per link + track set + selection; a heal or
+     * manual switch changes the selection and records again.
+     * The record itself lives in data/Diagnostics.kt; this
+     * only calls it, like every other player record.
+     */
+    fun recordTextTracks(current: Tracks, link: VideoLink?) {
+        // No link yet / no track groups at all is not
+        // evidence of "no subtitles" — wait for the stream.
+        if (link == null || current.groups.isEmpty()) return
+        val entries = playerTextTracks(current)
+        val selected = entries.firstOrNull { it.selected }
+        val diagKey = "${link?.url}#$currentIndex|" +
+            entries.joinToString(";") {
+                "${it.key}:${it.selected}:${it.supported}"
+            } + "|$subPref|${link?.hardSubbed}"
+        if (textTrackDiagKey == diagKey) return
+        textTrackDiagKey = diagKey
+        val selectedName = when {
+            link?.hardSubbed == true -> "hard subs, text disabled"
+            subPref == "off" -> "off"
+            selected != null -> selected.languageName
+                ?: selected.format.label ?: "unnamed track"
+            entries.isEmpty() -> "no text tracks in this stream"
+            else -> "none selected"
+        }
+        scope.launch {
+            com.xanyme.app.data.Diagnostics.record(
+                db, activeSourceName ?: "Unknown source", "",
+                "Playing the stream",
+                "Text tracks (${entries.size}) — $selectedName",
+                buildString {
+                    append(
+                        "Link: " +
+                            (link?.let { videoLinkLabel(it) } ?: "?") +
+                            " · subtitle choice: $subPref" +
+                            " · cue heals so far: $cueHealAttempts\n"
+                    )
+                    if (entries.isEmpty()) {
+                        append(
+                            "No text tracks in this stream — " +
+                                "nothing to select or heal."
+                        )
+                    }
+                    entries.forEach { e ->
+                        append(
+                            "- " +
+                                (e.languageName ?: e.format.language
+                                    ?: e.format.label ?: "unnamed") +
+                                " · " +
+                                if (e.external) "external" else "embedded" +
+                                " · " +
+                                if (e.selected) "selected" else "not selected" +
+                                " · " +
+                                if (e.supported) "supported" else "unsupported" +
+                                if (e.format.selectionFlags and
+                                    C.SELECTION_FLAG_FORCED != 0
+                                ) {
+                                    " · forced"
+                                } else {
+                                    ""
+                                } +
+                                if (e.format.roleFlags and
+                                    C.ROLE_FLAG_DESCRIBES_VIDEO != 0
+                                ) {
+                                    " · SDH"
+                                } else {
+                                    ""
+                                } +
+                                " · id=${e.format.id}\n"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Cue heal (1.22.15, row 128; reviewer P1-2), checked
+     * by the position ticker: the selected text track has
+     * produced ZERO cues (none seen since it was selected,
+     * none current) over 45 s of accumulated PLAYING
+     * (episode) time → swap to its twin / next language
+     * ([cueHealNextKey]), capped at 3 heals per prepared
+     * item, every heal named in Diagnostics. Once a track
+     * shows any cue it is never healed — a dialogue gap is
+     * not a dead track. Off and hard-sub servers return
+     * before anything: text stays disabled there, and
+     * switching back re-prepares and re-applies the choice.
+     * The stored subtitle preference is NOT rewritten, so
+     * the next episode / switch-back starts from the
+     * viewer's own choice again.
+     *
+     * False-heal guards: only playing time accumulates
+     * (paused/buffering ticks add nothing, at playback
+     * speed, so 0.5x needs 90 s of wall time); any seek —
+     * a position jump the ticker cannot explain by honest
+     * playback, including a seek made while paused and the
+     * resume jump — restarts the accumulation, so landing
+     * in a quiet scene starts a fresh 45 s, never inherits
+     * the pre-seek silence; and no heal fires inside the
+     * first 45 s of the episode itself, where a silent
+     * OP/opening is normal. A silent stretch longer than
+     * 45 s of continuous playback can still false-heal —
+     * that is the accepted cost of fixing a dead track,
+     * bounded by the cap and the tried set.
+     */
+    fun checkSubtitleCueHeal() {
+        val link = videos.getOrNull(currentIndex) ?: return
+        if (subPref == "off" || link.hardSubbed) {
+            cueWatchTrackKey = null
+            cueWatchAccumMs = 0L
+            cueWatchLastTickMs = 0L
+            cueWatchLastPositionMs = -1L
+            return
+        }
+        if (!exoPlayer.isPlaying) {
+            // Paused/buffering time never counts. The
+            // accumulation is kept, but the tick anchor is
+            // dropped and the last position is deliberately
+            // NOT updated: a seek made while paused then
+            // reads as a jump on the first playing tick and
+            // restarts the watch there.
+            cueWatchLastTickMs = 0L
+            return
+        }
+        val entries = playerTextTracks(tracks)
+            .filter { it.supported }
+        val selected = entries.firstOrNull { it.selected }
+            ?: return // no-selection heal lives in onTracksChanged
+        // A heal override is in flight and the track list
+        // still names the dead track: do not reset the watch.
+        if (selected.key in cueTriedTrackKeys &&
+            cueWatchTrackKey != selected.key
+        ) {
+            return
+        }
+        if (cueSeenTrackKey == selected.key) return
+        if (exoPlayer.currentCues.cues.isNotEmpty()) {
+            cueSeenTrackKey = selected.key
+            return
+        }
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val positionMsNow = exoPlayer.currentPosition
+            .coerceAtLeast(0L)
+        if (cueWatchTrackKey != selected.key) {
+            // New watched track: fresh accumulation.
+            cueWatchTrackKey = selected.key
+            cueWatchAccumMs = 0L
+            cueWatchLastTickMs = nowMs
+            cueWatchLastPositionMs = positionMsNow
+            return
+        }
+        if (cueWatchLastTickMs == 0L) {
+            // First playing tick after pause/buffering (or
+            // after a reset that kept the track): a position
+            // far from the last playing one means a seek
+            // happened meanwhile — restart, do not inherit.
+            if (cueWatchLastPositionMs >= 0L &&
+                kotlin.math.abs(
+                    positionMsNow - cueWatchLastPositionMs
+                ) > CUE_HEAL_SEEK_JUMP_MS
+            ) {
+                cueWatchAccumMs = 0L
+            }
+            cueWatchLastTickMs = nowMs
+            cueWatchLastPositionMs = positionMsNow
+            return
+        }
+        val tickDeltaMs = nowMs - cueWatchLastTickMs
+        val speed = exoPlayer.playbackParameters.speed
+            .takeIf { it > 0f } ?: 1f
+        val expectedAdvanceMs = (tickDeltaMs * speed).toLong()
+        val actualAdvanceMs =
+            positionMsNow - cueWatchLastPositionMs
+        cueWatchLastTickMs = nowMs
+        cueWatchLastPositionMs = positionMsNow
+        if (kotlin.math.abs(
+                actualAdvanceMs - expectedAdvanceMs
+            ) > CUE_HEAL_SEEK_JUMP_MS
+        ) {
+            // Seek while playing: the silence before it says
+            // nothing about the scene landed in. Restart.
+            cueWatchAccumMs = 0L
+            return
+        }
+        // Episode time actually played with zero cues.
+        cueWatchAccumMs += expectedAdvanceMs
+        if (cueWatchAccumMs < CUE_HEAL_WINDOW_MS) return
+        // Silent OP/opening guard: never heal inside the
+        // episode's first window, however the accumulation
+        // got there (rewind loops, slow speed). The
+        // accumulation is kept, so a track still dead past
+        // 45 s heals then without a second wait.
+        if (positionMsNow < CUE_HEAL_WINDOW_MS) return
+        val nextKey = if (cueHealAttempts < 3) {
+            cueHealNextKey(
+                candidates = entries.map { e ->
+                    CueHealCandidate(
+                        key = e.key,
+                        languageName = e.languageName,
+                        external = e.external,
+                        forced = e.format.selectionFlags and
+                            C.SELECTION_FLAG_FORCED != 0,
+                        sdh = e.format.roleFlags and
+                            C.ROLE_FLAG_DESCRIBES_VIDEO != 0,
+                        supported = e.supported
+                    )
+                },
+                currentKey = selected.key,
+                currentLanguage = selected.languageName,
+                triedKeys = cueTriedTrackKeys,
+                preferredLang = prefSubLang.ifBlank { "English" }
+            )
+        } else {
+            null
+        }
+        val next = entries.firstOrNull { it.key == nextKey }
+        if (next == null) {
+            // Cap reached or no alternate: stop watching this
+            // track (one Diagnostics line, no retry loop).
+            if (cueHealAttempts < 3) {
+                cueHealAttempts = 3
+                scope.launch {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, activeSourceName ?: "Unknown source", "",
+                        "Playing the stream",
+                        "Subtitle cue heal: no alternate track",
+                        "Selected text track " +
+                            "${selected.languageName ?: selected.key} " +
+                            "gave zero cues while playing and no " +
+                            "untried alternate exists on " +
+                            "${videoLinkLabel(link)}."
+                    )
+                }
+            }
+            cueWatchAccumMs = 0L
+            cueWatchLastTickMs = nowMs
+            cueWatchLastPositionMs = positionMsNow
+            return
+        }
+        cueTriedTrackKeys = cueTriedTrackKeys + selected.key
+        cueHealAttempts++
+        cueWatchTrackKey = next.key
+        cueWatchAccumMs = 0L
+        cueWatchLastTickMs = nowMs
+        cueWatchLastPositionMs = positionMsNow
+        cueSeenTrackKey = null
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setOverrideForType(
+                    TrackSelectionOverride(
+                        next.group.mediaTrackGroup, listOf(next.index)
+                    )
+                )
+                .build()
+        // The heal IS the applied choice for this item: the
+        // onTracksChanged it triggers must not re-apply the
+        // preference and land back on the dead track.
+        appliedSubPrefKey =
+            subtitleApplyKey(link, currentIndex, tracks)
+        val fromName = selected.languageName ?: "selected track"
+        val toName = next.languageName ?: "another track"
+        playerNote =
+            "Subtitles: switched to $toName — $fromName gave none"
+        scope.launch {
+            com.xanyme.app.data.Diagnostics.record(
+                db, activeSourceName ?: "Unknown source", "",
+                "Playing the stream",
+                "Subtitle cue heal $cueHealAttempts/3: " +
+                    "$fromName → $toName",
+                "Selected text track $fromName " +
+                    "(${if (selected.external) "external" else "embedded"}, " +
+                    "id=${selected.format.id}) produced zero cues " +
+                    "while playing for " +
+                    "${CUE_HEAL_WINDOW_MS / 1000} seconds on " +
+                    "${videoLinkLabel(link)}; switched to $toName " +
+                    "(${if (next.external) "external" else "embedded"}, " +
+                    "id=${next.format.id}). Stored subtitle " +
+                    "choice unchanged ($subPref)."
+            )
+        }
+    }
+
     suspend fun markWatched() {
         val mid = mediaId ?: return
         if (watchedMarked) return
@@ -4395,6 +5003,19 @@ private fun PlayerCore(
                 }
             }
 
+            override fun onCues(
+                cueGroup: androidx.media3.common.text.CueGroup
+            ) {
+                // Cue proof (1.22.15, row 128): any real cue
+                // clears the selected track forever — the
+                // heal only ever fires on zero cues.
+                if (cueGroup.cues.isNotEmpty()) {
+                    playerTextTracks(tracks)
+                        .firstOrNull { it.selected }
+                        ?.let { cueSeenTrackKey = it.key }
+                }
+            }
+
             override fun onTracksChanged(newTracks: Tracks) {
                 tracks = newTracks
                 // The persisted subtitle choice applies once per
@@ -4430,6 +5051,10 @@ private fun PlayerCore(
                     appliedSubPrefKey = subKey
                     applySubtitlePref(newTracks)
                 }
+                // Text tracks per play in Diagnostics (row
+                // 128): recorded from the stream's own list,
+                // before and after the preference lands.
+                recordTextTracks(newTracks, link)
                 // Explicit audio selection (1.1.8): if the track
                 // selector left NOTHING selected in the audio
                 // groups — a heuristic miss some muxes trigger —
@@ -5248,6 +5873,9 @@ private fun PlayerCore(
                     handleStall()
                 }
             }
+            // Cue heal (row 128): selected-but-dead text
+            // track check, same half-second heartbeat.
+            checkSubtitleCueHeal()
         }
     }
 
@@ -5598,6 +6226,15 @@ private fun PlayerCore(
         // the position (owner proof): capture play intent and
         // restore it after the track parameters land.
         val wasPlayWhenReady = exoPlayer.playWhenReady
+        // A deliberate pick gets a fresh cue watch (row 128):
+        // yesterday's dead twin must not block today's choice.
+        cueHealAttempts = 0
+        cueTriedTrackKeys = emptySet()
+        cueSeenTrackKey = null
+        cueWatchTrackKey = null
+        cueWatchAccumMs = 0L
+        cueWatchLastTickMs = 0L
+        cueWatchLastPositionMs = -1L
         subPref = mode
         prefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, mode).apply()
         // The same choice is this show's memory (1.2.0, R5).
@@ -6253,20 +6890,29 @@ private fun PlayerCore(
                 }
             }
         } else {
-            val subChromeLiftDp by androidx.compose.animation.core
-                .animateDpAsState(
-                    targetValue = if (chromeWanted) {
-                        if (isTv) 104.dp else 84.dp
-                    } else {
-                        0.dp
-                    },
+            // ONE bottom-offset budget (1.22.15, row 127):
+            // the animated TOTAL fraction of view height,
+            // controls up or down (Raised 12%→14%, capped
+            // 15%). The old base fraction PLUS a dp chrome
+            // lift stacked to the middle of the video.
+            // Phone chrome floor (reviewer P2): the budget
+            // needs the view height to turn the fixed 92dp
+            // bar clearance into a fraction on short
+            // landscape; configuration height is the
+            // fullscreen player height. TV ignores it.
+            val subViewHeightDp = androidx.compose.ui.platform
+                .LocalConfiguration.current.screenHeightDp.toFloat()
+            val subBottomFraction by androidx.compose.animation.core
+                .animateFloatAsState(
+                    targetValue = PlayerPrefs
+                        .subtitleBottomBudgetFraction(
+                            subPos, chromeWanted,
+                            subViewHeightDp, isTv
+                        ),
                     animationSpec = androidx.compose.animation.core
                         .tween(durationMillis = 220),
-                    label = "subChromeLift"
+                    label = "subBottomBudget"
                 )
-            val subChromeLiftPx = with(
-                androidx.compose.ui.platform.LocalDensity.current
-            ) { subChromeLiftDp.roundToPx() }
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
@@ -6297,12 +6943,8 @@ private fun PlayerCore(
                     // keeps showing the released first instance.
                     if (view.player !== exoPlayer) view.player = exoPlayer
                     // The viewer's resize + caption choices apply
-                    // live. The caption position/size are the fix
-                    // for the half-buried subtitles: SubtitleView's
-                    // built-in bottom padding (0.08 of height) sits
-                    // inside a TV's overscan crop, so the persisted
-                    // position (Raised = 0.20 since 1.2.0) is
-                    // applied instead, at the persisted text size.
+                    // live, at the persisted text size and the
+                    // one bottom-offset budget (row 127).
                     view.resizeMode = PlayerPrefs.resizeMode(resizePref)
                     subtitleViewRef = view.subtitleView
                     view.subtitleView?.apply {
@@ -6357,19 +6999,16 @@ private fun PlayerCore(
                         // padding instead: positioned and
                         // plain cues both land inside the
                         // safe frame. Size ladder unchanged.
-                        val bottomFrac =
-                            PlayerPrefs.subtitleBottomPaddingFraction(subPos)
                         setBottomPaddingFraction(0f)
-                        // Chrome-aware lift (1.22.12, row
-                        // 105): cues rise by the bottom
-                        // chrome's height while controls are
-                        // up, both faces, and settle back on
-                        // auto-hide — never behind buttons.
-                        val liftPx = subChromeLiftPx
+                        // The budget IS the padding (row 127):
+                        // chrome up replaces the base offset
+                        // inside the same 12-15% total, both
+                        // faces — nothing stacks on top.
+                        val bottomFrac = subBottomFraction
                         post {
                             setPadding(
                                 0, 0, 0,
-                                (height * bottomFrac).toInt() + liftPx
+                                (height * bottomFrac).toInt()
                             )
                         }
                         setFractionalTextSize(PlayerPrefs.subtitleTextSizeFraction(subSize))
@@ -6713,7 +7352,8 @@ private fun PlayerCore(
             // no second row — Source/Speed/Fit/Prev live in
             // the Settings panel (Source switch row there),
             // exactly as the mock's shape implies. Subtitles
-            // lift above this bar (subChromeLiftPx) and the
+            // ride the bottom-offset budget above this bar
+            // (row 127) and the
             // Skip pill / note / Up Next card park above it.
             val iconDoor: @Composable (
                 androidx.compose.ui.graphics.vector.ImageVector,
@@ -7121,6 +7761,9 @@ private fun PlayerCore(
                     alpha = panelProgress.coerceIn(0f, 1f)
                 }
             ) {
+                val qualityRowIdx = qualityRowIndices(
+                    videos, qualityTypes, currentIndex
+                )
                 PlayerSettingsPanel(
                     onActivity = { panelActivityTick++ },
                     initialExpanded = settingsSection,
@@ -7142,26 +7785,77 @@ private fun PlayerCore(
                     tracksReady = tracks != null,
                     hasPrev = onPrev != null,
                     onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
-                    qualities = videos.mapIndexed { idx, link ->
-                        videoLinkLabel(
-                            link,
-                            qualityTypes.getOrNull(idx) ?: link.subType
+                    // Quality sections (1.22.15, row 126):
+                    // exact duplicates collapsed to one row
+                    // (current link represents its set), row =
+                    // server + resolution, type stated once
+                    // in the section header. qualityIndices
+                    // maps each row back to its link, so
+                    // picking/switching back keeps position
+                    // through the same onQuality path.
+                    qualities = qualityRowIdx.map { idx ->
+                        videoLinkRowLabel(
+                            videos[idx],
+                            qualityTypes.getOrNull(idx)
+                                ?: videos[idx].subType
                         )
                     },
-                    qualityGroups = videos.mapIndexed { idx, link ->
+                    qualityGroups = qualityRowIdx.map { idx ->
                         subTypeLabel(
-                            qualityTypes.getOrNull(idx) ?: link.subType
+                            qualityTypes.getOrNull(idx)
+                                ?: videos[idx].subType
                         )
                     },
-                    qualityDetails = videos.mapIndexed { idx, link ->
+                    qualityServers = qualityRowIdx.map { idx ->
+                        videoLinkServerName(
+                            videos[idx],
+                            qualityTypes.getOrNull(idx)
+                                ?: videos[idx].subType
+                        ).ifBlank { "Server" }
+                    },
+                    qualityResolutions = qualityRowIdx.map { idx ->
+                        videoLinkResolution(videos[idx])
+                    },
+                    qualityIndices = qualityRowIdx,
+                    qualityDetails = qualityRowIdx.map { idx ->
+                        // Current row only: the languages its
+                        // own embedded tracks reported (row
+                        // 128 evidence); other rows state only
+                        // what the source stated for them.
+                        val isCurrent = idx == currentIndex
                         videoLinkDetail(
-                            link,
-                            qualityTypes.getOrNull(idx) ?: link.subType
+                            videos[idx],
+                            qualityTypes.getOrNull(idx)
+                                ?: videos[idx].subType,
+                            embeddedSubtitleLangs = if (isCurrent) {
+                                playerTextTracks(tracks).mapNotNull {
+                                    it.languageName
+                                }
+                            } else {
+                                emptyList()
+                            },
+                            embeddedAudioLangs = if (isCurrent) {
+                                tracks?.groups
+                                    ?.filter {
+                                        it.type == C.TRACK_TYPE_AUDIO
+                                    }
+                                    ?.flatMap { g ->
+                                        (0 until g.length).map { i ->
+                                            val fmt =
+                                                g.getTrackFormat(i)
+                                            fmt.language ?: fmt.label
+                                                ?: ""
+                                        }
+                                    } ?: emptyList()
+                            } else {
+                                emptyList()
+                            }
                         )
                     },
                     qualityPreferredType =
                         PlaybackSettings.preferredSubType(context),
-                    currentQuality = currentIndex,
+                    currentQuality = qualityRowIdx
+                        .indexOf(currentIndex).coerceAtLeast(0),
                     onQuality = { idx ->
                         if (idx != currentIndex && idx in videos.indices) {
                             val link = videos[idx]
@@ -7742,6 +8436,12 @@ private fun PlayerSettingsPanel(
     qualities: List<String>,
     qualityGroups: List<String> = emptyList(),
     qualityDetails: List<String> = emptyList(),
+    // Server group + resolution per row, and the row's
+    // original link index (exact duplicates already
+    // collapsed by the caller, row 126).
+    qualityServers: List<String> = emptyList(),
+    qualityResolutions: List<Int?> = emptyList(),
+    qualityIndices: List<Int> = emptyList(),
     // The viewer's server-type preference orders the
     // Quality groups (hard first by default — owner rule).
     qualityPreferredType: String = "hard",
@@ -7836,7 +8536,6 @@ private fun PlayerSettingsPanel(
             }
         )
     }
-    var showAllQuality by remember(qualities) { mutableStateOf(false) }
     val title = when (initialExpanded) {
         "audio" -> "Audio"
         "subs" -> "Subtitles"
@@ -7963,7 +8662,16 @@ private fun PlayerSettingsPanel(
                             item {
                                 PlayerSettingsSummaryRow(
                                     label = "Quality",
-                                    value = qualities.getOrNull(currentQuality) ?: "",
+                                    // Summary stands alone, so it
+                                    // names the type once here;
+                                    // rows inside the sections
+                                    // do not repeat it (row 126).
+                                    value = listOfNotNull(
+                                        qualityGroups
+                                            .getOrNull(currentQuality),
+                                        qualities
+                                            .getOrNull(currentQuality)
+                                    ).joinToString(" · "),
                                     expanded = expanded == "quality",
                                     isTv = isTv,
                                     claimFocus = !canSwitchSource,
@@ -7982,7 +8690,7 @@ private fun PlayerSettingsPanel(
                             if (qualities.size <= 1) {
                                 item {
                                     PlayerSettingsNote(
-                                        "Only one server in this source.",
+                                        "Only one choice in this source.",
                                         isTv
                                     )
                                 }
@@ -8011,33 +8719,22 @@ private fun PlayerSettingsPanel(
                                     )
                                 }
                             }
-                            val qualityLabelCounts = qualities
-                                .groupingBy { it.trim().lowercase() }.eachCount()
-                            val qualityLabelSeen = mutableMapOf<String, Int>()
-                            val qualityRows = qualities.withIndex().map { iv ->
-                                val norm = iv.value.trim().lowercase()
-                                if ((qualityLabelCounts[norm] ?: 0) > 1) {
-                                    val n = (qualityLabelSeen[norm] ?: 0) + 1
-                                    qualityLabelSeen[norm] = n
-                                    if (n > 1) {
-                                        IndexedValue(iv.index, "${iv.value} ($n)")
-                                    } else {
-                                        iv
-                                    }
-                                } else {
-                                    iv
-                                }
-                            }
-                            // Grouped by sub-type (1.22.7),
-                            // ordered by the viewer's server
-                            // preference (1.22.11 fresh review:
-                            // the fixed Soft/Dub/Hard order
-                            // buried the hard-sub default the
-                            // owner ruled first), source order
-                            // kept inside a group.
-                            fun groupRank(idx: Int): Int =
+                            // Separate FIRST (1.22.15, row
+                            // 126): Hard sub / Soft sub / Dub /
+                            // Type not stated sections with
+                            // counts, ordered by the viewer's
+                            // server preference (hard first by
+                            // default, unknown last), server
+                            // groups inside each section, row =
+                            // server + resolution. No Show-all
+                            // cap hiding a whole type: the list
+                            // scrolls, the current row claims
+                            // focus in the quick door, and every
+                            // choice stays reachable for
+                            // switch-back on phone and TV.
+                            fun groupRank(pos: Int): Int =
                                 subTypeRank(
-                                    when (qualityGroups.getOrNull(idx)) {
+                                    when (qualityGroups.getOrNull(pos)) {
                                         "Hard sub" -> "hard"
                                         "Soft sub" -> "soft"
                                         "Dub" -> "dub"
@@ -8045,141 +8742,149 @@ private fun PlayerSettingsPanel(
                                     },
                                     qualityPreferredType
                                 )
-                            val orderedQuality = qualityRows
-                                .sortedBy { groupRank(it.index) }
-                            val visibleQuality =
-                                if (showAllQuality || orderedQuality.size <= 6) {
-                                    orderedQuality
-                                } else {
-                                    // First of EACH type always
-                                    // visible: head-6 alone buried
-                                    // Hard servers behind Show-all
-                                    // (the owner's missing choice).
-                                    val head = orderedQuality.take(6)
-                                    val extras = orderedQuality
-                                        .groupBy {
-                                            qualityGroups
-                                                .getOrNull(it.index)
-                                        }.values.map { it.first() }
-                                        .filter { it !in head }
-                                    val current = orderedQuality
-                                        .firstOrNull { it.index == currentQuality }
-                                    val withCurrent =
-                                        if (current != null &&
-                                            current !in head &&
-                                            current !in extras
-                                        ) extras + current else extras
-                                    (head + withCurrent).sortedBy {
-                                        groupRank(it.index)
-                                    }
-                                }
-                            // Headers ALWAYS (1.22.11, row 98):
-                            // a single-type list still names
-                            // its type ("TYPE NOT STATED"
-                            // included) instead of bare rows.
-                            val showGroupHeaders =
-                                qualityGroups.isNotEmpty()
+                            fun serverOf(pos: Int): String =
+                                qualityServers.getOrNull(pos)
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: "Server"
+                            val orderedPositions = qualities.indices
+                                .sortedWith(
+                                    compareBy<Int> { groupRank(it) }
+                                        .thenBy {
+                                            serverOf(it).lowercase()
+                                        }
+                                        .thenByDescending {
+                                            qualityResolutions
+                                                .getOrNull(it) ?: 0
+                                        }
+                                        .thenBy { it }
+                                )
                             val groupCounts = qualityGroups
                                 .groupingBy { it }.eachCount()
-                            if (qualities.size > 1) item(key = "q:overview") {
-                                PlayerSettingsNote(
-                                    "${qualities.size} servers" +
-                                        if (groupCounts.isEmpty()) {
-                                            ""
-                                        } else {
-                                            " · " + listOf(
-                                            "Hard sub", "Dub",
-                                            "Soft sub",
-                                            "Type not stated"
-                                        ).mapNotNull { g ->
-                                            groupCounts[g]?.let {
-                                                "$g $it"
-                                            }
-                                        }.joinToString(" · ")
-                                        },
-                                    isTv
-                                )
+                            val serverCounts = orderedPositions
+                                .groupingBy {
+                                    (qualityGroups.getOrNull(it)
+                                        ?: "Type not stated") +
+                                        "|" + serverOf(it).lowercase()
+                                }.eachCount()
+                            if (qualities.size > 1) {
+                                item(key = "q:overview") {
+                                    PlayerSettingsNote(
+                                        "${qualities.size} choices · " +
+                                            qualityGroups.distinct()
+                                                .sortedBy { group ->
+                                                    subTypeRank(
+                                                        when (group) {
+                                                            "Hard sub" -> "hard"
+                                                            "Soft sub" -> "soft"
+                                                            "Dub" -> "dub"
+                                                            else -> ""
+                                                        },
+                                                        qualityPreferredType
+                                                    )
+                                                }
+                                                .joinToString(" · ") { group ->
+                                                    "$group " +
+                                                        (groupCounts[group]
+                                                            ?: 0)
+                                                },
+                                        isTv
+                                    )
+                                }
                             }
                             val qualityEntries: List<Any> = buildList {
                                 var lastGroup: String? = null
-                                for (row in visibleQuality) {
+                                var lastServer: String? = null
+                                for (pos in orderedPositions) {
                                     val group = qualityGroups
-                                        .getOrNull(row.index)
+                                        .getOrNull(pos)
                                         ?: "Type not stated"
-                                    if (showGroupHeaders &&
-                                        group != lastGroup
-                                    ) {
-                                        add(group)
+                                    if (group != lastGroup) {
+                                        add("qg:$group")
                                         lastGroup = group
+                                        lastServer = null
                                     }
-                                    add(row)
+                                    val serverKey = group + "|" +
+                                        serverOf(pos).lowercase()
+                                    if (serverKey != lastServer) {
+                                        lastServer = serverKey
+                                        // Server group header only
+                                        // when the server offers
+                                        // more than one resolution;
+                                        // a single row already
+                                        // names its server.
+                                        if ((serverCounts[serverKey]
+                                                ?: 0) > 1
+                                        ) {
+                                            add(
+                                                "qs:$serverKey|" +
+                                                    serverOf(pos)
+                                            )
+                                        }
+                                    }
+                                    add(pos)
                                 }
                             }
                             items(
                                 qualityEntries.size,
                                 key = { ei ->
                                     when (val e = qualityEntries[ei]) {
-                                        is String -> "qg:$e"
-                                        is IndexedValue<*> ->
-                                            "q:" + e.index
+                                        is String -> e
+                                        is Int -> "q:" +
+                                            (qualityIndices
+                                                .getOrNull(e) ?: e)
                                         else -> "q:$ei"
                                     }
                                 }
                             ) { ei ->
                                 when (val e = qualityEntries[ei]) {
-                                    is String -> PlayerSettingsGroupHeader(
-                                        e.uppercase() + " — " +
-                                            visibleQuality.count {
-                                                qualityGroups
-                                                    .getOrNull(it.index) == e
-                                            } + " OF " +
-                                            qualityGroups.count {
-                                                it == e
-                                            } + " SERVERS",
-                                        isTv
-                                    )
-                                    is IndexedValue<*> -> {
-                                        val idx = e.index
+                                    is String -> if (
+                                        e.startsWith("qg:")
+                                    ) {
+                                        val group = e.removePrefix("qg:")
+                                        PlayerSettingsGroupHeader(
+                                            group.uppercase() + " — " +
+                                                (groupCounts[group] ?: 0),
+                                            isTv
+                                        )
+                                    } else {
+                                        val server =
+                                            e.substringAfterLast("|")
+                                        val count = serverCounts[
+                                            e.removePrefix("qs:")
+                                                .substringBeforeLast("|")
+                                        ] ?: 0
+                                        PlayerSettingsNote(
+                                            "$server — $count resolutions",
+                                            isTv
+                                        )
+                                    }
+                                    is Int -> {
+                                        val originalIdx = qualityIndices
+                                            .getOrNull(e) ?: e
                                         PlayerSettingsRow(
-                                            label = e.value as String,
-                                            selected = idx == currentQuality,
+                                            label = qualities[e],
+                                            selected =
+                                                e == currentQuality,
                                             detail = qualityDetails
-                                                .getOrNull(idx),
+                                                .getOrNull(e),
                                             isTv = isTv,
                                             claimFocus = quick &&
-                                                idx == currentQuality,
+                                                e == currentQuality,
                                             onClick = {
                                                 focusRestore
-                                                    .onRowSelected("q:$idx")
-                                                onQuality(idx)
+                                                    .onRowSelected(
+                                                        "q:$originalIdx"
+                                                    )
+                                                onQuality(originalIdx)
                                             },
-                                            focusKey = "q:$idx",
+                                            focusKey = "q:$originalIdx",
                                             focusRestore = focusRestore,
-                                            focusGate = gateFor("q:$idx")
+                                            focusGate = gateFor(
+                                                "q:$originalIdx"
+                                            )
                                         )
                                     }
                                     else -> Unit
-                                }
-                            }
-                            if (qualityRows.size > 6) {
-                                item(key = "q:more") {
-                                    PlayerSettingsRow(
-                                        label = if (showAllQuality) {
-                                            "Show fewer servers"
-                                        } else {
-                                            "Show all ${qualityRows.size} servers"
-                                        },
-                                        selected = false,
-                                        isTv = isTv,
-                                        claimFocus = false,
-                                        onClick = {
-                                            showAllQuality =
-                                                !showAllQuality
-                                        },
-                                        focusKey = "q:more",
-                                        focusRestore = focusRestore,
-                                        focusGate = gateFor("q:more")
-                                    )
                                 }
                             }
                         }

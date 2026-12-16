@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -374,12 +375,32 @@ class MainActivity : ComponentActivity() {
         com.xanyme.app.data.AniListSync.onAppOpen(this)
         com.xanyme.app.ui.theme.AccentStore.init(this)
         com.xanyme.app.ui.theme.AppearanceStore.init(this)
+        // Light/Dark/System (1.22.7; row 124 fix 1.22.15):
+        // resolve the effective dark state BEFORE setContent
+        // from the configuration, so the first frame's tokens
+        // and Material scheme already agree. Writing
+        // darkActive during composition (the old shape) could
+        // leave dark-scheme text on a light background for a
+        // frame — the faint-titles photo. A system flip
+        // recreates this activity (uiMode is not in
+        // configChanges), so this resolve covers it; the
+        // SideEffect below covers any flip that reaches a
+        // running composition instead.
+        com.xanyme.app.ui.theme.AppearanceStore.resolveDarkActive(
+            (resources.configuration.uiMode and
+                Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        )
         setContent {
-            // Light/Dark/System (1.22.7): resolve the effective
-            // dark state here (system needs the configuration)
-            // and publish it for the token getters.
             val systemDark =
                 androidx.compose.foundation.isSystemInDarkTheme()
+            // Publish the system fact AFTER composition,
+            // never during it (row 124). Change-guarded in
+            // the store, so this is a no-op at rest.
+            SideEffect {
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .noteSystemDark(systemDark)
+            }
             val darkActive = when (
                 com.xanyme.app.ui.theme.AppearanceStore.themeMode
             ) {
@@ -387,7 +408,6 @@ class MainActivity : ComponentActivity() {
                 "system" -> systemDark
                 else -> true
             }
-            com.xanyme.app.ui.theme.AppearanceStore.darkActive = darkActive
             XanymeTheme(
                 darkTheme = darkActive,
                 amoled = com.xanyme.app.ui.theme.AppearanceStore.amoled,

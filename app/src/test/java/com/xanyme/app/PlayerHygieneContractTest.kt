@@ -321,9 +321,49 @@ class PlayerHygieneContractTest {
     fun subtitleLadder_exactFractions() {
         // The stored preference is the position index — the name —
         // so these fractions are where existing picks land.
-        assertEquals(0.14f, PlayerPrefs.subtitleBottomPaddingFraction(0), 0.0001f)
-        assertEquals(0.22f, PlayerPrefs.subtitleBottomPaddingFraction(1), 0.0001f)
-        assertEquals(0.30f, PlayerPrefs.subtitleBottomPaddingFraction(2), 0.0001f)
+        assertEquals(0.10f, PlayerPrefs.subtitleBottomPaddingFraction(0), 0.0001f)
+        assertEquals(0.12f, PlayerPrefs.subtitleBottomPaddingFraction(1), 0.0001f)
+        assertEquals(0.14f, PlayerPrefs.subtitleBottomPaddingFraction(2), 0.0001f)
+        // 1.22.15 one budget: chrome replaces, never stacks past 15%.
+        assertEquals(0.12f, PlayerPrefs.subtitleBottomBudgetFraction(0, true), 0.0001f)
+        assertEquals(0.14f, PlayerPrefs.subtitleBottomBudgetFraction(1, true), 0.0001f)
+        assertEquals(0.15f, PlayerPrefs.subtitleBottomBudgetFraction(2, true), 0.0001f)
+        assertEquals(0.12f, PlayerPrefs.subtitleBottomBudgetFraction(1, false), 0.0001f)
+        // Reviewer P2 phone chrome floor: chrome-up on a
+        // short landscape phone clears the 92dp bar
+        // (92/360), capped at 30%; TV and chrome-down keep
+        // the plain fraction, unknown height falls back.
+        assertEquals(
+            92f / 360f,
+            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 360f, false),
+            0.0001f
+        )
+        assertEquals(
+            0.30f,
+            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 240f, false),
+            0.0001f
+        )
+        assertEquals(
+            0.14f,
+            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 360f, true),
+            0.0001f
+        )
+        assertEquals(
+            0.12f,
+            PlayerPrefs.subtitleBottomBudgetFraction(1, false, 360f, false),
+            0.0001f
+        )
+        assertEquals(
+            0.14f,
+            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 0f, false),
+            0.0001f
+        )
+        // Tall phone: the fraction already clears the bar.
+        assertEquals(
+            0.14f,
+            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 800f, false),
+            0.0001f
+        )
     }
 
     // ---- Screen-edges margin (R3) ----

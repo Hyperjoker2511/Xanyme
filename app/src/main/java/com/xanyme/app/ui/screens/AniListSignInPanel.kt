@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -265,15 +266,31 @@ fun AniListSignInPanel(
     // browser on TV).
     var awaitingBrowserReturn by remember { mutableStateOf(false) }
     var lastTriedToken by remember { mutableStateOf<String?>(null) }
+    // AniList's OWN QR option (1.22.15, owner: each tracker
+    // gets its own QR; tapping Sign in shows ALL options
+    // plus QR). Scoped to AniList only — see QrTracker.
+    // qrSignedIn remembers a QR sign-in so leaving the QR
+    // screen afterwards closes this panel to Settings,
+    // whose card then reads signed-in.
+    var showQr by remember { mutableStateOf(false) }
+    var qrSignedIn by remember { mutableStateOf(false) }
+
+    fun closeQr() {
+        showQr = false
+        if (qrSignedIn) onSignedIn()
+    }
 
     // Back closes the WebView FIRST (1.22.8), then the
     // panel — one press must not throw away the whole
-    // sign-in when only the web page is in the way.
+    // sign-in when only the web page is in the way. The
+    // QR screen is the same: Back returns to these options
+    // (the QR panel's own BackHandler says the same, so
+    // whichever handler wins, one press peels one layer).
     BackHandler {
-        if (showWebView) {
-            showWebView = false
-        } else {
-            onDismiss()
+        when {
+            showQr -> closeQr()
+            showWebView -> showWebView = false
+            else -> onDismiss()
         }
     }
 
@@ -621,7 +638,14 @@ fun AniListSignInPanel(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (showWebView && webView != null) {
+        if (showQr) {
+            QrSignInPanel(
+                isTv = isTv,
+                tracker = QrTracker.ANILIST,
+                onDismiss = { closeQr() },
+                onAuthChanged = { qrSignedIn = true }
+            )
+        } else if (showWebView && webView != null) {
             // Cancel bar over the sign-in page (1.18.3
             // audit: the WebView filled the screen with no
             // visible way out but Back; MAL already had one).
@@ -735,6 +759,26 @@ fun AniListSignInPanel(
                 ) {
                     Text(
                         if (busy) "Checking with AniList…" else "Sign in with AniList",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                // QR option, always visible with the other
+                // options (1.22.15) — never buried. On TV a
+                // phone approves; on a phone another phone
+                // approves this one.
+                OutlinedButton(
+                    onClick = { if (!busy) showQr = true },
+                    shape = RoundedCornerShape(50.dp),
+                    modifier = Modifier
+                        .alpha(if (busy) 0.55f else 1f)
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .tvFocus(isTv, RoundedCornerShape(50.dp))
+                ) {
+                    Text(
+                        if (isTv) "Sign in with phone QR"
+                        else "Show QR — approve on another phone",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )

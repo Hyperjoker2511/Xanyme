@@ -31,6 +31,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -724,8 +725,21 @@ private fun SourcesScreenBody(
     }
     val rowGates = remember { mutableMapOf<String, FocusGate>() }
     fun rowGate(key: String): FocusGate = rowGates.getOrPut(key) { FocusGate() }
+    // Restore liveness (1.22.15, the Home alive-holder
+    // pattern): a catalogue row gate can outlive this page
+    // in the coordinator's place memory; after a tab switch
+    // disposes Sources its restore scrolls a dead list and
+    // claims in a dead scope, so the host must not wait on
+    // it. Within the page (row scrolled out of the column)
+    // this composition is alive and the restore stands.
+    val sourcesAlive = remember { booleanArrayOf(true) }
+    DisposableEffect(sourcesAlive) {
+        sourcesAlive[0] = true
+        onDispose { sourcesAlive[0] = false }
+    }
     var restoreInFlight by remember { mutableStateOf(false) }
     fun reportRow(gate: FocusGate, lazyIndex: Int) {
+        gate.restoreLive = { sourcesAlive[0] }
         gate.restoreAction = {
             // No throttle that silently DROPS the restore
             // (fresh review): coalesce only while one is

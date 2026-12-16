@@ -61,8 +61,54 @@ object AppearanceStore {
     /** "dark" (shipped default) / "light" / "system". */
     var themeMode by mutableStateOf("dark")
         private set
-    /** Effective dark, resolved by MainActivity; tokens read it. */
+    /**
+     * Effective dark; every colour token reads it.
+     *
+     * 1.22.15 (row 124): this is NEVER written during
+     * composition. It used to be — MainActivity assigned it
+     * inside setContent while Pack/Theme/TvColors getters
+     * read it in other scopes, so one frame could mix
+     * dark-scheme text on a light background (the owner's
+     * faint near-white titles on a white page). It is now
+     * resolved only at points outside composition: [init]
+     * and [resolveDarkActive] before setContent,
+     * [setThemeMode] in the Settings click handler, and
+     * [noteSystemDark] from a SideEffect. Writes are
+     * change-guarded so a same-value resolve never
+     * recomposes the app.
+     */
     var darkActive by mutableStateOf(true)
+        private set
+
+    /** Last system dark fact MainActivity reported. */
+    private var systemDark: Boolean = true
+
+    /**
+     * Resolve the effective dark state from [themeMode] and
+     * the system's current state. Call before setContent
+     * (first frame already consistent) — never in
+     * composition.
+     */
+    fun resolveDarkActive(systemIsDark: Boolean) {
+        systemDark = systemIsDark
+        val resolved = when (themeMode) {
+            "light" -> false
+            "system" -> systemIsDark
+            else -> true
+        }
+        if (darkActive != resolved) darkActive = resolved
+    }
+
+    /**
+     * The system dark fact changed under a running
+     * composition (SideEffect only): re-resolve, which is a
+     * no-op unless the mode is "system" and the value
+     * actually flipped.
+     */
+    fun noteSystemDark(systemIsDark: Boolean) {
+        if (systemDark == systemIsDark && themeMode != "system") return
+        resolveDarkActive(systemIsDark)
+    }
     var reduceAnimations by mutableStateOf(false)
         private set
     /** Poster-card corner radius: 8 / 18 (shipped) / 28 dp. */
@@ -164,6 +210,11 @@ object AppearanceStore {
         cardScore = p.getBoolean(KEY_CARD_SCORE, true)
         themeMode = p.getString(KEY_THEME_MODE, "dark")
             ?.takeIf { it in listOf("dark", "light", "system") } ?: "dark"
+        // Resolve what init can know (light/dark) right
+        // here, before any composition; MainActivity
+        // re-resolves with the real system fact before
+        // setContent, covering "system" (1.22.15, row 124).
+        resolveDarkActive(systemDark)
         reduceAnimations = p.getBoolean(KEY_REDUCE_ANIM, false)
         cardRoundnessDp = p.getInt(KEY_CARD_ROUNDNESS, 18)
             .takeIf { it in listOf(8, 18, 28) } ?: 18
@@ -206,6 +257,10 @@ object AppearanceStore {
 
     fun setThemeMode(context: Context, value: String) {
         themeMode = value
+        // Synchronous with the pick (a click handler, never
+        // composition): tokens and the Material scheme flip
+        // in the same recomposition (1.22.15, row 124).
+        resolveDarkActive(systemDark)
         prefs(context).edit().putString(KEY_THEME_MODE, value).apply()
     }
 

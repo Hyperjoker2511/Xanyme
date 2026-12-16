@@ -188,7 +188,10 @@ fun MobileChip(
     ) {
         Text(
             label,
-            color = if (selected) onAccent else Color.White.copy(alpha = 0.9f),
+            // Pack.Text, not white (1.22.15, row 124): the
+            // unselected chip sits on Pack.Card2, which is
+            // near-white in Light — white words vanished.
+            color = if (selected) onAccent else Pack.Text.copy(alpha = 0.9f),
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false
         )
@@ -198,7 +201,7 @@ fun MobileChip(
                 modifier = Modifier.clip(RoundedCornerShape(50))
                     .background(
                         if (selected) Color.Black.copy(alpha = 0.15f)
-                        else Color.White.copy(alpha = 0.10f)
+                        else Pack.Text.copy(alpha = 0.10f)
                     )
                     .padding(horizontal = 6.dp, vertical = 1.dp)
             ) {

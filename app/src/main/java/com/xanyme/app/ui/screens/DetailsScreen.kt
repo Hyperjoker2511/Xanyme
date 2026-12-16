@@ -949,12 +949,16 @@ fun DetailsScreen(
 
     // ---- TV Details (1.17.0, the commissioned single-scroll
     // design — spec §2/§3, accent WHITE per decision D-ACCENT):
-    // ONE LazyColumn over a full-bleed backdrop washing into
-    // TvColors.Bg. Header (poster + "Your progress", pills,
+    // Fixed chrome over a full-bleed backdrop washing into
+    // TvColors.Bg, body in its own LazyColumn below it
+    // (1.22.15 collapsing header, owner option C: full
+    // header at every tab's top, slim poster/title/tabs bar
+    // while the body scrolls — the poster never cuts off).
+    // Header (poster + "Your progress", pills,
     // title, romaji, 3-line synopsis, 5-stat card, countdown),
     // THREE actions (Resume/Play, Download, Status), the
-    // focus-select tab row, then the active tab's body as
-    // items of the SAME column — episode rows stay individual
+    // focus-select tab row, then the active tab's body —
+    // episode rows stay individual
     // lazy items, so the recycling discipline of the 2026-12-02
     // lag restructure holds (a plain switch stands in for the
     // two-pane frame's AnimatedContent host, which cannot wrap
@@ -969,6 +973,30 @@ fun DetailsScreen(
     val tvDetailsPane: @Composable () -> Unit = {
         val tvContext = androidx.compose.ui.platform.LocalContext.current
         val tvListState = androidx.compose.foundation.lazy.rememberLazyListState()
+        // 1.22.15 collapsing header latch: true once the body
+        // scrolls past a small threshold, and it STAYS slim
+        // until the tabs are landed on / the tab switches
+        // (selectTab + the tab effect below). A pure
+        // offset-derived collapse would loop on short tabs
+        // (Sources): collapsing grows the body viewport, the
+        // scroll clamps back to 0, the header re-expands, the
+        // focused card falls below the fold and scrolls
+        // again. The latch breaks that cycle.
+        var tvCollapsed by remember { mutableStateOf(false) }
+        // Tab-landing scroll race (1.22.15 review): the
+        // scroll-to-top selectTab launches is async; a fast
+        // Down into the body before it lands used to let it
+        // complete under the viewer, disposing the focused
+        // body node (focus lost / yanked to the top). The
+        // job is kept in a plain holder (no recomposition),
+        // cancelled the moment the body gains focus, and
+        // selectTab's copy rechecks the body does not hold
+        // focus before scrolling. Plain holders, not state:
+        // written from focus callbacks.
+        val tvTabScrollJob =
+            remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+        val tvBodyFocused = remember { booleanArrayOf(false) }
+        val tvDensity = androidx.compose.ui.platform.LocalDensity.current
         val tvPlayGate = remember { FocusGate() }
         val tvPickerGate = remember { FocusGate() }
         val tvFirstRowGate = remember { FocusGate() }
@@ -992,6 +1020,22 @@ fun DetailsScreen(
         fun selectTab(i: Int) {
             if (i != 1 && selectMode) exitSelectMode()
             tab = i
+            // Landing on the tab row is "back at the top"
+            // (owner: scroll top -> poster full normal again):
+            // full header returns and the body resets, whether
+            // the tab changed or focus just came back Up from
+            // deep in the body. Focus stays on the tab node,
+            // which exists in both chrome states.
+            tvCollapsed = false
+            tvTabScrollJob[0]?.cancel()
+            tvTabScrollJob[0] = scope.launch {
+                // Recheck: focus already reached the body
+                // (fast Down) — the viewer chose the body;
+                // never scroll under them.
+                if (!tvBodyFocused[0]) {
+                    runCatching { tvListState.scrollToItem(0) }
+                }
+            }
         }
         // The pick write path (the same one the phone Sources
         // tab performs): the in-memory choice and the stored
@@ -1006,6 +1050,42 @@ fun DetailsScreen(
             if (!tvFocusClaimed) {
                 tvFocusClaimed = true
                 tvPlayGate.claim()
+            }
+        }
+        // Collapse latch (see tvCollapsed): body scroll past
+        // ~36du shrinks the chrome to the slim bar. Expand is
+        // only ever the tab-row landing / tab switch, never
+        // the offset returning to 0 on its own.
+        val tvCollapseThresholdPx = with(tvDensity) { du(36f).toPx() }
+        LaunchedEffect(tvListState, tvCollapseThresholdPx) {
+            androidx.compose.runtime.snapshotFlow {
+                tvListState.firstVisibleItemIndex to
+                    tvListState.firstVisibleItemScrollOffset
+            }.collect { (index, offset) ->
+                if (index > 0 || offset > tvCollapseThresholdPx) {
+                    tvCollapsed = true
+                }
+            }
+        }
+        // Programmatic tab switches bypass selectTab (See
+        // sources / Play with no pick -> Sources, Download ->
+        // Episodes select mode): same full-header-at-top
+        // reset, so every tab opens with the full poster.
+        // The focus claims those paths issue (picker card,
+        // first episode row) then land at the body top; if
+        // the claimed card sits below the fold, its
+        // bring-into-view scroll re-latches the slim bar.
+        LaunchedEffect(tab) {
+            tvCollapsed = false
+            // Same kept job as selectTab's (this effect also
+            // fires for a focus-selected tab change): a body
+            // focus gain cancels whichever copy is pending,
+            // so the scroll can never dispose the node the
+            // viewer just landed on. Programmatic switches
+            // keep their scroll — no body gain precedes it.
+            tvTabScrollJob[0]?.cancel()
+            tvTabScrollJob[0] = scope.launch {
+                runCatching { tvListState.scrollToItem(0) }
             }
         }
         // "See sources" (the Episodes empty states): the
@@ -1029,16 +1109,16 @@ fun DetailsScreen(
                 tvFirstRowGate.claim()
             }
         }
-        // Jump-to-episode scroll against this list: chrome
-        // items 0–2 (header, actions, tabs), the episodes
-        // header at 3, then — multi-range shows only — the
-        // jump/search item and the top range rail precede the
-        // first row.
+        // Jump-to-episode scroll against the BODY list
+        // (chrome is fixed above it since 1.22.15): the
+        // episodes header/banner at 0, then — multi-range
+        // shows only — the jump/search item and the top
+        // range rail precede the first row.
         LaunchedEffect(pendingJumpEp, activeChunkIdx) {
             val n = pendingJumpEp ?: return@LaunchedEffect
             val pos = activeChunk.indexOfFirst { it.number == n }
             if (pos >= 0) {
-                val firstRow = 4 + (if (epChunks.size > 1) 2 else 0)
+                val firstRow = 1 + (if (epChunks.size > 1) 2 else 0)
                 runCatching { tvListState.animateScrollToItem(firstRow + pos) }
             }
         }
@@ -1115,286 +1195,372 @@ fun DetailsScreen(
             // safe inset wins where they don't (the top's
             // 28 sat inside a 48dp overscan crop).
             val safeFrame = LocalTvSafeFrame.current
-            LazyColumn(
-                state = tvListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    start = maxOf(du(48f), safeFrame.insetHDp.dp),
-                    end = maxOf(du(48f), safeFrame.insetHDp.dp),
-                    top = maxOf(du(28f), safeFrame.insetVDp.dp),
-                    bottom = if (selectMode && tab == 1) {
-                        du(84f)
-                    } else {
-                        maxOf(du(32f), safeFrame.insetVDp.dp)
-                    }
-                ),
-                verticalArrangement = Arrangement.spacedBy(du(12f))
-            ) {
-                // ---- Header ----
-                item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(24f))) {
-                        Column(modifier = Modifier.width(du(144f))) {
-                            DetailsPoster(
-                                media = m,
-                                widthPx = 288,
-                                heightPx = 432,
-                                modifier = Modifier
-                                    .size(du(144f), du(216f))
-                                    .clip(RoundedCornerShape(du(10f)))
-                                    .background(TvColors.Surface2)
-                                    .border(
-                                        1.dp,
-                                        TvColors.Text.copy(alpha = 0.35f),
-                                        RoundedCornerShape(du(10f))
-                                    )
-                            )
-                            // "Your progress" under the poster:
-                            // watched of the AniList total, or
-                            // of the matched count when AniList
-                            // gives no total.
-                            val progressTotal = m.episodes ?: matchedCount
-                            if ((watchedEp > 0 || epProgress.isNotEmpty()) && progressTotal > 0) {
-                                Text(
-                                    "Your progress — $watchedEp of $progressTotal",
-                                    color = TvColors.Text.copy(alpha = 0.85f),
-                                    fontSize = su(11f),
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(top = du(6f))
-                                )
-                                Box(
+            // 1.22.15 collapsing header (owner option C, row
+            // 125): the chrome — full header + actions, or the
+            // slim poster/title bar — and the tab row are FIXED
+            // above the body list, so the poster can never
+            // scroll or cut off on any tab. Scrolling the body
+            // latches the slim bar (see the latch effect);
+            // landing on the tabs or switching tab restores
+            // the full header with the body back at its top.
+            // The tabs are ONE persistent node in both states,
+            // so focus survives the collapse/expand.
+            Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = maxOf(du(48f), safeFrame.insetHDp.dp),
+                            end = maxOf(du(48f), safeFrame.insetHDp.dp),
+                            top = maxOf(du(28f), safeFrame.insetVDp.dp)
+                        )
+                        .animateContentSize(
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+                        )
+                ) {
+                    if (!tvCollapsed) {
+                        // ---- Header (full, at body top) ----
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(24f))) {
+                            Column(modifier = Modifier.width(du(144f))) {
+                                DetailsPoster(
+                                    media = m,
+                                    widthPx = 288,
+                                    heightPx = 432,
                                     modifier = Modifier
-                                        .padding(top = du(3f))
-                                        .fillMaxWidth()
-                                        .height(du(2.5f))
-                                        .clip(RoundedCornerShape(du(2f)))
-                                        .background(TvColors.Text.copy(alpha = 0.15f))
-                                ) {
+                                        .size(du(144f), du(216f))
+                                        .clip(RoundedCornerShape(du(10f)))
+                                        .background(TvColors.Surface2)
+                                        .border(
+                                            1.dp,
+                                            TvColors.Text.copy(alpha = 0.35f),
+                                            RoundedCornerShape(du(10f))
+                                        )
+                                )
+                                // "Your progress" under the poster:
+                                // watched of the AniList total, or
+                                // of the matched count when AniList
+                                // gives no total.
+                                val progressTotal = m.episodes ?: matchedCount
+                                if ((watchedEp > 0 || epProgress.isNotEmpty()) && progressTotal > 0) {
+                                    Text(
+                                        "Your progress — $watchedEp of $progressTotal",
+                                        color = TvColors.Text.copy(alpha = 0.85f),
+                                        fontSize = su(11f),
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(top = du(6f))
+                                    )
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth(
-                                                (watchedEp.toFloat() / progressTotal).coerceIn(0f, 1f)
-                                            )
-                                            .fillMaxHeight()
-                                            .background(AccentStore.current.color)
-                                    )
+                                            .padding(top = du(3f))
+                                            .fillMaxWidth()
+                                            .height(du(2.5f))
+                                            .clip(RoundedCornerShape(du(2f)))
+                                            .background(TvColors.Text.copy(alpha = 0.15f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(
+                                                    (watchedEp.toFloat() / progressTotal).coerceIn(0f, 1f)
+                                                )
+                                                .fillMaxHeight()
+                                                .background(AccentStore.current.color)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(du(6f)),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // Status pill: glass, coloured dot
-                                // (Releasing emerald, Finished
-                                // sky, anything else amber).
+                            Column(modifier = Modifier.weight(1f)) {
                                 Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(du(24f)))
-                                        .background(TvColors.Text.copy(alpha = 0.10f))
-                                        .padding(horizontal = du(10f), vertical = du(4f)),
+                                    horizontalArrangement = Arrangement.spacedBy(du(6f)),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(du(6f))
-                                            .clip(RoundedCornerShape(du(3f)))
-                                            .background(
-                                                when (m.status?.uppercase()) {
-                                                    "RELEASING" -> TvEmerald
-                                                    "FINISHED" -> TvSky
-                                                    else -> TvAmber
-                                                }
-                                            )
-                                    )
-                                    Spacer(modifier = Modifier.width(du(4f)))
-                                    Text(
-                                        prettyStatus(m.status),
-                                        color = TvColors.Text,
-                                        fontSize = su(11f),
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                m.scoreText()?.let { score ->
+                                    // Status pill: glass, coloured dot
+                                    // (Releasing emerald, Finished
+                                    // sky, anything else amber).
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(du(24f)))
                                             .background(TvColors.Text.copy(alpha = 0.10f))
-                                            .padding(horizontal = du(8f), vertical = du(3f)),
+                                            .padding(horizontal = du(10f), vertical = du(4f)),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("★", color = TvColors.Gold, fontSize = su(11f), fontWeight = FontWeight.Bold)
-                                        Spacer(modifier = Modifier.width(du(3f)))
-                                        Text(score, color = TvColors.Text, fontSize = su(11f), fontWeight = FontWeight.Bold)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(du(6f))
+                                                .clip(RoundedCornerShape(du(3f)))
+                                                .background(
+                                                    when (m.status?.uppercase()) {
+                                                        "RELEASING" -> TvEmerald
+                                                        "FINISHED" -> TvSky
+                                                        else -> TvAmber
+                                                    }
+                                                )
+                                        )
+                                        Spacer(modifier = Modifier.width(du(4f)))
+                                        Text(
+                                            prettyStatus(m.status),
+                                            color = TvColors.Text,
+                                            fontSize = su(11f),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    m.scoreText()?.let { score ->
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(du(24f)))
+                                                .background(TvColors.Text.copy(alpha = 0.10f))
+                                                .padding(horizontal = du(8f), vertical = du(3f)),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("★", color = TvColors.Gold, fontSize = su(11f), fontWeight = FontWeight.Bold)
+                                            Spacer(modifier = Modifier.width(du(3f)))
+                                            Text(score, color = TvColors.Text, fontSize = su(11f), fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
-                            }
-                            Text(
-                                m.titleText(),
-                                color = TvColors.Text,
-                                fontSize = su(32f),
-                                lineHeight = su(37f),
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth().padding(top = du(8f))
-                            )
-                            m.title?.romaji?.takeIf { it.isNotBlank() && it != m.titleText() }?.let { romaji ->
                                 Text(
-                                    romaji,
-                                    color = TvColors.Text.copy(alpha = 0.78f),
-                                    fontSize = su(14f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = du(2f))
-                                )
-                            }
-                            cleanSynopsis?.let { synopsis ->
-                                Text(
-                                    synopsis,
-                                    color = TvColors.Text.copy(alpha = 0.88f),
-                                    fontSize = su(13.5f),
-                                    lineHeight = su(19f),
-                                    maxLines = 3,
+                                    m.titleText(),
+                                    color = TvColors.Text,
+                                    fontSize = su(32f),
+                                    lineHeight = su(37f),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth().padding(top = du(8f))
                                 )
-                            }
-                            // Stats card: five stats, hairline
-                            // dividers, one glass surface.
-                            val statCells = listOf(
-                                "Status" to prettyStatus(m.status),
-                                "Format" to prettyFormat(m.format),
-                                "Year" to (m.seasonYear?.toString() ?: "—"),
-                                "Episodes" to if (
-                                    m.status.equals("RELEASING", ignoreCase = true) &&
-                                    m.nextAiringEpisode?.episode != null && m.episodes != null
-                                ) {
-                                    "${(m.nextAiringEpisode!!.episode!! - 1).coerceAtLeast(0)} / ${m.episodes}"
-                                } else {
-                                    episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
-                                },
-                                "Duration" to (m.duration?.let { "$it min" } ?: "—")
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = du(10f))
-                                    .clip(RoundedCornerShape(du(8f)))
-                                    .background(TvColors.Text.copy(alpha = 0.07f))
-                                    .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(8f)))
-                                    .padding(vertical = du(10f)),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                statCells.forEachIndexed { idx, (label, value) ->
-                                    if (idx > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(1.dp)
-                                                .height(du(26f))
-                                                .background(TvColors.Text.copy(alpha = 0.10f))
-                                        )
-                                    }
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(horizontal = du(10f))
+                                m.title?.romaji?.takeIf { it.isNotBlank() && it != m.titleText() }?.let { romaji ->
+                                    Text(
+                                        romaji,
+                                        color = TvColors.Text.copy(alpha = 0.78f),
+                                        fontSize = su(14f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = du(2f))
+                                    )
+                                }
+                                cleanSynopsis?.let { synopsis ->
+                                    Text(
+                                        synopsis,
+                                        color = TvColors.Text.copy(alpha = 0.88f),
+                                        fontSize = su(13.5f),
+                                        lineHeight = su(19f),
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth().padding(top = du(8f))
+                                    )
+                                }
+                                // Stats card: five stats, hairline
+                                // dividers, one glass surface.
+                                val statCells = listOf(
+                                    "Status" to prettyStatus(m.status),
+                                    "Format" to prettyFormat(m.format),
+                                    "Year" to (m.seasonYear?.toString() ?: "—"),
+                                    "Episodes" to if (
+                                        m.status.equals("RELEASING", ignoreCase = true) &&
+                                        m.nextAiringEpisode?.episode != null && m.episodes != null
                                     ) {
-                                        Text(
-                                            label.uppercase(),
-                                            color = TvColors.Text.copy(alpha = 0.62f),
-                                            fontSize = su(9f),
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = su(0.6f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            value,
-                                            color = TvColors.Text,
-                                            fontSize = su(13.5f),
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = du(2f))
-                                        )
+                                        "${(m.nextAiringEpisode!!.episode!! - 1).coerceAtLeast(0)} / ${m.episodes}"
+                                    } else {
+                                        episodesStatText(m.episodes, m.nextAiringEpisode?.episode)
+                                    },
+                                    "Duration" to (m.duration?.let { "$it min" } ?: "—")
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = du(10f))
+                                        .clip(RoundedCornerShape(du(8f)))
+                                        .background(TvColors.Text.copy(alpha = 0.07f))
+                                        .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(8f)))
+                                        .padding(vertical = du(10f)),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    statCells.forEachIndexed { idx, (label, value) ->
+                                        if (idx > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(1.dp)
+                                                    .height(du(26f))
+                                                    .background(TvColors.Text.copy(alpha = 0.10f))
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = du(10f))
+                                        ) {
+                                            Text(
+                                                label.uppercase(),
+                                                color = TvColors.Text.copy(alpha = 0.62f),
+                                                fontSize = su(9f),
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = su(0.6f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                value,
+                                                color = TvColors.Text,
+                                                fontSize = su(13.5f),
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(top = du(2f))
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            tvCountdownText(m.status, m.nextAiringEpisode, nowSec)?.let { countdown ->
-                                Text(
-                                    countdown,
-                                    color = TvColors.Text,
-                                    fontSize = su(13f),
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = du(8f))
-                                )
-                            }
-                            // The info line (1.17.7): aired
-                            // dates · source material · season
-                            // ranking, when AniList has them.
-                            detailsInfoLine(m)?.let { infoLine ->
-                                Text(
-                                    infoLine,
-                                    color = TvColors.Text.copy(alpha = 0.80f),
-                                    fontSize = su(12f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth().padding(top = du(5f))
-                                )
+                                tvCountdownText(m.status, m.nextAiringEpisode, nowSec)?.let { countdown ->
+                                    Text(
+                                        countdown,
+                                        color = TvColors.Text,
+                                        fontSize = su(13f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(top = du(8f))
+                                    )
+                                }
+                                // The info line (1.17.7): aired
+                                // dates · source material · season
+                                // ranking, when AniList has them.
+                                detailsInfoLine(m)?.let { infoLine ->
+                                    Text(
+                                        infoLine,
+                                        color = TvColors.Text.copy(alpha = 0.80f),
+                                        fontSize = su(12f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth().padding(top = du(5f))
+                                    )
+                                }
                             }
                         }
-                    }
-                }
-                // ---- Actions: THREE only ----
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(du(10f)),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Resume/Play — white fill, black text;
-                        // the label is the phone branch's
-                        // resume-aware logic (detailsPlayLabel).
+                        Spacer(modifier = Modifier.height(du(12f)))
+                        // ---- Actions: THREE only ----
                         Row(
-                            modifier = Modifier
-                                .weight(1.6f)
-                                .height(du(40f))
-                                .clip(RoundedCornerShape(du(10f)))
-                                .background(AccentStore.current.color)
-                                .tvBoxFocus(
-                                    RoundedCornerShape(du(10f)),
-                                    focusedBorder = AccentStore.onColor,
-                                    focusedFill = Color.Transparent
-                                )
-                                .focusGate(tvPlayGate)
-                                .clickable { playEpisode(nextEp) }
-                                .padding(horizontal = du(16f)),
-                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(du(10f)),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                tint = AccentStore.onColor,
-                                modifier = Modifier.size(du(18f))
-                            )
-                            Spacer(modifier = Modifier.width(du(6f)))
-                            Text(
-                                tvPlayLabel,
-                                color = AccentStore.onColor,
-                                fontSize = su(15f),
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        // Trailer (1.17.7) — glass, beside
-                        // Play, only when AniList carries a
-                        // YouTube trailer for this show. Opens
-                        // the full-screen trailer dialog; see
-                        // TrailerPlayer.kt.
-                        if (trailerId != null) {
+                            // Resume/Play — white fill, black text;
+                            // the label is the phone branch's
+                            // resume-aware logic (detailsPlayLabel).
+                            Row(
+                                modifier = Modifier
+                                    .weight(1.6f)
+                                    .height(du(40f))
+                                    .clip(RoundedCornerShape(du(10f)))
+                                    .background(AccentStore.current.color)
+                                    .tvBoxFocus(
+                                        RoundedCornerShape(du(10f)),
+                                        focusedBorder = AccentStore.onColor,
+                                        focusedFill = Color.Transparent
+                                    )
+                                    .focusGate(tvPlayGate)
+                                    .clickable { playEpisode(nextEp) }
+                                    .padding(horizontal = du(16f)),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    tint = AccentStore.onColor,
+                                    modifier = Modifier.size(du(18f))
+                                )
+                                Spacer(modifier = Modifier.width(du(6f)))
+                                Text(
+                                    tvPlayLabel,
+                                    color = AccentStore.onColor,
+                                    fontSize = su(15f),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            // Trailer (1.17.7) — glass, beside
+                            // Play, only when AniList carries a
+                            // YouTube trailer for this show. Opens
+                            // the full-screen trailer dialog; see
+                            // TrailerPlayer.kt.
+                            if (trailerId != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(du(40f))
+                                        .clip(RoundedCornerShape(du(8f)))
+                                        .background(TvColors.Text.copy(alpha = 0.12f))
+                                        .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                        .clickable { trailerOpen = true }
+                                        .padding(horizontal = du(16f)),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Movie,
+                                        contentDescription = null,
+                                        tint = TvColors.Text,
+                                        modifier = Modifier.size(du(16f))
+                                    )
+                                    Spacer(modifier = Modifier.width(du(6f)))
+                                    Text(
+                                        "Trailer",
+                                        color = TvColors.Text,
+                                        fontSize = su(15f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            // Download — glass; the door into
+                            // select mode (spec §3). With no
+                            // effective source it can only open the
+                            // Episodes tab, whose empty states say
+                            // why in plain words.
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(du(40f))
+                                    .clip(RoundedCornerShape(du(8f)))
+                                    .background(
+                                        if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
+                                    )
+                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                    .clickable {
+                                        when {
+                                            selectMode -> exitSelectMode()
+                                            selected != null -> {
+                                                selectMode = true
+                                                pickedEps = emptySet()
+                                                tab = 1
+                                                tvSelectFocusTick++
+                                            }
+                                            else -> tab = 1
+                                        }
+                                    }
+                                    .padding(horizontal = du(16f)),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = null,
+                                    tint = if (selectMode) AccentStore.onColor else TvColors.Text,
+                                    modifier = Modifier.size(du(16f))
+                                )
+                                Spacer(modifier = Modifier.width(du(6f)))
+                                Text(
+                                    if (selectMode) "Selecting…" else "Download",
+                                    color = if (selectMode) AccentStore.onColor else TvColors.Text,
+                                    fontSize = su(15f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            // Status — glass; opens the EXISTING
+                            // body-level status sheet (the five
+                            // statuses + removal, via
+                            // setLibraryStatus).
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1402,105 +1568,74 @@ fun DetailsScreen(
                                     .clip(RoundedCornerShape(du(8f)))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(du(8f)))
-                                    .clickable { trailerOpen = true }
+                                    .clickable { statusSheetOpen = true }
                                     .padding(horizontal = du(16f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Filled.Movie,
-                                    contentDescription = null,
-                                    tint = TvColors.Text,
-                                    modifier = Modifier.size(du(16f))
-                                )
-                                Spacer(modifier = Modifier.width(du(6f)))
                                 Text(
-                                    "Trailer",
+                                    if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to list",
                                     color = TvColors.Text,
                                     fontSize = su(15f),
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.width(du(4f)))
+                                Text("▾", color = TvColors.Text, fontSize = su(10f))
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(du(12f)))
+                    } else {
+                        // ---- Slim pinned bar (body scrolled):
+                        // small poster + title, never cut.
+                        // Non-focusable — Up from the body
+                        // lands on the tabs below, which
+                        // restores the full header. ----
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(du(12f)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            DetailsPoster(
+                                media = m,
+                                widthPx = 288,
+                                heightPx = 432,
+                                modifier = Modifier
+                                    .size(du(36f), du(54f))
+                                    .clip(RoundedCornerShape(du(6f)))
+                                    .background(TvColors.Surface2)
+                                    .border(
+                                        1.dp,
+                                        TvColors.Text.copy(alpha = 0.35f),
+                                        RoundedCornerShape(du(6f))
+                                    )
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    m.titleText(),
+                                    color = TvColors.Text,
+                                    fontSize = su(17f),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    listOfNotNull(
+                                        prettyStatus(m.status),
+                                        m.seasonYear?.toString()
+                                    ).joinToString(" · "),
+                                    color = TvColors.Text.copy(alpha = 0.70f),
+                                    fontSize = su(11f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = du(2f))
                                 )
                             }
                         }
-                        // Download — glass; the door into
-                        // select mode (spec §3). With no
-                        // effective source it can only open the
-                        // Episodes tab, whose empty states say
-                        // why in plain words.
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(du(40f))
-                                .clip(RoundedCornerShape(du(8f)))
-                                .background(
-                                    if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
-                                )
-                                .tvBoxFocus(RoundedCornerShape(du(8f)))
-                                .clickable {
-                                    when {
-                                        selectMode -> exitSelectMode()
-                                        selected != null -> {
-                                            selectMode = true
-                                            pickedEps = emptySet()
-                                            tab = 1
-                                            tvSelectFocusTick++
-                                        }
-                                        else -> tab = 1
-                                    }
-                                }
-                                .padding(horizontal = du(16f)),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Filled.Download,
-                                contentDescription = null,
-                                tint = if (selectMode) AccentStore.onColor else TvColors.Text,
-                                modifier = Modifier.size(du(16f))
-                            )
-                            Spacer(modifier = Modifier.width(du(6f)))
-                            Text(
-                                if (selectMode) "Selecting…" else "Download",
-                                color = if (selectMode) AccentStore.onColor else TvColors.Text,
-                                fontSize = su(15f),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        // Status — glass; opens the EXISTING
-                        // body-level status sheet (the five
-                        // statuses + removal, via
-                        // setLibraryStatus).
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(du(40f))
-                                .clip(RoundedCornerShape(du(8f)))
-                                .background(TvColors.Text.copy(alpha = 0.12f))
-                                .tvBoxFocus(RoundedCornerShape(du(8f)))
-                                .clickable { statusSheetOpen = true }
-                                .padding(horizontal = du(16f)),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to list",
-                                color = TvColors.Text,
-                                fontSize = su(15f),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.width(du(4f)))
-                            Text("▾", color = TvColors.Text, fontSize = su(10f))
-                        }
+                        Spacer(modifier = Modifier.height(du(8f)))
                     }
-                }
-                // ---- Tabs (focus selects) ----
-                item {
+                    // ---- Tabs (focus selects) ----
                     Column {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1529,6 +1664,32 @@ fun DetailsScreen(
                         )
                     }
                 }
+                LazyColumn(
+                    state = tvListState,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .onFocusChanged { state ->
+                            tvBodyFocused[0] = state.hasFocus
+                            // Body focus gain cancels a pending
+                            // tab-landing scroll-to-top (see
+                            // tvTabScrollJob): the scroll must
+                            // never complete under a viewer who
+                            // already moved into the body.
+                            if (state.hasFocus) {
+                                tvTabScrollJob[0]?.cancel()
+                            }
+                        },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = maxOf(du(48f), safeFrame.insetHDp.dp),
+                        end = maxOf(du(48f), safeFrame.insetHDp.dp),
+                        top = du(12f),
+                        bottom = if (selectMode && tab == 1) {
+                            du(84f)
+                        } else {
+                            maxOf(du(32f), safeFrame.insetVDp.dp)
+                        }
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(du(12f))
+                ) {
                 // ---- Overview ----
                 if (tab == 0) {
                     if (!m.genres.isNullOrEmpty()) {
@@ -2055,9 +2216,9 @@ fun DetailsScreen(
                                                 // Land on the new range's
                                                 // first rows, like a
                                                 // top-rail selection: the
-                                                // top rail is item 5 of
-                                                // this list.
-                                                runCatching { tvListState.animateScrollToItem(5) }
+                                                // top rail is item 2 of
+                                                // the body list.
+                                                runCatching { tvListState.animateScrollToItem(2) }
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth()
@@ -2341,6 +2502,7 @@ fun DetailsScreen(
                             }
                         }
                     }
+                }
                 }
             }
             // ---- Download select bar (spec §3) ----

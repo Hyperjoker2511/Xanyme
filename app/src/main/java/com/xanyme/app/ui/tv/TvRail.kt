@@ -226,17 +226,22 @@ fun TvRail(
             modifier = Modifier
                 .onPreviewKeyEvent { event ->
                     // The viewer's own rail input (1.17.10):
-                    // any D-pad press on the bar stands the
-                    // current token's pending entry claim
-                    // down — the claim never fights the
-                    // viewer for focus. Observed only, never
-                    // consumed: the press still does its own
-                    // work (move, or click on KeyUp).
+                    // driving the bar (Up/Down/Left) stands the
+                    // current token's pending entry claim down
+                    // — the claim never fights the viewer for
+                    // focus. Observed only, never consumed.
+                    // 1.22.15: Right and Centre/Enter do NOT
+                    // cancel — they ARE entering the page (Right
+                    // is wired to the host; Centre re-selects
+                    // or navigates, minting its own token), and
+                    // cancelling on Right killed the very claim
+                    // that would have restored a deep row after
+                    // the host enter stayed for its scroll
+                    // (row 129: Right returned to the row above).
                     if (event.type == KeyEventType.KeyDown) {
                         when (event.key) {
                             Key.DirectionUp, Key.DirectionDown,
-                            Key.DirectionLeft, Key.DirectionRight,
-                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter ->
+                            Key.DirectionLeft ->
                                 coordinator.markUserRailInput()
                             else -> Unit
                         }
@@ -273,6 +278,14 @@ fun TvRail(
                     // (see this file's KDoc).
                     rightRequester = { coordinator.activePageHostGateOrDefault() },
                     onBounds = { bounds -> coordinator.noteRailItemFocused(bounds) },
+                    // Place memory (1.22.15): the coordinator
+                    // tracks rail focus so a delivered claim
+                    // never steals back off the bar and a row
+                    // restore only claims while the viewer is
+                    // still waiting on the same rail item.
+                    onFocusChanged = { focused ->
+                        coordinator.noteRailFocusChanged(focused)
+                    },
                     onClick = {
                         if (item.route == currentRoute) {
                             // Re-selecting the showing page
@@ -332,6 +345,7 @@ private fun RailItem(
     downRequester: FocusRequester?,
     rightRequester: () -> FocusRequester,
     onBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
+    onFocusChanged: (Boolean) -> Unit = {},
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -367,7 +381,9 @@ private fun RailItem(
             .height(du(TvRailSpec.TILE))
             .focusGate(gate)
             .onFocusChanged { state ->
-                focused = state.isFocused || state.hasFocus
+                val now = state.isFocused || state.hasFocus
+                if (now != focused) onFocusChanged(now)
+                focused = now
             }
             .onGloballyPositioned { coords ->
                 // The Rank-1 witness (1.17.10): while this
