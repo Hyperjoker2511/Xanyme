@@ -77,6 +77,8 @@ import coil.size.Precision
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.MalApi
+import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceShowStore
@@ -110,7 +112,9 @@ import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvFloatFocus
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -246,6 +250,22 @@ fun SearchScreen(
     // AniList search itself FAILED, as opposed to succeeding
     // with no matches - the empty state below says which.
     var searchFailed by remember { mutableStateOf(false) }
+    // 1.22.13: search's PRIMARY is the viewer's primary
+    // tracker (AniList or MyAnimeList, Settings) — sources
+    // are a separate secondary section below, never the
+    // search itself. The label/failure line name whichever
+    // tracker actually answered (or didn't).
+    var primaryLabel by remember {
+        mutableStateOf(
+            if (MalAuth.primaryTracker(context) == MalAuth.TRACKER_MAL) {
+                "MyAnimeList"
+            } else {
+                "AniList"
+            }
+        )
+    }
+    var primaryFailureLine by remember { mutableStateOf<String?>(null) }
+    var sourcesSearching by remember { mutableStateOf(false) }
     // Result kind (Crunchyroll study A9, 1.1.9): Series (posters,
     // as before) or Episodes (episode-title matches with their
     // S# E# context). Swapping kinds is instant — no animation.
@@ -287,27 +307,79 @@ fun SearchScreen(
         scope.launch { context.searchStore.edit { it.remove(RECENT_KEY) } }
     }
 
-    // Debounced live search: AniList plus every installed source that
-    // has not failed its health check (plan Step 1d).
+    // Debounced live search (1.22.13): the PRIMARY tracker
+    // first — AniList, or MyAnimeList when the viewer picked
+    // it as primary in Settings — published on its own under
+    // its own heading. Installed sources are searched only
+    // AFTER, and land in their separate secondary section;
+    // they never stand in for the tracker search, and a
+    // tracker failure/empty is said out loud above them
+    // instead of being hidden by source hits (the owner's
+    // "search searches sources, not AniList/MAL").
     LaunchedEffect(query) {
         if (query.isBlank()) {
             results = emptyList()
             sourceResults = emptyList()
             sourceErrors = emptyList()
             searching = false
+            sourcesSearching = false
             error = false
             searchFailed = false
+            primaryFailureLine = null
             return@LaunchedEffect
         }
         delay(300)
         searching = true; error = false; searchFailed = false
+        primaryFailureLine = null
+        sourceResults = emptyList()
+        sourceErrors = emptyList()
         val q = query.trim()
-        val detailed = AniListApi.searchDetailed(q, 1, 24)
-        searchFailed = detailed == null
-        val (list, _) = detailed ?: (emptyList<Media>() to false)
+        val primaryIsMal =
+            MalAuth.primaryTracker(context) == MalAuth.TRACKER_MAL
+        primaryLabel = if (primaryIsMal) "MyAnimeList" else "AniList"
+        val list: List<Media> = if (primaryIsMal) {
+            val hits = MalApi.searchAnime(context, q, 24)
+            currentCoroutineContext().ensureActive()
+            when {
+                hits == null -> {
+                    searchFailed = true
+                    primaryFailureLine = "Couldn't reach MyAnimeList"
+                    emptyList()
+                }
+                hits.isEmpty() -> emptyList()
+                else -> {
+                    // MAL order is the ranking; AniList only
+                    // supplies the id Details/library key on.
+                    val lookup = AniListApi.mediaByMalIds(hits.map { it.malId })
+                    currentCoroutineContext().ensureActive()
+                    val byMalId = lookup.media
+                        .mapNotNull { m -> m.idMal?.let { it to m } }
+                        .toMap()
+                    val mapped = hits.mapNotNull { byMalId[it.malId] }
+                        .distinctBy { it.id }
+                    if (mapped.isEmpty() && lookup.lookupFailed) {
+                        searchFailed = true
+                        primaryFailureLine =
+                            "MyAnimeList found matches, but they " +
+                                "couldn't be opened just now"
+                    }
+                    mapped
+                }
+            }
+        } else {
+            val detailed = AniListApi.searchDetailed(q, 1, 24)
+            currentCoroutineContext().ensureActive()
+            searchFailed = detailed == null
+            if (searchFailed) {
+                primaryFailureLine = "Couldn't reach AniList"
+            }
+            (detailed?.first ?: emptyList()).distinctBy { it.id }
+        }
         results = list
-        // AniList results show now; sources stream in after.
+        // Primary results show now, under their heading;
+        // sources stream into their own section after.
         searching = false
+        sourcesSearching = true
 
         val hits = mutableListOf<Pair<AnimeCatalogueSource, List<SAnime>>>()
         val failures = mutableListOf<Pair<String, String>>()
@@ -318,8 +390,13 @@ fun SearchScreen(
                 // Manual: the viewer's own search goes straight
                 // to the source (Aniyomi shape), never gated.
                 val found = ExtensionBridge.search(source, q, manual = true)
+                // A newer query supersedes this run: never let
+                // a slow source write its hits under it.
+                currentCoroutineContext().ensureActive()
                 if (found.isNotEmpty()) {
-                    hits += source to found
+                    // Secondary section: a capped row per
+                    // source, not a second catalogue.
+                    hits += source to found.take(12)
                     sourceResults = hits.toList()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -335,11 +412,14 @@ fun SearchScreen(
                 }
             }
         }
+        currentCoroutineContext().ensureActive()
         sourceResults = hits
         sourceErrors = failures
-        // "No results" only when AniList AND all sources came back empty.
+        sourcesSearching = false
+        // Full-screen empty only when the primary AND every
+        // source came back empty; otherwise the primary's own
+        // empty/failure line sits above the sources section.
         error = list.isEmpty() && hits.isEmpty()
-        searching = false
     }
 
     // Phone card width fills its grid cell exactly
@@ -372,6 +452,9 @@ fun SearchScreen(
                 searching = searching,
                 error = error,
                 searchFailed = searchFailed,
+                primaryLabel = primaryLabel,
+                primaryFailureLine = primaryFailureLine,
+                sourcesSearching = sourcesSearching,
                 kind = kind,
                 onKindChange = { kind = it },
                 results = results,
@@ -540,10 +623,10 @@ fun SearchScreen(
                 verticalArrangement = Arrangement.Center
             ) {
                 if (searchFailed) {
-                    Text("Couldn't reach AniList", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
+                    Text(primaryFailureLine ?: "Couldn't reach $primaryLabel", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
                     Text("Check the connection, then try again", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
                 } else {
-                    Text("No results for '$query'", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
+                    Text("No $primaryLabel results for '$query'", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
                     Text("Check the spelling or try a different title", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
                 }
                 if (sourceErrors.isNotEmpty()) {
@@ -598,7 +681,7 @@ fun SearchScreen(
                         fontSize = 18.sp
                     )
                     Text(
-                        "Episode search uses the episode titles AniList lists — try the Series tab for this one",
+                        "Episode search uses the episode titles $primaryLabel lists — try the Series tab for this one",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 8.dp)
@@ -691,6 +774,40 @@ fun SearchScreen(
             verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            // The primary tracker's own section, named — its
+            // results are the search; sources below are not.
+            item(span = { GridItemSpan(maxLineSpan) }, key = "primary-header") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SectionTitle(primaryLabel, isTv)
+                    when {
+                        searchFailed -> Text(
+                            (primaryFailureLine
+                                ?: "Couldn't reach $primaryLabel") +
+                                " — source results are below",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        results.isEmpty() -> Text(
+                            "No $primaryLabel results for '$query'" +
+                                if (sourcesSearching) {
+                                    " — checking your sources…"
+                                } else {
+                                    " — source results are below"
+                                },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        sourcesSearching -> Text(
+                            "Checking your sources…",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
             gridItemsIndexed(results, key = { i, it -> "search-${it.id}-$i" }) { _, m ->
                 PosterCard(
                     media = m, width = cardW, height = cardH,
@@ -705,11 +822,18 @@ fun SearchScreen(
             }
             if (sourceResults.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    SectionTitle(
-                        "From your sources",
-                        isTv,
-                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        SectionTitle(
+                            "From your sources",
+                            isTv,
+                            modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
+                        )
+                        Text(
+                            "Secondary results from your installed sources",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
                 for ((srcIdx, sourceShows) in sourceResults.withIndex()) {
                     val (source, shows) = sourceShows
@@ -870,6 +994,9 @@ private fun TvSearchContent(
     searching: Boolean,
     error: Boolean,
     searchFailed: Boolean = false,
+    primaryLabel: String = "AniList",
+    primaryFailureLine: String? = null,
+    sourcesSearching: Boolean = false,
     kind: Int,
     onKindChange: (Int) -> Unit,
     results: List<Media>,
@@ -1158,7 +1285,7 @@ private fun TvSearchContent(
                             verticalArrangement = Arrangement.Center
                         ) {
                             if (searchFailed) {
-                                Text("Couldn't reach AniList", color = TvColors.Text, fontSize = su(18f))
+                                Text(primaryFailureLine ?: "Couldn't reach $primaryLabel", color = TvColors.Text, fontSize = su(18f))
                                 Text(
                                     "Check the connection, then try again",
                                     color = TvColors.Secondary,
@@ -1166,7 +1293,7 @@ private fun TvSearchContent(
                                     modifier = Modifier.padding(top = du(8f))
                                 )
                             } else {
-                                Text("No results for '$query'", color = TvColors.Text, fontSize = su(18f))
+                                Text("No $primaryLabel results for '$query'", color = TvColors.Text, fontSize = su(18f))
                                 Text(
                                     "Check the spelling or try a different title",
                                     color = TvColors.Secondary,
@@ -1189,7 +1316,7 @@ private fun TvSearchContent(
                     query.isBlank() -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                "Type to search AniList and your sources",
+                                "Type to search $primaryLabel",
                                 color = TvColors.Secondary,
                                 fontSize = su(16f)
                             )
@@ -1314,6 +1441,38 @@ private fun TvSearchContent(
                             verticalArrangement = Arrangement.spacedBy(du(22f)),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "primary-header") {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    SectionTitle(primaryLabel, true)
+                                    when {
+                                        searchFailed -> Text(
+                                            (primaryFailureLine
+                                                ?: "Couldn't reach $primaryLabel") +
+                                                " — source results are below",
+                                            color = TvColors.Secondary,
+                                            fontSize = su(14f),
+                                            modifier = Modifier.padding(top = du(4f))
+                                        )
+                                        results.isEmpty() -> Text(
+                                            "No $primaryLabel results for '$query'" +
+                                                if (sourcesSearching) {
+                                                    " — checking your sources…"
+                                                } else {
+                                                    " — source results are below"
+                                                },
+                                            color = TvColors.Secondary,
+                                            fontSize = su(14f),
+                                            modifier = Modifier.padding(top = du(4f))
+                                        )
+                                        sourcesSearching -> Text(
+                                            "Checking your sources…",
+                                            color = TvColors.Secondary,
+                                            fontSize = su(14f),
+                                            modifier = Modifier.padding(top = du(4f))
+                                        )
+                                    }
+                                }
+                            }
                             gridItemsIndexed(results, key = { i, it -> "search-${it.id}-$i" }) { idx, m ->
                                 TvMediaPosterCell(
                                     media = m,
@@ -1329,11 +1488,18 @@ private fun TvSearchContent(
                             }
                             if (sourceResults.isNotEmpty()) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    SectionTitle(
-                                        "From your sources",
-                                        true,
-                                        modifier = Modifier.padding(top = du(16f), bottom = du(4f))
-                                    )
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        SectionTitle(
+                                            "From your sources",
+                                            true,
+                                            modifier = Modifier.padding(top = du(16f), bottom = du(4f))
+                                        )
+                                        Text(
+                                            "Secondary results from your installed sources",
+                                            color = TvColors.Secondary,
+                                            fontSize = su(13f)
+                                        )
+                                    }
                                 }
                                 for ((srcIdx, sourceShows) in sourceResults.withIndex()) {
                     val (source, shows) = sourceShows

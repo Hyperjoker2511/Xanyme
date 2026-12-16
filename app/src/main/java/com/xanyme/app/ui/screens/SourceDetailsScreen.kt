@@ -3,6 +3,7 @@ package com.xanyme.app.ui.screens
 import com.xanyme.app.ui.theme.AccentStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -504,35 +505,35 @@ fun SourceDetailsScreen(
                 // handed-in -> paired AniList cover.
                 posterUrl = fullAnime.thumbnail_url?.takeIf { it.isNotBlank() }
                     ?: anime.thumbnail_url?.takeIf { it.isNotBlank() }
-                    ?: pairedMedia?.coverUrl(),
+                    ?: pairedMedia?.coverUrl()
+                    ?: fullAnime.background_url?.takeIf { it.isNotBlank() }
+                    ?: anime.background_url?.takeIf { it.isNotBlank() },
+                status = fullAnime.status,
+                episodeCount = episodes.size,
+                author = fullAnime.author?.takeIf { it.isNotBlank() }
+                    ?: fullAnime.artist?.takeIf { it.isNotBlank() },
                 isTv = isTv,
                 sidePad = sidePad
             )
         }
-        // Actions: Play + Add to Library
+        // Actions: Play first and readable (1.22.13) — on
+        // phone it takes the full width with the secondary
+        // doors sharing the line below; on TV the same doors
+        // sit in one row, Play keeping its latched focus gate.
         item {
-            // Round 1: a FlowRow — Play + Add to Library + Full
-            // details + Back cannot fit one phone line, and in a
-            // Row the Back button was crushed to a sliver at the
-            // end. Buttons keep natural width and wrap whole;
-            // Back is a full-height target like its neighbours.
-            FlowRow(
-                modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            val playButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                 if (playTarget != null) {
                     Button(
                         onClick = { play(playTarget) },
-                        // 1.22.2: explicit white/black — accent
-                        // primary can be white and washed the
-                        // label out white-on-white (owner photo).
+                        // Explicit accent pair — accent primary
+                        // can be white and washed the label out
+                        // white-on-white (owner photo, 1.22.2).
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AccentStore.current.color,
                             contentColor = AccentStore.onColor
                         ),
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier
+                        modifier = buttonModifier
                             .height(56.dp)
                             .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                             .focusGate(playGate)
@@ -543,43 +544,49 @@ fun SourceDetailsScreen(
                             } else {
                                 "Play Episode ${episodeLabel(playTarget.episode_number)}"
                             },
-                            fontSize = 16.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
                         )
                     }
                 }
+            }
+            val libraryButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                 OutlinedButton(
                     onClick = { toggleLibrary() },
                     enabled = !adding,
                     shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier
-                        .height(56.dp)
+                    modifier = buttonModifier
+                        .height(52.dp)
                         .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
-                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 16.sp, maxLines = 1, softWrap = false)
+                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 15.sp, maxLines = 1, softWrap = false)
                 }
-                // When this title resolved to a real AniList
-                // entry, its full Details page is one tap away
-                // (1.1.9) — this source-carried page stays the
-                // home for source-only titles.
-                val fullId = resolvedId
+            }
+            // When this title resolved to a real AniList
+            // entry, its full Details page is one tap away —
+            // this source-carried page stays the home for
+            // source-only titles.
+            val fullId = resolvedId
+            val fullDetailsButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                 if (fullId != null && fullId > 0) {
                     OutlinedButton(
                         onClick = { onOpenDetails(fullId) },
                         shape = RoundedCornerShape(28.dp),
-                        modifier = Modifier
-                            .height(56.dp)
+                        modifier = buttonModifier
+                            .height(52.dp)
                             .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                     ) {
-                        Text("Full details", fontSize = 16.sp, maxLines = 1, softWrap = false)
+                        Text("Full details", fontSize = 15.sp, maxLines = 1, softWrap = false)
                     }
                 }
+            }
+            val backButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                 TextButton(
                     onClick = onBack,
-                    modifier = Modifier
-                        .height(56.dp)
+                    modifier = buttonModifier
+                        .height(52.dp)
                         .tvFocus(isTv, RoundedCornerShape(28.dp))
                 ) {
                     Text(
@@ -587,10 +594,44 @@ fun SourceDetailsScreen(
                         // Theme token, not white: white on the
                         // Light page was invisible (fresh review).
                         color = TextPrimary,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         maxLines = 1,
                         softWrap = false
                     )
+                }
+            }
+            if (isTv) {
+                FlowRow(
+                    modifier = Modifier.padding(start = sidePad, end = sidePad, top = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    playButton(Modifier)
+                    libraryButton(Modifier)
+                    fullDetailsButton(Modifier)
+                    backButton(Modifier)
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = sidePad, end = sidePad, top = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (playTarget != null) {
+                        playButton(Modifier.fillMaxWidth())
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        libraryButton(Modifier.weight(1f))
+                        if (fullId != null && fullId > 0) {
+                            fullDetailsButton(Modifier.weight(1f))
+                        }
+                        backButton(Modifier)
+                    }
                 }
             }
         }
@@ -624,11 +665,11 @@ fun SourceDetailsScreen(
             else -> {
                 item {
                     Text(
-                        "Episodes  •  ${episodes.size} episodes",
+                        "Episodes  •  ${episodes.size}",
                         color = TextPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 20.dp, bottom = 4.dp)
                     )
                 }
                 // Range rail, top (1.8.0): the same
@@ -817,30 +858,49 @@ internal fun SourceDetailsHeader(
     detailsNote: String?,
     posterUrl: String?,
     isTv: Boolean,
-    sidePad: Dp
+    sidePad: Dp,
+    status: Int = SAnime.UNKNOWN,
+    episodeCount: Int = 0,
+    author: String? = null
 ) {
     Row(
-        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 16.dp),
+        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 18.dp),
         verticalAlignment = Alignment.Top
     ) {
+        // The real poster, whole (Fit, never cropped), in a
+        // clean 2:3 frame. Sized + EXACT + size-keyed like
+        // every other poster slot.
+        val posterW = if (isTv) 120.dp else 96.dp
+        val posterH = if (isTv) 180.dp else 144.dp
         Box(
             modifier = Modifier
-                .width(if (isTv) 104.dp else 84.dp)
-                .height(if (isTv) 156.dp else 126.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(SurfaceVariantDark),
+                .width(posterW)
+                .height(posterH)
+                .clip(RoundedCornerShape(14.dp))
+                .background(SurfaceVariantDark)
+                .border(
+                    1.dp,
+                    TextPrimary.copy(alpha = 0.14f),
+                    RoundedCornerShape(14.dp)
+                ),
             contentAlignment = Alignment.Center
         ) {
-            var posterFailed by remember(posterUrl) { mutableStateOf(false) }
-            if (!posterUrl.isNullOrBlank() && !posterFailed) {
+            val realPoster = com.xanyme.app.data
+                .upgradeAniListCoverUrl(posterUrl)
+            var posterFailed by remember(realPoster) { mutableStateOf(false) }
+            if (!realPoster.isNullOrBlank() && !posterFailed) {
+                val reqW = if (isTv) 300 else 240
+                val reqH = if (isTv) 450 else 360
                 AsyncImage(
-                    // Sized to the slot (2x), the same decode
-                    // discipline as the episode rows.
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
-                    ).data(posterUrl).size(208, 312).crossfade(false).build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                    ).data(realPoster)
+                        .size(reqW, reqH)
+                        .precision(coil.size.Precision.EXACT)
+                        .memoryCacheKey("$realPoster@${reqW}x$reqH")
+                        .crossfade(false).build(),
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
                     onError = { posterFailed = true },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -849,7 +909,7 @@ internal fun SourceDetailsHeader(
                 Text(
                     title.trim().take(1).uppercase().ifBlank { "?" },
                     color = TextPrimary.copy(alpha = 0.85f),
-                    fontSize = if (isTv) 40.sp else 32.sp,
+                    fontSize = if (isTv) 44.sp else 36.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
             }
@@ -859,8 +919,9 @@ internal fun SourceDetailsHeader(
             Text(
                 title,
                 color = TextPrimary,
-                fontSize = if (isTv) 28.sp else 24.sp,
+                fontSize = if (isTv) 30.sp else 25.sp,
                 fontWeight = FontWeight.Bold,
+                lineHeight = if (isTv) 34.sp else 29.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -870,14 +931,49 @@ internal fun SourceDetailsHeader(
                 fontSize = if (isTv) 14.sp else 13.sp,
                 modifier = Modifier.padding(top = 4.dp)
             )
+            // Known facts only, as quiet chips: an unknown
+            // status / count / author simply isn't shown —
+            // no "UNKNOWN", no "?", no empty labels.
+            val chips = listOfNotNull(
+                sourceStatusLabel(status),
+                episodeCount.takeIf { it > 0 }
+                    ?.let { if (it == 1) "1 episode" else "$it episodes" },
+                author?.let { cleanSourceMeta(it) }
+                    ?.takeIf { it.isNotBlank() }
+            )
+            if (chips.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (chip in chips) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(SurfaceVariantDark)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                chip,
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
             genre?.let { cleanSourceMeta(it) }?.takeIf { it.isNotBlank() }?.let { g ->
                 Text(
                     g,
                     color = TextSecondary,
                     fontSize = if (isTv) 14.sp else 13.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 6.dp)
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
             description?.let { raw ->
@@ -886,11 +982,11 @@ internal fun SourceDetailsHeader(
                     Text(
                         text = clean,
                         color = TextSecondary,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 10.dp)
+                        modifier = Modifier.padding(top = 8.dp)
                     )
                 }
             }
@@ -904,6 +1000,18 @@ internal fun SourceDetailsHeader(
             }
         }
     }
+}
+
+/** Plain status words for a source show; null (hidden) when
+ *  the source doesn't know — never "UNKNOWN" on screen. */
+internal fun sourceStatusLabel(status: Int): String? = when (status) {
+    SAnime.ONGOING -> "Ongoing"
+    SAnime.COMPLETED, SAnime.PUBLISHING_FINISHED -> "Completed"
+    SAnime.LICENSED -> "Licensed"
+    SAnime.CANCELLED -> "Cancelled"
+    SAnime.ON_HIATUS -> "On hiatus"
+    SAnime.UPCOMING -> "Upcoming"
+    else -> null
 }
 
 /**
@@ -984,8 +1092,8 @@ internal fun SourceEpisodeRow(
       ) {
         Box(
             modifier = Modifier
-                .width(if (isTv) 124.dp else 112.dp)
-                .height(if (isTv) 70.dp else 63.dp)
+                .width(if (isTv) 112.dp else 96.dp)
+                .height(if (isTv) 63.dp else 54.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center
@@ -1000,7 +1108,10 @@ internal fun SourceEpisodeRow(
                     // during D-pad scroll.
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
-                    ).data(preview).size(300, 168).crossfade(false).build(),
+                    ).data(preview).size(300, 168)
+                        .precision(coil.size.Precision.EXACT)
+                        .memoryCacheKey("$preview@300x168")
+                        .crossfade(false).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     onError = { previewFailed = true },
@@ -1014,7 +1125,7 @@ internal fun SourceEpisodeRow(
                 EpisodeThumbnailPlaceholder(epNum, coverUrl, isTv)
             }
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             val epName = ep.name.trim()
             Text(
@@ -1026,8 +1137,8 @@ internal fun SourceEpisodeRow(
                     "Episode ${episodeLabel(ep.episode_number)}"
                 },
                 color = TextPrimary,
-                fontSize = if (isTv) 17.sp else 16.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = if (isTv) 16.sp else 15.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = if (isTv) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1069,10 +1180,10 @@ internal fun SourceEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = sidePad, vertical = 4.dp)
+                .padding(horizontal = sidePad, vertical = 2.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -1091,9 +1202,9 @@ internal fun SourceEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = sidePad, vertical = 4.dp)
+                .padding(horizontal = sidePad, vertical = 2.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -1195,6 +1306,14 @@ internal fun SourceWatchedToggle(
  * nothing known becomes empty so the caller hides it.
  */
 internal fun cleanSourceMeta(raw: String): String {
+    // A whole value that just says "unknown" (genre,
+    // author, synopsis alike) is hidden, not shown.
+    val wholeUnknown = setOf(
+        "?", "unknown", "n/a", "na", "-", "null", "none",
+        "no description", "no synopsis", "no synopsis available",
+        "description unknown", "not available", "tba", "tbd"
+    )
+    if (raw.trim().trim('.', ' ').lowercase() in wholeUnknown) return ""
     // Only a metadata-shaped dump is cleaned; a real
     // synopsis passes through untouched.
     val looksMeta = raw.contains('|') ||

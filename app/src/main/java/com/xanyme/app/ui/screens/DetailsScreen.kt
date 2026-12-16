@@ -105,6 +105,7 @@ import com.xanyme.app.ui.theme.AccentStore
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceVariantDark
+import com.xanyme.app.ui.theme.TextPrimary
 import com.xanyme.app.ui.theme.TextSecondary
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.TvColors
@@ -1066,7 +1067,9 @@ fun DetailsScreen(
                                         .memoryCacheKey("${m.coverUrl()}@288x432")
                                         .crossfade(false).build(),
                                     contentDescription = m.titleText(),
-                                    contentScale = ContentScale.Crop,
+                                    // 1.22.13: Fit — the whole
+                                    // poster, never cropped.
+                                    contentScale = ContentScale.Fit,
                                     modifier = Modifier
                                         .size(du(144f), du(216f))
                                         .clip(RoundedCornerShape(du(10f)))
@@ -2502,52 +2505,80 @@ fun DetailsScreen(
     }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
-        // Pack Details hero (1.22.0, phone): 440dp full-bleed
-        // art, gradient to bg, back/share glass circles,
-        // title + romaji + meta/score/status at the bottom.
+        // Pack Details hero (phone, 1.22.13 poster fit):
+        // the WHOLE poster, ContentScale.Fit in a 2:3 frame
+        // over a darkened art wash — the old 440dp full-bleed
+        // Crop cut the poster's bottom (and sides on tall
+        // art) and the title sat on what was left. Title/meta
+        // now sit BELOW the poster, covering none of it.
         item {
             Column(modifier = Modifier.fillMaxWidth()
                 .background(com.xanyme.app.ui.components.Pack.Bg)) {
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(440.dp)
-                        .clip(RoundedCornerShape(
-                            bottomStart = 0.dp, bottomEnd = 0.dp))
-                        .background(com.xanyme.app.ui.components.Pack.Card)
+                    modifier = Modifier.fillMaxWidth().height(372.dp)
+                        .background(com.xanyme.app.ui.components.Pack.Card),
+                    contentAlignment = Alignment.Center
                 ) {
+                    // Decorative wash only (tiny EXACT decode,
+                    // size-keyed so it can never serve the
+                    // poster slot): the crop lives here, never
+                    // on the poster itself.
+                    val heroWashUrl = m.bannerImage ?: m.coverUrl()
                     AsyncImage(
                         model = coil.request.ImageRequest.Builder(
                             androidx.compose.ui.platform.LocalContext.current
-                        // 1.22.5 art fix: 440dp portrait hero —
-                        // poster first (banner wide crop hid
-                        // the subject, owner flower crop),
-                        // banner fallback, top-biased.
-                        ).data(m.coverUrl() ?: m.bannerImage)
-                            .size(1080, 1320)
+                        ).data(heroWashUrl)
+                            .size(96, 96)
                             .precision(coil.size.Precision.EXACT)
-                            .memoryCacheKey(
-                                "${m.coverUrl() ?: m.bannerImage}@1080x1320"
-                            )
+                            .memoryCacheKey("$heroWashUrl@96x96")
                             .crossfade(false).build(),
-                        contentDescription = m.titleText(),
+                        contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        alignment = Alignment.TopCenter,
-                        // Poster tap: nothing (1.22.1 owner:
-                        // action sheet duplicated buttons below).
                         modifier = Modifier.fillMaxSize()
+                            .alpha(0.45f)
                     )
                     Box(
                         modifier = Modifier.fillMaxSize().background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0f to Color.Black.copy(alpha = 0.40f),
-                                    0.40f to Color.Transparent,
-                                    0.65f to com.xanyme.app.ui.components.Pack.Bg
-                                        .copy(alpha = 0.45f),
+                                    0f to Color.Black.copy(alpha = 0.35f),
+                                    0.55f to Color.Black.copy(alpha = 0.15f),
                                     1f to com.xanyme.app.ui.components.Pack.Bg
                                 )
                             )
                         )
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = 14.dp)
+                            .aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                com.xanyme.app.ui.components.Pack.Card2
+                            )
+                            .border(
+                                1.dp,
+                                Color.White.copy(alpha = 0.18f),
+                                RoundedCornerShape(16.dp)
+                            )
+                    ) {
+                        AsyncImage(
+                            model = coil.request.ImageRequest.Builder(
+                                androidx.compose.ui.platform.LocalContext.current
+                            ).data(m.coverUrl() ?: m.bannerImage)
+                                .size(720, 1080)
+                                .precision(coil.size.Precision.EXACT)
+                                .memoryCacheKey(
+                                    "${m.coverUrl() ?: m.bannerImage}@720x1080"
+                                )
+                                .crossfade(false).build(),
+                            contentDescription = m.titleText(),
+                            // Whole poster visible, not cropped.
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     Row(
                         modifier = Modifier.align(Alignment.TopStart)
                             .fillMaxWidth()
@@ -2595,19 +2626,19 @@ fun DetailsScreen(
                                 fontWeight = FontWeight.Bold)
                         }
                     }
-                    Column(
-                        modifier = Modifier.align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, bottom = 16.dp)
-                    ) {
-                        Text(m.titleText(), color = Color.White,
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                        Text(m.titleText(), color = TextPrimary,
                             fontSize = 29.sp, fontWeight = FontWeight.ExtraBold,
                             lineHeight = 32.sp, maxLines = 3,
                             overflow = TextOverflow.Ellipsis)
                         val romaji = m.title?.romaji
                         if (!romaji.isNullOrBlank() && romaji != m.titleText()) {
                             Text(romaji,
-                                color = Color.White.copy(alpha = 0.6f),
+                                color = TextSecondary,
                                 fontSize = 13.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = 4.dp))
@@ -2624,7 +2655,7 @@ fun DetailsScreen(
                             ).joinToString(" · ")
                             if (meta.isNotEmpty()) {
                                 Text(meta,
-                                    color = Color.White.copy(alpha = 0.85f),
+                                    color = TextSecondary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium)
                             }
@@ -2632,12 +2663,11 @@ fun DetailsScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
-                                        .background(
-                                            Color.Black.copy(alpha = 0.45f))
+                                        .background(SurfaceVariantDark)
                                         .padding(horizontal = 10.dp,
                                             vertical = 2.dp)
                                 ) {
-                                    Text("★ $sc", color = Color.White,
+                                    Text("★ $sc", color = TextPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold)
                                 }
@@ -2646,13 +2676,12 @@ fun DetailsScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
-                                        .background(
-                                            Color.White.copy(alpha = 0.15f))
+                                        .background(SurfaceVariantDark)
                                         .padding(horizontal = 10.dp,
                                             vertical = 2.dp)
                                 ) {
                                     Text(st.replace("_", " "),
-                                        color = Color.White, fontSize = 12.5.sp,
+                                        color = TextPrimary, fontSize = 12.5.sp,
                                         fontWeight = FontWeight.SemiBold)
                                 }
                             }
@@ -2676,7 +2705,6 @@ fun DetailsScreen(
                                     .clip(RoundedCornerShape(2.dp))
                             )
                         }
-                    }
                 }
                 Column(modifier = Modifier.padding(
                     start = sidePad, end = sidePad)) {

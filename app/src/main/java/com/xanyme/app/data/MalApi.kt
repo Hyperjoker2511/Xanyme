@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.json.JSONObject
 
@@ -342,6 +343,87 @@ object MalApi {
             }
         }
 
+    /** One MAL catalogue search hit (1.22.13): MAL is the
+     *  search primary when the viewer picked it as primary
+     *  tracker, so Search queries MAL itself — not sources —
+     *  and maps hits to AniList ids for Details (the library's
+     *  identity bridge, same as sync). */
+    data class MalSearchHit(
+        val malId: Int,
+        val title: String,
+        val englishTitle: String? = null,
+        val pictureUrl: String? = null,
+        val synopsis: String? = null,
+        val meanScore: Double? = null,
+        val genres: List<String> = emptyList(),
+        val episodes: Int? = null,
+        val status: String? = null,
+        val mediaType: String? = null,
+        val seasonYear: Int? = null
+    )
+
+    /**
+     * Search MAL's catalogue (`GET /anime?q=`). Null = the
+     * search FAILED (unreachable / refused / unreadable);
+     * empty = MAL answered with no matches — the Search
+     * screen says which. Signed in, the viewer's token rides;
+     * signed out, MAL's public client-id header does (the
+     * catalogue search needs no account). Adult titles are
+     * excluded, matching the AniList search's isAdult filter.
+     */
+    suspend fun searchAnime(
+        context: Context,
+        query: String,
+        limit: Int = 24
+    ): List<MalSearchHit>? {
+        val url = "$API_BASE/anime".toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
+            .addQueryParameter("nsfw", "false")
+            .addQueryParameter(
+                "fields",
+                "alternative_titles,main_picture,synopsis,mean," +
+                    "genres,num_episodes,status,media_type,start_season"
+            )
+            .build()
+            .toString()
+        var token = freshAccessToken(context)
+        var retriedAfterRefresh = false
+        while (true) {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val builder = Request.Builder().url(url).get()
+                    if (token != null) {
+                        builder.header("Authorization", "Bearer $token")
+                    } else {
+                        builder.header("X-MAL-CLIENT-ID", MalAuth.CLIENT_ID)
+                    }
+                    client.newCall(builder.build()).execute().use { response ->
+                        HttpResult(response.code, response.body?.string())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    HttpResult(null, null)
+                }
+            }
+            if (result.httpStatus == 401 && token != null &&
+                !retriedAfterRefresh
+            ) {
+                retriedAfterRefresh = true
+                token = freshAccessToken(context, forceRefresh = true)
+                if (token != null) continue
+                // Renewal refused: fall through to the public
+                // client-id read rather than failing search.
+                continue
+            }
+            if (result.httpStatus !in 200..299 || result.bodyText == null) {
+                return null
+            }
+            return parseMalSearchHits(result.bodyText)
+        }
+    }
+
     /** One MAL list entry, already mapped to local status words. */
     data class MalListEntry(
         val malId: Int,
@@ -474,6 +556,56 @@ object MalApi {
             }
         }
     }
+}
+
+/**
+ * Parse a MAL catalogue-search body into hits, in MAL's own
+ * relevance order. Null when the body is unreadable or carries
+ * no `data` array (a failure, not "no matches"); rows without
+ * a usable id/title are skipped. Pure, so tests pin it.
+ */
+internal fun parseMalSearchHits(body: String): List<MalApi.MalSearchHit>? {
+    val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+    val data = root.optJSONArray("data") ?: return null
+    val out = mutableListOf<MalApi.MalSearchHit>()
+    for (i in 0 until data.length()) {
+        val node = data.optJSONObject(i)?.optJSONObject("node") ?: continue
+        val malId = node.optInt("id", 0)
+        val title = node.optString("title").trim()
+        if (malId <= 0 || title.isBlank()) continue
+        val genres = mutableListOf<String>()
+        node.optJSONArray("genres")?.let { arr ->
+            for (j in 0 until arr.length()) {
+                arr.optJSONObject(j)?.optString("name")
+                    ?.trim()?.takeIf { it.isNotBlank() }
+                    ?.let { genres += it }
+            }
+        }
+        out += MalApi.MalSearchHit(
+            malId = malId,
+            title = title,
+            englishTitle = node.optJSONObject("alternative_titles")
+                ?.optString("en")?.trim()?.takeIf { it.isNotBlank() },
+            pictureUrl = node.optJSONObject("main_picture")
+                ?.let { pic ->
+                    pic.optString("large").takeIf { it.isNotBlank() }
+                        ?: pic.optString("medium").takeIf { it.isNotBlank() }
+                },
+            synopsis = node.optString("synopsis").trim()
+                .takeIf { it.isNotBlank() },
+            meanScore = node.optDouble("mean")
+                .takeIf { !it.isNaN() && it > 0.0 },
+            genres = genres,
+            episodes = node.optInt("num_episodes", 0).takeIf { it > 0 },
+            status = node.optString("status").trim()
+                .takeIf { it.isNotBlank() },
+            mediaType = node.optString("media_type").trim()
+                .takeIf { it.isNotBlank() },
+            seasonYear = node.optJSONObject("start_season")
+                ?.optInt("year", 0)?.takeIf { it > 0 }
+        )
+    }
+    return out.distinctBy { it.malId }
 }
 
 /**
