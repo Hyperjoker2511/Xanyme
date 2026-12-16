@@ -155,13 +155,13 @@ private fun DetailsPoster(
             ) {
                 Text(
                     media.titleText().take(1).uppercase(),
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                     fontSize = if (widthPx <= 400) su(40f) else 40.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
                     media.titleText(),
-                    color = Color.White.copy(alpha = 0.75f),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
                     fontSize = if (widthPx <= 400) su(13f) else 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 3,

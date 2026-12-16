@@ -1698,10 +1698,18 @@ internal fun dedupeSubtitleOptions(options: List<TrackOption>): List<TrackOption
         lang?.lowercase() ?: ("unknown:" + option.key)
     }
     val kept = byLanguage.values.map { twins ->
-        twins.sortedWith(
+        val best = twins.sortedWith(
             compareBy<TrackOption> { rank(it) }
                 .thenBy { if (it.selected) 0 else 1 }
         ).first()
+        // Selected flag transfers from a dropped twin so
+        // the row/summary never say none selected while
+        // that language is playing.
+        if (twins.any { it.selected }) {
+            best.copy(selected = true)
+        } else {
+            best
+        }
     }
     var seenSelected = false
     return kept.map { option ->

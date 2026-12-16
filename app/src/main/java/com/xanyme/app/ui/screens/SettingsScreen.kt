@@ -2634,7 +2634,7 @@ private fun Modifier.tvHubLink(
     upCancel: Boolean = false,
     downCancel: Boolean = false,
     rightCancel: Boolean = false
-): Modifier = this.focusGroup().focusProperties {
+): Modifier = this.focusProperties {
     exit = { direction ->
         fun resolve(gate: FocusGate): FocusRequester =
             if (gate.isAttached) {
@@ -2661,7 +2661,7 @@ private fun Modifier.tvHubLink(
             else -> FocusRequester.Default
         }
     }
-}
+}.focusGroup()
 
 /**
  * Exit stops for the whole TV Settings body (1.22.13): Down
