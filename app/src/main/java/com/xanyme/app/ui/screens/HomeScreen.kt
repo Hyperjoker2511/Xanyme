@@ -3129,24 +3129,6 @@ fun TvHero(
                     // eyebrow/title/meta/buttons keep the
                     // design's stack with the buttons outside
                     // the stage.
-                    // Feathered title scrim (reviewer P1):
-                    // title top sits above gradient zone;
-                    // Pack.Bg band keeps light/dark title
-                    // readable over any art, feathered so
-                    // hero stays full-bleed premium.
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(bottom = (heroBottomReserve - 18.dp).coerceAtLeast(0.dp))
-                            .height(150.dp)
-                            .background(Brush.verticalGradient(colorStops = arrayOf(
-                                0f to Color.Transparent,
-                                0.28f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
-                                0.85f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
-                                1f to Color.Transparent
-                            )))
-                    )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -5000,6 +4982,24 @@ fun HeroBanner(
                     val heroBottomReserve = 20.dp + 54.dp + 26.dp +
                         (if (pageCount > 1) 52.dp else 0.dp) +
                         (if (heroChipsShown) 44.dp else 0.dp)
+                    // Feathered title scrim (reviewer P1):
+                    // title top sits above gradient zone;
+                    // Pack.Bg band keeps light/dark title
+                    // readable over any art, feathered so
+                    // hero stays full-bleed premium.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(bottom = (heroBottomReserve - 18.dp).coerceAtLeast(0.dp))
+                            .height(150.dp)
+                            .background(Brush.verticalGradient(colorStops = arrayOf(
+                                0f to Color.Transparent,
+                                0.28f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
+                                0.85f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
+                                1f to Color.Transparent
+                            )))
+                    )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
