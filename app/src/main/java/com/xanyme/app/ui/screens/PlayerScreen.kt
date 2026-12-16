@@ -2732,21 +2732,36 @@ private fun PlayerCore(
     var nextCardVisible by remember { mutableStateOf(false) }
     var nextCardStopped by remember { mutableStateOf(false) }
     var nextCountdown by remember { mutableStateOf(10) }
+    val nextPlayGate = remember { FocusGate() }
+    val nextCancelGate = remember { FocusGate() }
+    var nextFired by remember { mutableStateOf(false) }
     // The card is hidden AND its countdown paused while
     // settings/episodes/sources is open — one Next surface
     // at a time, and no auto-play firing under a panel.
     val nextCardEffective = nextCardVisible && !screenLocked && !inPip && !settingsOpen &&
         !episodesOpen && !sourcesOpen
-    LaunchedEffect(nextCardEffective, nextCardStopped) {
-        if (nextCardEffective && !nextCardStopped) {
-            while (nextCountdown > 0) {
-                kotlinx.coroutines.delay(1000L)
+    // 1.22.10 Up Next fix: countdown is deadline-based and
+    // fires ONCE. D-pad selection between Play/Cancel does
+    // NOT stop it (the old any-key stop + controls wake
+    // stole focus to the seek bar, stranding the card and
+    // killing autoplay when the viewer tried to select).
+    // Back/Cancel cancel; Play plays now.
+    LaunchedEffect(nextCardVisible) {
+        if (!nextCardVisible) return@LaunchedEffect
+        nextFired = false
+        if (isTv) nextPlayGate.claim(2_000L)
+        while (nextCardVisible && !nextCardStopped && nextCountdown > 0) {
+            kotlinx.coroutines.delay(1000L)
+            if (nextCardEffective && !nextCardStopped) {
                 nextCountdown -= 1
             }
-            if (nextCardEffective && !nextCardStopped) {
-                nextCardVisible = false
-                onNext?.invoke()
-            }
+        }
+        if (nextCardVisible && !nextCardStopped &&
+            nextCountdown <= 0 && !nextFired
+        ) {
+            nextFired = true
+            nextCardVisible = false
+            onNext?.invoke()
         }
     }
     // Back discipline (1.2.0, hygiene item 1; handler made
@@ -2832,7 +2847,11 @@ private fun PlayerCore(
         }
         when (PlayerBackDiscipline.onBack(settingsOpen, nextCardVisible)) {
             PlayerBackAction.CLOSE_PANEL -> settingsOpen = false
-            PlayerBackAction.DISMISS_NEXT_CARD -> nextCardVisible = false
+            PlayerBackAction.DISMISS_NEXT_CARD -> {
+                nextCardStopped = true
+                nextCardVisible = false
+                scope.launch { controlsAnchorGate.claim() }
+            }
             PlayerBackAction.EXIT -> onBack()
         }
     }
@@ -5082,7 +5101,7 @@ private fun PlayerCore(
     // rides the transitions pack's TvPlayerChrome instead
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
-    val chromeWanted = controlsVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null
+    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null
     // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this
@@ -5243,10 +5262,9 @@ private fun PlayerCore(
             // nothing — no chrome wake, no countdown stop,
             // no auto-hide clock to restart.
             if (screenLocked) return@PlayerRootBox
-            // Any keypress stops the next-episode countdown (R1).
-            if (nextCardVisible && !nextCardStopped) {
-                nextCardStopped = true
-            }
+            // Up Next card owns D-pad selection; keys do not
+            // stop its countdown or wake the chrome under it.
+            if (nextCardVisible) return@PlayerRootBox
             panelActivityTick++
             if (isTv) {
                 controlsTick++
@@ -6946,7 +6964,7 @@ private fun PlayerCore(
                     if (nextCardStopped) {
                         "Press Play now when you're ready."
                     } else {
-                        "Playing in $nextCountdown s — any key stops the countdown."
+                        "Playing in $nextCountdown s — Back cancels."
                     },
                     color = if (isTv) Color.White.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = if (isTv) su(13f) else 14.sp,
@@ -6954,11 +6972,20 @@ private fun PlayerCore(
                 )
                 Row(modifier = Modifier.padding(top = 16.dp)) {
                     OutlinedButton(
-                        onClick = { nextCardVisible = false },
+                        onClick = {
+                            nextCardStopped = true
+                            nextCardVisible = false
+                        },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                         modifier = Modifier
-                            .height(48.dp)
-                            .tvClaimFocusUntilDelivered(isTv)
+                            .height(52.dp)
+                            .focusGate(nextCancelGate)
+                            .focusProperties {
+                                right = nextPlayGate.requesterOrDefault()
+                                left = FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
                             .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     ) {
                         Text("Cancel", color = Color.White, fontSize = 16.sp)
@@ -6966,8 +6993,11 @@ private fun PlayerCore(
                     Spacer(modifier = Modifier.width(12.dp))
                     Button(
                         onClick = {
-                            nextCardVisible = false
-                            onNext?.invoke()
+                            if (!nextFired) {
+                                nextFired = true
+                                nextCardVisible = false
+                                onNext?.invoke()
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -6975,7 +7005,14 @@ private fun PlayerCore(
                         ),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                         modifier = Modifier
-                            .height(48.dp)
+                            .height(52.dp)
+                            .focusGate(nextPlayGate)
+                            .focusProperties {
+                                left = nextCancelGate.requesterOrDefault()
+                                right = FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
                             .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
                     ) {
                         Text(
