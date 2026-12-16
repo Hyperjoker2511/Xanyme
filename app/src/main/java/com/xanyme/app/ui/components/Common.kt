@@ -73,6 +73,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.xanyme.app.data.Media
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -896,6 +897,18 @@ class FocusGate {
     private val attachGenerationFlow = MutableStateFlow(0)
     val attachGeneration: Int get() = attachGenerationFlow.value
 
+    // Whether this gate's node currently holds focus
+    // (1.22.9): written by the node's own onFocusChanged
+    // through [noteFocusChanged]. The claim-once path
+    // below stops the moment this reports true instead of
+    // re-requesting on a timer.
+    private val focusedFlow = MutableStateFlow(false)
+    val isFocused: Boolean get() = focusedFlow.value
+
+    fun noteFocusChanged(focused: Boolean) {
+        focusedFlow.value = focused
+    }
+
     /** True while at least one placement of the target node is attached. */
     val isAttached: Boolean get() = attachCount.value > 0
 
@@ -912,6 +925,14 @@ class FocusGate {
 
     internal fun nodeDetached() {
         attachCount.value = (attachCount.value - 1).coerceAtLeast(0)
+        // A detached node cannot hold focus (1.22.9 fresh
+        // review): without this, focusedFlow stayed true
+        // after the focused placement died, isFocused lied,
+        // and claimNewPlacement early-returned "already
+        // focused" against a node that was gone. Only the
+        // LAST placement detaching clears it — an overlap
+        // survivor may genuinely hold the focus.
+        if (attachCount.value == 0) focusedFlow.value = false
     }
 
     /** Wait until the target attaches; false on timeout. */
@@ -944,34 +965,72 @@ class FocusGate {
         awaitAttached(timeoutMs) && tryRequestFocus()
 
     /**
-     * Claim the NEXT placement of this gate (1.22.5): wait
-     * until a placement newer than [afterGeneration] has
-     * attached, then request focus repeatedly for a short
-     * window — the old placement may still be detaching
-     * while the new one attaches, and a single request in
-     * that overlap can land on the dying node. If no new
-     * placement arrives (the switch turned out to be a
-     * no-op re-select), fall back to claiming the current
-     * placement if it is still attached. The caller must
-     * run this in a scope that SURVIVES the subtree swap;
-     * a scope inside the swapping subtree is cancelled
-     * mid-claim (the second switch-back race).
+     * Claim this gate (1.22.9, replacing the 1.22.5
+     * 15x40 ms re-request loop): the Home pill is now one
+     * persistent node, so its segments are already
+     * attached when a switch is pressed and a single
+     * request lands same-frame. The old loop kept
+     * re-requesting for ~600 ms after every switch and
+     * yanked any Down/Left/Right pressed in that window
+     * back to the pill — the owner's "hard to navigate".
+     *
+     * Rules: already focused = done, nothing issued. Not
+     * attached yet = wait for a placement newer than
+     * [afterGeneration] (bounded), then request. After
+     * issuing, wait to OBSERVE the landing ([focusedFlow]).
+     * A REFUSED request — tryRequestFocus false, or issued
+     * but focus never landed — gets a BOUNDED recovery
+     * (1.22.9 fresh review: one refusal used to strand
+     * the switch on the unselected segment): at most
+     * [MAX_CLAIM_ATTEMPTS] requests, each observed
+     * for 150 ms, then this claim stands down for good.
+     * That is not the old 15x loop: a fresh viewer key
+     * cancels the caller's job and stops the recovery in
+     * the same press, so Down/Back escape stays immediate
+     * and the retries can only land while the viewer is
+     * still asking for the switch. The caller must run
+     * this in a scope that SURVIVES the subtree swap (the
+     * second switch-back race).
      */
     suspend fun claimNewPlacement(
         afterGeneration: Int,
         timeoutMs: Long = 2_000L
     ): Boolean {
-        val arrived = withTimeoutOrNull(timeoutMs) {
-            attachGenerationFlow.first { it > afterGeneration }
-            true
-        } ?: false
-        if (!arrived) return isAttached && tryRequestFocus()
-        var issued = false
-        repeat(15) {
-            if (isAttached && tryRequestFocus()) issued = true
-            kotlinx.coroutines.delay(40L)
+        if (focusedFlow.value) return true
+        if (!isAttached) {
+            val arrived = withTimeoutOrNull(timeoutMs) {
+                attachGenerationFlow.first { it > afterGeneration }
+                true
+            } ?: false
+            if (!arrived) return false
+            if (focusedFlow.value) return true
         }
-        return issued
+        repeat(MAX_CLAIM_ATTEMPTS) { attempt ->
+            if (focusedFlow.value) return true
+            if (!isAttached) {
+                // Detached between attempts (placement swap):
+                // wait briefly for the next placement.
+                val arrived = withTimeoutOrNull(200L) {
+                    attachGenerationFlow.first { it > afterGeneration }
+                    true
+                } ?: false
+                if (!arrived) return focusedFlow.value
+            }
+            if (tryRequestFocus()) {
+                val landed = withTimeoutOrNull(150L) {
+                    focusedFlow.first { it }
+                    true
+                } ?: false
+                if (landed || focusedFlow.value) return true
+            }
+            if (attempt < MAX_CLAIM_ATTEMPTS - 1) delay(60L)
+        }
+        return focusedFlow.value
+    }
+
+    private companion object {
+        /** Bounded refused-claim recovery: 3 requests max. */
+        const val MAX_CLAIM_ATTEMPTS = 3
     }
 }
 

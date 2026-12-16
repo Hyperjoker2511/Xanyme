@@ -1028,11 +1028,50 @@ object ExtensionBridge {
         }
 
     /**
+     * One hoster whose video fetch failed while others answered
+     * (1.22.9, row 84): before this, a partial failure was
+     * silently dropped — if the soft-sub hoster timed out on
+     * the TV, hard-sub simply became the first link and nothing
+     * anywhere said why. [hosterName] is the source's own name
+     * for that server (often carries SUB / DUB / H-SUB, which
+     * the player parses to name the type); [detail] is the
+     * full failure text for Diagnostics.
+     */
+    data class DroppedHoster(
+        val hosterName: String,
+        val detail: String
+    )
+
+    // Dropped hosters from the most recent videos() call per
+    // source+episode, consumed once by the caller that asked
+    // (the player's resolver / session loader) so it can name
+    // them in the on-screen note + Diagnostics. Keyed, not a
+    // single slot: a next-episode prefetch resolving beside a
+    // manual play must not steal or overwrite its record.
+    private val droppedByKey =
+        ConcurrentHashMap<String, List<DroppedHoster>>()
+
+    private fun droppedKey(
+        source: AnimeCatalogueSource,
+        episode: SEpisode
+    ): String = "${source.id}|${episode.url}"
+
+    /** Take (and clear) the dropped-hosters record the last
+     *  [videos] call for this source+episode left behind. */
+    fun takeDropped(
+        source: AnimeCatalogueSource,
+        episode: SEpisode
+    ): List<DroppedHoster> =
+        droppedByKey.remove(droppedKey(source, episode)).orEmpty()
+
+    /**
      * Resolve an episode to playable videos. Walks hosters -> videos,
      * resolves each video, and returns them best-first (by resolution).
      * Failures are not swallowed: if no video could be produced at all
      * and at least one attempt failed, the first failure is thrown so
-     * the caller can show its real reason.
+     * the caller can show its real reason. A PARTIAL failure (some
+     * hosters answered, one did not) is recorded for [takeDropped]
+     * instead of vanishing (1.22.9, row 84).
      */
     suspend fun videos(
         source: AnimeCatalogueSource,
@@ -1043,12 +1082,39 @@ object ExtensionBridge {
         // straight through); prefetch, the self-test and
         // downloads pass manual = false and yield.
         SourceRateGate.run(source, manual) {
-            withContext(Dispatchers.IO) { videosOnIo(source, episode) }
+            val result = withContext(Dispatchers.IO) {
+                videosOnIo(source, episode)
+            }
+            // Record BEFORE any throw, so the all-failed path's
+            // caller can still name every hoster that died.
+            if (result.dropped.isNotEmpty()) {
+                // Cap: callers that never consume (downloads,
+                // self-test) must not grow this without bound.
+                if (droppedByKey.size > 32) droppedByKey.clear()
+                droppedByKey[droppedKey(source, episode)] =
+                    result.dropped
+            } else {
+                droppedByKey.remove(droppedKey(source, episode))
+            }
+            if (result.videos.isEmpty()) {
+                result.firstError?.let { throw it }
+            }
+            result.videos
         }
 
-    private suspend fun videosOnIo(source: AnimeCatalogueSource, episode: SEpisode): List<Video> {
+    private class VideosResult(
+        val videos: List<Video>,
+        val dropped: List<DroppedHoster>,
+        val firstError: Throwable?
+    )
+
+    private suspend fun videosOnIo(
+        source: AnimeCatalogueSource,
+        episode: SEpisode
+    ): VideosResult {
         val hosters = source.getHosterList(episode)
         val out = mutableListOf<Video>()
+        val dropped = mutableListOf<DroppedHoster>()
         var firstError: Throwable? = null
         for (hoster in hosters) {
             // A hoster that already carries its videos (the
@@ -1065,6 +1131,12 @@ object ExtensionBridge {
                 throw e
             } catch (e: Throwable) {
                 if (firstError == null) firstError = e
+                // 1.22.9 (row 84): name the dropped hoster
+                // instead of silently losing its servers.
+                dropped += DroppedHoster(
+                    hosterName = hoster.hosterName,
+                    detail = e.stackTraceToString()
+                )
                 emptyList()
             }
             for (v in vids) {
@@ -1083,7 +1155,10 @@ object ExtensionBridge {
                 out += resolved
             }
         }
-        if (out.isEmpty()) firstError?.let { throw it }
-        return out.sortedByDescending { it.resolution ?: 0 }
+        return VideosResult(
+            videos = out.sortedByDescending { it.resolution ?: 0 },
+            dropped = dropped,
+            firstError = firstError
+        )
     }
 }

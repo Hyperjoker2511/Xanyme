@@ -74,10 +74,12 @@ import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.DividerDark
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceFill
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -120,6 +122,32 @@ private val START_HERE_NAMES = setOf("123Anime", "1MinDrama")
 
 private fun isStartHere(src: SourceInfo): Boolean =
     START_HERE_NAMES.any { it.equals(src.name, ignoreCase = true) }
+
+/**
+ * The fetched repo catalogue, cached for the process
+ * (1.22.9): entering Sources used to re-fetch both repo
+ * indexes on EVERY entry — on TV that ran on every
+ * Anime/Source pill switch, so the switch felt stuck and
+ * then jumped. A fresh cache (under [STALE_MS]) is shown
+ * as-is with no fetch; a stale or empty cache fetches on
+ * entry exactly as before, and the manual Refresh button
+ * / pull-to-refresh always fetch. Only a COMPLETE fetch
+ * (every repo answered, rows in hand) stamps the cache
+ * fresh and replaces the catalogue — a partial fetch
+ * (one repo down) never replaces a full catalogue with
+ * half of one and never stamps, so the next entry
+ * retries (1.22.9 fresh review). The stranded-extension
+ * heal and the update check run on EVERY entry, fresh
+ * cache included: the cache skips the fetch, nothing else.
+ */
+private object SourcesCatalogueCache {
+    const val STALE_MS: Long = 10 * 60_000L
+    var available: List<SourceInfo> = emptyList()
+    var fetchedAtMs: Long = 0L
+
+    fun isFresh(nowMs: Long): Boolean =
+        available.isNotEmpty() && nowMs - fetchedAtMs < STALE_MS
+}
 
 /**
  * Pull-to-refresh for the phone Sources lists (1.22.8, row
@@ -194,8 +222,11 @@ fun SourcesScreen(
         LoadedExtensions.applyEnabledStates(installed)
     }
     val healthStatuses by SourceHealth.statuses.collectAsState()
-    var available by remember { mutableStateOf<List<SourceInfo>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    // 1.22.9: start from the process catalogue cache so a
+    // re-entry paints the list immediately; loading only
+    // when there is nothing cached to show.
+    var available by remember { mutableStateOf(SourcesCatalogueCache.available) }
+    var loading by remember { mutableStateOf(SourcesCatalogueCache.available.isEmpty()) }
     // Pull indicator only for an actual pull (1.22.8): the
     // initial catalogue load also runs through loading, and
     // the pull spinner must not greet the viewer on entry.
@@ -203,7 +234,16 @@ fun SourcesScreen(
     LaunchedEffect(loading) {
         if (!loading) pullRefreshing = false
     }
-    var lastChecked by remember { mutableStateOf("Not checked yet") }
+    var lastChecked by remember {
+        mutableStateOf(
+            when {
+                SourcesCatalogueCache.available.isEmpty() -> "Not checked yet"
+                System.currentTimeMillis() - SourcesCatalogueCache.fetchedAtMs < 60_000L ->
+                    "Last checked: just now"
+                else -> "Last checked: recently"
+            }
+        )
+    }
     // Round 1: installs/updates in flight are SETS, not single
     // slots — one source installing or checking never disables
     // another row's buttons (selection is never blocked by
@@ -254,10 +294,69 @@ fun SourcesScreen(
     }
     val updatePkgs = installed.mapNotNull { row -> updateRepoFor(row)?.let { row.pkg } }.toSet()
 
+    // Heal stranded extensions (next-patch fix, 1.4.0 box
+    // proof): an extension installed while the record was
+    // only written for a passing check (DesiDubAnime,
+    // AnimeWorld India) lives in the registry and on disk
+    // with NO database row — and this screen's installed
+    // list renders rows, so it was invisible and
+    // undeletable here. Rebuild the missing record from
+    // the catalogue entry for its package (the registry's
+    // own facts when the catalogue has none), so every
+    // installed extension is listed — and removable —
+    // here too. Extensions that HAVE a row are never
+    // touched, and a heal failure must not break the
+    // catalogue: it just waits for the next entry/refresh
+    // (the Sources tab's door works from the registry
+    // either way). Runs on EVERY entry (1.22.9 fresh
+    // review: a fresh catalogue cache used to skip the
+    // whole refresh, heal included), reading the recorded
+    // packages from Room itself — never the composition's
+    // possibly-still-loading installed list.
+    suspend fun healStranded(catalogue: List<SourceInfo>) {
+        if (installingIds.isNotEmpty()) return
+        try {
+            val recordedPkgs = db.source().all().first()
+                .map { it.pkg }.toSet()
+            val loadedPkgs = LoadedExtensions.all()
+                .mapNotNull { LoadedExtensions.pkgOf(it.id) }
+                .distinct()
+            for (pkg in loadedPkgs) {
+                if (pkg in recordedPkgs) continue
+                val loadedOfPkg = LoadedExtensions.sourcesOfPkg(pkg)
+                val sharedName = loadedOfPkg.firstOrNull()?.name ?: continue
+                val cat = catalogue.firstOrNull {
+                    it.pkg == pkg &&
+                        sourceIdentityKey(it.pkg, it.name) ==
+                        sourceIdentityKey(pkg, sharedName)
+                } ?: catalogue.firstOrNull { it.pkg == pkg }
+                db.source().upsert(
+                    InstalledSource(
+                        id = cat?.id ?: "pkg:$pkg",
+                        name = sharedName,
+                        language = cat?.language
+                            ?: loadedOfPkg.firstOrNull()?.lang ?: "",
+                        version = cat?.version ?: "",
+                        repoUrl = cat?.repoUrl ?: "",
+                        enabled = true,
+                        pkg = pkg,
+                        apkUrl = cat?.apkUrl ?: "",
+                        versionCode = cat?.versionCode ?: 0
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Heal failure waits for the next entry/refresh.
+        }
+    }
+
     fun refresh() {
         scope.launch {
             loading = true
-            val fetched = withContext(Dispatchers.IO) { RepoIndex.fetchAll() }
+            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll() }
+            val fetched = outcome.rows
             // Show the V1 shortlist first, then the rest from the repos.
             // A shortlist entry only survives if the repo really has it —
             // merged with the repo's own pkg/apkUrl/id/language/version
@@ -277,62 +376,46 @@ fun SourcesScreen(
                 )
             }
             val rest = fetched.filter { it.name.lowercase() !in shortlistIds }
-            // A failed check must not wipe the catalogue the
-            // viewer already had (doubt review).
-            if (fetched.isNotEmpty() || available.isEmpty()) {
-                available = shortlist + rest
-            }
-            // Heal stranded extensions (next-patch fix, 1.4.0 box
-            // proof): an extension installed while the record was
-            // only written for a passing check (DesiDubAnime,
-            // AnimeWorld India) lives in the registry and on disk
-            // with NO database row — and this screen's installed
-            // list renders rows, so it was invisible and
-            // undeletable here. Rebuild the missing record from
-            // the catalogue entry for its package (the registry's
-            // own facts when the catalogue has none), so every
-            // installed extension is listed — and removable —
-            // here too. Extensions that HAVE a row are never
-            // touched, and a heal failure must not break the
-            // catalogue: it just waits for the next refresh (the
-            // Sources tab's door works from the registry either
-            // way).
-            if (installingIds.isEmpty()) {
-                runCatching {
-                    val recordedPkgs = installed.map { it.pkg }.toSet()
-                    val loadedPkgs = LoadedExtensions.all()
-                        .mapNotNull { LoadedExtensions.pkgOf(it.id) }
-                        .distinct()
-                    for (pkg in loadedPkgs) {
-                        if (pkg in recordedPkgs) continue
-                        val loadedOfPkg = LoadedExtensions.sourcesOfPkg(pkg)
-                        val sharedName = loadedOfPkg.firstOrNull()?.name ?: continue
-                        val cat = available.firstOrNull {
-                            it.pkg == pkg &&
-                                sourceIdentityKey(it.pkg, it.name) ==
-                                sourceIdentityKey(pkg, sharedName)
-                        } ?: available.firstOrNull { it.pkg == pkg }
-                        db.source().upsert(
-                            InstalledSource(
-                                id = cat?.id ?: "pkg:$pkg",
-                                name = sharedName,
-                                language = cat?.language
-                                    ?: loadedOfPkg.firstOrNull()?.lang ?: "",
-                                version = cat?.version ?: "",
-                                repoUrl = cat?.repoUrl ?: "",
-                                enabled = true,
-                                pkg = pkg,
-                                apkUrl = cat?.apkUrl ?: "",
-                                versionCode = cat?.versionCode ?: 0
-                            )
-                        )
-                    }
+            // A failed or PARTIAL check must not replace the
+            // catalogue the viewer already had with half of
+            // one (1.22.9 fresh review): only a complete
+            // fetch replaces it. With nothing cached yet, a
+            // partial fetch still shows what answered —
+            // half a catalogue beats an empty screen — but
+            // it never stamps the cache fresh, so the next
+            // entry retries the missing repo.
+            when {
+                outcome.complete && fetched.isNotEmpty() -> {
+                    available = shortlist + rest
+                    SourcesCatalogueCache.available = available
+                    SourcesCatalogueCache.fetchedAtMs =
+                        System.currentTimeMillis()
+                }
+                fetched.isNotEmpty() &&
+                    SourcesCatalogueCache.fetchedAtMs == 0L -> {
+                    // No complete catalogue has ever landed
+                    // this process: show (and cache) the half
+                    // that answered, stamp untouched so
+                    // isFresh stays false and the next entry
+                    // retries. A partial may replace a
+                    // partial, never a complete catalogue.
+                    available = shortlist + rest
+                    SourcesCatalogueCache.available = available
+                }
+                else -> {
+                    // Keep the old catalogue and the old stamp.
                 }
             }
-            lastChecked = if (fetched.isEmpty()) {
-                "Check failed — repos didn't answer"
-            } else {
-                "Last checked: just now"
+            healStranded(available)
+            lastChecked = when {
+                fetched.isEmpty() && outcome.complete ->
+                    "Check failed — repos returned no sources"
+                fetched.isEmpty() ->
+                    "Check failed — repos didn't answer"
+                !outcome.complete ->
+                    "One repo didn't answer — update check " +
+                        "incomplete, tap Refresh"
+                else -> "Last checked: just now"
             }
             loading = false
         }
@@ -415,7 +498,21 @@ fun SourcesScreen(
         scope.launch { uninstallExtensionEverywhere(context, db, installed, target) }
     }
 
-    LaunchedEffect(Unit) { refresh() }
+    // 1.22.9: entry fetches only when the cached
+    // catalogue is missing or stale; manual Refresh /
+    // pull-to-refresh call refresh() directly, always.
+    // A fresh cache skips the FETCH only (fresh review):
+    // the heal still runs against the cached catalogue,
+    // and the update check still derives from it
+    // (repoByPkg / updatePkgs above, disk codes below) —
+    // neither is skipped by a fresh entry.
+    LaunchedEffect(Unit) {
+        if (SourcesCatalogueCache.isFresh(System.currentTimeMillis())) {
+            healStranded(SourcesCatalogueCache.available)
+        } else {
+            refresh()
+        }
+    }
 
     // Installed versionCodes read from the APK files themselves, for
     // installs whose DB record predates versionCode recording.
@@ -617,6 +714,7 @@ fun SourcesScreen(
                     lastChecked.startsWith("Check failed") ->
                         "Couldn't check for updates — check the " +
                             "connection and tap Refresh"
+                    lastChecked.startsWith("One repo") -> lastChecked
                     updatePkgs.isNotEmpty() ->
                         "${updatePkgs.size} source update" +
                             (if (updatePkgs.size == 1) "" else "s") +

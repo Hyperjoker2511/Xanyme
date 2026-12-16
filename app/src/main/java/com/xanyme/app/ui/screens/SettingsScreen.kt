@@ -401,6 +401,12 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var defaultSpeed by remember {
         mutableStateOf(playerPrefs.getFloat(PlayerPrefs.KEY_SPEED, 1f))
     }
+    // Preferred server sub-type (1.22.9, owner: hard-subs by
+    // default, Soft/Dub options): the player's link ranking
+    // reads this same store on every resolve, both faces.
+    var preferredSubType by remember {
+        mutableStateOf(PlaybackSettings.preferredSubType(context))
+    }
 
     // Entry focus: the TV hub owns it (hubGate inside
     // TvSettingsHub, hosted by TvPageFocusHost). The phone list
@@ -750,6 +756,21 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) {
                 audioLang = it
                 playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, it).apply()
+            }
+        }
+        if (settingsMatches("preferred server hard soft dub sub type") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Preferred server",
+                "Server type new episodes try first — you can still switch server inside the player",
+                options = listOf(
+                    "hard" to "Hard sub first",
+                    "soft" to "Soft sub first",
+                    "dub" to "Dub first"
+                ),
+                selected = preferredSubType
+            ) {
+                preferredSubType = it
+                PlaybackSettings.setPreferredSubType(context, it)
             }
         }
         if (settingsMatches("default playback speed") && sectionVisible("playback")) item {
@@ -2474,6 +2495,12 @@ private fun TvSettingsHub(
                 .getFloat(PlayerPrefs.KEY_SPEED, 1f)
         )
     }
+    // Preferred server sub-type (1.22.9): same store the phone
+    // row writes and the player's ranking reads — hard-sub
+    // first by default, Soft/Dub as options.
+    var tvPreferredSubType by remember {
+        mutableStateOf(PlaybackSettings.preferredSubType(context))
+    }
     var selfTestStatus by remember { mutableStateOf<String?>(null) }
     var updateAvailable by remember { mutableStateOf<String?>(null) }
     var updateChecked by remember { mutableStateOf(false) }
@@ -2897,6 +2924,33 @@ private fun TvSettingsHub(
                                                             PlayerPrefs.KEY_SPEED,
                                                             tvDefaultSpeed
                                                         ).apply() }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Subtitles,
+                                        title = "Preferred server",
+                                        subtitle = "Server type new episodes try first — you can still switch server inside the player",
+                                        value = when (tvPreferredSubType) {
+                                            "soft" -> "Soft sub first"
+                                            "dub" -> "Dub first"
+                                            else -> "Hard sub first"
+                                        }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Preferred server",
+                                                options = listOf(
+                                                    "hard" to "Hard sub first",
+                                                    "soft" to "Soft sub first",
+                                                    "dub" to "Dub first"
+                                                ),
+                                                current = tvPreferredSubType,
+                                                onPick = {
+                                                    tvPreferredSubType = it
+                                                    PlaybackSettings.setPreferredSubType(context, it)
+                                                }
                                             )
                                         )
                                     }

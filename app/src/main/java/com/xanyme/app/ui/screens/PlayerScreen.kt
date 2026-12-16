@@ -67,6 +67,11 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -179,7 +184,11 @@ sealed interface ResolveOutcome {
     data class Success(
         val videos: List<VideoLink>,
         val sourceName: String,
-        val sourceId: Long = 0L
+        val sourceId: Long = 0L,
+        // Hosters that failed while others answered (1.22.9,
+        // row 84) — named in the player note + Diagnostics,
+        // never silently dropped.
+        val dropped: List<ExtensionBridge.DroppedHoster> = emptyList()
     ) : ResolveOutcome
 
     data class Failure(val stage: String, val reason: String, val detail: String = reason) : ResolveOutcome
@@ -204,9 +213,25 @@ data class PlayerSourceOption(
  *  Failure carries ONE plain-words reason for the on-screen note
  *  and leaves the current playback completely untouched. */
 sealed interface SourceSwitchOutcome {
-    data class Success(val videos: List<VideoLink>, val sourceName: String) : SourceSwitchOutcome
+    data class Success(
+        val videos: List<VideoLink>,
+        val sourceName: String,
+        val dropped: List<ExtensionBridge.DroppedHoster> = emptyList()
+    ) : SourceSwitchOutcome
     data class Failure(val plainReason: String) : SourceSwitchOutcome
 }
+
+/** What a player loader hands the core (1.22.9): the ranked
+ *  link list, any hosters that dropped while resolving it
+ *  (row 84), and the serving source's name/id for notes and
+ *  the Diagnostics link-list record. Local downloads pass
+ *  just their one file link. */
+data class LoadedLinks(
+    val videos: List<VideoLink>,
+    val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
+    val sourceName: String? = null,
+    val sourceId: Long = 0L
+)
 
 private const val DEFAULT_UA =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
@@ -351,12 +376,13 @@ private val DUB_LANGUAGE_CODES: Set<String> = setOf(
  * 1.22.8 (row 77): a dub carried as separate audioTracks with
  * no dub word in the title fell through to the subtitle-files
  * fallback and was labelled Soft sub. Dub evidence from the
- * audio tracks' own lang words ([audioTrackIsDub]) now wins
- * over that fallback — but never over an explicit title
- * marker: a server the source itself calls SUB stays Soft
- * (its dub audio file is an Audio-menu option, and the
- * default playback is still the original audio + subs), and
- * H-SUB stays Hard. No marker + Japanese/original audio +
+ * audio tracks' own lang words ([audioTrackIsDub]) wins over
+ * that fallback. 1.22.9 fresh review: it also wins over a
+ * GENERIC sub word in the title ("SUB HD-2" beside an English
+ * dub audio file is the dub server, not Soft) — but never
+ * over an EXPLICIT marker: "soft sub" stays Soft (its dub
+ * audio file is an Audio-menu option there), H-SUB stays
+ * Hard, DUB stays Dub. No marker + Japanese/original audio +
  * subtitle files = soft; no marker and no files = "" (the
  * source didn't say — never guessed).
  */
@@ -370,9 +396,13 @@ internal fun parseSubType(
         Regex("""\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|burned[- ]?in)\b""")
             .containsMatchIn(s) -> "hard"
         Regex("""\bdub(bed)?\b""").containsMatchIn(s) -> "dub"
-        Regex("""\b(soft\s?-?sub|sub(titles?|bed|s)?)\b""")
+        // Explicit soft only ("soft sub" / "softsubbed"): the
+        // generic sub word below must not outrank dub audio.
+        Regex("""\bsoft\s?-?sub(bed)?\b""")
             .containsMatchIn(s) -> "soft"
         audioTrackLangs.any { audioTrackIsDub(it) } -> "dub"
+        Regex("""\bsub(titles?|bed|s)?\b""")
+            .containsMatchIn(s) -> "soft"
         hasSubtitleFiles -> "soft"
         else -> ""
     }
@@ -532,20 +562,139 @@ private fun Video.toLink(baseUrl: String?): VideoLink? {
 
 /** Map a source's videos to playable links, skipping any single
  *  malformed item instead of failing the whole list (1.1.7). */
-private fun List<Video>.toLinks(baseUrl: String?): List<VideoLink> =
-    mapNotNull { v -> runCatching { v.toLink(baseUrl) }.getOrNull() }
-        // Default server (doubt review): resolution-only order
-        // could open on Dub/Hard while a Soft server sat below.
-        // Stable rank soft/unknown, then hard, then dub —
-        // resolution order kept inside each type, and the
-        // failover ladder walks the same order.
-        .sortedBy {
-            when (it.subType) {
-                "hard" -> 1
-                "dub" -> 2
-                else -> 0
-            }
+/** Server rank for the viewer's preferred sub-type (1.22.9,
+ *  owner: hard-subs by DEFAULT, Soft/Dub as options). The
+ *  preferred type leads, then the other NAMED types, and an
+ *  unnamed server ("") last — fresh review: unknown never
+ *  beats a named Soft/Dub/Hard server under any preference
+ *  (it used to tie or outrank the non-preferred named types,
+ *  so an unlabelled server could start ahead of a known
+ *  Soft/Dub one). Resolution order is kept inside each rank
+ *  (stable sort) and the failover ladder walks this order.
+ *  A server picked by hand in the player always wins — this
+ *  only orders the starting list. */
+internal fun subTypeRank(subType: String, preferred: String): Int =
+    when (preferred) {
+        "soft" -> when (subType) {
+            "soft" -> 0
+            "hard" -> 1
+            "dub" -> 2
+            else -> 3
         }
+        "dub" -> when (subType) {
+            "dub" -> 0
+            "soft" -> 1
+            "hard" -> 2
+            else -> 3
+        }
+        else -> when (subType) { // "hard", the default
+            "hard" -> 0
+            "soft" -> 1
+            "dub" -> 2
+            else -> 3
+        }
+    }
+
+/** Next failover link (1.22.9 fresh review): the first
+ *  UNTRIED link after [current], wrapping to the earlier
+ *  untried links before giving up on this source. A manual
+ *  pick mid-list used to strand every earlier unplayed
+ *  server — the ladder walked to the end and jumped source.
+ *  Null = every link has been tried; only then does the
+ *  next source get its turn. */
+internal fun nextUntriedLinkIndex(
+    current: Int,
+    count: Int,
+    tried: Set<Int>
+): Int? {
+    if (count <= 0) return null
+    for (i in current + 1 until count) {
+        if (i !in tried) return i
+    }
+    for (i in 0 until minOf(current, count)) {
+        if (i !in tried) return i
+    }
+    return null
+}
+
+private fun List<Video>.toLinks(
+    baseUrl: String?,
+    preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE
+): List<VideoLink> =
+    mapNotNull { v -> runCatching { v.toLink(baseUrl) }.getOrNull() }
+        .sortedBy { subTypeRank(it.subType, preferredSubType) }
+
+/** Plain name for one link in a note: its type when the
+ *  source named one ("Soft sub"), else its full row label. */
+internal fun linkNoteName(link: VideoLink): String =
+    if (link.subType.isNotEmpty()) {
+        subTypeLabel(link.subType)
+    } else {
+        videoLinkLabel(link)
+    }
+
+/** Failover note naming the TYPES (1.22.9, row 84):
+ *  "Soft sub wouldn't play — trying Hard sub". Same type on
+ *  both sides says "another … server" so the switch is
+ *  still visible. [stall] swaps the verb for the watchdog. */
+internal fun failoverNote(
+    from: VideoLink,
+    to: VideoLink,
+    stall: Boolean = false
+): String {
+    val verb = if (stall) "stopped loading" else "wouldn't play"
+    val toPart = if (from.subType.isNotEmpty() &&
+        from.subType == to.subType
+    ) {
+        "another ${linkNoteName(to)} server"
+    } else {
+        linkNoteName(to)
+    }
+    return "${linkNoteName(from)} $verb — trying $toPart"
+}
+
+/** Dropped-hoster note (1.22.9, row 84): "Soft sub server
+ *  didn't answer — playing Hard sub". Prefers naming a
+ *  dropped hoster whose type differs from what is playing
+ *  (that is the divergence the owner saw); an unnamed
+ *  hoster is named by its own words, a blank one plainly. */
+internal fun droppedHosterNote(
+    dropped: List<ExtensionBridge.DroppedHoster>,
+    playing: VideoLink
+): String? {
+    if (dropped.isEmpty()) return null
+    val pick = dropped.firstOrNull {
+        val t = parseSubType(it.hosterName, false)
+        t.isNotEmpty() && t != playing.subType
+    } ?: dropped.first()
+    val type = parseSubType(pick.hosterName, false)
+    val who = when {
+        type.isNotEmpty() && type == playing.subType ->
+            "Another ${subTypeLabel(type)} server"
+        type.isNotEmpty() -> "${subTypeLabel(type)} server"
+        pick.hosterName.isNotBlank() ->
+            "\"${pick.hosterName.trim()}\" server"
+        else -> "One server"
+    }
+    return "$who didn't answer — playing ${linkNoteName(playing)}"
+}
+
+/** Speed chip ladder (1.22.9): the settings panel's own
+ *  choices, tap cycles to the next and wraps. */
+internal val SPEED_CHOICES =
+    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+
+internal fun nextSpeedChoice(current: Float): Float =
+    SPEED_CHOICES.firstOrNull { it > current + 0.001f }
+        ?: SPEED_CHOICES.first()
+
+internal fun speedChipLabel(speed: Float): String =
+    if (speed == 1f) "1×" else "${speed}×"
+
+/** Screen-fit cycle label (resizePref 0/1/2, same words as
+ *  the settings panel's Screen fit row). */
+internal fun fitChipLabel(resizePref: Int): String =
+    listOf("Fit", "Fill", "Stretch").getOrElse(resizePref) { "Fit" }
 
 /**
  * Staged resolver for the AniList road. Tries the preferred source
@@ -573,7 +722,11 @@ object VideoResolver {
         // false: background, yields to manual, never eats
         // the source's limit. The title matcher is always
         // background either way.
-        manual: Boolean = true
+        manual: Boolean = true,
+        // Preferred server sub-type (1.22.9): the viewer's
+        // Settings choice orders the link list, both faces;
+        // hard-sub first is the default.
+        preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE
     ): ResolveOutcome = withContext(Dispatchers.IO) {
         val media = AniListApi.mediaById(mediaId)
             ?: return@withContext ResolveOutcome.Failure(
@@ -635,11 +788,36 @@ object VideoResolver {
                     ExtensionBridge.videos(source, ep, manual)
                 } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
-                // Bridge returns best-first already; keep that order.
-                // Malformed individual links are skipped, not fatal.
-                val links = videos.toLinks((source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl)
+                // Dropped hosters (1.22.9, row 84): a hoster
+                // that failed while others answered is named
+                // in Diagnostics here and rides the Success so
+                // the player note can name it too — the silent
+                // drop is how TV ended up on hard-sub with no
+                // explanation.
+                val dropped = ExtensionBridge.takeDropped(source, ep)
+                if (dropped.isNotEmpty() && db != null) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name, source.id.toString(),
+                        "Loading videos",
+                        "Server didn't answer: " + dropped.joinToString {
+                            it.hosterName.ifBlank { "(unnamed server)" }
+                        },
+                        dropped.joinToString("\n\n") {
+                            "${it.hosterName}\n${it.detail}"
+                        }
+                    )
+                }
+                // Malformed individual links are skipped, not
+                // fatal; the list is ranked by the viewer's
+                // preferred sub-type (hard first by default).
+                val links = videos.toLinks(
+                    (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
+                    preferredSubType
+                )
                 if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
-                return@withContext ResolveOutcome.Success(links, source.name, source.id)
+                return@withContext ResolveOutcome.Success(
+                    links, source.name, source.id, dropped
+                )
             } catch (e: StageException) {
                 if ((stageRank[e.stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = e.stage
                 failures += "${source.name} — ${e.stage}: ${e.reason}"
@@ -936,31 +1114,37 @@ internal fun isDecoderPlaybackError(error: PlaybackException): Boolean =
  */
 internal object NextLinkHolder {
     private var key: String? = null
-    private var videos: List<VideoLink> = emptyList()
+    // The WHOLE LoadedLinks rides the holder (1.22.9 fresh
+    // review), not just the link list: the dropped hosters
+    // (for the note on play) and the serving source's
+    // name/id (for the Diagnostics link-list record) used to
+    // be thrown away at prefetch, so a prefetched episode
+    // played with no dropped-server note and a record
+    // credited to whatever source the caller last named.
+    private var loaded: LoadedLinks? = null
 
     @Synchronized
-    fun put(k: String, v: List<VideoLink>) {
+    fun put(k: String, v: LoadedLinks) {
         key = k
-        videos = v
+        loaded = v
     }
 
     @Synchronized
-    fun peek(k: String): List<VideoLink>? =
-        if (key == k && videos.isNotEmpty()) videos else null
+    fun peek(k: String): LoadedLinks? =
+        loaded?.takeIf { key == k && it.videos.isNotEmpty() }
 
     @Synchronized
-    fun take(k: String): List<VideoLink>? {
-        if (key != k || videos.isEmpty()) return null
-        val v = videos
+    fun take(k: String): LoadedLinks? {
+        val v = peek(k) ?: return null
         key = null
-        videos = emptyList()
+        loaded = null
         return v
     }
 
     @Synchronized
     fun clear() {
         key = null
-        videos = emptyList()
+        loaded = null
     }
 }
 
@@ -1348,6 +1532,7 @@ fun PlayerScreen(
     onOpenSources: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     var title by remember { mutableStateOf("") }
     var coverUrl by remember { mutableStateOf<String?>(null) }
     var totalEpisodes by remember { mutableStateOf<Int?>(null) }
@@ -1434,11 +1619,17 @@ fun PlayerScreen(
             val preferred = sourceId
                 ?: runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
                     ?.takeUnless { it == "auto" }
-            when (val out = VideoResolver.resolveDetailed(mediaId, episode, preferred, db)) {
+            when (val out = VideoResolver.resolveDetailed(
+                mediaId, episode, preferred, db,
+                preferredSubType = PlaybackSettings.preferredSubType(context)
+            )) {
                 is ResolveOutcome.Success -> {
                     triedSourceIds = triedSourceIds + out.sourceId
                     currentSourceName = out.sourceName
-                    out.videos
+                    LoadedLinks(
+                        out.videos, out.dropped,
+                        out.sourceName, out.sourceId
+                    )
                 }
                 is ResolveOutcome.Failure -> throw StageException(out.stage, out.reason, out.detail)
             }
@@ -1446,12 +1637,18 @@ fun PlayerScreen(
         nextSourceLoader = {
             // The next source that has this title, excluding every
             // source this attempt already tried.
-            when (val out = VideoResolver.resolveDetailed(mediaId, episode, null, db, exclude = triedSourceIds)) {
+            when (val out = VideoResolver.resolveDetailed(
+                mediaId, episode, null, db, exclude = triedSourceIds,
+                preferredSubType = PlaybackSettings.preferredSubType(context)
+            )) {
                 is ResolveOutcome.Success -> {
                     triedSourceIds = triedSourceIds + out.sourceId
                     currentSourceName = out.sourceName
                     activeKey = out.sourceId.toString()
-                    Triple(out.videos, out.sourceName, out.sourceId)
+                    LoadedLinks(
+                        out.videos, out.dropped,
+                        out.sourceName, out.sourceId
+                    )
                 }
                 is ResolveOutcome.Failure -> null
             }
@@ -1485,7 +1682,8 @@ fun PlayerScreen(
         activeSourceKey = activeKey,
         switchLoader = { key ->
             when (val out = VideoResolver.resolveDetailed(
-                mediaId, episode, key.takeUnless { it == "auto" }, db
+                mediaId, episode, key.takeUnless { it == "auto" }, db,
+                preferredSubType = PlaybackSettings.preferredSubType(context)
             )) {
                 is ResolveOutcome.Success -> {
                     runCatching {
@@ -1495,7 +1693,7 @@ fun PlayerScreen(
                     activeKey = key
                     triedSourceIds = triedSourceIds + out.sourceId
                     currentSourceName = out.sourceName
-                    SourceSwitchOutcome.Success(out.videos, out.sourceName)
+                    SourceSwitchOutcome.Success(out.videos, out.sourceName, out.dropped)
                 }
                 is ResolveOutcome.Failure -> SourceSwitchOutcome.Failure(out.reason)
             }
@@ -1509,9 +1707,15 @@ fun PlayerScreen(
                 val preferred = sourceId
                     ?: runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
                         ?.takeUnless { it == "auto" }
-                when (val out = VideoResolver.resolveDetailed(mediaId, episode + 1, preferred, db, manual = false)) {
-                    is ResolveOutcome.Success -> out.videos
-                    is ResolveOutcome.Failure -> emptyList()
+                when (val out = VideoResolver.resolveDetailed(
+                    mediaId, episode + 1, preferred, db, manual = false,
+                    preferredSubType = PlaybackSettings.preferredSubType(context)
+                )) {
+                    is ResolveOutcome.Success -> LoadedLinks(
+                        out.videos, out.dropped,
+                        out.sourceName, out.sourceId
+                    )
+                    is ResolveOutcome.Failure -> LoadedLinks(emptyList())
                 }
             }
         } else {
@@ -1540,6 +1744,7 @@ fun SessionPlayerScreen(
     onOpenSources: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val req = remember(token) { PlaybackStore.get(token) }
     if (req == null) {
         PlayerErrorView(
@@ -1660,7 +1865,8 @@ fun SessionPlayerScreen(
         sessionMediaId?.let { mid ->
             val loader: suspend (String) -> SourceSwitchOutcome = { key ->
                 when (val out = VideoResolver.resolveDetailed(
-                    mid, episodeNumber, key.takeUnless { it == "auto" }, db
+                    mid, episodeNumber, key.takeUnless { it == "auto" }, db,
+                    preferredSubType = PlaybackSettings.preferredSubType(context)
                 )) {
                     is ResolveOutcome.Success -> {
                         runCatching {
@@ -1697,7 +1903,7 @@ fun SessionPlayerScreen(
                                 .put(newReq)
                             activeReq = newReq
                         }
-                        SourceSwitchOutcome.Success(out.videos, out.sourceName)
+                        SourceSwitchOutcome.Success(out.videos, out.sourceName, out.dropped)
                     }
                     is ResolveOutcome.Failure -> SourceSwitchOutcome.Failure(out.reason)
                 }
@@ -1722,9 +1928,27 @@ fun SessionPlayerScreen(
                 throw StageException(stage, t.plainUserReason(), t.fullReason())
             }
             if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
-            val links = videos.toLinks((req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl)
+            // Dropped hosters (1.22.9, row 84): named in
+            // Diagnostics here, in the player note by the core.
+            val dropped = ExtensionBridge.takeDropped(req.source, ep)
+            if (dropped.isNotEmpty()) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, req.source.name, req.source.id.toString(),
+                    "Loading videos",
+                    "Server didn't answer: " + dropped.joinToString {
+                        it.hosterName.ifBlank { "(unnamed server)" }
+                    },
+                    dropped.joinToString("\n\n") {
+                        "${it.hosterName}\n${it.detail}"
+                    }
+                )
+            }
+            val links = videos.toLinks(
+                (req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
+                PlaybackSettings.preferredSubType(context)
+            )
             if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
-            links
+            LoadedLinks(links, dropped, req.source.name, req.source.id)
         },
         mediaId = req.mediaId ?: pairingMediaId,
         episodeNumber = episodeNumber,
@@ -1748,13 +1972,33 @@ fun SessionPlayerScreen(
             {
                 try {
                     val videos = ExtensionBridge.videos(navSource, nObj, manual = false)
-                    videos.toLinks(
-                        (navSource as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+                    val dropped = ExtensionBridge.takeDropped(navSource, nObj)
+                    if (dropped.isNotEmpty()) {
+                        com.xanyme.app.data.Diagnostics.record(
+                            db, navSource.name, navSource.id.toString(),
+                            "Loading videos",
+                            "Server didn't answer: " +
+                                dropped.joinToString {
+                                    it.hosterName.ifBlank {
+                                        "(unnamed server)"
+                                    }
+                                },
+                            dropped.joinToString("\n\n") {
+                                "${it.hosterName}\n${it.detail}"
+                            }
+                        )
+                    }
+                    LoadedLinks(
+                        videos.toLinks(
+                            (navSource as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
+                            PlaybackSettings.preferredSubType(context)
+                        ),
+                        dropped, navSource.name, navSource.id
                     )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    emptyList()
+                    LoadedLinks(emptyList())
                 }
             }
         },
@@ -1857,12 +2101,14 @@ fun LocalPlayerScreen(
                     }
                     subs += label to Uri.fromFile(file).toString()
                 }
-                listOf(
-                    VideoLink(
-                        url = Uri.fromFile(java.io.File(ep.path)).toString(),
-                        quality = "Downloaded",
-                        headers = emptyMap(),
-                        subtitleUrls = subs
+                LoadedLinks(
+                    listOf(
+                        VideoLink(
+                            url = Uri.fromFile(java.io.File(ep.path)).toString(),
+                            quality = "Downloaded",
+                            headers = emptyMap(),
+                            subtitleUrls = subs
+                        )
                     )
                 )
             },
@@ -2020,7 +2266,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 private fun PlayerCore(
     episodeLabel: String,
     title: String,
-    loader: suspend () -> List<VideoLink>,
+    loader: suspend () -> LoadedLinks,
     mediaId: Int?,
     episodeNumber: Int,
     coverUrl: String?,
@@ -2041,7 +2287,7 @@ private fun PlayerCore(
     // the switch (the owner's standing rule: Auto fails over on
     // its own and says so; his source-page play proved the gate
     // left manual launches dead).
-    nextSourceLoader: (suspend () -> Triple<List<VideoLink>, String, Long>?)? = null,
+    nextSourceLoader: (suspend () -> LoadedLinks?)? = null,
     autoFailover: Boolean = false,
     onOpenDiagnostics: () -> Unit = {},
     // Next-episode prefetch (1.15.0, C-B8): [nextLoader] resolves
@@ -2049,7 +2295,7 @@ private fun PlayerCore(
     // call sites); the result is held in NextLinkHolder under
     // [nextPrefetchKey]. This episode first checks the holder
     // under [currentPrefetchKey] before calling [loader].
-    nextLoader: (suspend () -> List<VideoLink>)? = null,
+    nextLoader: (suspend () -> LoadedLinks)? = null,
     currentPrefetchKey: String? = null,
     nextPrefetchKey: String? = null,
     // Episodes panel (spec §3.7): the episode numbers this show
@@ -2083,6 +2329,16 @@ private fun PlayerCore(
     }
     var videos by remember { mutableStateOf<List<VideoLink>>(emptyList()) }
     var currentIndex by remember { mutableStateOf(0) }
+    // Links already played from the CURRENT link set
+    // (1.22.9 fresh review): the failover ladder walks the
+    // untried ones — forward first, then wrapping to the
+    // earlier ones a manual mid-list pick skipped — and
+    // only then the next source. Reset whenever the link
+    // set is replaced (Stage 2 / source failover / switch);
+    // prepare() marks the link it actually plays.
+    var triedLinkIndices by remember {
+        mutableStateOf<Set<Int>>(emptySet())
+    }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<StageException?>(null) }
     var streamError by remember { mutableStateOf<String?>(null) }
@@ -2236,6 +2492,11 @@ private fun PlayerCore(
     // interval (the live value is already null by then).
     var lastSkip by remember { mutableStateOf<com.xanyme.app.data.SkipInterval?>(null) }
     val seekGate = remember { FocusGate() }
+    // TV top row (1.22.9): Lock/Fit/Speed live above the
+    // seek bar, reached by Up from it (Option A layout);
+    // the requester is shared so seek-Up and the top row's
+    // restorer name the same node.
+    val topRowRequester = remember { FocusRequester() }
     // Stream failover (1.1.7): when a merged separate-audio playback
     // dies, it gets ONE automatic retry as the plain video before
     // anything is shown as an error; when a video link itself dies,
@@ -2323,6 +2584,10 @@ private fun PlayerCore(
         mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_BACKGROUND_PLAY, true))
     }
     var screenLocked by remember { mutableStateOf(false) }
+    // TV pill-row focus (1.22.9): Back from either pill row
+    // returns to the seek bar instead of leaving the player
+    // (row 82 check); Back on the seek bar itself exits.
+    var tvPillFocused by remember { mutableStateOf(false) }
     // The source key ACTUALLY playing (1.22.6 root-cause fix):
     // the caller's activeSourceKey never updated after a switch,
     // so switching BACK to the first source compared equal and
@@ -2496,7 +2761,31 @@ private fun PlayerCore(
     // one place, so each state has exactly one catcher and the
     // modelled outcome — panel → close, card → dismiss, nothing
     // open → exit — is the only outcome a press can produce.
+    // Lock/unlock (1.22.9): declared ABOVE the BackHandler
+    // that calls unlockScreen — a local fun is not visible
+    // before its declaration, so the handler below could not
+    // compile against the later definition.
+    fun lockScreen() {
+        settingsOpen = false
+        sourcesOpen = false
+        episodesOpen = false
+        screenLocked = true
+        controlsVisible = false
+    }
+
+    fun unlockScreen() {
+        screenLocked = false
+        controlsVisible = true
+        controlsTick++
+    }
+
     BackHandler {
+        if (screenLocked) {
+            // Locked (1.22.9, both faces): Back unlocks, it
+            // never leaves the player from under the lock.
+            unlockScreen()
+            return@BackHandler
+        }
         if (sourcesOpen) {
             // The source panel is an overlay in the episodes
             // panel's family (1.17.0): Back closes it first.
@@ -2507,6 +2796,12 @@ private fun PlayerCore(
             // The episodes panel is the topmost overlay on TV
             // (spec §5: Back closes panels first).
             episodesOpen = false
+            return@BackHandler
+        }
+        if (isTv && tvPillFocused && controlsVisible && !nextCardVisible) {
+            tvPillFocused = false
+            controlsTick++
+            seekGate.claim()
             return@BackHandler
         }
         when (PlayerBackDiscipline.onBack(settingsOpen, nextCardVisible)) {
@@ -2764,6 +3059,24 @@ private fun PlayerCore(
         }
     }
 
+    // Player essentials (1.22.9, rows 81-82): the visible
+    // controls' actions, each reusing the existing consumer —
+    // speed rides setSpeedChoice (per-show memory included),
+    // fit rides resizePref + its persisted key; lock/unlock
+    // live above the BackHandler (their first caller).
+    fun cycleSpeed() {
+        setSpeedChoice(nextSpeedChoice(speed))
+        controlsTick++
+    }
+
+    fun cycleFit() {
+        val next = (resizePref + 1) % 3
+        resizePref = next
+        prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, next).apply()
+        playerNote = "Screen fit: ${fitChipLabel(next)}"
+        controlsTick++
+    }
+
     // Sleep timer expiry (1.16.0): while an end time is set, a
     // once-a-second loop keeps the chrome's remaining-minutes
     // line fresh; at zero it pauses playback, raises the plain
@@ -2839,6 +3152,12 @@ private fun PlayerCore(
         mimeOverride: com.xanyme.app.data.StreamTyping.MimeOverride =
             com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
     ) {
+        // Mark this link tried for the failover ladder
+        // (1.22.9): every caller sets currentIndex to the
+        // link it prepares, retries of the same link included.
+        if (videos.getOrNull(currentIndex) == link) {
+            triedLinkIndices = triedLinkIndices + currentIndex
+        }
         // Streams ride the shared OkHttp client (1.1.4) — the same
         // client the sources resolve with, including its
         // DNS-over-HTTPS resolver — instead of a separate HTTP stack
@@ -2925,6 +3244,41 @@ private fun PlayerCore(
     }
 
     /**
+     * Link list per play (1.22.9, row 84): every play records
+     * the ranked server list (labels + types) and any dropped
+     * hosters in Diagnostics, so a phone-vs-TV divergence is
+     * comparable from one screenshot each instead of guessed.
+     */
+    fun recordLinkList(
+        links: List<VideoLink>,
+        dropped: List<ExtensionBridge.DroppedHoster>,
+        servingSource: String?
+    ) {
+        if (links.isEmpty()) return
+        scope.launch {
+            com.xanyme.app.data.Diagnostics.record(
+                db, servingSource ?: activeSourceName ?: "Unknown source",
+                "", "Playing the stream",
+                "Link list (${links.size}) — playing " +
+                    "${videoLinkLabel(links[0])} (1 of ${links.size})",
+                buildString {
+                    links.forEachIndexed { i, link ->
+                        append("${i + 1}. ${videoLinkLabel(link)}")
+                        append(" [type=${link.subType.ifBlank { "?" }}]")
+                        append("\n")
+                    }
+                    if (dropped.isNotEmpty()) {
+                        append("Dropped hosters:\n")
+                        dropped.forEach {
+                            append("- ${it.hosterName.ifBlank { "(unnamed server)" }}\n")
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    /**
      * Cross-source failover (1.1.9): ask the caller's loader for
      * the same episode from the next untried source and swap the
      * link set over, keeping the viewer's place. The note names
@@ -2942,26 +3296,38 @@ private fun PlayerCore(
             } catch (t: Throwable) {
                 null
             }
-            if (next != null && next.first.isNotEmpty()) {
+            if (next != null && next.videos.isNotEmpty()) {
                 val from = activeSourceName
-                activeSourceName = next.second
-                activeSourceKeyState = next.third.toString()
-                playerNote = if (from != null && from != next.second) {
-                    "$from couldn't play — trying ${next.second}"
+                val nextName = next.sourceName ?: "the next source"
+                activeSourceName = next.sourceName
+                activeSourceKeyState = next.sourceId.toString()
+                // A dropped hoster on the new source is the
+                // more specific news (row 84); else the source
+                // switch itself is named as before.
+                playerNote = droppedHosterNote(
+                    next.dropped, next.videos[0]
+                ) ?: if (from != null && from != nextName) {
+                    "$from couldn't play — trying $nextName"
                 } else {
-                    "Trying ${next.second}"
+                    "Trying $nextName"
                 }
-                videos = next.first
+                val prevDubLang = videos
+                    .getOrNull(currentIndex)
+                    ?.audioUrls?.map { it.first }
+                    ?.elementAtOrNull(audioPick)
+                videos = next.videos
                 currentIndex = 0
+                triedLinkIndices = emptySet()
                 softwareRetryUsed = false
                 hlsRetriedIndex = -1
                 untypedRetriedIndex = -1
                 mergeFallbackUsed = false
-                audioPick = -1
+                applyServerAudioIntent(next.videos[0], prevDubLang)
                 streamError = null
                 showSourceOffer = false
                 loading = false
-                prepare(next.first[0], positionMs, true)
+                recordLinkList(next.videos, next.dropped, next.sourceName)
+                prepare(next.videos[0], positionMs, true)
             } else {
                 loading = false
                 streamError = "No other source could play this episode either."
@@ -2993,13 +3359,23 @@ private fun PlayerCore(
                     "at ${positionMs}ms into the episode."
             )
         }
+        // Untried links first — forward, then wrapping to
+        // the earlier ones a manual pick skipped — before
+        // the next source (1.22.9 fresh review).
+        val nextIdx = nextUntriedLinkIndex(
+            currentIndex, videos.size, triedLinkIndices
+        )
         when {
-            currentIndex < videos.lastIndex -> {
-                currentIndex += 1
+            nextIdx != null -> {
+                val fromLink = videos[currentIndex]
+                val prevDubLang = fromLink.audioUrls
+                    .map { it.first }.elementAtOrNull(audioPick)
+                currentIndex = nextIdx
                 mergeFallbackUsed = false
-                audioPick = -1
-                playerNote =
-                    "The video stopped loading — trying link ${currentIndex + 1} of ${videos.size}."
+                applyServerAudioIntent(videos[currentIndex], prevDubLang)
+                playerNote = failoverNote(
+                    fromLink, videos[currentIndex], stall = true
+                )
                 prepare(videos[currentIndex], positionMs, true)
             }
             nextSourceLoader != null -> {
@@ -3083,6 +3459,7 @@ private fun PlayerCore(
                         activeSourceKeyState = key
                         videos = outcome.videos
                         currentIndex = 0
+                        triedLinkIndices = emptySet()
                         softwareRetryUsed = false
                         hlsRetriedIndex = -1
                         untypedRetriedIndex = -1
@@ -3103,7 +3480,13 @@ private fun PlayerCore(
                         prefetchLaunched = false
                         pendingSeekMs = resumeMs
                         sourceSwitching = false
-                        playerNote = "Switched to ${outcome.sourceName}"
+                        playerNote = droppedHosterNote(
+                            outcome.dropped, outcome.videos[0]
+                        ) ?: "Switched to ${outcome.sourceName}"
+                        recordLinkList(
+                            outcome.videos, outcome.dropped,
+                            outcome.sourceName
+                        )
                         // Resume playing automatically (owner
                         // rule): a deliberate switch is a watch
                         // intent, even if buffering had flipped
@@ -3860,13 +4243,28 @@ private fun PlayerCore(
                         prepare(failedLink, resumePos, resumePlay)
                         oldPlayer.release()
                     }
-                    // This link is dead; the source returned more —
-                    // walk to the next one before giving up.
-                    currentIndex < videos.lastIndex -> {
-                        currentIndex += 1
+                    // This link is dead; untried links remain —
+                    // walk them (forward, then wrapping to the
+                    // earlier ones a manual pick skipped)
+                    // before the next source (1.22.9).
+                    nextUntriedLinkIndex(
+                        currentIndex, videos.size, triedLinkIndices
+                    ) != null -> {
+                        val fromLink = videos[currentIndex]
+                        val prevDubLang = fromLink.audioUrls
+                            .map { it.first }
+                            .elementAtOrNull(audioPick)
+                        currentIndex = nextUntriedLinkIndex(
+                            currentIndex, videos.size,
+                            triedLinkIndices
+                        )!!
                         mergeFallbackUsed = false
-                        audioPick = -1
-                        playerNote = "That link wouldn't play — trying link ${currentIndex + 1} of ${videos.size}."
+                        applyServerAudioIntent(
+                            videos[currentIndex], prevDubLang
+                        )
+                        playerNote = failoverNote(
+                            fromLink, videos[currentIndex]
+                        )
                         prepare(videos[currentIndex], positionMs, true)
                     }
                     // Every link from this source is dead. The
@@ -3978,29 +4376,44 @@ private fun PlayerCore(
             // previous episode prefetched THIS episode's links,
             // they play without re-resolving. Local mode never
             // consults it (1.16.0): the loader IS the file.
-            val vids = if (localMode) {
+            val loaded = if (localMode) {
                 loader()
             } else {
                 currentPrefetchKey?.let { NextLinkHolder.take(it) }
-                    ?.takeIf { it.isNotEmpty() }
+                    ?.takeIf { it.videos.isNotEmpty() }
                     ?: loader()
             }
+            val vids = loaded.videos
             if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
             videos = vids
             currentIndex = 0
+            triedLinkIndices = emptySet()
+            // Credit the source that actually served these
+            // links (1.22.9): on the prefetch road the loader
+            // never ran, so the caller's name still names the
+            // previous episode's source.
+            loaded.sourceName?.let { activeSourceName = it }
             mergeFallbackUsed = false
             hlsRetriedIndex = -1
             untypedRetriedIndex = -1
             showSourceOffer = false
-            // Playback starts on the video's OWN audio — the path
-            // that played on the box in 1.1.5. 1.1.6 defaulted to
-            // merging the first separate audio file (usually the
-            // dub), and when that file's URL was unusable the whole
-            // item died before a frame played. The dub is one tap
-            // away in the settings sheet, and picking it there arms
-            // the automatic fall-back to the plain video if the
-            // merged item fails.
-            audioPick = -1
+            // The first server's own type sets the audio
+            // (1.22.9): with hard-sub the default first server
+            // that is the video's own audio, exactly the path
+            // that played on the box in 1.1.5; a Dub-first
+            // preference (or a source whose only server is
+            // Dub) auto-picks its dub track instead of
+            // silently playing the original under a Dub label.
+            // Per-show memory / preferred language still win
+            // in onTracksChanged, and a merged-audio failure
+            // keeps its automatic fall-back to the plain video.
+            applyServerAudioIntent(vids[0], null)
+            if (!localMode) {
+                recordLinkList(vids, loaded.dropped, loaded.sourceName)
+                droppedHosterNote(loaded.dropped, vids[0])?.let {
+                    playerNote = it
+                }
+            }
             prepare(vids[0], 0L, true)
         } catch (e: StageException) {
             // The failure is saved with its full detail (1.1.9) —
@@ -4072,8 +4485,10 @@ private fun PlayerCore(
         prefetchLaunched = true
         scope.launch {
             try {
-                val vids = nl()
-                if (vids.isNotEmpty()) NextLinkHolder.put(nk, vids)
+                val prefetched = nl()
+                if (prefetched.videos.isNotEmpty()) {
+                    NextLinkHolder.put(nk, prefetched)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -4639,6 +5054,9 @@ private fun PlayerCore(
     // reappear (1.17.9); controls returning claim the seek
     // bar via the effect above.
     LaunchedEffect(chromeWanted) {
+        if (!chromeWanted) tvPillFocused = false
+    }
+    LaunchedEffect(chromeWanted) {
         if (!chromeWanted && skipPillFocused) {
             skipPillFocused = false
             if (isTv && !settingsOpen && !sourcesOpen &&
@@ -4658,6 +5076,28 @@ private fun PlayerCore(
             chromeMounted = false
         }
     }
+    // The player note's own alpha (1.22.9 fresh review):
+    // a failover / dropped-server note must stay readable
+    // when the controls auto-hide — it used to ride
+    // chromeProgress inside the chrome block, so the very
+    // news it carried faded with the bars. Lock and PiP
+    // still suppress it (only Unlock shows on a locked
+    // screen); loading/error/resume keep their own words.
+    val playerNoteAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (playerNote != null && !screenLocked &&
+            !inPip && !loading && streamError == null &&
+            resumePrompt == null
+        ) {
+            1f
+        } else {
+            0f
+        },
+        animationSpec = androidx.compose.animation.core.tween(
+            durationMillis = 250,
+            easing = M3EmphasizedDecelerate
+        ),
+        label = "playerNote"
+    )
     val chromeProgress by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (chromeWanted) 1f else 0f,
         animationSpec = androidx.compose.animation.core.tween(
@@ -4709,7 +5149,7 @@ private fun PlayerCore(
         // interval; the pill now hides WITH the controls, so
         // the anchor parks (and takes focus off the exiting
         // pill) even inside an intro/outro.
-        anchorParked = !controlsVisible && !settingsOpen && !sourcesOpen && !episodesOpen &&
+        anchorParked = !controlsVisible && !screenLocked && !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible &&
             resumePrompt == null && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
@@ -4724,7 +5164,11 @@ private fun PlayerCore(
         // chrome has real transport buttons). Remote media
         // keys land beside it, wired through PlayerRootBox.
         onToggleControls = {
-            if (isTv) {
+            if (screenLocked) {
+                // TV locked: OK is one of the two unlock keys
+                // (Back is the other); it never pauses.
+                unlockScreen()
+            } else if (isTv) {
                 if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                 controlsVisible = true
             } else {
@@ -4732,11 +5176,17 @@ private fun PlayerCore(
             }
         },
         onMediaPlayPause = {
-            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+            if (!screenLocked) {
+                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+            }
         },
-        onMediaPlay = { exoPlayer.play() },
-        onMediaPause = { exoPlayer.pause() },
+        onMediaPlay = { if (!screenLocked) exoPlayer.play() },
+        onMediaPause = { if (!screenLocked) exoPlayer.pause() },
         onAnyKeyDown = {
+            // Locked (1.22.9): every key but OK/Back does
+            // nothing — no chrome wake, no countdown stop,
+            // no auto-hide clock to restart.
+            if (screenLocked) return@PlayerRootBox
             // Any keypress stops the next-episode countdown (R1).
             if (nextCardVisible && !nextCardStopped) {
                 nextCardStopped = true
@@ -5128,6 +5578,16 @@ private fun PlayerCore(
             }
         }
 
+        // Prev/Next row visibility (1.22.9): ONE truth for
+        // the row itself and for the note's placement — the
+        // note lifts above the row instead of printing over
+        // it (both used to sit at bottom 172dp, centred vs
+        // end-aligned, and a long note overlapped Prev/Next).
+        val phonePrevNextVisible = (onNext != null || onPrev != null) &&
+            chromeWanted && !nextCardVisible &&
+            !settingsOpen && !episodesOpen && !sourcesOpen &&
+            (activeSkip == null || autoSkipFor(activeSkip?.type))
+
         // Controls overlay — gradient scrims only, never solid
         // bars. Material 3 frame (1.5.0): topControls /
         // centerControls / bottomControls slots on scrim-role
@@ -5176,7 +5636,15 @@ private fun PlayerCore(
                         title = title,
                         episodeLabel = episodeLabel,
                         isFillerEpisode = isFillerEpisode,
-                        sleepLabel = sleepLabel
+                        sleepLabel = sleepLabel,
+                        seekGate = seekGate,
+                        topRowRequester = topRowRequester,
+                        speedLabel = speedChipLabel(speed),
+                        fitLabel = fitChipLabel(resizePref),
+                        onLock = { lockScreen() },
+                        onCycleFit = { cycleFit() },
+                        onCycleSpeed = { cycleSpeed() },
+                        onPillRowFocusChanged = { tvPillFocused = it }
                     )
                 },
                 bottom = {
@@ -5185,6 +5653,8 @@ private fun PlayerCore(
                         durationMs = durationMs,
                         bufferedMs = bufferedMs,
                         seekGate = seekGate,
+                        topRowRequester = topRowRequester,
+                        onPillRowFocusChanged = { tvPillFocused = it },
                         // 1.17.9: transport wiring — the
                         // Pause/Play pill and the seek bar's
                         // setting-driven step.
@@ -5223,6 +5693,18 @@ private fun PlayerCore(
                         } else {
                             onNext
                         },
+                        // Previous beside Next (1.22.9), same
+                        // suppression; absent on episode 1
+                        // (onPrev is null there).
+                        onPrevEpisode = if (
+                            nextCardVisible || settingsOpen ||
+                            episodesOpen || sourcesOpen ||
+                            (activeSkip != null && !autoSkipFor(activeSkip?.type))
+                        ) {
+                            null
+                        } else {
+                            onPrev
+                        },
                         // Source pill (1.17.0): appended AFTER the
                         // existing pills, and only when a switcher
                         // exists with a real choice to offer.
@@ -5249,7 +5731,9 @@ private fun PlayerCore(
             // TV recovery — and the sleep timer's pause — happened
             // with nothing on screen. Same pill as the phone's,
             // parked above where the bottom chrome sits.
-            playerNote?.let { note ->
+            // Locked (1.22.9 fresh review): suppressed — the
+            // Unlock pill is the only thing on a locked screen.
+            if (!screenLocked) playerNote?.let { note ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -5305,10 +5789,24 @@ private fun PlayerCore(
                             .TextOverflow.Ellipsis
                     )
                 }
-                // Next episode's ONE home is the centre cluster
-                // (1.5.0): the unlabelled top-bar icon the audit
-                // found (present in the dex, invisible to the
-                // owner) is gone from here.
+                // Essentials on the chrome (1.22.9, rows
+                // 81-82): Lock and Picture in picture were
+                // buried in settings More; both live in the
+                // top bar now and hide with the controls.
+                IconButton(
+                    onClick = { lockScreen() },
+                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = "Lock screen", tint = Color.White)
+                }
+                if (pipAction != null) {
+                    IconButton(
+                        onClick = { pipAction.invoke() },
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                    ) {
+                        Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
+                    }
+                }
                 IconButton(
                     onClick = { settingsSection = null; settingsOpen = true },
                     modifier = Modifier
@@ -5470,6 +5968,97 @@ private fun PlayerCore(
                 if (isTv) quickDoors()
               }
               if (!isTv) {
+                // Essentials row (1.22.9): Speed chip (tap
+                // cycles) and Screen fit cycle above the
+                // Episodes/quick-doors row — visible,
+                // labelled with their current value, hiding
+                // with the chrome.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement =
+                        androidx.compose.foundation.layout.Arrangement
+                            .SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            androidx.compose.foundation.layout.Arrangement
+                                .spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(
+                                    androidx.compose.foundation.shape
+                                        .RoundedCornerShape(50)
+                                )
+                                .background(
+                                    Color.White.copy(alpha = 0.18f)
+                                )
+                                .clickable { cycleSpeed() }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Filled.Speed,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    speedChipLabel(speed),
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = androidx.compose.ui.text
+                                        .font.FontWeight.SemiBold,
+                                    maxLines = 1, softWrap = false
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(
+                                    androidx.compose.foundation.shape
+                                        .RoundedCornerShape(50)
+                                )
+                                .background(
+                                    Color.White.copy(alpha = 0.18f)
+                                )
+                                .clickable { cycleFit() }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Filled.AspectRatio,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    fitChipLabel(resizePref),
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = androidx.compose.ui.text
+                                        .font.FontWeight.SemiBold,
+                                    maxLines = 1, softWrap = false
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement =
@@ -5646,16 +6235,48 @@ private fun PlayerCore(
             // while controls are shown; zero while chrome is
             // hidden is intended. Auto-skip segment (skip pill
             // hidden) still shows Next.
-            if (onNext != null && chromeWanted && !nextCardVisible &&
-                !settingsOpen && !episodesOpen && !sourcesOpen &&
-                (activeSkip == null || autoSkipFor(activeSkip?.type))
-            ) {
+            if (phonePrevNextVisible) {
                 Box(
                     modifier = Modifier.align(Alignment.BottomEnd)
                         .graphicsLayer { alpha = chromeProgress }
-                        .padding(end = 20.dp, bottom = 118.dp)
+                        .padding(end = 20.dp, bottom = 172.dp)
                 ) {
-                run {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement =
+                        androidx.compose.foundation.layout.Arrangement
+                            .spacedBy(10.dp)
+                ) {
+                    // Previous beside Next (1.22.9); absent
+                    // on episode 1 (onPrev null there), and
+                    // still shown alone on the last episode.
+                    if (onPrev != null) {
+                        Button(
+                            onClick = { onPrev() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor =
+                                    Color.White.copy(alpha = 0.18f),
+                                contentColor = Color.White
+                            ),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .height(if (isTv) 56.dp else 48.dp)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        ) {
+                            Icon(
+                                Icons.Filled.SkipPrevious,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                "Prev",
+                                fontSize = if (isTv) 17.sp else 15.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (onNext != null) {
                     Button(
                         onClick = { onNext() },
                         colors = ButtonDefaults.buttonColors(
@@ -5679,19 +6300,42 @@ private fun PlayerCore(
                             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                         )
                     }
+                    }
                 }
                 }
             }
-            // Failover note (1.1.7): a quiet pill low on the picture
-            // when the player recovered on its own (bad audio track
-            // dropped, next link taken) — the viewer is told what
-            // happened without playback stopping for an error screen.
+            // (The failover note, skip pill and next-episode
+            // card live in their own layers AFTER this chrome
+            // block — 1.5.0 / 1.22.9. See their comments there.)
+        }
+        // Failover / dropped-server note (1.1.7; own layer
+        // 1.22.9 fresh review): a quiet pill low on the
+        // picture when the player recovered on its own (bad
+        // audio track dropped, next link taken, a server
+        // didn't answer) — the viewer is told what happened
+        // without playback stopping for an error screen. It
+        // rides playerNoteAlpha, NOT the chrome: hiding the
+        // controls (tap-off, 5 s auto-hide) must not take
+        // the news with them. Locked/PiP suppress it (only
+        // Unlock shows locked); while Prev/Next is up it
+        // lifts above that row instead of overlapping it,
+        // and with the controls hidden it settles lower.
+        if (!isTv && !screenLocked && !inPip && !loading &&
+            streamError == null && resumePrompt == null
+        ) {
             playerNote?.let { note ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .graphicsLayer { alpha = chromeProgress }
-                        .padding(bottom = 120.dp)
+                        .graphicsLayer { alpha = playerNoteAlpha }
+                        .padding(
+                            start = 20.dp, end = 20.dp,
+                            bottom = when {
+                                phonePrevNextVisible -> 232.dp
+                                chromeWanted -> 172.dp
+                                else -> 96.dp
+                            }
+                        )
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
                         .background(Color.Black.copy(alpha = 0.78f))
                         .padding(horizontal = 20.dp, vertical = 10.dp)
@@ -5699,9 +6343,6 @@ private fun PlayerCore(
                     Text(note, color = Color.White, fontSize = 15.sp)
                 }
             }
-            // (The skip pill and the next-episode card live in
-            // their own layers AFTER this chrome block — 1.5.0.
-            // See their comments there.)
         }
         // 1.22.6: settings / sources / episodes panels are their
         // OWN layer on BOTH faces, outside the chrome. Before,
@@ -5859,15 +6500,7 @@ private fun PlayerCore(
                         backgroundPlay = it
                         prefs.edit().putBoolean(PlayerPrefs.KEY_BACKGROUND_PLAY, it).apply()
                     },
-                    onLockScreen = if (isTv) {
-                        null
-                    } else {
-                        {
-                            settingsOpen = false
-                            screenLocked = true
-                            controlsVisible = false
-                        }
-                    },
+                    onLockScreen = { lockScreen() },
                     onDownloadEpisode = if (mediaId != null && mediaId > 0 && !localMode) {
                         { downloadThisEpisode() }
                     } else {
@@ -5935,14 +6568,33 @@ private fun PlayerCore(
                 )
             }
         }
-        // Lock screen (1.22.6, phone): chrome + gestures off,
-        // one unlock door. Back also unlocks (handler below via
-        // the lock overlay's own BackHandler in composition).
-        if (screenLocked && !isTv) {
-            BackHandler { screenLocked = false }
+        // Lock screen (1.22.6 phone; 1.22.9 both faces, owner
+        // override): chrome + gestures off, ONE unlock door.
+        // Back unlocks via the core BackHandler; on TV the
+        // Unlock pill is the only focusable node, claims focus
+        // on lock, traps every direction, and OK unlocks —
+        // every other key does nothing (onAnyKeyDown gate).
+        if (screenLocked) {
+          if (isTv) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Box(modifier = Modifier.padding(bottom = du(48f))) {
+                    TvControlPill(
+                        label = "Unlock",
+                        icon = Icons.Filled.LockOpen,
+                        onClick = { unlockScreen() },
+                        isFirst = true,
+                        isLast = true,
+                        claimFocus = true
+                    )
+                }
+            }
+          } else {
             Box(modifier = Modifier.fillMaxSize()) {
                 Button(
-                    onClick = { screenLocked = false; controlsVisible = true },
+                    onClick = { unlockScreen() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.Black.copy(alpha = 0.65f),
                         contentColor = Color.White
@@ -5956,6 +6608,7 @@ private fun PlayerCore(
                     Text("Unlock", fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                 }
             }
+          }
         }
         // Exiting phone chrome: input off while it fades, so
         // a half-gone Next/control cannot be tapped.
@@ -7890,12 +8543,25 @@ private fun PlayerSettingsRow(
  * root anchor's click (TV) pauses/plays while showing the
  * bar. Remote media keys work too (PlayerRootBox).
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TvChromeTopBar(
     title: String,
     episodeLabel: String,
     isFillerEpisode: Boolean,
-    sleepLabel: String?
+    sleepLabel: String?,
+    // Essentials top row (1.22.9, rows 81-82, owner Option
+    // A): Lock / Screen fit / Speed, reached by Up from the
+    // seek bar, Down returns to it. They hide with the
+    // chrome (this bar only composes inside TvPlayerChrome).
+    seekGate: FocusGate? = null,
+    topRowRequester: FocusRequester? = null,
+    speedLabel: String = "1×",
+    fitLabel: String = "Fit",
+    onLock: () -> Unit = {},
+    onCycleFit: () -> Unit = {},
+    onCycleSpeed: () -> Unit = {},
+    onPillRowFocusChanged: (Boolean) -> Unit = {}
 ) {
     val accent = AccentStore.current.color
         // Top scrim: black 87% → 0, padding L48/T36/R48/B56u.
@@ -7949,6 +8615,46 @@ private fun TvChromeTopBar(
                     )
                 }
             }
+            Row(
+                modifier = Modifier
+                    .then(
+                        if (topRowRequester != null) {
+                            Modifier.focusRequester(topRowRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .focusGroup()
+                    .focusRestorer()
+                    .onFocusChanged {
+                        onPillRowFocusChanged(it.hasFocus)
+                    },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvControlPill(
+                    label = "Lock",
+                    icon = Icons.Filled.Lock,
+                    onClick = onLock,
+                    seekGate = seekGate,
+                    isFirst = true,
+                    downToSeek = true
+                )
+                TvControlPill(
+                    label = fitLabel,
+                    icon = Icons.Filled.AspectRatio,
+                    onClick = onCycleFit,
+                    seekGate = seekGate,
+                    downToSeek = true
+                )
+                TvControlPill(
+                    label = speedLabel,
+                    icon = Icons.Filled.Speed,
+                    onClick = onCycleSpeed,
+                    seekGate = seekGate,
+                    isLast = true,
+                    downToSeek = true
+                )
+            }
             if (isFillerEpisode) {
                 Box(
                     modifier = Modifier
@@ -8001,7 +8707,12 @@ private fun TvChromeBottomBar(
     // pills so the bar's focus order is unchanged for everyone
     // else; null [onSource] = no switcher, no pill.
     sourceLabel: String? = null,
-    onSource: (() -> Unit)? = null
+    onSource: (() -> Unit)? = null,
+    // 1.22.9: seek-Up target (the essentials top row) and
+    // Previous beside Next (null on episode 1).
+    topRowRequester: FocusRequester? = null,
+    onPrevEpisode: (() -> Unit)? = null,
+    onPillRowFocusChanged: (Boolean) -> Unit = {}
 ) {
     val accent = AccentStore.current.color
     // Seek Down lands on the pill row through its restorer
@@ -8047,6 +8758,7 @@ private fun TvChromeBottomBar(
                     accent = accent,
                     focusGate = seekGate,
                     downTarget = pillRowRequester,
+                    upTarget = topRowRequester,
                     onSeekBy = onSeekBy,
                     skipAmountSec = skipAmountSec,
                     onTogglePlayPause = onTogglePlayPause,
@@ -8066,7 +8778,10 @@ private fun TvChromeBottomBar(
                     .horizontalScroll(rememberScrollState())
                     .focusRequester(pillRowRequester)
                     .focusGroup()
-                    .focusRestorer(),
+                    .focusRestorer()
+                    .onFocusChanged {
+                        onPillRowFocusChanged(it.hasFocus)
+                    },
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -8088,7 +8803,10 @@ private fun TvChromeBottomBar(
                 // the panel was only reachable through
                 // Audio & subs, and the gear existed only
                 // in the phone chrome.
-                TvControlPill(label = "Settings", icon = Icons.Filled.Settings, onClick = onSettings, seekGate = seekGate, isLast = onNextEpisode == null && onSource == null)
+                TvControlPill(label = "Settings", icon = Icons.Filled.Settings, onClick = onSettings, seekGate = seekGate, isLast = onPrevEpisode == null && onNextEpisode == null && onSource == null)
+                if (onPrevEpisode != null) {
+                    TvControlPill(label = "Previous episode", icon = Icons.Filled.SkipPrevious, onClick = onPrevEpisode, seekGate = seekGate, isLast = onNextEpisode == null && onSource == null)
+                }
                 if (onNextEpisode != null) {
                     TvControlPill(label = "Next episode", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = onSource == null)
                 }
@@ -8131,6 +8849,7 @@ private fun TvSeekBar(
     skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
     onTogglePlayPause: () -> Unit = {},
     downTarget: FocusRequester? = null,
+    upTarget: FocusRequester? = null,
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -8141,10 +8860,11 @@ private fun TvSeekBar(
     Box(
         modifier = modifier
             .height(du(28f))
-            // Fixed path: Up stays (nothing above in chrome),
+            // Fixed path: Up steps to the essentials top
+            // row's restorer (1.22.9; Cancel when absent),
             // Down steps to the pill row's restorer.
             .focusProperties {
-                up = FocusRequester.Cancel
+                up = upTarget ?: FocusRequester.Cancel
                 if (downTarget != null) down = downTarget
             }
             .focusGate(focusGate)
@@ -8264,7 +8984,12 @@ private fun TvControlPill(
     onClick: () -> Unit,
     seekGate: FocusGate? = null,
     isFirst: Boolean = false,
-    isLast: Boolean = false
+    isLast: Boolean = false,
+    // Top-row pills (1.22.9): Down returns to the seek bar,
+    // Up stays. No seekGate at all = the locked Unlock
+    // pill: every direction stays, focus is claimed.
+    downToSeek: Boolean = false,
+    claimFocus: Boolean = false
 ) {
     var focused by remember { mutableStateOf(false) }
     val accent = AccentStore.current.color
@@ -8297,15 +9022,36 @@ private fun TvControlPill(
                     Modifier
                 }
             )
-            // Fixed paths (1.22.4): Up always lands on the
-            // seek bar, Down stays, row ends stay — no
-            // geometric jump to nav/pill/other regions.
+            // Fixed paths (1.22.4; top row 1.22.9): bottom
+            // pills Up to the seek bar, top pills Down to
+            // it, the other vertical stays, row ends stay —
+            // no geometric jump to nav/pill/other regions.
+            // No seekGate (Unlock) traps every direction.
             .focusProperties {
-                if (seekGate != null) up = seekGate.requesterOrDefault()
-                down = FocusRequester.Cancel
+                when {
+                    seekGate == null -> {
+                        up = FocusRequester.Cancel
+                        down = FocusRequester.Cancel
+                    }
+                    downToSeek -> {
+                        up = FocusRequester.Cancel
+                        down = seekGate.requesterOrDefault()
+                    }
+                    else -> {
+                        up = seekGate.requesterOrDefault()
+                        down = FocusRequester.Cancel
+                    }
+                }
                 if (isFirst) left = FocusRequester.Cancel
                 if (isLast) right = FocusRequester.Cancel
             }
+            .then(
+                if (claimFocus) {
+                    Modifier.tvClaimFocusUntilDelivered(true)
+                } else {
+                    Modifier
+                }
+            )
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
             .padding(horizontal = du(18f), vertical = du(11f)),

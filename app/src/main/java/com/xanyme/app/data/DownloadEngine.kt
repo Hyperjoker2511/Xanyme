@@ -45,12 +45,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * [com.xanyme.app.ui.screens.VideoResolver.resolveDetailed].
  * The player's first-pick rule, which this engine copies: the
  * bridge returns its videos best-first — ExtensionBridge ends
- * with `out.sortedByDescending { it.resolution ?: 0 }`, and
- * VideoResolver keeps that order ("Bridge returns best-first
- * already; keep that order") into the links it returns — and
- * the player starts from index 0. So the download's chosen
- * video is simply the FIRST of the returned list, on both
- * roads. The chosen URL + headers + subtitle tracks are
+ * with `out.sortedByDescending { it.resolution ?: 0 }` — and
+ * the player then ranks by the viewer's preferred sub-type
+ * (hard-sub by default) and starts from index 0. Downloads
+ * follow the SAME preference on both roads (1.22.9 fresh
+ * review: they used to take the raw first video / the
+ * resolver's default ranking, so a Soft/Dub preference was
+ * honoured in playback and ignored in downloads). The
+ * chosen URL + headers + subtitle tracks are
  * persisted in the manifest at enqueue, so a queued download
  * survives a restart without re-asking the source; only when a
  * stored URL refuses at transfer start (HTTP 4xx) is the source
@@ -155,6 +157,34 @@ object DownloadEngine {
         kick()
     }
 
+    /**
+     * The download pick from a raw video list: the player's
+     * ranking (preferred sub-type first, named types before
+     * unnamed, bridge resolution order inside each rank —
+     * stable sort), first of the result. [excludeUrl] skips
+     * the URL that just refused (re-resolve).
+     */
+    private fun pickVideo(
+        videos: List<Video>,
+        preferredSubType: String,
+        excludeUrl: String? = null,
+        row: StoredDownload? = null,
+        source: AnimeCatalogueSource? = null
+    ): Video? =
+        videos.sortedBy { v ->
+            com.xanyme.app.ui.screens.subTypeRank(
+                com.xanyme.app.ui.screens.parseSubType(
+                    v.videoTitle,
+                    v.subtitleTracks.isNotEmpty(),
+                    v.audioTracks.map { it.lang }
+                ),
+                preferredSubType
+            )
+        }.firstOrNull { v ->
+            excludeUrl == null || row == null || source == null ||
+                rowFromVideo(row, v, source).videoUrl != excludeUrl
+        }
+
     // ── Enqueue ───────────────────────────────────────────────
 
     /**
@@ -218,9 +248,13 @@ object DownloadEngine {
                     )
                     return@launch
                 }
-                // The player's first-pick rule (see the class
-                // doc): the list is best-first, take the first.
-                val video = videos.firstOrNull()
+                // The player's pick (see the class doc):
+                // preferred sub-type ranking over the
+                // best-first list, take the first.
+                val video = pickVideo(
+                    videos,
+                    PlaybackSettings.preferredSubType(context)
+                )
                 if (video == null) {
                     insertFailed(
                         base, source.name,
@@ -285,7 +319,9 @@ object DownloadEngine {
                 }
                 val out = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
                     com.xanyme.app.ui.screens.VideoResolver.resolveDetailed(
-                        mediaId, episodeNumber, pref, database, manual = true
+                        mediaId, episodeNumber, pref, database, manual = true,
+                        preferredSubType =
+                            PlaybackSettings.preferredSubType(context)
                     )
                 }
                 if (out == null) {
@@ -949,10 +985,13 @@ object DownloadEngine {
                     ?: episodes.firstOrNull { it.episode_number.toInt() == item.episodeNumber }
                     ?: return null
                 val videos = ExtensionBridge.videos(source, episode, manual = false)
-                val video = videos.firstOrNull { v ->
-                    excludeUrl == null ||
-                        rowFromVideo(row, v, source).videoUrl != excludeUrl
-                } ?: return null
+                val video = pickVideo(
+                    videos,
+                    appContext?.let {
+                        PlaybackSettings.preferredSubType(it)
+                    } ?: PlaybackSettings.DEFAULT_SUB_TYPE,
+                    excludeUrl, row, source
+                ) ?: return null
                 return rowFromVideo(row, video, source)
             }
         } catch (e: CancellationException) {
@@ -965,7 +1004,10 @@ object DownloadEngine {
             when (val out = com.xanyme.app.ui.screens.VideoResolver.resolveDetailed(
                 item.mediaId, item.episodeNumber,
                 item.sourceId.takeUnless { it.isBlank() || it == "auto" },
-                database, manual = false
+                database, manual = false,
+                preferredSubType = appContext?.let {
+                    PlaybackSettings.preferredSubType(it)
+                } ?: PlaybackSettings.DEFAULT_SUB_TYPE
             )) {
                 is com.xanyme.app.ui.screens.ResolveOutcome.Success -> {
                     val link = out.videos.firstOrNull { it.url != excludeUrl }
@@ -1001,8 +1043,20 @@ object DownloadEngine {
         }
         val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(video.videoUrl, baseUrl)
             ?: video.videoUrl
-        val subs = video.subtitleTracks.mapNotNull { t ->
-            eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)?.let { t.lang to it }
+        // Hard subs are burned in: separate soft files would
+        // double-subtitle the download (the player drops
+        // them for the same reason).
+        val isHard = com.xanyme.app.ui.screens.parseSubType(
+            video.videoTitle,
+            video.subtitleTracks.isNotEmpty(),
+            video.audioTracks.map { it.lang }
+        ) == "hard"
+        val subs = if (isHard) {
+            emptyList()
+        } else {
+            video.subtitleTracks.mapNotNull { t ->
+                eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)?.let { t.lang to it }
+            }
         }
         return row.copy(
             sourceName = source.name,

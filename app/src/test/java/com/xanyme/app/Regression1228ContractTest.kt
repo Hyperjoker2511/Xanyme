@@ -105,8 +105,10 @@ class Regression1228ContractTest {
 
     // Explicit title markers keep their 1.22.7 meaning:
     // hard stays hard even with a dub audio file beside it,
-    // a server the source calls SUB stays Soft (dub audio is
-    // an Audio-menu option there), explicit DUB stays Dub.
+    // explicit DUB stays Dub. A GENERIC "SUB" beside dub
+    // audio is Dub since the 1.22.9 fresh review (dub
+    // evidence outranks the generic word; only an explicit
+    // "soft sub" stays Soft — see Regression1229).
     @Test
     fun explicitTitleMarkersWin() {
         assertEquals(
@@ -118,7 +120,7 @@ class Regression1228ContractTest {
             parseSubType("Hardsub HD-1", false, listOf("Hindi Dub"))
         )
         assertEquals(
-            "soft",
+            "dub",
             parseSubType("SUB HD-2", true, listOf("English"))
         )
         assertEquals(

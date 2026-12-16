@@ -158,7 +158,8 @@ fun InstalledSourcesScreen(
         scope.launch {
             pullRefreshing = true
             pullStatus = "Checking for source updates…"
-            val fetched = withContext(Dispatchers.IO) { RepoIndex.fetchAll() }
+            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll() }
+            val fetched = outcome.rows
             pullStatus = if (fetched.isEmpty()) {
                 "Couldn't check for updates — check the connection and pull down again"
             } else {
@@ -189,6 +190,11 @@ fun InstalledSourcesScreen(
                         "$updates source update" +
                             (if (updates == 1) "" else "s") +
                             " available — open Manage sources to update"
+                    // One repo down: never claim up-to-date
+                    // on half a check (1.22.9 fresh review).
+                    !outcome.complete ->
+                        "One repo didn't answer — update check " +
+                            "incomplete, pull down again"
                     installed.isNotEmpty() -> "All sources up to date"
                     else -> "No sources installed yet"
                 }

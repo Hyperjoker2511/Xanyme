@@ -51,6 +51,35 @@ object PlaybackSettings {
             .edit().putString(KEY, preset.name).apply()
     }
 
+    // Preferred server sub-type (1.22.9, owner: hard-subs by
+    // default, Soft/Dub as options): which server type a new
+    // episode tries FIRST — "hard" (default), "soft" or "dub".
+    // Same default SharedPreferences store as the buffer preset;
+    // Settings (both faces) writes it, the player's link ranking
+    // (toLinks) reads it on every resolve, both faces alike.
+    // A server the viewer picks by hand in the player always
+    // wins over this — it only orders the starting list.
+    const val KEY_PREFERRED_SUB_TYPE = "preferred_sub_type"
+    const val DEFAULT_SUB_TYPE = "hard"
+    val SUB_TYPE_CHOICES = listOf("hard", "soft", "dub")
+
+    /** The persisted preferred sub-type; [DEFAULT_SUB_TYPE]
+     *  (hard-sub first) when unset or unknown. */
+    fun preferredSubType(context: Context): String {
+        @Suppress("DEPRECATION")
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val value = prefs.getString(KEY_PREFERRED_SUB_TYPE, null)
+        return if (value in SUB_TYPE_CHOICES) value!! else DEFAULT_SUB_TYPE
+    }
+
+    /** Persist a new preferred sub-type (Settings → Playback). */
+    fun setPreferredSubType(context: Context, subType: String) {
+        if (subType !in SUB_TYPE_CHOICES) return
+        @Suppress("DEPRECATION")
+        PreferenceManager.getDefaultSharedPreferences(context)
+            .edit().putString(KEY_PREFERRED_SUB_TYPE, subType).apply()
+    }
+
     /** The [DefaultLoadControl] for the persisted preset. */
     fun loadControl(context: Context): DefaultLoadControl =
         loadControl(preset(context))

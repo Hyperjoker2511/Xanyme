@@ -12,6 +12,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -271,6 +272,19 @@ fun TvPageFocusHost(
     // to true re-runs the claim, which then stands down
     // if focus already landed in the page.
     claimEnabled: Boolean = true,
+    // Focus held by a deliberate control OUTSIDE the host
+    // group (Home's Anime/Source pill is a root overlay
+    // sibling, 1.22.9 fresh review): it counts as page
+    // focus, so the claim stands down while the pill is
+    // focused — the switch-back claim finishing
+    // (claimEnabled flipping true) and the hero loading
+    // (preferred gate arriving) both re-run this effect,
+    // and both used to yank focus off the pill onto
+    // content. Read through rememberUpdatedState, NOT a
+    // LaunchedEffect key: the pill LOSING focus (Left to
+    // the rail) must not re-run the claim and steal it
+    // back from the rail.
+    externalFocusHeld: Boolean = false,
     onClaimOutcome: (TvClaimOutcome) -> Unit = {},
     content: @Composable (onChildFocused: (FocusGate) -> Unit) -> Unit
 ) {
@@ -280,6 +294,7 @@ fun TvPageFocusHost(
     var hostBounds by remember(route) { mutableStateOf<Rect?>(null) }
     val windowInfo = LocalWindowInfo.current
     val token = coordinator.entryToken
+    val externalFocusHeldNow by rememberUpdatedState(externalFocusHeld)
 
     DisposableEffect(route, hostGate) {
         coordinator.registerActivePage(route, hostGate)
@@ -310,8 +325,10 @@ fun TvPageFocusHost(
         }
         // Focus already inside the page (a re-select while
         // steering the page, a token minted by a route change
-        // this page survived): no claim runs, nothing to report.
-        if (pageHasFocus) return@LaunchedEffect
+        // this page survived) — or on the page's deliberate
+        // outside control (Home's pill): no claim runs,
+        // nothing to report.
+        if (pageHasFocus || externalFocusHeldNow) return@LaunchedEffect
 
         hostGate.awaitAttached(500L)
         val claimStart = SystemClock.uptimeMillis()
@@ -338,6 +355,11 @@ fun TvPageFocusHost(
             if (coordinator.wasCancelledByUserRailInput(token)) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
                 break
+            }
+            // The viewer took the pill mid-claim: stand down
+            // silently, exactly as if focus were in the page.
+            if (externalFocusHeldNow && !pageHasFocus) {
+                return@LaunchedEffect
             }
             if (pageHasFocus) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.DELIVERED, triedKind, triedGate)
@@ -375,6 +397,9 @@ fun TvPageFocusHost(
                 }
                 triedGate = rungGate
                 rungGate.tryRequestFocus()
+            }
+            if (externalFocusHeldNow && !pageHasFocus) {
+                return@LaunchedEffect
             }
             if (pageHasFocus) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.DELIVERED, triedKind, triedGate)

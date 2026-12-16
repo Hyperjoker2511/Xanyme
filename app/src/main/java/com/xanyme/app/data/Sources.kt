@@ -63,34 +63,57 @@ object RepoIndex {
             .build()
     }
 
-    /** Fetch one repo index. Returns the raw extension list (empty on failure).
-     *  HTTPS only — a repo index is executable-code metadata and
-     *  must never arrive over cleartext (2026-12-11 review). */
-    fun fetch(url: String): List<RepoExtension> {
-        if (!url.startsWith("https://", ignoreCase = true)) return emptyList()
-        return runCatching {
-        val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
-        client.newCall(req).execute().use { res ->
-            // A non-2xx response is deliberately an empty index, not a
-            // body we try (and fail) to parse as JSON.
-            if (!res.isSuccessful) return emptyList()
-            val body = res.body?.string() ?: return emptyList()
-            val arr = JsonParser.parseString(body).asJsonArray
-            arr.mapNotNull { el ->
-                runCatching { gson.fromJson(el, RepoExtension::class.java) }.getOrNull()
+    /** Fetch one repo index. Returns the raw extension list, or
+     *  NULL when the repo didn't answer (non-2xx, no body,
+     *  unparseable, network failure) — an answered-but-empty
+     *  index is an empty list, never confused with a failure
+     *  (1.22.9 fresh review: a partial fetch used to look
+     *  exactly like a complete one). HTTPS only — a repo
+     *  index is executable-code metadata and must never
+     *  arrive over cleartext (2026-12-11 review). */
+    fun fetch(url: String): List<RepoExtension>? {
+        if (!url.startsWith("https://", ignoreCase = true)) return null
+        return try {
+            val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
+            client.newCall(req).execute().use { res ->
+                // A non-2xx response is a repo that didn't
+                // answer, not a body we try (and fail) to
+                // parse as JSON.
+                if (!res.isSuccessful) return null
+                val body = res.body?.string() ?: return null
+                val arr = JsonParser.parseString(body).asJsonArray
+                arr.mapNotNull { el ->
+                    runCatching { gson.fromJson(el, RepoExtension::class.java) }.getOrNull()
+                }
             }
+        } catch (e: Exception) {
+            null
         }
-        }.getOrDefault(emptyList())
     }
 
+    /** One catalogue fetch: the rows, and whether EVERY repo
+     *  answered. A partial fetch ([complete] false) must
+     *  never replace a full catalogue with half of one, nor
+     *  stamp the cache fresh (1.22.9 fresh review). */
+    data class FetchOutcome(
+        val rows: List<SourceInfo>,
+        val complete: Boolean,
+        val answeredRepos: Int,
+        val totalRepos: Int
+    )
+
     /** All sources from both repos, as SourceInfo rows for the Sources screen. */
-    fun fetchAll(): List<SourceInfo> {
+    fun fetchAll(): FetchOutcome {
         val out = mutableListOf<SourceInfo>()
-        for (repo in listOf(REPO_YUZONO, REPO_SALMAN)) {
+        var answered = 0
+        val repos = listOf(REPO_YUZONO, REPO_SALMAN)
+        for (repo in repos) {
             // The index's `apk` field is just a filename; the real file
             // lives under <repo-base>/apk/<filename> on both repos.
             val apkBase = repo.substringBefore("index.min.json") + "apk/"
-            for (ext in fetch(repo)) {
+            val extensions = fetch(repo) ?: continue
+            answered++
+            for (ext in extensions) {
                 // No APK filename means this extension can never be
                 // installed — don't emit dead rows for it.
                 if (ext.apk.isBlank()) continue
@@ -121,7 +144,12 @@ object RepoIndex {
                 }
             }
         }
-        return mergeCatalogueRows(out)
+        return FetchOutcome(
+            rows = mergeCatalogueRows(out),
+            complete = answered == repos.size,
+            answeredRepos = answered,
+            totalRepos = repos.size
+        )
     }
 }
 
