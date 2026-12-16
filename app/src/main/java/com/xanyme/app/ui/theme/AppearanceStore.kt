@@ -51,6 +51,8 @@ object AppearanceStore {
     const val KEY_ROW_GENRE = "appearance_home_row_genre"
     const val KEY_CARD_GLOW = "appearance_card_glow"
     const val KEY_DYNAMIC_POSTER = "appearance_dynamic_poster_color"
+    const val KEY_SUB_EDGE = "appearance_subtitle_edge"
+    const val KEY_CONTROLS_AUTOHIDE = "appearance_controls_autohide_sec"
 
     var amoled by mutableStateOf(false)
         private set
@@ -109,6 +111,12 @@ object AppearanceStore {
         private set
     /** Hero accent from the poster's AniList colour (default off). */
     var dynamicPosterColor by mutableStateOf(false)
+        private set
+    /** Subtitle edge: 0 outline (shipped) / 1 none / 2 shadow. */
+    var subtitleEdge by mutableStateOf(0)
+        private set
+    /** Player controls auto-hide seconds: 3 / 5 (shipped) / 8. */
+    var controlsAutoHideSec by mutableStateOf(5)
         private set
 
     /**
@@ -181,6 +189,9 @@ object AppearanceStore {
         homeRowGenre = p.getBoolean(KEY_ROW_GENRE, true)
         cardGlow = p.getBoolean(KEY_CARD_GLOW, false)
         dynamicPosterColor = p.getBoolean(KEY_DYNAMIC_POSTER, false)
+        subtitleEdge = p.getInt(KEY_SUB_EDGE, 0).coerceIn(0, 2)
+        controlsAutoHideSec = p.getInt(KEY_CONTROLS_AUTOHIDE, 5)
+            .takeIf { it in listOf(3, 5, 8) } ?: 5
     }
 
     fun setAmoled(context: Context, value: Boolean) {
@@ -296,6 +307,18 @@ object AppearanceStore {
     fun setDynamicPosterColor(context: Context, value: Boolean) {
         dynamicPosterColor = value
         prefs(context).edit().putBoolean(KEY_DYNAMIC_POSTER, value).apply()
+    }
+
+    fun setSubtitleEdge(context: Context, value: Int) {
+        subtitleEdge = value.coerceIn(0, 2)
+        prefs(context).edit().putInt(KEY_SUB_EDGE, subtitleEdge).apply()
+    }
+
+    fun setControlsAutoHideSec(context: Context, value: Int) {
+        controlsAutoHideSec =
+            value.takeIf { it in listOf(3, 5, 8) } ?: 5
+        prefs(context).edit()
+            .putInt(KEY_CONTROLS_AUTOHIDE, controlsAutoHideSec).apply()
     }
 }
 

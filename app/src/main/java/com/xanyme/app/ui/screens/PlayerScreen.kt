@@ -1199,12 +1199,29 @@ internal fun volumeBoostLabel(boostMb: Int): String =
  * the settings panel, then the next-episode card — and only with
  * nothing open does Back leave the player.
  */
-internal enum class PlayerBackAction { CLOSE_PANEL, DISMISS_NEXT_CARD, EXIT }
+internal enum class PlayerBackAction {
+    CLOSE_PANEL, DISMISS_NEXT_CARD, HIDE_CONTROLS, EXIT
+}
 
 internal object PlayerBackDiscipline {
     fun onBack(settingsOpen: Boolean, nextCardVisible: Boolean): PlayerBackAction = when {
         settingsOpen -> PlayerBackAction.CLOSE_PANEL
         nextCardVisible -> PlayerBackAction.DISMISS_NEXT_CARD
+        else -> PlayerBackAction.EXIT
+    }
+
+    /** Full ladder (1.22.12, rows 106-107): panel first,
+     *  then the card, then visible controls hide, and only
+     *  with nothing up does Back exit. Never exit from
+     *  under a layer. */
+    fun onBack(
+        panelOpen: Boolean,
+        nextCardVisible: Boolean,
+        controlsVisible: Boolean
+    ): PlayerBackAction = when {
+        panelOpen -> PlayerBackAction.CLOSE_PANEL
+        nextCardVisible -> PlayerBackAction.DISMISS_NEXT_CARD
+        controlsVisible -> PlayerBackAction.HIDE_CONTROLS
         else -> PlayerBackAction.EXIT
     }
 }
@@ -1593,7 +1610,10 @@ private fun Modifier.inputDisabled(disabled: Boolean): Modifier =
     } else {
         this
             .focusProperties { enter = { FocusRequester.Cancel } }
-            .onPreviewKeyEvent { true }
+            // Back is EXEMPT (1.22.12, row 106): an exiting
+            // layer must never swallow the press that closes
+            // the next layer / hides controls / exits.
+            .onPreviewKeyEvent { it.key != Key.Back }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -1636,7 +1656,9 @@ private fun Modifier.panelContainment(exiting: Boolean): Modifier =
                 canFocus = false
                 enter = { FocusRequester.Cancel }
             }
-            .onPreviewKeyEvent { true }
+            // Back exempt here too (1.22.12, row 106): the
+            // 240 ms exit linger ate Back presses.
+            .onPreviewKeyEvent { it.key != Key.Back }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -2732,6 +2754,12 @@ private fun PlayerCore(
     // transient note over the picture says what it did.
     var mergeFallbackUsed by remember { mutableStateOf(false) }
     var playerNote by remember { mutableStateOf<String?>(null) }
+    // Brief seek note (1.22.12, row 107): hidden-controls
+    // Left/Right seek shows "-10s  12:34" for ~1.4 s while
+    // the controls stay hidden. Tick-keyed so repeat
+    // presses restart the brief window.
+    var seekNote by remember { mutableStateOf<String?>(null) }
+    var seekNoteTick by remember { mutableStateOf(0) }
     // Stream-typing recovery (1.1.9): per-link retry bookkeeping.
     // A link whose bytes defeat the extractors gets ONE retry typed
     // as HLS; a link that DECLARED a format (its URL names .m3u8 /
@@ -3051,72 +3079,78 @@ private fun PlayerCore(
         controlsTick++
     }
 
-    BackHandler {
+    // One Back ladder (1.22.12, rows 106-107), reached by
+    // THREE routes so no single swallowed path can strand
+    // the viewer: panel-local BackHandlers (registered
+    // last, win LIFO), the root preview key handler
+    // (before focused-node dispatch), and this core
+    // BackHandler (dispatcher, when focus is lost).
+    // Back NEVER touches panelActivityTick/controlsTick
+    // while a panel is open — a press meant to close must
+    // not extend the 15 s auto-close it is escaping.
+    fun closePanelToControls() {
+        settingsOpen = false
+        sourcesOpen = false
+        episodesOpen = false
+        controlsVisible = true
+        controlsTick++
+        scope.launch { seekGate.claim() }
+    }
+
+    fun handlePlayerBack() {
         if (screenLocked) {
-            // Locked (1.22.9, both faces): Back unlocks, it
-            // never leaves the player from under the lock.
             unlockScreen()
-            return@BackHandler
+            return
         }
-        if (sourcesOpen) {
-            sourcesOpen = false
-            controlsVisible = true
-            controlsTick++
-            scope.launch { seekGate.claim() }
-            return@BackHandler
+        if (sourcesOpen || episodesOpen || settingsOpen) {
+            closePanelToControls()
+            return
         }
-        if (episodesOpen) {
-            episodesOpen = false
-            controlsVisible = true
-            controlsTick++
-            scope.launch { seekGate.claim() }
-            return@BackHandler
+        if (resumePrompt != null) {
+            // Explicit branch (was fall-through to EXIT):
+            // same as the prompt's own visible Back door.
+            onBack()
+            return
         }
         if (nextCardVisible) {
-            // Back on Up Next dismisses it and returns
-            // focus to the controls — never stuck, never
-            // exits the player from the card.
             nextCardStopped = true
             nextCardVisible = false
             controlsVisible = true
             controlsTick++
             scope.launch { seekGate.claim() }
-            return@BackHandler
+            return
         }
         if (isTv && skipPillFocused) {
-            // Back on Skip returns to the seek bar (controls
-            // up) or the anchor (fullscreen window) — it
-            // never exits the player from the pill.
             skipPillFocused = false
             scope.launch {
                 if (controlsVisible) seekGate.claim()
                 else controlsAnchorGate.claim()
             }
-            return@BackHandler
+            return
         }
-        if (isTv && tvPillFocused && controlsVisible && !nextCardVisible) {
+        if (isTv && tvPillFocused && controlsVisible) {
             tvPillFocused = false
             controlsTick++
             scope.launch { seekGate.claim() }
-            return@BackHandler
+            return
         }
-        when (PlayerBackDiscipline.onBack(settingsOpen, nextCardVisible)) {
-            PlayerBackAction.CLOSE_PANEL -> {
-                settingsOpen = false
-                controlsVisible = true
-                controlsTick++
-                scope.launch { seekGate.claim() }
+        when (PlayerBackDiscipline.onBack(
+            panelOpen = false,
+            nextCardVisible = false,
+            controlsVisible = controlsVisible &&
+                !loading && streamError == null
+        )) {
+            PlayerBackAction.HIDE_CONTROLS -> {
+                controlsVisible = false
+                if (isTv) {
+                    scope.launch { controlsAnchorGate.claim() }
+                }
             }
-            PlayerBackAction.DISMISS_NEXT_CARD -> {
-                nextCardStopped = true
-                nextCardVisible = false
-                controlsVisible = true
-                controlsTick++
-                scope.launch { seekGate.claim() }
-            }
-            PlayerBackAction.EXIT -> onBack()
+            else -> onBack()
         }
     }
+
+    BackHandler { handlePlayerBack() }
 
     // The player. 1.1.6 ran the renderers factory in
     // EXTENSION_RENDERER_MODE_ON so the bundled FFmpeg audio
@@ -4810,12 +4844,25 @@ private fun PlayerCore(
 
     // Controls auto-hide while playing (DESIGN-V1 Player: 5s);
     // they stay while paused, buffering or choosing in a menu.
-    LaunchedEffect(controlsVisible, isPlaying, settingsOpen, sourcesOpen, episodesOpen, controlsTick) {
+    LaunchedEffect(
+        controlsVisible, isPlaying, settingsOpen, sourcesOpen,
+        episodesOpen, controlsTick,
+        com.xanyme.app.ui.theme.AppearanceStore.controlsAutoHideSec
+    ) {
         if (controlsVisible && isPlaying && !settingsOpen && !sourcesOpen &&
             !episodesOpen
         ) {
-            delay(5000)
+            delay(
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .controlsAutoHideSec * 1000L
+            )
             controlsVisible = false
+        }
+    }
+    LaunchedEffect(seekNoteTick) {
+        if (seekNoteTick > 0) {
+            delay(1400)
+            seekNote = null
         }
     }
 
@@ -5647,6 +5694,50 @@ private fun PlayerCore(
         },
         onMediaPlay = { if (!screenLocked) exoPlayer.play() },
         onMediaPause = { if (!screenLocked) exoPlayer.pause() },
+        onBackKey = { handlePlayerBack() },
+        onDirectionKey = { key ->
+            // TV remote model (1.22.12, row 107), controls
+            // HIDDEN only: Left/Right seek immediately
+            // (repeat presses keep seeking, brief note,
+            // controls stay hidden); Up/Down open controls
+            // onto the seek bar. Panel open / card / resume
+            // / locked / loading: NOT consumed here, so
+            // Left/Right navigates the panel and never
+            // seeks behind it.
+            val hiddenSeekState = isTv && !controlsVisible &&
+                !screenLocked && !settingsOpen && !sourcesOpen &&
+                !episodesOpen && !nextCardVisible &&
+                resumePrompt == null && !loading &&
+                streamError == null &&
+                !(skipAutoWindow && skipPillFocused)
+            if (!hiddenSeekState) {
+                false
+            } else when (key) {
+                Key.DirectionLeft, Key.DirectionRight -> {
+                    val delta = skipAmountSec * 1000L *
+                        if (key == Key.DirectionRight) 1 else -1
+                    val target = (exoPlayer.currentPosition + delta)
+                        .coerceIn(
+                            0L,
+                            if (durationMs > 0) durationMs
+                            else Long.MAX_VALUE
+                        )
+                    exoPlayer.seekTo(target)
+                    positionMs = target
+                    seekNote = (if (delta > 0) "+" else "-") +
+                        "${skipAmountSec}s  ${fmt(target)}"
+                    seekNoteTick++
+                    true
+                }
+                Key.DirectionUp, Key.DirectionDown -> {
+                    controlsVisible = true
+                    controlsTick++
+                    scope.launch { seekGate.claim() }
+                    true
+                }
+                else -> false
+            }
+        },
         onAnyKeyDown = {
             // Locked (1.22.9): every key but OK/Back does
             // nothing — no chrome wake, no countdown stop,
@@ -5655,7 +5746,9 @@ private fun PlayerCore(
             // Up Next card owns D-pad selection; keys do not
             // stop its countdown or wake the chrome under it.
             if (nextCardVisible) return@PlayerRootBox
-            panelActivityTick++
+            if (settingsOpen || sourcesOpen || episodesOpen) {
+                panelActivityTick++
+            }
             if (isTv) {
                 controlsTick++
                 // 1.22.2 CRITICAL focus fix: an arrow press
@@ -5825,6 +5918,20 @@ private fun PlayerCore(
                 }
             }
         } else {
+            val subChromeLiftDp by androidx.compose.animation.core
+                .animateDpAsState(
+                    targetValue = if (chromeWanted) {
+                        if (isTv) 104.dp else 116.dp
+                    } else {
+                        0.dp
+                    },
+                    animationSpec = androidx.compose.animation.core
+                        .tween(durationMillis = 220),
+                    label = "subChromeLift"
+                )
+            val subChromeLiftPx = with(
+                androidx.compose.ui.platform.LocalDensity.current
+            ) { subChromeLiftDp.roundToPx() }
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
@@ -5891,7 +5998,18 @@ private fun PlayerCore(
                                     subStore.subtitleBgAlpha(), 0, 0, 0
                                 ),
                                 android.graphics.Color.TRANSPARENT,
-                                androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                when (
+                                    com.xanyme.app.ui.theme
+                                        .AppearanceStore.subtitleEdge
+                                ) {
+                                    1 -> androidx.media3.ui
+                                        .CaptionStyleCompat.EDGE_TYPE_NONE
+                                    2 -> androidx.media3.ui
+                                        .CaptionStyleCompat
+                                        .EDGE_TYPE_DROP_SHADOW
+                                    else -> androidx.media3.ui
+                                        .CaptionStyleCompat.EDGE_TYPE_OUTLINE
+                                },
                                 android.graphics.Color.BLACK,
                                 null
                             )
@@ -5907,8 +6025,17 @@ private fun PlayerCore(
                         val bottomFrac =
                             PlayerPrefs.subtitleBottomPaddingFraction(subPos)
                         setBottomPaddingFraction(0f)
+                        // Chrome-aware lift (1.22.12, row
+                        // 105): cues rise by the bottom
+                        // chrome's height while controls are
+                        // up, both faces, and settle back on
+                        // auto-hide — never behind buttons.
+                        val liftPx = subChromeLiftPx
                         post {
-                            setPadding(0, 0, 0, (height * bottomFrac).toInt())
+                            setPadding(
+                                0, 0, 0,
+                                (height * bottomFrac).toInt() + liftPx
+                            )
                         }
                         setFractionalTextSize(PlayerPrefs.subtitleTextSizeFraction(subSize))
                     }
@@ -5984,6 +6111,7 @@ private fun PlayerCore(
         // episode has a saved position. Two big focusable choices;
         // Resume takes first focus on TV.
         resumePrompt?.let { saved ->
+            BackHandler { onBack() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -6215,6 +6343,22 @@ private fun PlayerCore(
             // parked above where the bottom chrome sits.
             // Locked (1.22.9 fresh review): suppressed — the
             // Unlock pill is the only thing on a locked screen.
+            if (!screenLocked) seekNote?.let { note ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = du(120f))
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(20f)))
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = du(20f), vertical = du(10f))
+                ) {
+                    Text(
+                        note, color = Color.White, fontSize = su(16f),
+                        fontWeight = androidx.compose.ui.text
+                            .font.FontWeight.SemiBold
+                    )
+                }
+            }
             if (!screenLocked) playerNote?.let { note ->
                 Box(
                     modifier = Modifier
@@ -6246,7 +6390,7 @@ private fun PlayerCore(
                 }
                 Box(
                     modifier = chipModifier
-                        .height(42.dp)
+                        .height(40.dp)
                         .clip(
                             androidx.compose.foundation.shape
                                 .RoundedCornerShape(14.dp)
@@ -6259,18 +6403,18 @@ private fun PlayerCore(
                             }
                         )
                         .clickable { onClick() }
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             icon, contentDescription = label,
                             tint = content,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            label, color = content, fontSize = 13.sp,
+                            label, color = content, fontSize = 12.sp,
                             fontWeight = androidx.compose.ui.text
                                 .font.FontWeight.SemiBold,
                             maxLines = 1, softWrap = false,
@@ -6357,7 +6501,13 @@ private fun PlayerCore(
                     icon, label, Modifier.weight(1f), accent, onClick
                 )
             }
-            val primaryDoors: @Composable androidx.compose
+            // ONE bottom row max (1.22.12, row 105):
+            // Episodes · Audio · Subs · Quality · Source
+            // · Next (absent doors leave wider chips).
+            // Speed / Fit / Prev / Full live in the
+            // Settings panel (PLAYBACK + MORE groups);
+            // Source stays one tap here.
+            val bottomDoors: @Composable androidx.compose
                 .foundation.layout.RowScope.() -> Unit = {
                 if (episodeNumbers.isNotEmpty() &&
                     onSelectEpisode != null
@@ -6377,14 +6527,6 @@ private fun PlayerCore(
                 ) {
                     settingsSection = "quality"; settingsOpen = true
                 }
-            }
-            val secondaryDoors: @Composable androidx.compose
-                .foundation.layout.RowScope.() -> Unit = {
-                if (onPrev != null) {
-                    doorChip(
-                        Icons.Filled.SkipPrevious, "Prev", false
-                    ) { onPrev() }
-                }
                 if (switchLoader != null &&
                     sourceOptions.isNotEmpty()
                 ) {
@@ -6392,20 +6534,6 @@ private fun PlayerCore(
                         sourcesOpen = true
                     }
                 }
-                doorChip(
-                    Icons.Filled.Speed,
-                    "Speed ${speedChipLabel(speed)}", false
-                ) { cycleSpeed() }
-                doorChip(
-                    Icons.Filled.AspectRatio,
-                    fitChipLabel(resizePref), false
-                ) { cycleFit() }
-                doorChip(
-                    if (fullScreen) Icons.Filled.FullscreenExit
-                    else Icons.Filled.Fullscreen,
-                    if (fullScreen) "Exit full" else "Full",
-                    false
-                ) { fullScreen = !fullScreen }
                 if (onNext != null) {
                     doorChip(Icons.Filled.SkipNext, "Next", true) {
                         onNext()
@@ -6516,15 +6644,7 @@ private fun PlayerCore(
                       androidx.compose.foundation.layout.Arrangement
                           .spacedBy(8.dp),
                   verticalAlignment = Alignment.CenterVertically
-              ) { primaryDoors() }
-              Spacer(modifier = Modifier.height(8.dp))
-              Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement =
-                      androidx.compose.foundation.layout.Arrangement
-                          .spacedBy(8.dp),
-                  verticalAlignment = Alignment.CenterVertically
-              ) { secondaryDoors() }
+              ) { bottomDoors() }
             }
             // Centre cluster (1.5.0, Material 3 player): the
             // M3 centreControls shape — SeekBack · PlayPause ·
@@ -6700,8 +6820,8 @@ private fun PlayerCore(
                             start = 20.dp, end = 20.dp,
                             bottom = if (chromeWanted) {
                                 // Above the bottom bar
-                                // (seek + two chip rows).
-                                196.dp
+                                // (seek + one chip row).
+                                146.dp
                             } else {
                                 96.dp
                             }
@@ -6809,7 +6929,7 @@ private fun PlayerCore(
                         resizePref = it
                         prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
                     },
-                    onDismiss = { settingsOpen = false },
+                    onDismiss = { closePanelToControls() },
                     exiting = !settingsOpen,
                     sourceName = activeSourceName,
                     canSwitchSource = switchLoader != null && sourceOptions.size > 1,
@@ -6881,6 +7001,12 @@ private fun PlayerCore(
                         prefs.edit().putBoolean(PlayerPrefs.KEY_BACKGROUND_PLAY, it).apply()
                     },
                     onLockScreen = { lockScreen() },
+                    fullScreen = fullScreen,
+                    onToggleFullScreen = if (isTv) {
+                        null
+                    } else {
+                        { fullScreen = !fullScreen }
+                    },
                     onDownloadEpisode = if (mediaId != null && mediaId > 0 && !localMode) {
                         { downloadThisEpisode() }
                     } else {
@@ -6908,7 +7034,7 @@ private fun PlayerCore(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
                     onSelect = { key -> switchSource(key) },
-                    onDismiss = { sourcesOpen = false },
+                    onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
                 )
             } else {
@@ -6916,7 +7042,7 @@ private fun PlayerCore(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
                     onSelect = { key -> switchSource(key) },
-                    onDismiss = { sourcesOpen = false },
+                    onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
                 )
             }
@@ -6934,7 +7060,7 @@ private fun PlayerCore(
                         episodesOpen = false
                         onSelectEpisode?.invoke(n)
                     },
-                    onDismiss = { episodesOpen = false },
+                    onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
                 )
             } else {
@@ -6945,7 +7071,7 @@ private fun PlayerCore(
                         episodesOpen = false
                         onSelectEpisode?.invoke(n)
                     },
-                    onDismiss = { episodesOpen = false },
+                    onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
                 )
             }
@@ -7374,6 +7500,8 @@ private fun PlayerSettingsPanel(
     backgroundPlay: Boolean = true,
     onBackgroundPlay: (Boolean) -> Unit = {},
     onLockScreen: (() -> Unit)? = null,
+    fullScreen: Boolean = false,
+    onToggleFullScreen: (() -> Unit)? = null,
     onDownloadEpisode: (() -> Unit)? = null,
     onExternalPlayer: (() -> Unit)? = null,
     onEpisodeList: (() -> Unit)? = null,
@@ -7394,6 +7522,11 @@ private fun PlayerSettingsPanel(
             focusRestore.fallbackHome()
         }
     }
+    // Panel-local Back (1.22.12, row 106): registered
+    // inside the panel, last, so it wins over core/nav
+    // callbacks; disabled while exiting so the linger
+    // never eats the next press.
+    BackHandler(enabled = !exiting) { onDismiss() }
     val sections = playerPanelSections(initialExpanded)
     val quick = initialExpanded != null
     // In the full list one section unfolds at a time; a quick
@@ -8570,6 +8703,23 @@ private fun PlayerSettingsPanel(
                             )
                         }
                     }
+                    if (onToggleFullScreen != null) {
+                        item {
+                            PlayerSettingsToggleRow(
+                                label = "Full screen",
+                                checked = fullScreen,
+                                isTv = isTv,
+                                onClick = {
+                                    focusRestore
+                                        .onRowSelected("tgl:fullscreen")
+                                    onToggleFullScreen()
+                                },
+                                focusKey = "tgl:fullscreen",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("tgl:fullscreen")
+                            )
+                        }
+                    }
                     if (onDownloadEpisode != null) {
                         item {
                             PlayerSettingsRow(
@@ -9584,6 +9734,7 @@ private fun TvEpisodesPanel(
     onDismiss: () -> Unit = {},
     onActivity: () -> Unit = {}
 ) {
+    BackHandler { onDismiss() }
     val accent = AccentStore.current.color
     // AniZip thumb/synopsis per episode (1.22.10); empty
     // map = poster fallback + plain episode rows.
@@ -9939,6 +10090,7 @@ private fun TvSourcesPanel(
     onDismiss: () -> Unit = {},
     onActivity: () -> Unit = {}
 ) {
+    BackHandler { onDismiss() }
     val accent = AccentStore.current.color
     val activeIndex = options.indexOfFirst { it.key == activeKey }
     // Claimant (1.22.8): the active row when it can take
@@ -10196,6 +10348,7 @@ private fun PhoneEpisodesPanel(
     onDismiss: () -> Unit,
     onActivity: () -> Unit = {}
 ) {
+    BackHandler { onDismiss() }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -10288,6 +10441,7 @@ private fun PhoneSourcesPanel(
     onDismiss: () -> Unit,
     onActivity: () -> Unit = {}
 ) {
+    BackHandler { onDismiss() }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -10538,6 +10692,14 @@ internal fun PlayerRootBox(
     onMediaPlayPause: (() -> Unit)? = null,
     onMediaPlay: (() -> Unit)? = null,
     onMediaPause: (() -> Unit)? = null,
+    // Back + TV direction routing (1.22.12, rows 106-107):
+    // preview runs BEFORE focused-node dispatch, so Back
+    // closes the top layer even if a panel node would have
+    // eaten it, and hidden-controls Left/Right seek before
+    // focus search can spend the press waking chrome.
+    // Back never calls onAnyKeyDown (no timer reset).
+    onBackKey: (() -> Unit)? = null,
+    onDirectionKey: ((Key) -> Boolean)? = null,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
     val anchorParkedNow by rememberUpdatedState(anchorParked)
@@ -10556,6 +10718,18 @@ internal fun PlayerRootBox(
             .background(Color.Black)
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
+                    if (event.key == Key.Back && onBackKey != null) {
+                        onBackKey.invoke()
+                        return@onPreviewKeyEvent true
+                    }
+                    if ((event.key == Key.DirectionLeft ||
+                            event.key == Key.DirectionRight ||
+                            event.key == Key.DirectionUp ||
+                            event.key == Key.DirectionDown) &&
+                        onDirectionKey?.invoke(event.key) == true
+                    ) {
+                        return@onPreviewKeyEvent true
+                    }
                     onAnyKeyDown()
                     // Media keys (1.17.9): act on the player
                     // itself and consume the press, so it can

@@ -889,6 +889,31 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 selected = AppearanceStore.subtitleBg.toString()
             ) { AppearanceStore.setSubtitleBg(context, it.toInt()) }
         }
+        if (settingsMatches("subtitle outline edge shadow") && sectionVisible("video")) item {
+            SettingChoiceRow(
+                "Subtitle outline",
+                "Edge style around subtitle words in the player",
+                options = listOf(
+                    "0" to "Outline", "1" to "None", "2" to "Shadow"
+                ),
+                selected = AppearanceStore.subtitleEdge.toString()
+            ) { AppearanceStore.setSubtitleEdge(context, it.toInt()) }
+        }
+        if (settingsMatches("controls auto hide player seconds") && sectionVisible("video")) item {
+            SettingChoiceRow(
+                "Controls auto-hide",
+                "How long player controls stay before hiding",
+                options = listOf(
+                    "3" to "3 seconds", "5" to "5 seconds",
+                    "8" to "8 seconds"
+                ),
+                selected = AppearanceStore.controlsAutoHideSec.toString()
+            ) {
+                AppearanceStore.setControlsAutoHideSec(
+                    context, it.toInt()
+                )
+            }
+        }
         if (settingsMatches("connection dns https cloudflare google custom") && sectionVisible("sources")) item { SettingGroup("Sources & network") }
         if (settingsMatches("dns connection https cloudflare google custom") && sectionVisible("sources")) item {
             SettingChoiceRow(
@@ -3206,6 +3231,38 @@ private fun TvSettingsHub(
                                             )
                                         )
                                     }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Subtitles,
+                                        title = "Subtitle outline",
+                                        subtitle = "Edge style around subtitle words in the player",
+                                        value = listOf("Outline", "None", "Shadow").getOrElse(AppearanceStore.subtitleEdge) { "Outline" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Subtitle outline",
+                                                options = listOf("0" to "Outline", "1" to "None", "2" to "Shadow"),
+                                                current = AppearanceStore.subtitleEdge.toString(),
+                                                onPick = { AppearanceStore.setSubtitleEdge(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Subtitles,
+                                        title = "Controls auto-hide",
+                                        subtitle = "How long player controls stay before hiding",
+                                        value = "${AppearanceStore.controlsAutoHideSec} seconds"
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Controls auto-hide",
+                                                options = listOf("3" to "3 seconds", "5" to "5 seconds", "8" to "8 seconds"),
+                                                current = AppearanceStore.controlsAutoHideSec.toString(),
+                                                onPick = { AppearanceStore.setControlsAutoHideSec(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3884,8 +3941,8 @@ private fun TvAccountActionPill(
             .then(
                 if (focused) {
                     Modifier.border(
-                        2.dp,
-                        AccentStore.current.color,
+                        3.dp,
+                        TvColors.FocusRing,
                         RoundedCornerShape(50)
                     )
                 } else {
@@ -3969,8 +4026,8 @@ private fun TvPrimaryTrackerSegmented(
                         .then(
                             if (focused) {
                                 Modifier.border(
-                                    2.dp,
-                                    AccentStore.current.color,
+                                    3.dp,
+                                    TvColors.FocusRing,
                                     RoundedCornerShape(50)
                                 )
                             } else {
@@ -3982,7 +4039,10 @@ private fun TvPrimaryTrackerSegmented(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        label,
+                        // Selected mark visible at rest
+                        // (1.22.12): check + accent fill;
+                        // focus adds the white ring above.
+                        if (selected) "\u2713 $label" else label,
                         color = if (selected || focused) {
                             AccentStore.onColor
                         } else {

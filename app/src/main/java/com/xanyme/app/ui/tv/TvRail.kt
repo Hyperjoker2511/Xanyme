@@ -71,6 +71,10 @@ data class TvRailItem(val route: String, val label: String, val icon: ImageVecto
 val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
     TvRailItem("home", "Home", Icons.Filled.Home),
     TvRailItem("search", "Search", Icons.Filled.Search),
+    // Sources up near the top (1.22.12, owner: icon was
+    // way at the bottom) — third door, clear of the
+    // bottom cluster; Settings stays last.
+    TvRailItem("sources", "Sources", Icons.Filled.Source),
     TvRailItem("library", "My List", Icons.Filled.LibraryBooks),
     // History (1.17.9, owner's ruling): the full watched
     // record gets its own door on the bar — Continue Watching
@@ -78,7 +82,6 @@ val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
     TvRailItem("history", "History", Icons.Filled.History),
     TvRailItem("downloads", "Downloads", Icons.Filled.Download),
     TvRailItem("schedule", "Schedule", Icons.Filled.DateRange),
-    TvRailItem("sources", "Sources", Icons.Filled.Source),
     TvRailItem("settings", "Settings", Icons.Filled.Settings)
 )
 
@@ -389,9 +392,16 @@ private fun RailItem(
                 )
             )
             .background(pillFill, pillShape)
-            // Owner ruling (1.22.0): the 1.21.0 black focus
-            // ring is NOT needed — prior rail look restored.
-            ,
+            // Focus ring (1.22.12): white frame ring on the
+            // focused pill only, so focus reads apart from
+            // the selected route's accent fill at rest.
+            .then(
+                if (focused) {
+                    Modifier.border(2.dp, TvColors.FocusRing, pillShape)
+                } else {
+                    Modifier
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(

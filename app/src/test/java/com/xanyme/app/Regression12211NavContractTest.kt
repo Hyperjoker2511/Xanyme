@@ -27,9 +27,10 @@ class Regression12211NavContractTest {
         val routes = TV_RAIL_ITEMS.map { it.route }
         assertTrue("sources" in routes)
         assertTrue("home" in routes)
-        // Settings stays last; Sources sits just before it.
+        // Settings stays last; Sources moved up to third
+        // in 1.22.12 (owner: was way at the bottom).
         assertEquals("settings", routes.last())
-        assertEquals("sources", routes[routes.lastIndex - 1])
+        assertEquals("sources", routes[2])
         assertTrue("sources" in TV_TAB_ROUTES)
         assertEquals(
             "Sources",
