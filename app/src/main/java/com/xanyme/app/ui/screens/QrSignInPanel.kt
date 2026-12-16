@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -62,6 +63,9 @@ import com.xanyme.app.data.extractCodeFromPinPageText
 import com.xanyme.app.data.isValidPairUri
 import com.xanyme.app.data.lanIpv4
 import com.xanyme.app.ui.components.tvFocus
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +94,9 @@ import org.json.JSONObject
  * QR only to MyAnimeList: the phone panel shows only that
  * tracker, and this panel refuses the other tracker's
  * code outright (including from the no-app browser page,
- * which is served by QrPairing and still lists both).
+ * which QrPairing now scopes the same way — 1.22.16: the
+ * page shows only that tracker, auto-opens the app, and
+ * hides its copy-code form in a fallback).
  *
  * How the scope reaches the phone: the pairing server and
  * its deep link live in data/QrPairing.kt and carry no
@@ -191,15 +197,37 @@ fun QrSignInPanel(
     fun handlePayload(kind: String, code: String?, state: String?, backup: String?) {
         // Scoped QR (1.22.15): this QR signs in to ONE
         // tracker only. The other tracker's code is
-        // refused here even if it arrives — the no-app
-        // browser page still lists both trackers, so this
-        // refusal is what makes the scope real on that
-        // road too. The library copy ("backup") is not a
+        // refused here even if it arrives, whatever road
+        // it came by. The library copy ("backup") is not a
         // sign-in and stays available from either QR.
         if (kind == tracker.other.kind) {
             status = "This QR is only for ${tracker.displayName} sign-in. " +
                 "For ${tracker.other.displayName}, open its sign-in and use its own QR."
             return
+        }
+        // Match-digits / too-short guard (1.22.16, owner
+        // proof: the 4 match numbers were pasted as the
+        // AniList code and reached the token exchange,
+        // HTTP 400): refuse here in plain words — such a
+        // code NEVER goes to the exchange, whichever road
+        // (app or browser page) it arrived by. The server
+        // refuses the same shapes before forwarding.
+        if (kind == "anilist" || kind == "mal") {
+            val trimmed = code?.trim().orEmpty()
+            val name = if (kind == "mal") "MyAnimeList" else "AniList"
+            if (trimmed == session.match) {
+                status = "Those are the match numbers, not the $name " +
+                    "code — nothing was sent. Approve $name on the " +
+                    "phone, copy the long code it shows, and send that."
+                return
+            }
+            if (trimmed.isNotEmpty() && trimmed.length < 16) {
+                status = "That code is too short to be the $name " +
+                    "code — nothing was sent. Approve $name on the " +
+                    "phone, copy the whole long code it shows, and " +
+                    "send that."
+                return
+            }
         }
         // One payload at a time: while a confirm is waiting
         // on the TV, further payloads do not queue behind
@@ -218,7 +246,7 @@ fun QrSignInPanel(
                             return@launch
                         }
                         var detail = ""
-                        val token = exchangeAniListCode(code) { detail = it }
+                        val token = exchangeAniListCode(code.trim()) { detail = it }
                         if (token == null) {
                             status = "AniList didn't finish sign-in — approve again on the phone. ($detail)"
                             return@launch
@@ -240,7 +268,7 @@ fun QrSignInPanel(
                             return@launch
                         }
                         val (exchanged, failed) = MalApi.exchangeCode(
-                            code, session.malPending.verifier
+                            code.trim(), session.malPending.verifier
                         )
                         if (exchanged != null) {
                             confirm = QrConfirm.Mal(exchanged)
@@ -567,6 +595,17 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var copyLibrary by remember { mutableStateOf(false) }
+    // AniList one-button road (1.22.16): Approve opens the
+    // browser; on return the copied code sends itself —
+    // there is no step-2 button to find. The clipboard
+    // code from BEFORE Approve is remembered so a stale
+    // code already sitting there is never auto-sent, and
+    // the last auto-sent code is remembered so returning
+    // again does not re-send it. A small manual fallback
+    // stays while waiting.
+    var awaitingAniListReturn by remember { mutableStateOf(false) }
+    var aniListClipboardBefore by remember { mutableStateOf<String?>(null) }
+    var lastSentAniListCode by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         QrPairingBus.phoneActive = true
@@ -574,21 +613,30 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     }
     BackHandler { onDismiss() }
 
-    fun send(kind: String, code: String? = null, state: String? = null, backup: String? = null) {
+    fun send(
+        kind: String,
+        code: String? = null,
+        state: String? = null,
+        backup: String? = null,
+        onDone: ((String?) -> Unit)? = null
+    ) {
         // Scoped QR: never even send the other tracker's
         // code (the TV would refuse it anyway). The
         // library copy is not a sign-in and still sends.
         if (tracker != null && kind == tracker.other.kind) {
             status = "This QR is only for ${tracker.displayName} sign-in. " +
                 "For ${tracker.other.displayName}, open its sign-in on the TV and scan its own QR."
+            onDone?.invoke(null)
             return
         }
         if (!linkValid) {
             status = "That pairing link isn't valid — scan the QR on your TV again."
+            onDone?.invoke(null)
             return
         }
         if (System.currentTimeMillis() > expiresAt) {
             status = "That QR expired — make a new one on the TV."
+            onDone?.invoke(null)
             return
         }
         busy = true
@@ -616,6 +664,94 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
             busy = false
             status = result?.ifBlank { null }
                 ?: "Couldn't reach the TV — check both are on the same Wi-Fi, then try again."
+            onDone?.invoke(result?.ifBlank { null })
+        }
+    }
+
+    /** The AniList code on the clipboard, if what is there
+     *  is one — never the match digits, never a short
+     *  string. Read only on return from Approve or on the
+     *  viewer's explicit fallback tap. */
+    fun clipboardAniListCode(): String? {
+        val clipboard = context.getSystemService(
+            Context.CLIPBOARD_SERVICE
+        ) as? ClipboardManager ?: return null
+        val text = runCatching {
+            clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull().orEmpty()
+        return extractCodeFromPinPageText(text)
+            ?.trim()
+            ?.takeIf { it != match && it.length >= 16 }
+    }
+
+    fun sendCopiedAniListCode(manual: Boolean) {
+        if (busy) return
+        val code = clipboardAniListCode()
+        if (code == null) {
+            if (manual) {
+                status = "No AniList code copied yet — approve first, " +
+                    "copy the long code it shows, then tap this again."
+            } else {
+                // Returned with nothing copied: keep waiting,
+                // so copying in the browser and coming back
+                // still sends itself.
+                status = "Approve AniList, copy the long code it shows, " +
+                    "then come back here — it sends to your TV by itself."
+            }
+            return
+        }
+        if (!manual && code == aniListClipboardBefore) {
+            // The code that was already on the clipboard
+            // before Approve — not the new one. Keep waiting.
+            status = "Approve AniList, copy the long code it shows, " +
+                "then come back here — it sends to your TV by itself."
+            return
+        }
+        if (code == lastSentAniListCode) {
+            if (manual) {
+                status = "That code was already sent — check your TV " +
+                    "screen. If it didn't work, approve AniList again " +
+                    "for a new code."
+            }
+            return
+        }
+        lastSentAniListCode = code
+        awaitingAniListReturn = false
+        status = "Sending AniList sign-in to your TV…"
+        send("anilist", code = code) { result ->
+            // Never reached the TV: unlatch so the fallback
+            // tap can retry the same code. A TV answer (even
+            // a refusal) keeps the latch — that code is spent.
+            if (result == null) lastSentAniListCode = null
+        }
+    }
+
+    // Returning from the AniList browser approval: the
+    // copied code sends itself, no second tap (1.22.16).
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        if (activity == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME &&
+                    awaitingAniListReturn && !busy
+                ) {
+                    // Short beat for window focus: Android
+                    // only lets the focused app read the
+                    // clipboard, and ON_RESUME can land
+                    // just before focus does.
+                    scope.launch {
+                        delay(400)
+                        if (awaitingAniListReturn && !busy) {
+                            sendCopiedAniListCode(manual = false)
+                        }
+                    }
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
         }
     }
 
@@ -638,15 +774,17 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
         }
     }
 
-    fun openBrowser(url: String, failLine: String) {
+    fun openBrowser(url: String, failLine: String): Boolean {
         if (!linkValid) {
             status = "That pairing link isn't valid — scan the QR on your TV again."
-            return
+            return false
         }
-        try {
+        return try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            true
         } catch (t: Throwable) {
             status = failLine
+            false
         }
     }
 
@@ -685,18 +823,29 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
             }
             Text(
-                if (tracker != null) {
-                    "Approve ${tracker.displayName} in your browser (you're probably " +
-                        "already signed in there). The code goes to the TV encrypted " +
-                        "over your Wi-Fi; the TV signs in itself and syncs automatically. " +
-                        "This QR is for ${tracker.displayName} only — " +
-                        "${tracker.other.displayName} has its own QR in its sign-in. " +
-                        "This is optional — signing in on the TV or pasting a code also works."
-                } else {
-                    "Approve each account in your browser (you're probably already " +
-                        "signed in there). Codes go to the TV encrypted over your Wi-Fi; " +
-                        "the TV signs in itself and syncs automatically. " +
-                        "This is optional — signing in on the TV or pasting a code also works."
+                when (tracker) {
+                    QrTracker.ANILIST ->
+                        "Tap Approve, copy the long code AniList shows, then " +
+                            "come back here — it sends to your TV by itself. " +
+                            "The match numbers above are only for checking, " +
+                            "never a code. The code goes to the TV encrypted " +
+                            "over your Wi-Fi; the TV signs in itself and syncs " +
+                            "automatically. This QR is for AniList only — " +
+                            "MyAnimeList has its own QR in its sign-in."
+                    QrTracker.MAL ->
+                        "Tap Approve MyAnimeList — you'll come back here and " +
+                            "it sends to your TV by itself. The code goes to " +
+                            "the TV encrypted over your Wi-Fi; the TV signs " +
+                            "in itself and syncs automatically. This QR is " +
+                            "for MyAnimeList only — AniList has its own QR " +
+                            "in its sign-in."
+                    null ->
+                        "Approve each account in your browser (you're probably " +
+                            "already signed in there). Codes go to the TV " +
+                            "encrypted over your Wi-Fi; the TV signs in " +
+                            "itself and syncs automatically. " +
+                            "This is optional — signing in on the TV or " +
+                            "pasting a code also works."
                 },
                 fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -704,34 +853,33 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
             Spacer(Modifier.height(18.dp))
             Button(
                 onClick = {
-                    openBrowser(
+                    // Remember any stale clipboard code so the
+                    // return auto-send only fires for the code
+                    // copied during THIS approval.
+                    aniListClipboardBefore = clipboardAniListCode()
+                    awaitingAniListReturn = true
+                    val opened = openBrowser(
                         AniListAuth.AUTHORIZE_URL,
                         "No browser found — sign in on the TV instead."
                     )
-                    status = "Approve AniList, copy the code it shows, come back and tap Send."
-                },
-                modifier = Modifier.fillMaxWidth().height(54.dp)
-            ) { Text("1. Approve AniList in browser", fontWeight = FontWeight.Bold) }
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = {
-                    val clipboard = context.getSystemService(
-                        Context.CLIPBOARD_SERVICE
-                    ) as? ClipboardManager
-                    val text = runCatching {
-                        clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
-                            ?.getItemAt(0)?.coerceToText(context)?.toString()
-                    }.getOrNull().orEmpty()
-                    val code = extractCodeFromPinPageText(text)
-                    if (code.isNullOrBlank()) {
-                        status = "No AniList code copied yet — approve first, copy the code, then tap Send."
+                    if (opened) {
+                        status = "Approve AniList, copy the long code it " +
+                            "shows, then come back here — it sends to " +
+                            "your TV by itself."
                     } else {
-                        status = "Sending AniList sign-in to your TV…"
-                        send("anilist", code = code)
+                        awaitingAniListReturn = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(54.dp)
-            ) { Text("2. Send copied AniList code to TV") }
+            ) { Text("Approve AniList in browser", fontWeight = FontWeight.Bold) }
+            if (awaitingAniListReturn) {
+                // Small fallback only (1.22.16): the copied
+                // code normally sends itself on return.
+                TextButton(
+                    onClick = { sendCopiedAniListCode(manual = true) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Send copied code to TV") }
+            }
             }
             if (tracker != QrTracker.ANILIST) {
             Spacer(Modifier.height(18.dp))
@@ -740,11 +888,13 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                     val pending = MalAuth.PendingAuth(
                         verifier = malChallenge, state = malState
                     )
-                    openBrowser(
-                        MalAuth.authorizeUrl(pending),
-                        "No browser found — sign in on the TV instead."
-                    )
-                    status = "Approve MyAnimeList — you'll come back here and it sends itself to the TV."
+                    if (openBrowser(
+                            MalAuth.authorizeUrl(pending),
+                            "No browser found — sign in on the TV instead."
+                        )
+                    ) {
+                        status = "Approve MyAnimeList — you'll come back here and it sends itself to the TV."
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) { Text("Approve MyAnimeList in browser", fontWeight = FontWeight.Bold) }

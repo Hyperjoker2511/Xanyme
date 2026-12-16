@@ -269,6 +269,15 @@ private const val CUE_HEAL_WINDOW_MS = 45_000L
  *  it crosses is too small to change the evidence. */
 private const val CUE_HEAL_SEEK_JUMP_MS = 2_500L
 
+/** No-subtitle note settle window (1.22.16): a text
+ *  rendition can land in a later Tracks update than the
+ *  video/audio groups (the 1.22.13 dub case), so "this
+ *  server carries no subtitles" is only said after the
+ *  stream has actually PLAYED this long with zero text
+ *  tracks reported. Buffering/paused time does not count;
+ *  a track arriving inside the window cancels the note. */
+private const val NO_SUB_NOTE_SETTLE_MS = 5_000L
+
 
 /**
  * True when one separate-audio track's own lang words name a
@@ -636,6 +645,128 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
     "dub" -> "Dub"
     "soft" -> "Soft sub"
     else -> "Type not stated"
+}
+
+/**
+ * The settings panel's no-subtitle note (1.22.16): the
+ * panel used to say "hard subs" for EVERY empty subtitle
+ * list, dub included — the owner could not tell whether
+ * the source carried none or the app had failed. Only a
+ * hard server (parsed [hardSubbed], or an effective type
+ * the embedded tracks proved hard on an earlier play)
+ * may claim built-in subtitles; every other server says
+ * plainly that it carries none the app can show and
+ * names the doors that do (Soft sub / Hard sub in
+ * Quality). "Playable" is deliberate: the panel sees the
+ * supported options only, so an unsupported track in the
+ * stream must not be reported as absent. [subType]
+ * "local" is the downloaded-file token the caller passes
+ * — a file has no Quality servers to try.
+ */
+internal fun noSubtitlePanelNote(
+    hardSubbed: Boolean,
+    subType: String
+): String = when {
+    hardSubbed || subType == "hard" ->
+        "Subtitles are built into the video (hard subs) — " +
+            "there is no soft subtitle choice on this server."
+    subType == "local" ->
+        "This file carries no subtitles — " +
+            "nothing for the app to show."
+    subType == "dub" ->
+        "This Dub server carries no playable subtitles — " +
+            "nothing for the app to show. Try a Soft sub " +
+            "or Hard sub server in Quality."
+    subType == "soft" ->
+        "No playable subtitles in this stream, even " +
+            "though the source labelled this server " +
+            "Soft sub. Try another Soft sub or a " +
+            "Hard sub server in Quality."
+    else ->
+        "This server carries no playable subtitles — " +
+            "nothing for the app to show. Try a Soft sub " +
+            "or Hard sub server in Quality."
+}
+
+/**
+ * The once-per-link player note when the playing stream
+ * reports ZERO text tracks (1.22.16) — the viewer is
+ * told on the picture, without opening any panel,
+ * whether the source or the load is at fault. A server
+ * that stated subtitle files but produced no text track
+ * is a load failure, never "source carries none".
+ */
+internal fun noSubtitlePlayerNote(
+    subType: String,
+    localMode: Boolean,
+    hasSubtitleFiles: Boolean
+): String = when {
+    localMode -> "This file carries no subtitles."
+    hasSubtitleFiles ->
+        "Subtitles didn't load in this stream — " +
+            "try Soft sub or Hard sub in Quality."
+    subType == "dub" ->
+        "This Dub server has no subtitles — " +
+            "try Soft sub or Hard sub in Quality."
+    subType == "soft" ->
+        "No subtitles in this stream — try another " +
+            "Soft sub or Hard sub in Quality."
+    else ->
+        "This server has no subtitles — " +
+            "try Soft sub or Hard sub in Quality."
+}
+
+/**
+ * Plain Diagnostics verdict for one text-track record
+ * (1.22.16): source-carries-none vs files-given-but-not-
+ * loaded vs present-but-unsupported vs present-but-none-
+ * selected vs selected (cues not yet proven — the cue
+ * heal's own record carries the selected-but-no-cues
+ * verdict after its 45 s window). Off and hard are the
+ * viewer's/server's design, never a fault.
+ */
+internal fun textTrackVerdict(
+    hardSubbed: Boolean,
+    subPref: String,
+    trackCount: Int,
+    supportedCount: Int,
+    selectedName: String?,
+    subType: String,
+    hasSubtitleFiles: Boolean
+): String = when {
+    hardSubbed ->
+        "Verdict: hard subs built into the video " +
+            "(text disabled) — text tracks ($trackCount)"
+    subPref == "off" ->
+        "Verdict: subtitles off by viewer — " +
+            "text tracks ($trackCount)" +
+            if (trackCount == 0 && !hasSubtitleFiles) {
+                " · this server also carries none"
+            } else {
+                ""
+            }
+    trackCount == 0 && hasSubtitleFiles ->
+        "Verdict: subtitle files given but no text " +
+            "track loaded (load side, not source-none) — " +
+            "text tracks (0)"
+    trackCount == 0 ->
+        "Verdict: source carries no subtitles on " +
+            when (subType) {
+                "dub" -> "this Dub server"
+                "soft" -> "this Soft sub server"
+                else -> "this server"
+            } + " — text tracks (0)"
+    supportedCount == 0 ->
+        "Verdict: subtitle tracks present but none " +
+            "playable (unsupported) — text tracks ($trackCount)"
+    selectedName != null ->
+        "Verdict: subtitle track selected " +
+            "($selectedName), cues not yet proven — " +
+            "text tracks ($trackCount)"
+    else ->
+        "Verdict: subtitle tracks present but none " +
+            "selected (selection side) — " +
+            "text tracks ($trackCount)"
 }
 
 /** Resolution a link states, in its field or its title. */
@@ -3199,6 +3330,23 @@ private fun PlayerCore(
     // record per link + track set + selection, so a heal or
     // manual switch records its new selection as evidence.
     var textTrackDiagKey by remember { mutableStateOf<String?>(null) }
+    // No-subtitle player note (1.22.16): shown once per
+    // link (episode + url + index) after the settle window
+    // of actual playing with zero text tracks; the watch
+    // pair is the settle clock. Off/hard never consume the
+    // once-key, so turning subtitles on later on the same
+    // link still earns the note. Re-preparing the same
+    // link (audio pick) does not repeat it.
+    var noSubNoteLinkKey by remember { mutableStateOf<String?>(null) }
+    var noSubWatchLinkKey by remember { mutableStateOf<String?>(null) }
+    var noSubWatchSinceMs by remember { mutableLongStateOf(0L) }
+    // Dead-track player note (1.22.16): once per selected
+    // track key when the cue heal finds no alternate (or
+    // its cap is spent) — the heal's Diagnostics line
+    // alone left the viewer staring at a silent picture.
+    var cueDeadNoteTrackKey by remember {
+        mutableStateOf<String?>(null)
+    }
     var appliedAudioKey by remember { mutableStateOf<String?>(null) }
     // Preferred track languages (1.3.0, C5): the Settings-level
     // defaults, consulted at episode start under the per-show
@@ -4074,6 +4222,12 @@ private fun PlayerCore(
         cueWatchLastTickMs = 0L
         cueWatchLastPositionMs = -1L
         textTrackDiagKey = null
+        // Fresh item, fresh no-subtitle settle clock; the
+        // once-per-link key itself survives a same-link
+        // re-prepare (audio pick) so the note never repeats.
+        noSubWatchLinkKey = null
+        noSubWatchSinceMs = 0L
+        cueDeadNoteTrackKey = null
         // 1.22.6 (owner: source1 soft subs -> source2 hard subs
         // showed stale subtitle options; changing subtitles
         // stopped playing): track overrides from the OLD stream
@@ -4545,30 +4699,45 @@ private fun PlayerCore(
             } + "|$subPref|${link?.hardSubbed}"
         if (textTrackDiagKey == diagKey) return
         textTrackDiagKey = diagKey
-        val selectedName = when {
-            link?.hardSubbed == true -> "hard subs, text disabled"
-            subPref == "off" -> "off"
-            selected != null -> selected.languageName
-                ?: selected.format.label ?: "unnamed track"
-            entries.isEmpty() -> "no text tracks in this stream"
-            else -> "none selected"
-        }
+        // Plain verdict first (1.22.16): the summary itself
+        // answers source-vs-app — source carries none,
+        // files given but not loaded, present but
+        // unsupported/unselected, or selected (the cue
+        // heal's record then proves or convicts its cues).
+        val verdict = textTrackVerdict(
+            hardSubbed = link.hardSubbed,
+            subPref = subPref,
+            trackCount = entries.size,
+            supportedCount = entries.count { it.supported },
+            selectedName = selected?.let {
+                it.languageName ?: it.format.label
+                    ?: "unnamed track"
+            },
+            subType = link.subType,
+            hasSubtitleFiles = link.subtitleUrls.isNotEmpty()
+        )
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
                 db, activeSourceName ?: "Unknown source", "",
                 "Playing the stream",
-                "Text tracks (${entries.size}) — $selectedName",
+                verdict,
                 buildString {
+                    append(verdict + "\n")
                     append(
-                        "Link: " +
-                            (link?.let { videoLinkLabel(it) } ?: "?") +
+                        "Link: " + videoLinkLabel(link) +
+                            " · type=${link.subType.ifBlank { "?" }}" +
+                            " · subtitle files stated: " +
+                            "${link.subtitleUrls.size}" +
                             " · subtitle choice: $subPref" +
                             " · cue heals so far: $cueHealAttempts\n"
                     )
                     if (entries.isEmpty()) {
                         append(
                             "No text tracks in this stream — " +
-                                "nothing to select or heal."
+                                "nothing to select or heal. " +
+                                "Recorded at this track update; " +
+                                "a later text-track record for " +
+                                "this link supersedes this one.\n"
                         )
                     }
                     entries.forEach { e ->
@@ -4602,6 +4771,74 @@ private fun PlayerCore(
                 }
             )
         }
+    }
+
+    /**
+     * No-subtitle player note (1.22.16), checked by the
+     * position ticker beside the cue heal: the stream has
+     * PLAYED for [NO_SUB_NOTE_SETTLE_MS] with zero text
+     * tracks reported → say so once per link, naming the
+     * fault (source carries none vs files stated but not
+     * loaded, [noSubtitlePlayerNote]). The settle window
+     * is the false-claim guard: a text rendition landing
+     * in a later Tracks update cancels the watch before
+     * anything is said, and buffering/paused time never
+     * counts. Off and hard-sub servers return before
+     * anything and never consume the once-key — turning
+     * subtitles on later on this link still earns the
+     * note; a type remembered hard from an earlier play's
+     * embedded proof is likewise built-in, not absent.
+     * Unsupported tracks are NOT zero tracks: no note
+     * here, the panel's playable wording covers them.
+     */
+    fun checkNoSubtitleNote() {
+        fun clearWatch() {
+            noSubWatchLinkKey = null
+            noSubWatchSinceMs = 0L
+        }
+        val link = videos.getOrNull(currentIndex)
+        if (link == null || subPref == "off" || link.hardSubbed) {
+            clearWatch()
+            return
+        }
+        val rememberedHard = rememberedQualityTypes[
+            qualityTypeMemoryKey(
+                activeSourceName, link.quality, link.url
+            )
+        ] == "hard"
+        val current = tracks
+        if (rememberedHard || current == null ||
+            current.groups.isEmpty() ||
+            playerTextTracks(current).isNotEmpty()
+        ) {
+            clearWatch()
+            return
+        }
+        if (!exoPlayer.isPlaying) {
+            // Only actual playing settles the claim; a
+            // buffering/paused gap restarts the window so
+            // a late rendition still gets its chance.
+            noSubWatchSinceMs = 0L
+            return
+        }
+        val key = "$mediaId:$episodeNumber|${link.url}#$currentIndex"
+        if (noSubNoteLinkKey == key) return
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (noSubWatchLinkKey != key || noSubWatchSinceMs == 0L) {
+            noSubWatchLinkKey = key
+            noSubWatchSinceMs = nowMs
+            return
+        }
+        if (nowMs - noSubWatchSinceMs < NO_SUB_NOTE_SETTLE_MS) {
+            return
+        }
+        noSubNoteLinkKey = key
+        clearWatch()
+        playerNote = noSubtitlePlayerNote(
+            subType = link.subType,
+            localMode = localMode,
+            hasSubtitleFiles = link.subtitleUrls.isNotEmpty()
+        )
     }
 
     /**
@@ -4747,21 +4984,70 @@ private fun PlayerCore(
         val next = entries.firstOrNull { it.key == nextKey }
         if (next == null) {
             // Cap reached or no alternate: stop watching this
-            // track (one Diagnostics line, no retry loop).
-            if (cueHealAttempts < 3) {
-                cueHealAttempts = 3
+            // track (no retry loop). The viewer is told once
+            // per dead track (1.22.16) — Diagnostics alone
+            // left a silent picture unexplained — and the
+            // record's summary is the plain selected-but-
+            // no-cues verdict. Cap wording never claims no
+            // alternate exists when the cap is what stopped
+            // the heal.
+            val capReached = cueHealAttempts >= 3
+            val deadName = selected.languageName
+                ?: "selected track"
+            if (cueDeadNoteTrackKey != selected.key) {
+                cueDeadNoteTrackKey = selected.key
+                playerNote = when {
+                    localMode && capReached ->
+                        "Subtitles: $deadName gave none " +
+                            "in this file."
+                    localMode ->
+                        "Subtitles: $deadName gave none, " +
+                            "no other track in this file."
+                    capReached ->
+                        "Subtitles: $deadName gave none — " +
+                            "try Soft sub or Hard sub " +
+                            "in Quality."
+                    else ->
+                        "Subtitles: $deadName gave none, " +
+                            "no other track to try — " +
+                            "try Soft sub or Hard sub " +
+                            "in Quality."
+                }
+                val attemptsBefore = cueHealAttempts
                 scope.launch {
                     com.xanyme.app.data.Diagnostics.record(
                         db, activeSourceName ?: "Unknown source", "",
                         "Playing the stream",
-                        "Subtitle cue heal: no alternate track",
-                        "Selected text track " +
-                            "${selected.languageName ?: selected.key} " +
-                            "gave zero cues while playing and no " +
-                            "untried alternate exists on " +
-                            "${videoLinkLabel(link)}."
+                        if (capReached) {
+                            "Verdict: selected subtitle track " +
+                                "gave no cues — heal limit " +
+                                "reached ($deadName)"
+                        } else {
+                            "Verdict: selected subtitle track " +
+                                "gave no cues and no alternate " +
+                                "to try ($deadName)"
+                        },
+                        "Selected text track $deadName " +
+                            "(${if (selected.external) "external" else "embedded"}, " +
+                            "id=${selected.format.id}) produced " +
+                            "zero cues while playing for " +
+                            "${CUE_HEAL_WINDOW_MS / 1000} seconds " +
+                            "on ${videoLinkLabel(link)}; " +
+                            if (capReached) {
+                                "cue-heal cap already spent " +
+                                    "($attemptsBefore/3), so no " +
+                                    "further swap was tried."
+                            } else {
+                                "no untried alternate exists " +
+                                    "on this server."
+                            } +
+                            " Stored subtitle choice " +
+                            "unchanged ($subPref)."
                     )
                 }
+            }
+            if (cueHealAttempts < 3) {
+                cueHealAttempts = 3
             }
             cueWatchAccumMs = 0L
             cueWatchLastTickMs = nowMs
@@ -4798,8 +5084,9 @@ private fun PlayerCore(
             com.xanyme.app.data.Diagnostics.record(
                 db, activeSourceName ?: "Unknown source", "",
                 "Playing the stream",
-                "Subtitle cue heal $cueHealAttempts/3: " +
-                    "$fromName → $toName",
+                "Verdict: selected subtitle track gave " +
+                    "no cues — switched $fromName → $toName " +
+                    "(cue heal $cueHealAttempts/3)",
                 "Selected text track $fromName " +
                     "(${if (selected.external) "external" else "embedded"}, " +
                     "id=${selected.format.id}) produced zero cues " +
@@ -5876,6 +6163,9 @@ private fun PlayerCore(
             // Cue heal (row 128): selected-but-dead text
             // track check, same half-second heartbeat.
             checkSubtitleCueHeal()
+            // No-subtitle note (1.22.16): zero text tracks
+            // after the settle window, same heartbeat.
+            checkNoSubtitleNote()
         }
     }
 
@@ -6235,6 +6525,7 @@ private fun PlayerCore(
         cueWatchAccumMs = 0L
         cueWatchLastTickMs = 0L
         cueWatchLastPositionMs = -1L
+        cueDeadNoteTrackKey = null
         subPref = mode
         prefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, mode).apply()
         // The same choice is this show's memory (1.2.0, R5).
@@ -7894,6 +8185,17 @@ private fun PlayerCore(
                     } else {
                         subtitleOptions
                     },
+                    // Server identity for the empty-subtitle
+                    // note (1.22.16): hard flag + effective
+                    // type, so a Dub server with no tracks
+                    // is never labelled hard subs.
+                    hardSubbed = currentLink?.hardSubbed == true,
+                    currentSubType = if (localMode) {
+                        "local"
+                    } else {
+                        currentQualityType
+                            ?: currentLink?.subType ?: ""
+                    },
                     subtitleMode = subPref,
                     onSubtitleMode = { selectSubtitleMode(it) },
                     onSubtitle = { selectSubtitle(it) },
@@ -8450,6 +8752,13 @@ private fun PlayerSettingsPanel(
     audioOptions: List<TrackOption>,
     onAudio: (TrackOption) -> Unit,
     subtitleOptions: List<TrackOption>,
+    // What this server IS (1.22.16), so the empty-subtitle
+    // note can tell built-in hard subs from a server that
+    // carries none: the link's parsed hard flag plus its
+    // effective type ("hard"/"soft"/"dub"/""; "local" for
+    // a downloaded file, which has no Quality servers).
+    hardSubbed: Boolean = false,
+    currentSubType: String = "",
     subtitleMode: String,
     onSubtitleMode: (String) -> Unit,
     onSubtitle: (TrackOption) -> Unit,
@@ -9025,26 +9334,46 @@ private fun PlayerSettingsPanel(
                                     if (!tracksReady) {
                                         "Loading subtitle options…"
                                     } else {
-                                        "No soft subtitles in this " +
-                                            "stream — subtitles may be " +
-                                            "built into the video " +
-                                            "(hard subs)."
+                                        // Honest empty note
+                                        // (1.22.16): built-in
+                                        // only on a hard
+                                        // server; a Dub/Soft/
+                                        // unnamed server with
+                                        // no playable tracks
+                                        // says it carries none
+                                        // and names the Soft/
+                                        // Hard doors.
+                                        // A per-show Off is
+                                        // invisible here (no
+                                        // Off row on an empty
+                                        // list) — name it, so
+                                        // it is never mistaken
+                                        // for a source fault.
+                                        // Hard subs show in
+                                        // the picture either
+                                        // way, so no Off line
+                                        // there.
+                                        (if (subtitleMode == "off" &&
+                                            !hardSubbed &&
+                                            currentSubType != "hard"
+                                        ) {
+                                            "Subtitles are off. "
+                                        } else {
+                                            ""
+                                        }) + noSubtitlePanelNote(
+                                            hardSubbed,
+                                            currentSubType
+                                        )
                                     },
                                     isTv
                                 )
                             }
                         }
                         if (tracksReady && subtitleOptions.isEmpty()) {
-                            // Hard subs: no soft choice exists —
-                            // Off/Auto rows would be fake doors.
-                            // Honest note + Close claimant
+                            // No soft choice exists — Off/Auto
+                            // rows would be fake doors. Honest
+                            // note above + Close claimant
                             // (1.22.8), never a dead OK row.
-                            item {
-                                PlayerSettingsNote(
-                                    "Hard subs (built into the video)",
-                                    isTv
-                                )
-                            }
                             item {
                                 PlayerSettingsRow(
                                     label = "Close",

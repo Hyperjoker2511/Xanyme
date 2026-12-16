@@ -4893,8 +4893,7 @@ fun HeroBanner(
                     // (AniList ~4.75:1) crop-filled into it
                     // was an extreme centre zoom (owner:
                     // One Piece hero badly cropped). Portrait
-                    // poster first, banner only as fallback,
-                    // top-biased so faces/subject survive.
+                    // poster first, banner only as fallback.
                     // 1.22.15 (row 123): cover -> banner ->
                     // title placeholder, never blank, and the
                     // decode is capped INEXACT 720x1080 — the
@@ -4908,6 +4907,34 @@ fun HeroBanner(
                     // anti-blur property without the balloon:
                     // the final image is always this request's
                     // own decode, never the row's small one.
+                    // 1.22.16 (owner photo): even the portrait
+                    // cover crop-filled into 560dp was zoomed
+                    // with the face cut — a 2:3 poster cannot
+                    // fill a ~411x560 box without cropping.
+                    // Same shape rule as the TV portrait
+                    // backdrop (BackdropArtwork): the cover,
+                    // blurred + darkened, crop-fills BEHIND
+                    // (its capped 480x720 INEXACT decode), and
+                    // the sharp poster sits over it whole at
+                    // ContentScale.Fit — no crop, no zoom, on
+                    // either axis. The settle scale rides the
+                    // blurred fill only, so the foreground
+                    // poster is never scaled past its edges.
+                    // Until the blur lands (or if it fails)
+                    // the hero's Pack.Card base shows behind
+                    // the foreground — never a blank hero.
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = artScale.value
+                                scaleY = artScale.value
+                            }
+                    ) {
+                        (stageMedia.coverUrl()
+                            ?: stageMedia.bannerImage)?.let { fillUrl ->
+                            BlurredCoverFill(url = fillUrl)
+                        }
+                    }
                     ArtImageWithFallback(
                         urls = listOf(
                             stageMedia.coverUrl(),
@@ -4916,12 +4943,19 @@ fun HeroBanner(
                         title = stageMedia.titleText(),
                         decodeWidthPx = 720,
                         decodeHeightPx = 1080,
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            scaleX = artScale.value
-                            scaleY = artScale.value
-                        },
-                        placeholderBackground =
-                            com.xanyme.app.ui.components.Pack.Card,
+                        modifier = Modifier.fillMaxSize(),
+                        // Fit + centred: the WHOLE poster is
+                        // visible; the blurred fill takes the
+                        // side/top/bottom remainder.
+                        contentScale = ContentScale.Fit,
+                        alignment = Alignment.Center,
+                        // Transparent, not Pack.Card: an opaque
+                        // placeholder box would hide the
+                        // blurred fill behind the poster. The
+                        // title placeholder still paints over
+                        // the fill while loading / on failure,
+                        // so the never-blank chain is kept.
+                        placeholderBackground = Color.Transparent,
                         placeholderText =
                             com.xanyme.app.ui.components.Pack.Muted,
                         placeholderCacheKey = posterPlaceholderCacheKey(

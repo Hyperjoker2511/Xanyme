@@ -182,7 +182,16 @@ suspend fun exchangeAniListCode(
     code: String,
     onError: (String) -> Unit
 ): String? = withContext(Dispatchers.IO) {
-    if (AniListAuth.clientSecret().isBlank()) {
+    val trimmedCode = code.trim()
+    // Short-code guard (1.22.16): a match-digits-length
+    // string is never a real code — refuse locally, it
+    // never reaches AniList's token endpoint.
+    if (trimmedCode.length < 16) {
+        onError("code too short — not sent to AniList")
+        return@withContext null
+    }
+    val secret = AniListAuth.clientSecret()
+    if (secret.isBlank()) {
         onError("client secret not bundled (owner decision pending)")
         return@withContext null
     }
@@ -190,9 +199,9 @@ suspend fun exchangeAniListCode(
         val form = okhttp3.FormBody.Builder()
             .add("grant_type", "authorization_code")
             .add("client_id", AniListAuth.CLIENT_ID.toString())
-            .add("client_secret", AniListAuth.clientSecret())
+            .add("client_secret", secret)
             .add("redirect_uri", AniListAuth.PIN_PAGE_URL)
-            .add("code", code)
+            .add("code", trimmedCode)
             .build()
         val request = Request.Builder()
             .url("https://anilist.co/api/v2/oauth/token")
@@ -202,14 +211,26 @@ suspend fun exchangeAniListCode(
         viewerClient.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                onError("AniList token exchange HTTP ${response.code}")
+                // AniList's own error words, sanitized
+                // (1.22.16): "HTTP 400" alone told the
+                // viewer nothing. The detail never
+                // carries the code or the secret.
+                val detail = sanitizedAniListError(text, trimmedCode, secret)
+                onError(
+                    "AniList token exchange HTTP ${response.code}" +
+                        if (detail.isBlank()) "" else ": $detail"
+                )
                 return@withContext null
             }
             val token = runCatching {
                 JSONObject(text).optString("access_token")
             }.getOrDefault("")
             if (token.isBlank()) {
-                onError("AniList token exchange returned no token")
+                val detail = sanitizedAniListError(text, trimmedCode, secret)
+                onError(
+                    "AniList token exchange returned no token" +
+                        if (detail.isBlank()) "" else ": $detail"
+                )
                 null
             } else token
         }
@@ -218,6 +239,42 @@ suspend fun exchangeAniListCode(
     } catch (t: Throwable) {
         onError(plainReason(t))
         null
+    }
+}
+
+/**
+ * AniList's OAuth error detail ("error" plus its
+ * description/message), sanitized for status lines and
+ * Diagnostics (1.22.16): the code and the client secret
+ * are redacted wherever they appear, any long
+ * token-shaped run is redacted, only plain punctuation
+ * survives, and the result is length-capped. Empty when
+ * the body carries no usable error text.
+ */
+private fun sanitizedAniListError(
+    body: String,
+    code: String,
+    secret: String
+): String {
+    val root = runCatching { JSONObject(body) }.getOrNull() ?: return ""
+    fun clean(raw: String): String {
+        var text = raw
+        if (code.isNotBlank()) text = text.replace(code, "[redacted]")
+        if (secret.isNotBlank()) text = text.replace(secret, "[redacted]")
+        text = Regex("""[A-Za-z0-9_-]{16,}""").replace(text, "[redacted]")
+        text = Regex("""[^A-Za-z0-9 ._,:;()'’/-]""").replace(text, " ")
+        return Regex("""\s+""").replace(text, " ").trim().take(180)
+    }
+    val error = clean(root.optString("error"))
+    val description = listOf("error_description", "message", "hint")
+        .firstNotNullOfOrNull { field ->
+            clean(root.optString(field)).ifBlank { null }
+        }.orEmpty()
+    return when {
+        error.isNotBlank() && description.isNotBlank() &&
+            description != error -> "$error — $description"
+        error.isNotBlank() -> error
+        else -> description
     }
 }
 
@@ -404,7 +461,8 @@ fun AniListSignInPanel(
                 onCapturedToken(token)
             } else {
                 statusLine = "AniList didn't finish sign-in — " +
-                    "try signing in again"
+                    "try signing in again" +
+                    if (detail.isBlank()) "" else " ($detail)"
                 showWebView = false
                 fallbackVisible = true
                 recordFailure("AniList code exchange failed", detail)

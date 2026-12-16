@@ -37,6 +37,17 @@ import org.json.JSONObject
  * pasted codes over the LAN guarded by nonce + match digits
  * + the TV's confirm-username step — stated plainly on
  * screen as the less private road.
+ *
+ * Scoped per tracker (1.22.16, owner proof): the session
+ * nonce carries an "anilist-"/"mal-" prefix (minted by the
+ * TV panel) and this page shows ONLY that tracker — the
+ * combined AniList+MyAnimeList page confused the match
+ * digits with a code. The page auto-opens the xanyme://
+ * deep link (one big button as the manual road); the
+ * copy-code form hides in a <details> fallback. A code
+ * equal to the match digits, or shorter than 16 chars, is
+ * refused here with plain words and never reaches the
+ * token exchange.
  */
 object QrPairingBus {
     private val _pairUri = MutableStateFlow<String?>(null)
@@ -212,6 +223,49 @@ class QrPairingServer(
     private val seenPayloads = mutableSetOf<String>()
     private var payloadAttempts = 0
 
+    /** Tracker this QR is scoped to, from the nonce prefix
+     *  the TV panel minted; null for a pre-scoping QR. */
+    private val scopedKind: String?
+        get() = when {
+            session.nonce.startsWith("anilist-") -> "anilist"
+            session.nonce.startsWith("mal-") -> "mal"
+            else -> null
+        }
+
+    private fun trackerName(kind: String): String =
+        if (kind == "mal") "MyAnimeList" else "AniList"
+
+    /**
+     * Plain-words refusal for a code that must NEVER reach
+     * the token exchange, or null when the code may proceed.
+     * Checked BEFORE claimPayload so a refused attempt does
+     * not burn the one-shot claim — the viewer can paste
+     * the right code straight after.
+     */
+    private fun codeProblem(kind: String, code: String?): String? {
+        if (kind != "anilist" && kind != "mal") return null
+        val scoped = scopedKind
+        if (scoped != null && kind != scoped) {
+            return "This QR is only for ${trackerName(scoped)} sign-in. " +
+                "For ${trackerName(kind)}, open its sign-in on the TV " +
+                "and scan its own QR. Nothing was sent."
+        }
+        val trimmed = code?.trim().orEmpty()
+        if (trimmed == session.match) {
+            return "Those are the match numbers, not the " +
+                "${trackerName(kind)} code. Approve " +
+                "${trackerName(kind)}, copy the long code it shows, " +
+                "and paste that instead. Nothing was sent."
+        }
+        if (trimmed.length < 16) {
+            return "That code is too short to be the " +
+                "${trackerName(kind)} code. Approve " +
+                "${trackerName(kind)}, copy the whole long code it " +
+                "shows, and paste that instead. Nothing was sent."
+        }
+        return null
+    }
+
     @Synchronized
     private fun claimPayload(kind: String, code: String?, backup: String?): Boolean {
         if (kind !in setOf("anilist", "mal", "backup")) return false
@@ -249,8 +303,14 @@ class QrPairingServer(
                         return text("That QR has expired — make a new one on the TV.", 410)
                     }
                     val kind = obj.optString("kind")
-                    val code = obj.optString("code").ifBlank { null }
+                    val code = obj.optString("code").trim().ifBlank { null }
                     val backup = obj.optString("backup").ifBlank { null }
+                    if (kind !in setOf("anilist", "mal", "backup")) {
+                        return text("That didn't look like a sign-in code — try again.", 400)
+                    }
+                    codeProblem(kind, code)?.let { problem ->
+                        return text(problem, 400)
+                    }
                     if (!claimPayload(kind, code, backup)) {
                         return text("Already sent — check your TV screen.", 409)
                     }
@@ -275,10 +335,15 @@ class QrPairingServer(
                     }
                     val kind = params["kind"]?.firstOrNull().orEmpty()
                     val code = params["code"]?.firstOrNull()?.trim().orEmpty()
-                    if (code.isBlank()) return html("<p>Paste the code first.</p>")
-                    if (kind !in setOf("anilist", "mal") ||
-                        !claimPayload(kind, code, null)
-                    ) {
+                    if (kind !in setOf("anilist", "mal")) {
+                        return html(messageHtml(
+                            "That didn't look like a sign-in code — try again."
+                        ))
+                    }
+                    codeProblem(kind, code)?.let { problem ->
+                        return html(messageHtml(problem))
+                    }
+                    if (!claimPayload(kind, code, null)) {
                         return html("<p>Already sent — check your TV screen.</p>")
                     }
                     onPayload(kind, code, params["state"]?.firstOrNull(), null, false)
@@ -321,36 +386,119 @@ class QrPairingServer(
         return "http://$host:$listeningPort/pair?$q"
     }
 
-    private fun pageHtml(): String {
-        val malUrl = MalAuth.authorizeUrl(session.malPending)
+    /** Plain message page for the browser fallback, with a
+     *  road back to the pairing page (the #copy hash reopens
+     *  the copy-code fallback and skips the app auto-open). */
+    private fun messageHtml(message: String): String {
+        val back = "/pair?nonce=" +
+            java.net.URLEncoder.encode(session.nonce, "UTF-8") + "#copy"
         return """
             <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
             <title>Sign in to Xanyme on TV</title></head>
             <body style="font-family:sans-serif;margin:24px;line-height:1.5">
-            <h2>Sign in to Xanyme on your TV</h2>
-            <p>Check these numbers match your TV: <b style="font-size:28px">${session.match}</b></p>
-            <p><a href="${deepLink()}" style="font-size:20px">Open Xanyme on this phone (easiest)</a></p>
-            <p>No app on this phone? Approve in the browser, copy the code, paste it here.
+            <p style="font-size:18px">$message</p>
+            <p><a href="$back" style="font-size:18px">Back — paste the code again</a></p>
+            </body></html>
+        """.trimIndent()
+    }
+
+    /** The hidden copy-code form for ONE tracker. */
+    private fun copyCodeForm(kind: String): String {
+        val name = trackerName(kind)
+        // Auth URLs are inserted exactly as built elsewhere;
+        // the onclick only remembers that the viewer left via
+        // Approve, so returning reopens this fallback instead
+        // of auto-opening the app over the paste step.
+        // Per-session keys: a later scan of a NEW QR in the
+        // same browser tab must auto-open again, while
+        // returning to THIS page must not.
+        val rememberReturn =
+            "try{sessionStorage.setItem(" +
+                "'xanyme-copy-return-${session.nonce}','1')}catch(e){}"
+        val approveBlock = if (kind == "mal") {
+            val malUrl = MalAuth.authorizeUrl(session.malPending)
+            """
+            <p><a href="$malUrl" onclick="$rememberReturn">Approve MyAnimeList</a>.
+            If it opens Xanyme, use the app road above instead.
+            Otherwise copy the code from the address it lands on,
+            come back here and paste it below.</p>
+            <input type="hidden" name="state" value="${session.malPending.state}">
+            """.trimIndent()
+        } else {
+            """
+            <p><a href="${AniListAuth.AUTHORIZE_URL}" onclick="$rememberReturn">Approve AniList</a>,
+            copy the long code it shows, come back here and paste it below.</p>
+            """.trimIndent()
+        }
+        return """
+            <form method="post" action="/submit">
+              $approveBlock
+              <input type="hidden" name="nonce" value="${session.nonce}">
+              <input type="hidden" name="kind" value="$kind">
+              <input name="code" required minlength="16" autocomplete="off"
+                autocapitalize="none" autocorrect="off" spellcheck="false"
+                placeholder="Paste the long $name code (not the match numbers)"
+                style="width:100%;padding:12px;box-sizing:border-box">
+              <button style="padding:12px 20px;margin-top:8px">Send to TV</button>
+            </form>
+        """.trimIndent()
+    }
+
+    private fun pageHtml(): String {
+        val scoped = scopedKind
+        val heading = if (scoped != null) {
+            "Sign in to ${trackerName(scoped)} on your TV"
+        } else {
+            "Sign in to Xanyme on your TV"
+        }
+        val approveLine = if (scoped != null) {
+            "Then tap Approve ${trackerName(scoped)} there."
+        } else {
+            "Then approve there."
+        }
+        // Scoped QR: ONLY that tracker's form. A pre-scoping
+        // QR (no prefix) keeps both, as it used to.
+        val forms = if (scoped != null) {
+            copyCodeForm(scoped)
+        } else {
+            "<h3>AniList</h3>" + copyCodeForm("anilist") +
+                "<h3>MyAnimeList</h3>" + copyCodeForm("mal")
+        }
+        val link = deepLink()
+        val jsLink = link.replace("\\", "\\\\").replace("'", "\\'")
+        return """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>$heading</title></head>
+            <body style="font-family:sans-serif;margin:24px;line-height:1.5">
+            <h2>$heading</h2>
+            <p>Check these numbers match your TV: <b style="font-size:28px">${session.match}</b><br>
+            These numbers are only for checking — never type them as a code.</p>
+            <p><a href="$link" style="display:block;padding:18px;background:#6d28d9;color:#fff;border-radius:12px;text-align:center;font-size:22px;font-weight:bold;text-decoration:none">Open Xanyme on this phone</a></p>
+            <p style="text-align:center">$approveLine</p>
+            <details id="copy-fallback" style="margin-top:28px">
+            <summary style="font-size:17px;padding:12px 0">No Xanyme app on this phone? Copy the code instead</summary>
+            <p>Approve in the browser, copy the code, paste it here.
             This road sends the one-time code over your home Wi-Fi; the TV still asks you
             to confirm your name before signing in.</p>
-            <h3>AniList</h3>
-            <p><a href="${AniListAuth.AUTHORIZE_URL}">Approve AniList</a>, copy the code it shows.</p>
-            <form method="post" action="/submit">
-              <input type="hidden" name="nonce" value="${session.nonce}">
-              <input type="hidden" name="kind" value="anilist">
-              <input name="code" placeholder="Paste AniList code" style="width:100%;padding:12px">
-              <button style="padding:12px 20px;margin-top:8px">Send to TV</button>
-            </form>
-            <h3>MyAnimeList</h3>
-            <p><a href="$malUrl">Approve MyAnimeList</a>. If it opens Xanyme, use the app road above.
-            Otherwise copy the code from the address it lands on.</p>
-            <form method="post" action="/submit">
-              <input type="hidden" name="nonce" value="${session.nonce}">
-              <input type="hidden" name="kind" value="mal">
-              <input type="hidden" name="state" value="${session.malPending.state}">
-              <input name="code" placeholder="Paste MyAnimeList code" style="width:100%;padding:12px">
-              <button style="padding:12px 20px;margin-top:8px">Send to TV</button>
-            </form>
+            $forms
+            </details>
+            <script>
+            (function(){
+              var d=document.getElementById('copy-fallback');
+              var returning=false;
+              try{
+                returning=sessionStorage.getItem('xanyme-copy-return-${session.nonce}')==='1';
+                if(returning)sessionStorage.removeItem('xanyme-copy-return-${session.nonce}');
+              }catch(e){}
+              if(location.hash==='#copy'||returning){if(d)d.open=true;return;}
+              var opened=false;
+              try{
+                opened=sessionStorage.getItem('xanyme-app-opened-${session.nonce}')==='1';
+                if(!opened)sessionStorage.setItem('xanyme-app-opened-${session.nonce}','1');
+              }catch(e){}
+              if(!opened)setTimeout(function(){window.location.href='$jsLink';},350);
+            })();
+            </script>
             </body></html>
         """.trimIndent()
     }

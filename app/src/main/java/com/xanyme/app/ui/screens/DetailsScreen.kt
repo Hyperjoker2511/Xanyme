@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -67,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -953,7 +955,12 @@ fun DetailsScreen(
     // TvColors.Bg, body in its own LazyColumn below it
     // (1.22.15 collapsing header, owner option C: full
     // header at every tab's top, slim poster/title/tabs bar
-    // while the body scrolls — the poster never cuts off).
+    // while the body scrolls — the poster never cuts off;
+    // 1.22.16: the slim bar latches the moment the body
+    // gains focus, not only after a scroll — the full
+    // header left too small a body viewport, so focused
+    // Sources cards / Related posters reached but cut off
+    // below).
     // Header (poster + "Your progress", pills,
     // title, romaji, 3-line synopsis, 5-stat card, countdown),
     // THREE actions (Resume/Play, Download, Status), the
@@ -973,10 +980,14 @@ fun DetailsScreen(
     val tvDetailsPane: @Composable () -> Unit = {
         val tvContext = androidx.compose.ui.platform.LocalContext.current
         val tvListState = androidx.compose.foundation.lazy.rememberLazyListState()
-        // 1.22.15 collapsing header latch: true once the body
-        // scrolls past a small threshold, and it STAYS slim
-        // until the tabs are landed on / the tab switches
-        // (selectTab + the tab effect below). A pure
+        // 1.22.15 collapsing header latch: true the moment
+        // the body gains focus (1.22.16 — waiting for a
+        // scroll left the focused Sources card / Related
+        // poster cut off under the full header) or scrolls
+        // past a small threshold, and it STAYS slim until
+        // the tabs are landed on / the tab switches while
+        // focus is outside the body (selectTab + the tab
+        // effect below). A pure
         // offset-derived collapse would loop on short tabs
         // (Sources): collapsing grows the body viewport, the
         // scroll clamps back to 0, the header re-expands, the
@@ -1052,10 +1063,14 @@ fun DetailsScreen(
                 tvPlayGate.claim()
             }
         }
-        // Collapse latch (see tvCollapsed): body scroll past
-        // ~36du shrinks the chrome to the slim bar. Expand is
-        // only ever the tab-row landing / tab switch, never
-        // the offset returning to 0 on its own.
+        // Collapse latch backstop (see tvCollapsed): the
+        // body gaining focus collapses immediately (the
+        // LazyColumn's onFocusChanged below); this covers a
+        // body scroll with no focus gain (programmatic
+        // jump / bring-into-view) past ~36du. Expand is
+        // only ever the tab-row landing / a tab switch with
+        // focus outside the body, never the offset
+        // returning to 0 on its own.
         val tvCollapseThresholdPx = with(tvDensity) { du(36f).toPx() }
         LaunchedEffect(tvListState, tvCollapseThresholdPx) {
             androidx.compose.runtime.snapshotFlow {
@@ -1070,22 +1085,31 @@ fun DetailsScreen(
         // Programmatic tab switches bypass selectTab (See
         // sources / Play with no pick -> Sources, Download ->
         // Episodes select mode): same full-header-at-top
-        // reset, so every tab opens with the full poster.
-        // The focus claims those paths issue (picker card,
-        // first episode row) then land at the body top; if
-        // the claimed card sits below the fold, its
-        // bring-into-view scroll re-latches the slim bar.
+        // reset, so every tab opens with the full poster —
+        // UNLESS the body already holds focus (1.22.16).
+        // Those paths claim a body node (picker card, first
+        // episode row) and the claim can land before this
+        // effect runs; expanding then would put the full
+        // header back over the focused card and cut it off
+        // again, with no later focus gain to re-collapse.
+        // Body focus wins either order: claim-after-effect
+        // collapses in onFocusChanged, claim-before-effect
+        // is honoured here. A tab landing (focus on the
+        // tab row, body unfocused) still expands full.
         LaunchedEffect(tab) {
-            tvCollapsed = false
+            if (!tvBodyFocused[0]) {
+                tvCollapsed = false
+            }
             // Same kept job as selectTab's (this effect also
             // fires for a focus-selected tab change): a body
             // focus gain cancels whichever copy is pending,
-            // so the scroll can never dispose the node the
-            // viewer just landed on. Programmatic switches
-            // keep their scroll — no body gain precedes it.
+            // and the job rechecks, so the scroll can never
+            // dispose the node the viewer just landed on.
             tvTabScrollJob[0]?.cancel()
             tvTabScrollJob[0] = scope.launch {
-                runCatching { tvListState.scrollToItem(0) }
+                if (!tvBodyFocused[0]) {
+                    runCatching { tvListState.scrollToItem(0) }
+                }
             }
         }
         // "See sources" (the Episodes empty states): the
@@ -1199,10 +1223,12 @@ fun DetailsScreen(
             // 125): the chrome — full header + actions, or the
             // slim poster/title bar — and the tab row are FIXED
             // above the body list, so the poster can never
-            // scroll or cut off on any tab. Scrolling the body
-            // latches the slim bar (see the latch effect);
-            // landing on the tabs or switching tab restores
-            // the full header with the body back at its top.
+            // scroll or cut off on any tab. The body gaining
+            // focus (or scrolling) latches the slim bar at
+            // once, giving the body the tall viewport its
+            // cards/posters need to show whole (1.22.16);
+            // landing on the tabs restores the full header
+            // with the body back at its top.
             // The tabs are ONE persistent node in both states,
             // so focus survives the collapse/expand.
             Column(modifier = Modifier.fillMaxSize()) {
@@ -1669,23 +1695,57 @@ fun DetailsScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth()
                         .onFocusChanged { state ->
                             tvBodyFocused[0] = state.hasFocus
-                            // Body focus gain cancels a pending
-                            // tab-landing scroll-to-top (see
-                            // tvTabScrollJob): the scroll must
-                            // never complete under a viewer who
-                            // already moved into the body.
                             if (state.hasFocus) {
+                                // Body focus gain cancels a
+                                // pending tab-landing
+                                // scroll-to-top (see
+                                // tvTabScrollJob): the scroll
+                                // must never complete under a
+                                // viewer who already moved
+                                // into the body.
                                 tvTabScrollJob[0]?.cancel()
+                                // 1.22.16: collapse IMMEDIATELY
+                                // on body focus, not after a
+                                // ~36du scroll. Under the full
+                                // header the body viewport is
+                                // ~120-185du of the 540du
+                                // frame — shorter than a
+                                // Sources card stack or a
+                                // Related row — so the focused
+                                // item reached but cut off
+                                // below, and a short tab
+                                // (Sources) might never scroll
+                                // far enough to latch. Slim
+                                // chrome leaves ~400du, so the
+                                // focused item shows whole.
+                                // Focus stays on the same body
+                                // node (only the chrome above
+                                // shrinks); Up to the tabs
+                                // still expands full via
+                                // selectTab. Losing body focus
+                                // (sheet/dialog/select bar)
+                                // never expands on its own.
+                                tvCollapsed = true
                             }
                         },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = maxOf(du(48f), safeFrame.insetHDp.dp),
                         end = maxOf(du(48f), safeFrame.insetHDp.dp),
                         top = du(12f),
+                        // 1.22.16: 32du left the last row
+                        // sitting in the bottom overscan /
+                        // focus-scale zone even when it
+                        // could scroll; 72du (plus the end
+                        // spacer item below) lets the last
+                        // focusable row come fully clear of
+                        // the bottom edge. Mid-list rows
+                        // still render through the padding
+                        // zone while scrolling — it only
+                        // adds room past the end.
                         bottom = if (selectMode && tab == 1) {
                             du(84f)
                         } else {
-                            maxOf(du(32f), safeFrame.insetVDp.dp)
+                            maxOf(du(72f), safeFrame.insetVDp.dp)
                         }
                     ),
                     verticalArrangement = Arrangement.spacedBy(du(12f))
@@ -2435,9 +2495,31 @@ fun DetailsScreen(
                     itemsIndexed(related.chunked(6), key = { i, row -> "relrow-${row.first().second.id}-$i" }) { _, rowEntries ->
                         Row(horizontalArrangement = Arrangement.spacedBy(du(10f))) {
                             for ((edge, node) in rowEntries) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    // 1.22.16 poster cap: width-
+                                    // driven sizing made each
+                                    // poster ~136x204du and the
+                                    // row+title ~233du — taller
+                                    // than the body viewport
+                                    // under the full header, so
+                                    // next-season posters cut off
+                                    // below even when focused.
+                                    // Capped at 112du wide
+                                    // (168du tall at 2:3, in line
+                                    // with Overview's 118x167
+                                    // recommendations) the whole
+                                    // row+title is ~197du and
+                                    // fits the collapsed body
+                                    // (~400du) with the focus
+                                    // scale and bottom room to
+                                    // spare; a narrower column
+                                    // still shrinks it by ratio.
                                     Box(
                                         modifier = Modifier
+                                            .widthIn(max = du(112f))
                                             .fillMaxWidth()
                                             .aspectRatio(2f / 3f)
                                             .clip(RoundedCornerShape(du(8f)))
@@ -2484,7 +2566,8 @@ fun DetailsScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = du(4f))
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(top = du(4f))
                                     )
                                     Text(
                                         edge.relationType?.replace("_", " ")?.lowercase()
@@ -2493,7 +2576,8 @@ fun DetailsScreen(
                                         fontSize = su(9f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = du(1f))
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(top = du(1f))
                                     )
                                 }
                             }
@@ -2502,6 +2586,19 @@ fun DetailsScreen(
                             }
                         }
                     }
+                }
+                // End spacer (1.22.16, every tab): scroll room
+                // past the last item, on top of the 72du
+                // bottom contentPadding, so the last focusable
+                // row (Sources pairing buttons, last Related
+                // row, last episode) can always be brought
+                // fully above the bottom edge / overscan /
+                // select bar instead of resting cut off in
+                // it. Non-focusable: Down from the last row
+                // finds nothing here and focus simply stays —
+                // no trap, and Up/Down/tab paths are unchanged.
+                item(key = "tv-details-end-spacer") {
+                    Spacer(modifier = Modifier.height(du(48f)))
                 }
                 }
             }
