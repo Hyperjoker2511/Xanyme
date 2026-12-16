@@ -53,7 +53,7 @@ import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRestoreFocus
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
-import androidx.compose.ui.focus.focusGroup
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.FocusRequester
 import kotlinx.coroutines.launch
@@ -408,6 +408,7 @@ internal fun BrowseBody(
  * selection carries initial focus and the accent fill, so the
  * viewer lands on where they are. Tapping the scrim dismisses.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun BrowsePickerOverlay(
     title: String,
