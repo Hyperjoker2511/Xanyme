@@ -118,7 +118,7 @@ import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
-import coil.request.Precision
+import coil.size.Precision
 import com.xanyme.app.R
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AppDatabase

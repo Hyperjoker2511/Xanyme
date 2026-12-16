@@ -6,7 +6,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.drawable.BitmapDrawable
 import coil.Coil
 import coil.request.ImageRequest
-import coil.request.Precision
+import coil.size.Precision
 import java.util.Collections
 
 /**

@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.size.Precision
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.DownloadEngine
 import com.xanyme.app.data.DownloadItem

@@ -72,7 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import coil.request.Precision
+import coil.size.Precision
 import com.xanyme.app.data.Media
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
