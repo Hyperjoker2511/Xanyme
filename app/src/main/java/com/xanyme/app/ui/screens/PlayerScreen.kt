@@ -2272,7 +2272,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
  * quality + speed selection, and honest staged errors with a Retry
  * that really re-runs the loader.
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun PlayerCore(
     episodeLabel: String,
@@ -2817,15 +2817,28 @@ private fun PlayerCore(
             return@BackHandler
         }
         if (sourcesOpen) {
-            // The source panel is an overlay in the episodes
-            // panel's family (1.17.0): Back closes it first.
             sourcesOpen = false
+            controlsVisible = true
+            controlsTick++
+            scope.launch { seekGate.claim() }
             return@BackHandler
         }
         if (episodesOpen) {
-            // The episodes panel is the topmost overlay on TV
-            // (spec §5: Back closes panels first).
             episodesOpen = false
+            controlsVisible = true
+            controlsTick++
+            scope.launch { seekGate.claim() }
+            return@BackHandler
+        }
+        if (nextCardVisible) {
+            // Back on Up Next dismisses it and returns
+            // focus to the controls — never stuck, never
+            // exits the player from the card.
+            nextCardStopped = true
+            nextCardVisible = false
+            controlsVisible = true
+            controlsTick++
+            scope.launch { seekGate.claim() }
             return@BackHandler
         }
         if (isTv && skipPillFocused) {
@@ -2846,11 +2859,18 @@ private fun PlayerCore(
             return@BackHandler
         }
         when (PlayerBackDiscipline.onBack(settingsOpen, nextCardVisible)) {
-            PlayerBackAction.CLOSE_PANEL -> settingsOpen = false
+            PlayerBackAction.CLOSE_PANEL -> {
+                settingsOpen = false
+                controlsVisible = true
+                controlsTick++
+                scope.launch { seekGate.claim() }
+            }
             PlayerBackAction.DISMISS_NEXT_CARD -> {
                 nextCardStopped = true
                 nextCardVisible = false
-                scope.launch { controlsAnchorGate.claim() }
+                controlsVisible = true
+                controlsTick++
+                scope.launch { seekGate.claim() }
             }
             PlayerBackAction.EXIT -> onBack()
         }
