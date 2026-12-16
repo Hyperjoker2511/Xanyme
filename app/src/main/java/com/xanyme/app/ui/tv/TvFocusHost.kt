@@ -184,6 +184,7 @@ class TvShellFocusCoordinator {
      * forgets place" class). The page's entry claim enters
      * the page when it registers; Right works from then on.
      */
+    @OptIn(ExperimentalComposeUiApi::class)
     fun activePageHostGateOrDefault(): FocusRequester =
         activePageHostGate?.requesterOrDefault() ?: FocusRequester.Cancel
 

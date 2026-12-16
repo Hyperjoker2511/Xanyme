@@ -553,7 +553,7 @@ fun ArtImageWithFallback(
                 .apply {
                     val ph = placeholderCacheKey
                     if (ph != null && ph != key) {
-                        placeholderMemoryCacheKey(MemoryCache.Key(ph))
+                        placeholderMemoryCacheKey(ph)
                     }
                 }
                 .crossfade(false)
