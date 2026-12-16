@@ -4380,7 +4380,6 @@ private fun TvContinueWatchingCard(
  * card skeletons. Never focusable.
  */
 @Composable
-@Composable
 private fun TvRowError(title: String, onRetry: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Column(modifier = Modifier.padding(horizontal = du(28f), vertical = du(10f))) {
