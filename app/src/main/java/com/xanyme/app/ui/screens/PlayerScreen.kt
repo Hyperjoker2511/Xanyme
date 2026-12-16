@@ -6678,6 +6678,8 @@ private fun PlayerCore(
                 TvEpisodesPanel(
                     episodeNumbers = episodeNumbers,
                     currentEpisode = episodeNumber,
+                    mediaId = mediaId,
+                    coverUrl = coverUrl,
                     rangeIndex = episodeRange,
                     onRange = { episodeRange = it },
                     onSelect = { n ->
@@ -9262,6 +9264,8 @@ private fun TvControlPill(
 private fun TvEpisodesPanel(
     episodeNumbers: List<Int>,
     currentEpisode: Int,
+    mediaId: Int? = null,
+    coverUrl: String? = null,
     rangeIndex: Int,
     onRange: (Int) -> Unit,
     onSelect: (Int) -> Unit,
@@ -9269,6 +9273,17 @@ private fun TvEpisodesPanel(
     onActivity: () -> Unit = {}
 ) {
     val accent = AccentStore.current.color
+    // AniZip thumb/synopsis per episode (1.22.10); empty
+    // map = poster fallback + plain episode rows.
+    var zipEpisodes by remember(mediaId) {
+        mutableStateOf<Map<Int, com.xanyme.app.data.AniZipEpisode>>(emptyMap())
+    }
+    LaunchedEffect(mediaId) {
+        val id = mediaId ?: return@LaunchedEffect
+        if (id > 0) {
+            zipEpisodes = com.xanyme.app.data.AniZip.load(id)
+        }
+    }
     val ranges = remember(episodeNumbers) { episodeNumbers.chunked(50) }
     val safeRange = rangeIndex.coerceIn(0, (ranges.size - 1).coerceAtLeast(0))
     // Initial claim fires ONCE per panel open (1.22.8):
@@ -9311,7 +9326,7 @@ private fun TvEpisodesPanel(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .width(du(520f))
+                .width(du(620f))
                 .background(Color.Black)
                 .panelActivityObserver(onActivity)
                 .focusTrap()
@@ -9512,25 +9527,79 @@ private fun TvEpisodesPanel(
                             .padding(horizontal = du(20f), vertical = du(14f)),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (current) {
-                            Icon(
-                                Icons.Filled.PlayArrow,
-                                contentDescription = "Playing",
-                                tint = if (rowFocused) Color(0xFF0B0B10) else accent,
-                                modifier = Modifier.size(du(20f))
-                            )
-                            Spacer(modifier = Modifier.width(du(10f)))
-                        }
-                        Text(
-                            "Episode $n",
-                            color = if (rowFocused) Color(0xFF0B0B10) else Color.White,
-                            fontSize = su(16f),
-                            fontWeight = if (current || rowFocused) {
-                                androidx.compose.ui.text.font.FontWeight.Bold
-                            } else {
-                                androidx.compose.ui.text.font.FontWeight.Medium
+                        // Thumbnail (AniZip still, poster
+                        // fallback) + title + synopsis;
+                        // focused row expands the synopsis
+                        // readable (1.22.10).
+                        val zip = zipEpisodes[n]
+                        val thumb = zip?.image ?: coverUrl
+                        Box(
+                            modifier = Modifier
+                                .size(width = du(112f), height = du(63f))
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(8f)))
+                                .background(Color.White.copy(alpha = 0.12f))
+                        ) {
+                            if (!thumb.isNullOrBlank()) {
+                                coil.compose.AsyncImage(
+                                    model = thumb,
+                                    contentDescription = null,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
-                        )
+                            if (current) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = "Playing",
+                                    tint = Color.White,
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .size(du(28f))
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(du(14f)))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (zip?.title.isNullOrBlank()) {
+                                    "Episode $n"
+                                } else {
+                                    "Episode $n · ${zip?.title}"
+                                },
+                                color = if (rowFocused) Color(0xFF0B0B10) else Color.White,
+                                fontSize = su(16f),
+                                fontWeight = if (current || rowFocused) {
+                                    androidx.compose.ui.text.font.FontWeight.Bold
+                                } else {
+                                    androidx.compose.ui.text.font.FontWeight.Medium
+                                },
+                                maxLines = if (rowFocused) 2 else 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            val synopsis = zip?.synopsis
+                            if (!synopsis.isNullOrBlank()) {
+                                Text(
+                                    synopsis,
+                                    color = if (rowFocused) {
+                                        Color(0xFF0B0B10).copy(alpha = 0.85f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.72f)
+                                    },
+                                    fontSize = su(if (rowFocused) 14.5f else 13f),
+                                    lineHeight = su(if (rowFocused) 20f else 17f),
+                                    maxLines = if (rowFocused) 6 else 2,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = du(4f))
+                                )
+                            } else if (rowFocused) {
+                                Text(
+                                    "No synopsis for this episode.",
+                                    color = Color(0xFF0B0B10).copy(alpha = 0.7f),
+                                    fontSize = su(13f),
+                                    modifier = Modifier.padding(top = du(4f))
+                                )
+                            }
+                        }
                     }
                 }
             }

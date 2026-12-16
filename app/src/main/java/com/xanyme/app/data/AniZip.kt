@@ -72,6 +72,9 @@ import java.util.concurrent.TimeUnit
 data class AniZipEpisode(
     val title: String?,
     val synopsis: String?,
+    /** TVDB episode still (1.22.10 TV episodes panel);
+     *  null = fall back to the show poster. */
+    val image: String? = null,
     /** ISO `yyyy-MM-dd`, exactly as AniZip states it;
      *  format for display with [aniZipAirDateText]. */
     val airDate: String?
@@ -103,6 +106,7 @@ internal fun parseAniZipMappings(body: String): Map<Int, AniZipEpisode> {
         out[number] = AniZipEpisode(
             title = zipTitle(ep),
             synopsis = zipSynopsis(ep),
+            image = zipString(ep, "image"),
             airDate = zipString(ep, "airDate") ?: zipString(ep, "airdate")
         )
     }
