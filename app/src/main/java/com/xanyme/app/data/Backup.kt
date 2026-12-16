@@ -330,6 +330,30 @@ object BackupStore {
      * upserted over the same key here; nothing is deleted. The
      * file is fully parsed before the first write.
      */
+    /** 1.22.10 QR pairing: the same bundle as a string, for
+     *  the optional one-time phone→TV copy. Tokens are not
+     *  in it (allowlisted prefs only, as always). */
+    suspend fun buildJsonForTransfer(
+        context: Context,
+        db: AppDatabase
+    ): String {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val installed = db.source().all().first()
+            .filter { it.pkg.isNotBlank() }
+            .distinctBy { it.pkg }
+            .map { it.pkg to it.name }
+        return buildJson(
+            library = db.library().all().first(),
+            progress = db.progress().allRows(),
+            picks = db.source().allPicks(),
+            refs = db.sourceShow().allRefs(),
+            prefs = prefs.all.filterKeys { it in RESTORABLE_PREF_KEYS },
+            installedSources = installed,
+            appVersion = UpdateNotice.currentVersion(context),
+            now = System.currentTimeMillis()
+        )
+    }
+
     suspend fun import(context: Context, db: AppDatabase): ImportResult {
         val file = backupFile(context)
         if (!file.exists()) return ImportResult.NoFile
@@ -338,6 +362,16 @@ object BackupStore {
         } catch (e: Exception) {
             return ImportResult.Corrupt
         }
+        return importJson(context, db, text)
+    }
+
+    /** Merge a bundle received over QR pairing (same merge
+     *  rules as file restore: by key, nothing deleted). */
+    suspend fun importJson(
+        context: Context,
+        db: AppDatabase,
+        text: String
+    ): ImportResult {
         val parsed = parse(text) ?: return ImportResult.Corrupt
         // Library writes route through LibraryStore like every
         // other write (1.10.0, sync spec §5.3 gap 3): restored

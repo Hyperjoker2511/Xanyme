@@ -351,6 +351,13 @@ fun TvPageFocusHost(
         var triedKind: TvClaimTargetKind? = null
         var triedGate: FocusGate? = null
         var outcome: TvClaimOutcome? = null
+        // 1.22.10 scroll-then-claim: a last-focused lazy row
+        // that scrolled out of composition carries a restore
+        // action (scroll back to it). Invoke once, wait for
+        // it to attach, then claim it; if it never attaches,
+        // fall through to the always-composed fallback —
+        // never Cancel/stay on the rail.
+        var restoreInvokedAt = 0L
         while (outcome == null) {
             if (coordinator.wasCancelledByUserRailInput(token)) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
@@ -365,7 +372,22 @@ fun TvPageFocusHost(
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.DELIVERED, triedKind, triedGate)
                 break
             }
+            val lastGate = lastFocusedGate.value
+            val restorable = lastGate != null && !lastGate.isAttached &&
+                lastGate.restoreAction != null
+            if (restorable && restoreInvokedAt == 0L) {
+                restoreInvokedAt = SystemClock.uptimeMillis()
+                runCatching { lastGate?.restoreAction?.invoke() }
+            }
+            val restorePending = restorable &&
+                SystemClock.uptimeMillis() - restoreInvokedAt < 1_200L
             val rungGate: FocusGate? = when {
+                // A restorable last-focused row outranks the
+                // preferred entry: returning from the rail
+                // lands back on the row the viewer left.
+                lastGate?.isAttached == true &&
+                    lastGate.restoreAction != null -> lastGate
+                restorePending -> null
                 preferredTargetGate?.isAttached == true ->
                     preferredTargetGate
                 lastFocusedGate.value?.isAttached == true ->
@@ -377,6 +399,7 @@ fun TvPageFocusHost(
                 // the page's first focusable, on Home the
                 // switch pill again).
                 preferredTargetGate != null &&
+                    restoreInvokedAt == 0L &&
                     SystemClock.uptimeMillis() < preferredGraceDeadline ->
                     null
                 fallbackAnchorGate?.isAttached == true ->
@@ -460,14 +483,37 @@ fun TvPageFocusHost(
             .focusRequester(hostGate.requester)
             .focusProperties {
                 enter = {
+                    // Detached but restorable last row: scroll
+                    // it back (its restore claims focus once
+                    // attached); stay this frame, never trap —
+                    // the fallback below is reached on the
+                    // next enter if the row never returns.
+                    val last = lastFocusedGate.value
+                    if (last != null && !last.isAttached &&
+                        last.restoreAction != null
+                    ) {
+                        runCatching { last.restoreAction?.invoke() }
+                        FocusRequester.Cancel
+                    } else {
                     lastFocusedGate.value?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: preferredTargetGate?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: fallbackAnchorGate?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: if (enterFallbackStay) {
-                            FocusRequester.Cancel
+                            // 1.22.10 anti-trap audit: every
+                            // named gate detached (scrolled
+                            // lazy content) must never strand
+                            // the viewer on the rail — the
+                            // framework default inside the
+                            // page is the last resort. The
+                            // explicit ladder above still wins
+                            // whenever a gate is attached, so
+                            // deliberate-only controls are only
+                            // reached when nothing else exists.
+                            FocusRequester.Default
                         } else {
                             FocusRequester.Default
                         }
+                    }
                 }
                 exit = { direction ->
                     if (direction == FocusDirection.Left) {

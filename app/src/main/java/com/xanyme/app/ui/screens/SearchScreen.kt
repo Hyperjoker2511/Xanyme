@@ -90,7 +90,6 @@ import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
-import com.xanyme.app.ui.components.TvKeyboard
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
@@ -846,9 +845,10 @@ private fun TvSearchChip(
  * order — query field → keyboard → chips → results — and Left
  * from the results' first column returns to the keyboard zone
  * by ordinary D-pad travel; the keyboard never traps focus.
- * The query field is a real text field, so the system-keyboard
- * path (hardware keyboard / IME on the field) stays available;
- * the compact keyboard is the default entry.
+ * 1.22.10 (owner correction): ONE keyboard only — the
+ * SYSTEM keyboard. The in-app keyboard is removed; the
+ * query field is a normal editable field, focus/OK opens
+ * the system IME, Back closes it and returns to the field.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -893,10 +893,15 @@ private fun TvSearchContent(
     val reopenGate = remember { FocusGate() }
     var hideTick by remember { mutableStateOf(0) }
     var reopenTick by remember { mutableStateOf(0) }
-    fun hideKeyboard() {
+    var hideReturnsToField by remember { mutableStateOf(false) }
+    fun hideKeyboard(returnToField: Boolean = false) {
+        hideReturnsToField = returnToField
         keyboardVisible = false
         hideTick++
     }
+    val ime = androidx.compose.ui.platform
+        .LocalSoftwareKeyboardController.current
+    var imeOpen by remember { mutableStateOf(false) }
     LaunchedEffect(hideTick) {
         if (hideTick > 0 && !keyboardVisible) {
             // Gate existence mirrors the composed branch
@@ -919,7 +924,11 @@ private fun TvSearchContent(
                     emptyList()
                 }
             )
-            if (!claimFirst ||
+            if (hideReturnsToField) {
+                // Back: keyboard closes, focus returns to
+                // the search field pill.
+                reopenGate.claim()
+            } else if (!claimFirst ||
                 !firstResultGate.claim(timeoutMs = 1_500L)
             ) {
                 reopenGate.claim()
@@ -943,10 +952,15 @@ private fun TvSearchContent(
                     // Back dismisses the keyboard zone (C-B11);
                     // with the zone already gone, Back is the
                     // shell's again and is not consumed here.
-                    if (keyboardVisible && event.key == Key.Back &&
+                    if (imeOpen && event.key == Key.Back &&
                         event.type == KeyEventType.KeyDown
                     ) {
-                        hideKeyboard()
+                        // Back closes the system keyboard and
+                        // returns focus to the search field;
+                        // a second Back is the shell's again.
+                        imeOpen = false
+                        ime?.hide()
+                        fieldGate.tryRequestFocus()
                         true
                     } else {
                         false
@@ -972,6 +986,18 @@ private fun TvSearchContent(
                         value = query,
                         onValueChange = onQueryChange,
                         singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text
+                            .KeyboardOptions(
+                                imeAction = androidx.compose.ui.text.input
+                                    .ImeAction.Search
+                            ),
+                        keyboardActions = androidx.compose.foundation.text
+                            .KeyboardActions(
+                                onSearch = {
+                                    imeOpen = false
+                                    ime?.hide()
+                                }
+                            ),
                         textStyle = androidx.compose.ui.text.TextStyle(
                             color = TvColors.Text,
                             fontSize = su(16f)
@@ -994,6 +1020,8 @@ private fun TvSearchContent(
                                 // the keyboard zone.
                                 if (state.isFocused) {
                                     keyboardVisible = true
+                                    imeOpen = true
+                                    ime?.show()
                                     focusReporter?.invoke(fieldGate)
                                 }
                             }
@@ -1008,12 +1036,12 @@ private fun TvSearchContent(
                         }
                     )
                     Spacer(modifier = Modifier.height(du(16f)))
-                    TvKeyboard(
-                        onChar = { ch -> onQueryChange(query + ch) },
-                        onDelete = { onQueryChange(query.dropLast(1)) },
-                        onDone = { hideKeyboard() }
+                    Text(
+                        "Press OK on the search box to type with the TV keyboard. Back closes it.",
+                        color = TvColors.Tertiary,
+                        fontSize = su(13f),
+                        modifier = Modifier.padding(bottom = du(12f))
                     )
-                    Spacer(modifier = Modifier.height(du(16f)))
                     // Filter chips under the keyboard (height
                     // 24u, radius 8u, 12u): the tree's existing
                     // search filters, re-homed — kind, genres,

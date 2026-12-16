@@ -257,6 +257,8 @@ fun MalSignInPanel(
     val busRedirect by MalRedirectBus.redirects.collectAsState()
     LaunchedEffect(busRedirect) {
         val r = busRedirect ?: return@LaunchedEffect
+        // QR pairing owns this redirect (forward to TV).
+        if (com.xanyme.app.data.QrPairingBus.phoneActive) return@LaunchedEffect
         MalRedirectBus.consume()
         // A stale redirect (panel opened long after the code
         // landed) is dropped silently — exchanging it could

@@ -905,6 +905,12 @@ class FocusGate {
     private val focusedFlow = MutableStateFlow(false)
     val isFocused: Boolean get() = focusedFlow.value
 
+    // 1.22.10: scroll-then-claim restore for lazy rows. When
+    // this gate's row has scrolled out of composition, the
+    // page host invokes this (scroll the list back to the
+    // row) instead of treating the detached gate as a trap.
+    var restoreAction: (() -> Unit)? = null
+
     fun noteFocusChanged(focused: Boolean) {
         focusedFlow.value = focused
     }

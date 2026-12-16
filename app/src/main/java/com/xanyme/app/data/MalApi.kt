@@ -111,11 +111,45 @@ object MalApi {
      * [verifier] is the exact string sent as code_challenge.
      * No client secret exists (android-type registration).
      */
+    /** Exchange + prove WITHOUT saving (1.22.10 QR: the TV
+     *  confirms the username before storing its own tokens). */
+    data class Exchanged(
+        val tokens: Tokens,
+        val userId: Int,
+        val username: String
+    )
+
+    suspend fun exchangeCode(
+        code: String,
+        verifier: String
+    ): Pair<Exchanged?, SignInResult.Failed?> {
+        val context: Context? = null
+        return exchangeCodeInternal(context, code, verifier, save = false)
+    }
+
     suspend fun exchangeCodeAndSignIn(
         context: Context,
         code: String,
         verifier: String
-    ): SignInResult = withContext(Dispatchers.IO) {
+    ): SignInResult {
+        val (exchanged, failed) =
+            exchangeCodeInternal(context, code, verifier, save = true)
+        return if (exchanged != null) {
+            SignInResult.Ok(exchanged.userId, exchanged.username)
+        } else {
+            failed ?: SignInResult.Failed(
+                "MyAnimeList didn't accept that sign-in — try again",
+                "exchange returned neither tokens nor failure"
+            )
+        }
+    }
+
+    private suspend fun exchangeCodeInternal(
+        context: Context?,
+        code: String,
+        verifier: String,
+        save: Boolean
+    ): Pair<Exchanged?, SignInResult.Failed?> = withContext(Dispatchers.IO) {
         val form = FormBody.Builder()
             .add("client_id", MalAuth.CLIENT_ID)
             .add("grant_type", "authorization_code")
@@ -125,7 +159,7 @@ object MalApi {
             .build()
         val tokens = when (val result = postToken(form)) {
             is TokenResult.Ok -> result.tokens
-            is TokenResult.Failed -> return@withContext SignInResult.Failed(
+            is TokenResult.Failed -> return@withContext null to SignInResult.Failed(
                 plainLine = when (result.errorCategory) {
                     "invalid_grant" ->
                         "That MyAnimeList sign-in code had already " +
@@ -155,20 +189,22 @@ object MalApi {
         val userId = meJson?.optInt("id", 0) ?: 0
         val username = meJson?.optString("name").orEmpty()
         if (me.httpStatus !in 200..299 || userId <= 0 || username.isBlank()) {
-            return@withContext SignInResult.Failed(
+            return@withContext null to SignInResult.Failed(
                 plainLine = "MyAnimeList didn't confirm the sign-in — try again",
                 detail = "GET /users/@me answered HTTP ${me.httpStatus ?: "none"}"
             )
         }
-        MalAuth.saveSession(
-            context = context,
-            accessToken = tokens.accessToken,
-            refreshToken = tokens.refreshToken,
-            expiresInSeconds = tokens.expiresInSeconds,
-            userId = userId,
-            username = username
-        )
-        SignInResult.Ok(userId, username)
+        if (save && context != null) {
+            MalAuth.saveSession(
+                context = context,
+                accessToken = tokens.accessToken,
+                refreshToken = tokens.refreshToken,
+                expiresInSeconds = tokens.expiresInSeconds,
+                userId = userId,
+                username = username
+            )
+        }
+        Exchanged(tokens, userId, username) to null
     }
 
     private sealed interface TokenResult {

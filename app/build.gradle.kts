@@ -24,8 +24,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 63
-        versionName = "1.22.9"
+        versionCode = 64
+        versionName = "1.22.10"
         // ARM only (owner's ruling 2026-12-15: "Remove x86"):
         // arm64-v8a for phones, armeabi-v7a for the Jio box.
         // x86/x86_64 removed before the 1.18.0 build.
@@ -224,6 +224,8 @@ dependencies {
     // sampled extension calls its serve/start/newFixedLengthResponse
     // surface without bundling it.
     implementation("org.nanohttpd:nanohttpd:2.3.1")
+    // ZXing core (Apache-2.0, 1.22.10): draws the TV sign-in QR only.
+    implementation("com.google.zxing:core:3.5.3")
     // QuickJS — the real app.cash.quickjs JNI engine; one sampled
     // extension calls QuickJs.create/evaluate/set without bundling it.
     // The 0.9.2 AAR ships jni/armeabi-v7a/libquickjs.so, so the 32-bit

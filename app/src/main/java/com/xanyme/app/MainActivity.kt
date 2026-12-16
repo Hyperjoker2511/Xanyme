@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -193,6 +194,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         intent.data?.toString()?.let {
             com.xanyme.app.data.MalRedirectBus.publish(it)
+            com.xanyme.app.data.QrPairingBus.publish(it)
         }
     }
 
@@ -200,6 +202,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         intent?.data?.toString()?.let {
             com.xanyme.app.data.MalRedirectBus.publish(it)
+            com.xanyme.app.data.QrPairingBus.publish(it)
         }
         // Fresh-launch reset (1.17.10 — the nav-trap round):
         // a genuinely fresh Activity (no saved state) starts
@@ -403,6 +406,18 @@ class MainActivity : ComponentActivity() {
                 ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     XanymeApp(db)
+                    // Phone side of TV QR sign-in (1.22.10):
+                    // scanning the TV QR opens this panel.
+                    val pairUri by com.xanyme.app.data.QrPairingBus
+                        .pairUri.collectAsState()
+                    pairUri?.let { uri ->
+                        com.xanyme.app.ui.screens.QrPhonePanel(
+                            uriText = uri,
+                            onDismiss = {
+                                com.xanyme.app.data.QrPairingBus.consume()
+                            }
+                        )
+                    }
                     // The cold-launch branded moment (1.7.0): an
                     // overlay on the first composition — the app
                     // composes and loads underneath it, and the

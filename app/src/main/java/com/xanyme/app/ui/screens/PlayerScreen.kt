@@ -442,8 +442,18 @@ internal fun skipPillVisible(
     chromeWanted: Boolean,
     hasActiveSkip: Boolean,
     autoSkip: Boolean,
-    overlayOpen: Boolean
-): Boolean = chromeWanted && hasActiveSkip && !autoSkip && !overlayOpen
+    overlayOpen: Boolean,
+    // 1.22.10 owner rule: Skip Intro/Outro appears on the
+    // fullscreen picture by itself for 10 seconds when the
+    // segment starts (even with controls off), then
+    // disappears; after that window it lives in the
+    // controls — tap/OK shows controls + Skip together,
+    // tap off hides both. [baseBlocked] = lock/PiP/loading/
+    // error/resume, which outrank even the auto window.
+    inAutoWindow: Boolean = false,
+    baseBlocked: Boolean = false
+): Boolean = hasActiveSkip && !autoSkip && !overlayOpen &&
+    !baseBlocked && (chromeWanted || inAutoWindow)
 
 /** Plain group name for a sub-type ("" = the source didn't say). */
 internal fun subTypeLabel(subType: String): String = when (subType) {
@@ -2262,6 +2272,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
  * quality + speed selection, and honest staged errors with a Retry
  * that really re-runs the loader.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun PlayerCore(
     episodeLabel: String,
@@ -2491,6 +2502,10 @@ private fun PlayerCore(
     // keeps rendering it after the play head leaves the
     // interval (the live value is already null by then).
     var lastSkip by remember { mutableStateOf<com.xanyme.app.data.SkipInterval?>(null) }
+    // 1.22.10 skip auto window (10 s from segment start).
+    var skipAutoWindow by remember { mutableStateOf(false) }
+    var skipWindowKey by remember { mutableStateOf<String?>(null) }
+    val skipGate = remember { FocusGate() }
     val seekGate = remember { FocusGate() }
     // TV top row (1.22.9): Lock/Fit/Speed live above the
     // seek bar, reached by Up from it (Option A layout);
@@ -2796,6 +2811,17 @@ private fun PlayerCore(
             // The episodes panel is the topmost overlay on TV
             // (spec §5: Back closes panels first).
             episodesOpen = false
+            return@BackHandler
+        }
+        if (isTv && skipPillFocused) {
+            // Back on Skip returns to the seek bar (controls
+            // up) or the anchor (fullscreen window) — it
+            // never exits the player from the pill.
+            skipPillFocused = false
+            scope.launch {
+                if (controlsVisible) seekGate.claim()
+                else controlsAnchorGate.claim()
+            }
             return@BackHandler
         }
         if (isTv && tvPillFocused && controlsVisible && !nextCardVisible) {
@@ -4972,6 +4998,36 @@ private fun PlayerCore(
             if (controlsVisible) seekGate.claim()
         }
     }
+    // Auto window: starts once per segment, 10 s, then the
+    // pill only rides the controls. TV focus is claimed
+    // ONLY at window start with controls hidden (easy OK);
+    // never after the window. Window end hands focus back
+    // to the anchor/seek so it never dies with the pill.
+    LaunchedEffect(activeSkip?.let { "${it.type}:${it.startSec}:${it.endSec}" }) {
+        val iv = activeSkip
+        if (iv == null) {
+            skipAutoWindow = false
+            skipWindowKey = null
+            return@LaunchedEffect
+        }
+        val key = "${iv.type}:${iv.startSec}:${iv.endSec}"
+        if (key == skipWindowKey) return@LaunchedEffect
+        skipWindowKey = key
+        if (autoSkipFor(iv.type)) return@LaunchedEffect
+        skipAutoWindow = true
+        if (isTv && !controlsVisible && !screenLocked &&
+            !settingsOpen && !sourcesOpen && !episodesOpen &&
+            !nextCardVisible
+        ) {
+            skipGate.claim(1_500L)
+        }
+        delay(10_000L)
+        skipAutoWindow = false
+        if (skipPillFocused && !controlsVisible) {
+            skipPillFocused = false
+            if (isTv) controlsAnchorGate.claim()
+        }
+    }
     // Auto-skip (Round 1): with the Settings switch on, entering
     // a matched opening/ending segment seeks straight to its end
     // — once per segment per episode open, only while actually
@@ -5057,7 +5113,7 @@ private fun PlayerCore(
         if (!chromeWanted) tvPillFocused = false
     }
     LaunchedEffect(chromeWanted) {
-        if (!chromeWanted && skipPillFocused) {
+        if (!chromeWanted && skipPillFocused && !skipAutoWindow) {
             skipPillFocused = false
             if (isTv && !settingsOpen && !sourcesOpen &&
                 !episodesOpen && !nextCardVisible &&
@@ -5149,7 +5205,7 @@ private fun PlayerCore(
         // interval; the pill now hides WITH the controls, so
         // the anchor parks (and takes focus off the exiting
         // pill) even inside an intro/outro.
-        anchorParked = !controlsVisible && !screenLocked && !settingsOpen && !sourcesOpen && !episodesOpen &&
+        anchorParked = !controlsVisible && !skipAutoWindow && !screenLocked && !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible &&
             resumePrompt == null && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
@@ -5821,6 +5877,30 @@ private fun PlayerCore(
             // them in the seek row; the phone gets its own row
             // under a full-width seek bar (1.18.3 audit: in one
             // row the seek slider was crushed to ~100dp).
+            // 1.22.10 clean labelled bottom row: every door
+            // is icon + plain label, same height, balanced.
+            val doorChip: @Composable (
+                androidx.compose.ui.graphics.vector.ImageVector,
+                String, () -> Unit
+            ) -> Unit = { icon, label, onClick ->
+                Box(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .clickable { onClick() }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(label, color = Color.White, fontSize = 13.5.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            maxLines = 1, softWrap = false)
+                    }
+                }
+            }
             val quickDoors: @Composable () -> Unit = {
                 // Audio / Subtitles quick doors (1.5.0): the two
                 // choices a viewer reaches for mid-episode open
@@ -5828,25 +5908,16 @@ private fun PlayerCore(
                 // section — the panel, its focus restore and its
                 // track logic are reused verbatim; these are
                 // doors, not a second implementation.
-                IconButton(
-                    onClick = { settingsSection = "audio"; settingsOpen = true },
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                ) {
-                    Icon(Icons.Filled.Audiotrack, contentDescription = "Audio tracks", tint = Color.White)
+                doorChip(Icons.Filled.Audiotrack, "Audio") {
+                    settingsSection = "audio"; settingsOpen = true
                 }
-                IconButton(
-                    onClick = { settingsSection = "subs"; settingsOpen = true },
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                ) {
-                    Icon(Icons.Filled.Subtitles, contentDescription = "Subtitles", tint = Color.White)
+                doorChip(Icons.Filled.Subtitles, "Subs") {
+                    settingsSection = "subs"; settingsOpen = true
                 }
                 // Quality quick door (1.22.6): opens ONLY the
                 // quality section, like Audio/Subtitles.
-                IconButton(
-                    onClick = { settingsSection = "quality"; settingsOpen = true },
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                ) {
-                    Icon(Icons.Filled.HighQuality, contentDescription = "Quality", tint = Color.White)
+                doorChip(Icons.Filled.HighQuality, "Quality") {
+                    settingsSection = "quality"; settingsOpen = true
                 }
                 // Source quick door (1.17.0, spec §4): the phone
                 // bottom bar's quick-door row (Audio / Subtitles /
@@ -5855,11 +5926,8 @@ private fun PlayerCore(
                 // restructuring was needed, so the switcher is
                 // NOT TV-only.
                 if (switchLoader != null && sourceOptions.size > 1) {
-                    IconButton(
-                        onClick = { sourcesOpen = true },
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(Icons.Filled.SwapHoriz, contentDescription = "Source", tint = Color.White)
+                    doorChip(Icons.Filled.SwapHoriz, "Source") {
+                        sourcesOpen = true
                     }
                 }
                 // Full screen (1.12.0, phone only): the button
@@ -5868,16 +5936,11 @@ private fun PlayerCore(
                 // it drives. TV never composes it (a TV is
                 // already the whole screen).
                 if (!isTv) {
-                    IconButton(
-                        onClick = { fullScreen = !fullScreen },
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(
-                            if (fullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                            contentDescription = if (fullScreen) "Exit full screen" else "Full screen",
-                            tint = Color.White
-                        )
-                    }
+                    doorChip(
+                        if (fullScreen) Icons.Filled.FullscreenExit
+                        else Icons.Filled.Fullscreen,
+                        if (fullScreen) "Exit full" else "Full"
+                    ) { fullScreen = !fullScreen }
                 }
             }
             // Bottom bar — ONE full-width seek bar with the times
@@ -5923,6 +5986,17 @@ private fun PlayerCore(
                             activeTrackColor = MaterialTheme.colorScheme.primary,
                             inactiveTrackColor = Color.White.copy(alpha = 0.30f)
                         ),
+                        // Normal thumb (1.22.10): small round,
+                        // not the oversized default.
+                        thumb = {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .border(2.dp, Color.White, androidx.compose.foundation.shape.CircleShape)
+                            )
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             // The seek bar is the controls' focus home
@@ -6099,7 +6173,15 @@ private fun PlayerCore(
                     } else {
                         Spacer(modifier = Modifier.width(1.dp))
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            androidx.compose.foundation.layout.Arrangement
+                                .spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(
+                            androidx.compose.foundation.rememberScrollState()
+                        )
+                    ) {
                         quickDoors()
                     }
                 }
@@ -6662,7 +6744,10 @@ private fun PlayerCore(
                 hasActiveSkip = activeSkip != null,
                 autoSkip = autoSkipFor(activeSkip?.type),
                 overlayOpen = nextCardVisible || settingsOpen ||
-                    episodesOpen || sourcesOpen
+                    episodesOpen || sourcesOpen,
+                inAutoWindow = skipAutoWindow,
+                baseBlocked = screenLocked || inPip || loading ||
+                    streamError != null || resumePrompt != null
             ),
             enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
                 slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
@@ -6677,10 +6762,12 @@ private fun PlayerCore(
                     if (isTv) {
                         Modifier.padding(
                             end = maxOf(du(40f), LocalTvSafeFrame.current.insetHDp.dp),
-                            bottom = du(120f)
+                            bottom = du(176f)
                         )
                     } else {
-                        Modifier.padding(end = sidePad, bottom = 96.dp)
+                        // Above the bottom bar/seek — never
+                        // overlapping it (1.22.10).
+                        Modifier.padding(end = sidePad, bottom = 184.dp)
                     }
                 )
         ) {
@@ -6704,6 +6791,10 @@ private fun PlayerCore(
                 if (iv != null) {
                     TvSkipPill(
                         label = iv.label,
+                        gate = skipGate,
+                        seekGate = seekGate,
+                        anchorGate = controlsAnchorGate,
+                        controlsVisible = controlsVisible,
                         // 1.17.9: NO focus claim on appear —
                         // the pill used to seize focus the
                         // moment a song started, so the
@@ -8106,7 +8197,7 @@ private fun PlayerSettingsPanel(
                     if (hasPrev) {
                         item {
                             PlayerSettingsRow(
-                                label = "Previous episode",
+                                label = "Prev",
                                 selected = false,
                                 isTv = isTv,
                                 claimFocus = false,
@@ -8797,7 +8888,7 @@ private fun TvChromeBottomBar(
                 )
                 TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes, seekGate = seekGate)
                 TvControlPill(label = "Audio", icon = Icons.Filled.Audiotrack, onClick = onAudio, seekGate = seekGate)
-                TvControlPill(label = "Subs", icon = Icons.Filled.Subtitles, onClick = onSubtitles, seekGate = seekGate)
+                TvControlPill(label = "Subtitles", icon = Icons.Filled.Subtitles, onClick = onSubtitles, seekGate = seekGate)
                 TvControlPill(label = "Quality", icon = Icons.Filled.HighQuality, onClick = onQuality, seekGate = seekGate)
                 // 1.22.2: a real Settings gear pill on TV —
                 // the panel was only reachable through
@@ -8808,7 +8899,7 @@ private fun TvChromeBottomBar(
                     TvControlPill(label = "Previous episode", icon = Icons.Filled.SkipPrevious, onClick = onPrevEpisode, seekGate = seekGate, isLast = onNextEpisode == null && onSource == null)
                 }
                 if (onNextEpisode != null) {
-                    TvControlPill(label = "Next episode", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = onSource == null)
+                    TvControlPill(label = "Next", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = onSource == null)
                 }
                 if (onSource != null) {
                     TvControlPill(label = sourceLabel ?: "Source", icon = Icons.Filled.SwapHoriz, onClick = onSource, seekGate = seekGate, isLast = true)
@@ -8853,9 +8944,9 @@ private fun TvSeekBar(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val trackH = if (focused) du(12f) else du(6f)
-    val thumbR = if (focused) du(12f) else du(8f)
-    val overlayR = if (focused) du(20f) else du(14f)
+    val trackH = if (focused) du(8f) else du(6f)
+    val thumbR = if (focused) du(9f) else du(8f)
+    val overlayR = if (focused) du(14f) else du(12f)
     val ringW = if (focused) du(4.5f) else du(2f)
     Box(
         modifier = modifier
@@ -8945,7 +9036,7 @@ private fun TvSeekBar(
                 // distance, not a hairline circle.
                 drawCircle(
                     color = Color.White.copy(alpha = 0.22f),
-                    radius = (overlayR * 1.6f).toPx(),
+                    radius = (overlayR * 1.3f).toPx(),
                     center = androidx.compose.ui.geometry.Offset(thumbX, cy)
                 )
                 drawCircle(
@@ -9853,10 +9944,15 @@ private fun PhoneSourcesPanel(
  * bar if the pill genuinely holds it when the song ends.
  */
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun TvSkipPill(
     label: String,
     onFocusChange: (Boolean) -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    gate: FocusGate? = null,
+    seekGate: FocusGate? = null,
+    anchorGate: FocusGate? = null,
+    controlsVisible: Boolean = true
 ) {
     var focused by remember { mutableStateOf(false) }
     val accent = AccentStore.current.color
@@ -9879,6 +9975,18 @@ private fun TvSkipPill(
                 if (focused) Color.White else Color.White.copy(alpha = 0.38f),
                 shape
             )
+            .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
+            .focusProperties {
+                // Down/Up leave to seek (controls up) or the
+                // anchor (fullscreen window) — no trap.
+                val back = if (controlsVisible) seekGate else anchorGate
+                down = back?.requesterOrDefault()
+                    ?: FocusRequester.Cancel
+                up = back?.requesterOrDefault()
+                    ?: FocusRequester.Cancel
+                left = FocusRequester.Cancel
+                right = FocusRequester.Cancel
+            }
             .onFocusChanged {
                 focused = it.isFocused
                 onFocusChange(it.isFocused || it.hasFocus)

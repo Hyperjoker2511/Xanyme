@@ -2784,6 +2784,10 @@ private fun TvHomeHeader(
     )
     Row(
         modifier = modifier
+            // 1.22.10: symmetric pill — fixed width, two
+            // equal halves inside the border, indicator
+            // exactly one half.
+            .width(du(380f))
             .graphicsLayer { alpha = pillAlpha }
             .background(
                 Color.Black.copy(alpha = 0.78f),
@@ -2831,7 +2835,8 @@ private fun TvHomeHeader(
             onClick = { onSelect(0) },
             onSwitchToOther = { switchTo(1) },
             onBackReturn = onBackReturn,
-            onBounds = { bounds0 = it }
+            onBounds = { bounds0 = it },
+            modifier = Modifier.weight(1f)
         )
         TvHeaderTab(
             label = "Source Catalogue",
@@ -2847,7 +2852,8 @@ private fun TvHomeHeader(
             onClick = { onSelect(1) },
             onSwitchToOther = { switchTo(0) },
             onBackReturn = onBackReturn,
-            onBounds = { bounds1 = it }
+            onBounds = { bounds1 = it },
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -2868,7 +2874,8 @@ private fun TvHeaderTab(
     onClick: () -> Unit,
     onSwitchToOther: () -> Unit,
     onBackReturn: () -> Unit = {},
-    onBounds: (IntRect) -> Unit = {}
+    onBounds: (IntRect) -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     // 1.22.5: Back while a pill segment is focused returns
     // to content (hero Play / Source list) instead of
@@ -2897,7 +2904,7 @@ private fun TvHeaderTab(
         targetValue = if (selected) {
             AccentStore.onColor
         } else {
-            Color.White.copy(alpha = 0.75f)
+            Color.White.copy(alpha = 0.92f)
         },
         animationSpec = TvMotion.move(TvMotion.Duration.Short),
         label = "headerTabTextColor"
@@ -2907,7 +2914,7 @@ private fun TvHeaderTab(
     // old snap fill read as a jump, not a slide). Ring
     // fades on the same clock. Reduced motion snaps.
     val focusScale by animateFloatAsState(
-        targetValue = if (focused) 1.1f else 1f,
+        targetValue = if (focused) 1.03f else 1f,
         animationSpec = TvMotion.move(TvMotion.Duration.Short),
         label = "headerTabFocusScale"
     )
@@ -2917,7 +2924,8 @@ private fun TvHeaderTab(
         label = "headerTabRingAlpha"
     )
     Box(
-        modifier = Modifier
+        modifier = modifier
+            .height(du(44f))
             .onGloballyPositioned { coords ->
                 val pos = coords.positionInParent()
                 onBounds(
@@ -2960,9 +2968,19 @@ private fun TvHeaderTab(
                 }
             }
             .clip(RoundedCornerShape(percent = 50))
+            .background(
+                // Focused-but-unselected reads as focus
+                // (pale fill + white ring), selected as
+                // solid accent — never the same signal.
+                if (focused && !selected) {
+                    Color.White.copy(alpha = 0.20f)
+                } else {
+                    Color.Transparent
+                }
+            )
             .border(
-                4.dp,
-                Color.Black.copy(alpha = ringAlpha),
+                3.dp,
+                Color.White.copy(alpha = ringAlpha),
                 RoundedCornerShape(percent = 50)
             )
             .focusGate(target)
@@ -3035,7 +3053,9 @@ private fun TvHeaderTab(
             color = textColor,
             fontSize = su(TvHomeSpec.TAB_TEXT),
             fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.SemiBold,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
     }
 }

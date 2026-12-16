@@ -41,8 +41,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,7 +69,9 @@ import com.xanyme.app.data.V1_SHORTLIST
 import com.xanyme.app.data.catalogueAvailable
 import com.xanyme.app.data.sourceIdentityKey
 import com.xanyme.app.data.userReason
+import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -615,6 +620,45 @@ fun SourcesScreen(
     // (the behaviour the screen shipped with).
     val installClaimsFocus = claimInitialFocus && isTv && guidanceVisible && nothingInstalled && firstStartHereId != null
 
+    // 1.22.10 catalogue focus (rows 85-86): the header is
+    // FIXED outside the LazyColumn, Refresh is the entry
+    // gate (never the search field — no keyboard on entry),
+    // search is reached deliberately and only OK/tap opens
+    // the keyboard, and every row reports its gate (with a
+    // scroll-then-claim restore) as the page's last-focused.
+    val focusReporter = LocalTvFocusReporter.current
+    val refreshGate = entryGate ?: remember { FocusGate() }
+    val searchGate = remember { FocusGate() }
+    var searchEditing by remember { mutableStateOf(false) }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    if (isTv && searchEditing) {
+        androidx.activity.compose.BackHandler {
+            searchEditing = false
+            keyboard?.hide()
+        }
+    }
+    val rowGates = remember { mutableMapOf<String, FocusGate>() }
+    fun rowGate(key: String): FocusGate = rowGates.getOrPut(key) { FocusGate() }
+    var lastRestoreAt by remember { mutableStateOf(0L) }
+    fun reportRow(gate: FocusGate, lazyIndex: Int) {
+        gate.restoreAction = {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastRestoreAt > 700L) {
+                lastRestoreAt = now
+                scope.launch {
+                    runCatching { listState.scrollToItem(lazyIndex.coerceAtLeast(0)) }
+                    gate.claim(1_500L)
+                }
+            }
+        }
+        focusReporter?.invoke(gate)
+    }
+    // Lazy index of the first installed row / available row,
+    // for scroll-then-claim restores.
+    val installedBase = (if (loadErrors.isNotEmpty()) 1 else 0) +
+        (if (guidanceVisible) 1 else 0) + 1 +
+        (if (updatePkgs.isNotEmpty()) 1 else 0)
+
     // 1.22.8 (row 79): pull down = the same refresh() the
     // Refresh button calls (button kept, both faces; TV
     // wrapper is a pass-through). Guarded while a check is
@@ -632,14 +676,9 @@ fun SourcesScreen(
             }
         }
     ) {
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 0.dp else 130.dp
-        )
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = sidePad)
     ) {
-        item {
             if (isTv) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
@@ -661,6 +700,20 @@ fun SourcesScreen(
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.height(48.dp)
+                            .focusGate(refreshGate)
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    focusReporter?.invoke(refreshGate)
+                                }
+                            }
+                            .focusProperties {
+                                // Entry chain: Down to search,
+                                // Up stays (pill is reached by
+                                // Back / host, never a trap),
+                                // Left exits to rail via host.
+                                down = searchGate.requesterOrDefault()
+                                up = FocusRequester.Cancel
+                            }
                             .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus)
                             .tvFocus(true, RoundedCornerShape(24.dp))
                     ) {
@@ -686,6 +739,7 @@ fun SourcesScreen(
                     }
                     Box(
                         modifier = Modifier.height(44.dp)
+                            .focusGate(refreshGate)
                             .clip(RoundedCornerShape(50))
                             .background(
                                 MaterialTheme.colorScheme.primary
@@ -704,8 +758,6 @@ fun SourcesScreen(
                     }
                 }
             }
-        }
-        item {
             // Refresh result, plainly (1.22.7): checking / updates
             // waiting / up to date / failed — never silent.
             Text(
@@ -728,15 +780,16 @@ fun SourcesScreen(
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
-        }
         // Catalogue search (1.2.0, item 6c): a standard text
         // field — tapping it opens the TV's own keyboard, the
         // way every Android TV app searches. Typing filters the
         // installed rows and the catalogue below.
-        item {
             androidx.compose.material3.OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
+                // TV: focus alone never opens the keyboard;
+                // OK on the field starts editing (row 86).
+                readOnly = isTv && !searchEditing,
                 placeholder = { Text("Search sources…") },
                 leadingIcon = {
                     androidx.compose.material3.Icon(
@@ -765,15 +818,52 @@ fun SourcesScreen(
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
                     .height(52.dp)
+                    .focusGate(searchGate)
+                    .onFocusChanged { state ->
+                        if (state.isFocused) {
+                            focusReporter?.invoke(searchGate)
+                        } else if (isTv) {
+                            searchEditing = false
+                        }
+                    }
                     .then(
-                        if (entryGate != null) {
-                            Modifier.focusGate(entryGate)
+                        if (isTv) {
+                            Modifier.onPreviewKeyEvent { event ->
+                                val ok = event.key ==
+                                    androidx.compose.ui.input.key.Key.DirectionCenter ||
+                                    event.key ==
+                                    androidx.compose.ui.input.key.Key.Enter
+                                if (ok && event.type ==
+                                    androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                                    !searchEditing
+                                ) {
+                                    searchEditing = true
+                                    keyboard?.show()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                         } else {
                             Modifier
                         }
                     )
+                    .focusProperties {
+                        // Wired chain (1.22.10): Up to Refresh,
+                        // Down into the list (geometric first
+                        // row), Left stays deliberate-exit via
+                        // the host. Keyboard opens only on
+                        // OK/tap on this field itself.
+                        up = refreshGate.requesterOrDefault()
+                    }
             )
-        }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            bottom = if (isTv) 0.dp else 130.dp
+        )
+    ) {
         // Sources that are on disk but failed to load at startup.
         if (loadErrors.isNotEmpty()) {
             item {
@@ -922,9 +1012,21 @@ fun SourcesScreen(
                 // 1.17.9: the wrapper reports this row's focus
                 // to the neighbour-focus memory; the row
                 // registers its claim target with it (below).
+                // 1.22.10: also the page host's last-focused,
+                // with scroll-then-claim restore.
+                val rowIndex = installedBase +
+                    installedShown.indexOf(src).coerceAtLeast(0)
                 Box(
                     modifier = Modifier.onFocusChanged { state ->
-                        if (state.hasFocus) neighbourFocus.focusedKey = src.id
+                        if (state.hasFocus) {
+                            neighbourFocus.focusedKey = src.id
+                            if (isTv) {
+                                reportRow(
+                                    neighbourFocus.gateFor(src.id),
+                                    rowIndex
+                                )
+                            }
+                        }
                     }
                 ) {
                 val loadedSource = LoadedExtensions.byName(src.name)
@@ -1180,6 +1282,7 @@ fun SourcesScreen(
                                             else Modifier.weight(1f)
                                         )
                                         .height(44.dp)
+                                        .onFocusChanged { state -> if (state.isFocused && isTv) focusReporter?.invoke(refreshGate) }
                                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                                 ) {
                                     Text(
@@ -1206,6 +1309,7 @@ fun SourcesScreen(
                                             else Modifier.weight(1f)
                                         )
                                         .height(44.dp)
+                                        .onFocusChanged { state -> if (state.isFocused && isTv) focusReporter?.invoke(refreshGate) }
                                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                                 ) {
                                     Text(
@@ -1238,7 +1342,11 @@ fun SourcesScreen(
                             modifier = Modifier.padding(top = 12.dp, bottom = 2.dp)
                         )
                     }
-                    itemsIndexed(langSources, key = { i, it -> "avail-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl + "|" + it.id + "|" + i }) { _, src ->
+                    itemsIndexed(langSources, key = { i, it -> "avail-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl + "|" + it.id + "|" + i }) { availIndex, src ->
+                        val availGate = rowGate(
+                            "avail-" + sourceIdentityKey(src.pkg, src.name) +
+                                "|" + src.repoUrl + "|" + src.id
+                        )
                         val doInstall: () -> Unit = {
                             scope.launch {
                                 installingIds = installingIds + src.id
@@ -1441,6 +1549,24 @@ fun SourcesScreen(
                                 shape = RoundedCornerShape(24.dp),
                                 modifier = Modifier
                                     .height(if (isTv) 46.dp else 40.dp)
+                                    .focusGate(availGate)
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused && isTv) {
+                                            // Approximate lazy index:
+                                            // exact enough to scroll
+                                            // the row back into
+                                            // composition; the gate
+                                            // claim does the rest and
+                                            // Refresh is the fallback.
+                                            reportRow(
+                                                availGate,
+                                                installedBase +
+                                                    (if (installedShown.isEmpty()) 1
+                                                     else installedShown.size) +
+                                                    2 + availIndex
+                                            )
+                                        }
+                                    }
                                     .tvInitialFocusIf(isTv && installClaimsFocus && src.id == firstStartHereId)
                                     .tvFocus(isTv, RoundedCornerShape(24.dp))
                             ) {
@@ -1523,6 +1649,7 @@ fun SourcesScreen(
             }
         }
     }
+    } // fixed-header Column
     } // PhonePullToRefresh
 
     // Uninstall confirmation (1.1.4): two big choices, and focus

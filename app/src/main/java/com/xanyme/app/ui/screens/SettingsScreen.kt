@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
@@ -341,6 +342,10 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var malPanelOpen by remember { mutableStateOf(false) }
     var malAuthTick by remember { mutableStateOf(0) }
     BackHandler(enabled = malPanelOpen) { malPanelOpen = false }
+    // QR sign-in (1.22.10): optional third door beside
+    // sign-in here and code paste; none is mandatory.
+    var qrPanelOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = qrPanelOpen) { qrPanelOpen = false }
     var primaryTracker by remember { mutableStateOf(MalAuth.primaryTracker(context)) }
     // Accounts cards must show the signed-in state the moment
     // the viewer is back (browser sign-in completes while
@@ -479,6 +484,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             onOpenAniListPanel = { aniListPanelOpen = true },
             onAniListAuthChanged = { aniListAuthTick++ },
             onOpenMalPanel = { malPanelOpen = true },
+            onOpenQrPanel = { qrPanelOpen = true },
             onMalAuthChanged = { malAuthTick++ },
             onAutoSkipOpChange = {
                 autoSkipOp = it
@@ -658,6 +664,21 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 showGroup = false,
                 onOpenSignIn = { malPanelOpen = true },
                 onAuthChanged = { malAuthTick++ }
+            )
+        }
+        if (settingsMatches("qr sign in phone tv pair") && sectionVisible("account")) item {
+            androidx.compose.material3.OutlinedButton(
+                onClick = { qrPanelOpen = true },
+                modifier = Modifier.fillMaxWidth().height(54.dp)
+            ) {
+                Text("Sign in with phone QR (for a TV) — optional")
+            }
+            Text(
+                "Or sign in here, or paste a code — use whichever you like. " +
+                    "Sync runs automatically after sign-in, on open and after watching.",
+                fontSize = 13.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp)
             )
         }
         if (settingsMatches("primary tracker anilist myanimelist") && sectionVisible("account")) item {
@@ -1483,6 +1504,20 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             onDismiss = { malPanelOpen = false },
             onSignedIn = {
                 malPanelOpen = false
+                malAuthTick++
+            }
+        )
+    }
+    AnimatedVisibility(
+        visible = qrPanelOpen,
+        enter = fadeIn(tween(durationMillis = 300, easing = SettingsEmphasizedDecelerate)),
+        exit = fadeOut(tween(durationMillis = 200, easing = SettingsEmphasizedAccelerate))
+    ) {
+        QrSignInPanel(
+            isTv = isTv,
+            onDismiss = { qrPanelOpen = false },
+            onAuthChanged = {
+                aniListAuthTick++
                 malAuthTick++
             }
         )
@@ -2461,6 +2496,7 @@ private fun TvSettingsHub(
     onAniListAuthChanged: () -> Unit,
     onOpenMalPanel: () -> Unit,
     onMalAuthChanged: () -> Unit,
+    onOpenQrPanel: () -> Unit = {},
     onAutoSkipOpChange: (Boolean) -> Unit,
     onAutoSkipEdChange: (Boolean) -> Unit,
     onDeleteWatchedDownloadsChange: (Boolean) -> Unit,
@@ -2654,6 +2690,16 @@ private fun TvSettingsHub(
                             onMalAuthChanged()
                         }
                     )
+                }
+                item { Box(modifier = Modifier.height(du(10f))) }
+                item {
+                    TvSettingsCard {
+                        TvSettingRow(
+                            icon = Icons.Filled.QrCode2,
+                            title = "Sign in with phone",
+                            subtitle = "Optional QR door — or sign in on this TV, or paste a code. Sync is automatic after sign-in."
+                        ) { onOpenQrPanel() }
+                    }
                 }
                 item { Box(modifier = Modifier.height(du(10f))) }
                 item {
