@@ -48,12 +48,13 @@ class Regression1227ContractTest {
             videoLinkLabel(link("DUB 1080p", "dub", 1080))
         )
         // Two 1080p rows are never identical twins.
+        // 1.22.11 (row 98): unknown type is named plainly.
         assertEquals(
-            "HD-1 · 720p",
+            "Type not stated · HD-1 · 720p",
             videoLinkLabel(link("HD-1", "", 720))
         )
         assertEquals("Hard sub", subTypeLabel("hard"))
-        assertEquals("Other servers", subTypeLabel(""))
+        assertEquals("Type not stated", subTypeLabel(""))
     }
 
     @Test

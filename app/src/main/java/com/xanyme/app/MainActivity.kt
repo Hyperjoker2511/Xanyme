@@ -108,7 +108,8 @@ data class NavItem(val route: String, val label: String, val icon: ImageVector)
 // Downloads · Sources · Settings. No Browse tab, no
 // separate Search tab — browse rows + a search entry live
 // on Home. Settings is in the bar. No Anime/Source
-// Catalogue switch on mobile (that pill is TV-only).
+// Catalogue switch anywhere (the TV pill was removed in
+// 1.22.11; TV Sources is a rail door to the catalogue).
 // "Sources" is the USE-side Installed Sources page; the
 // management screen keeps its "sources" route.
 val BOTTOM_NAV = listOf(
@@ -678,8 +679,8 @@ fun XanymeApp(db: AppDatabase) {
                             navController.navigate("player/$id/$ep")
                         },
                         onOpenDiagnostics = { navController.navigate("diagnostics") },
-                        // A source page opened from Home's
-                        // Source Catalogue tab (1.17.9): a PLAIN
+                        // A source page opened from the
+                        // Sources catalogue (1.17.9): a PLAIN
                         // push, deliberately NOT the tab
                         // navigator below — the tab lambda's
                         // popUpTo("home") made Home the entry

@@ -296,23 +296,19 @@ class HeroStageContractTest {
     }
 
     @Test
-    fun sourceCatalogueTabSwapsContentInPlace() {
+    fun homeHasNoAnimeSourcePill() {
         composeRule.setContent {
             XanymeTheme(darkTheme = true) { ProductionHome() }
         }
         awaitHero(airingFixture[0].title!!.english!!)
-        composeRule.onNodeWithText("Source Catalogue").performClick()
-        // The Sources surface replaces hero+rows on Home:
-        // Play is gone, the Sources header is composed.
-        composeRule.waitUntil(15_000) {
-            composeRule.onAllNodesWithText("Play").fetchSemanticsNodes().isEmpty() &&
-                composeRule.onAllNodesWithText("Sources").fetchSemanticsNodes().isNotEmpty()
-        }
-        settle()
-        composeRule.onNodeWithText("Search sources…").assertExists()
-        // Anime restores hero+rows.
-        composeRule.onNodeWithText("Anime").performClick()
-        awaitHero(airingFixture[0].title!!.english!!)
+        // 1.22.11 (row 100): the Anime/Source pill is gone —
+        // Sources is a TV rail door to its own route, Home
+        // always opens as Home.
+        assertTrue(
+            composeRule.onAllNodesWithText("Source Catalogue")
+                .fetchSemanticsNodes().isEmpty()
+        )
+        composeRule.onNodeWithText("Play").assertExists()
     }
 
     @Test
@@ -350,10 +346,10 @@ class HeroStageContractTest {
     @Test
     fun homeScreenSource_carriesTheNewFrameShape() {
         val home = sourceOf("src/main/java/com/xanyme/app/ui/screens/HomeScreen.kt")
-        // The floating switch pill + the in-place Sources tab.
-        assertTrue(home.contains("private fun TvHomeHeader("))
-        assertTrue(home.contains("SourcesScreen("))
-        assertTrue(home.contains("\"Source Catalogue\""))
+        // 1.22.11: no switch pill, no in-place Sources tab.
+        assertFalse(home.contains("private fun TvHomeHeader("))
+        assertFalse(home.contains("SourcesScreen("))
+        assertFalse(home.contains("\"Source Catalogue\""))
         // The pack machinery is gone from Home.
         assertFalse("no pack nav in Home", home.contains("TvNavBar("))
         assertFalse("no layout engine in Home", home.contains("HomeLayout.compute"))

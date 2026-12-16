@@ -9,7 +9,14 @@ data class MediaTitle(
     fun display(): String = english ?: romaji ?: native ?: "Unknown"
 }
 
-data class CoverImage(val large: String? = null, val extraLarge: String? = null)
+data class CoverImage(
+    val large: String? = null,
+    val extraLarge: String? = null,
+    // AniList's average poster colour ("#RRGGBB"), for the
+    // dynamic poster colour option (1.22.11). Null when the
+    // query did not ask or AniList has none — never guessed.
+    val color: String? = null
+)
 
 /** AniList nextAiringEpisode: when the next episode airs (epoch seconds). */
 data class NextAiringEpisode(val airingAt: Long? = null, val episode: Int? = null)

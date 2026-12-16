@@ -1335,7 +1335,15 @@ internal fun TvMediaPosterCell(
             modifier = modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .tvFloatFocus(1.06f, posterShape)
+                // Card glow follows dynamic poster colour
+                // here too (1.22.11 fresh review: Library/
+                // Search cells glowed picked-accent while
+                // Home followed the poster).
+                .tvFloatFocus(
+                    1.06f, posterShape,
+                    glowColor = com.xanyme.app.ui.theme
+                        .heroAccentColor(media.coverImage?.color)
+                )
                 .clip(posterShape)
                 .background(TvColors.Surface2)
                 .then(

@@ -285,7 +285,7 @@ query (${'$'}userId: Int, ${'$'}type: MediaType, ${'$'}chunk: Int) {
           id
           episodes
           title { romaji english native }
-          coverImage { large extraLarge }
+          coverImage { large extraLarge color }
         }
       }
     }

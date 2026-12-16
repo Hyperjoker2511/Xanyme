@@ -140,7 +140,15 @@ fun InstalledSourcesScreen(
     // header is a real door: a tap folds/opens its sections
     // (they start open, exactly as they rendered before the fix).
     var collapsedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+    // In-shell TV: the shell insets tab pages already —
+    // no second SafeMargins pad (1.22.11 compact Sources).
+    val sidePad = if (isTv &&
+        com.xanyme.app.ui.tv.LocalTvShellFocus.current != null
+    ) {
+        0.dp
+    } else {
+        com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+    }
     // Pull-to-refresh (1.22.8, row 79): pulling this list down
     // runs the same catalogue/update check the Manage-sources
     // Refresh button runs (RepoIndex.fetchAll + the shared
@@ -329,14 +337,14 @@ fun InstalledSourcesScreen(
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Sources",
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = if (isTv) 32.sp else 30.sp,
+                        fontSize = if (isTv) 24.sp else 26.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -588,7 +596,7 @@ fun InstalledSourcesScreen(
                             else com.xanyme.app.ui.components.Pack.Card
                         )
                         .clickable { onManageSources() }
-                        .padding(16.dp),
+                        .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -790,7 +798,7 @@ internal fun InstalledEntryRow(
             // letter tile when it can't be read.
             Box(
                 modifier = Modifier
-                    .size(if (isTv) 48.dp else 54.dp)
+                    .size(if (isTv) 40.dp else 44.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(com.xanyme.app.ui.theme.SurfaceVariantDark),
                 contentAlignment = Alignment.Center
@@ -799,7 +807,7 @@ internal fun InstalledEntryRow(
                     androidx.compose.foundation.Image(
                         bitmap = iconBitmap,
                         contentDescription = null,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(40.dp)
                     )
                 } else {
                     Text(
@@ -865,7 +873,7 @@ internal fun InstalledEntryRow(
                 .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                 .clip(RoundedCornerShape(12.dp))
                 .background(SurfaceFill)
-                .padding(16.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -878,7 +886,7 @@ internal fun InstalledEntryRow(
                 .padding(top = 14.dp, bottom = 4.dp)
                 .clip(RoundedCornerShape(28.dp))
                 .background(com.xanyme.app.ui.components.Pack.Card)
-                .padding(16.dp)
+                .padding(12.dp)
         ) {
             content(Modifier.fillMaxWidth())
             if (onUninstallRequest != null) {
@@ -981,7 +989,7 @@ internal fun InstalledSectionRow(
                 .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                 .clip(RoundedCornerShape(12.dp))
                 .background(SurfaceFill)
-                .padding(16.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -994,7 +1002,7 @@ internal fun InstalledSectionRow(
                 .padding(start = 16.dp, top = 4.dp, bottom = 4.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(SurfaceFill)
-                .padding(16.dp)
+                .padding(12.dp)
         ) {
             content(Modifier.fillMaxWidth())
             if (onUninstallRequest != null) {

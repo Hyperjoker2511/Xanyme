@@ -73,7 +73,6 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -391,24 +390,146 @@ private val DUB_LANGUAGE_CODES: Set<String> = setOf(
 internal fun parseSubType(
     title: String,
     hasSubtitleFiles: Boolean,
-    audioTrackLangs: List<String> = emptyList()
+    audioTrackLangs: List<String> = emptyList(),
+    // 1.22.11 (row 98): more of the source's OWN evidence.
+    // The hoster name rides inside [title] when the source
+    // names its servers there (the extension API carries no
+    // separate hoster field on a Video); the stream URL's
+    // own path tokens ("/dub/", "hsub", "soft-sub"…) and
+    // the subtitle tracks' lang words are read too. Every
+    // leg is a word the source itself wrote — a type is
+    // still never invented from silence.
+    urlEvidence: String = "",
+    subtitleTrackLangs: List<String> = emptyList()
 ): String {
     val s = title.lowercase()
-    return when {
-        Regex("""\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|burned[- ]?in)\b""")
-            .containsMatchIn(s) -> "hard"
-        Regex("""\bdub(bed)?\b""").containsMatchIn(s) -> "dub"
-        // Explicit soft only ("soft sub" / "softsubbed"): the
-        // generic sub word below must not outrank dub audio.
-        Regex("""\bsoft\s?-?sub(bed)?\b""")
-            .containsMatchIn(s) -> "soft"
-        audioTrackLangs.any { audioTrackIsDub(it) } -> "dub"
-        Regex("""\bsub(titles?|bed|s)?\b""")
-            .containsMatchIn(s) -> "soft"
-        hasSubtitleFiles -> "soft"
-        else -> ""
+    val hardTitle = Regex(
+        """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|burn(ed|t)[- ]?in)\b"""
+    ).containsMatchIn(s)
+    val dubTitle = Regex("""\bdub(bed|bing)?\b""").containsMatchIn(s)
+    // Explicit soft only ("soft sub" / "softsubbed" /
+    // "multi-sub"): the generic sub word below must not
+    // outrank dub audio.
+    val softTitle = Regex(
+        """\b(soft|multi)\s?-?sub(bed|s)?\b"""
+    ).containsMatchIn(s)
+    // A server naming BOTH an explicit sub kind and Dub is
+    // a dual server, not one type — say nothing here; the
+    // row keeps the source's own words (videoLinkLabel).
+    if (dubTitle && (hardTitle || softTitle)) return ""
+    if (hardTitle) return "hard"
+    if (dubTitle) return "dub"
+    if (softTitle) return "soft"
+    if (audioTrackLangs.any { audioTrackIsDub(it) }) return "dub"
+    if (Regex("""\bsub(titles?|bed|s)?\b""").containsMatchIn(s)) {
+        return "soft"
     }
+    // URL path tokens: whole tokens only (split on every
+    // non-letter), so a hoster CDN name that merely
+    // CONTAINS "dub"/"sub" as letters never counts.
+    val tokens = urlEvidence.lowercase()
+        .split(Regex("""[^a-z]+""")).filter { it.isNotEmpty() }
+    val pairs = tokens.zipWithNext()
+        .map { (a, b) -> "$a $b" }.toSet()
+    val urlHard = tokens.any {
+        it in setOf("hsub", "hardsub", "hardsubbed")
+    } || "hard sub" in pairs || "h sub" in pairs
+    val urlDub = tokens.any { it in setOf("dub", "dubbed") }
+    val urlSoft = tokens.any {
+        it in setOf("softsub", "multisub", "sub", "subs", "subbed")
+    } || "soft sub" in pairs || "multi sub" in pairs
+    val urlKinds = listOf(urlHard, urlDub, urlSoft).count { it }
+    if (urlKinds == 1) {
+        return when {
+            urlHard -> "hard"
+            urlDub -> "dub"
+            else -> "soft"
+        }
+    }
+    // Subtitle files (or named subtitle tracks) are soft
+    // subs by construction — selectable text, not burned.
+    if (hasSubtitleFiles || subtitleTrackLangs.isNotEmpty()) {
+        return "soft"
+    }
+    return ""
 }
+
+/**
+ * The type a quality row may honestly show (1.22.11,
+ * row 98): the link's parsed type first, then the link's
+ * own separate files, then — for the CURRENT link only,
+ * the caller passes these only there — the embedded
+ * tracks the stream itself reported at play time
+ * (selectable text tracks = soft subs exist; dub-language
+ * audio with NO original/Japanese track beside it = the
+ * picture's own audio is the dub), then a type remembered
+ * for this source+server from an earlier play where the
+ * embedded evidence proved it. Still nothing = "" and the
+ * row says "Type not stated" plainly.
+ */
+internal fun effectiveSubType(
+    link: VideoLink,
+    embeddedTextTracks: Boolean = false,
+    embeddedAudioLangs: List<String> = emptyList(),
+    remembered: String = ""
+): String = when {
+    link.subType.isNotEmpty() -> link.subType
+    link.subtitleUrls.isNotEmpty() -> "soft"
+    link.audioUrls.any { audioTrackIsDub(it.first) } -> "dub"
+    embeddedTextTracks -> "soft"
+    embeddedAudioLangs.any { audioTrackIsDub(it) } &&
+        originalAudioPickIndex(embeddedAudioLangs) < 0 -> "dub"
+    remembered in setOf("hard", "soft", "dub") -> remembered
+    else -> ""
+}
+
+/** Remembered quality types (1.22.11): one
+ *  "source\tserver\ttype" line per server, capped by the
+ *  caller. Only types the embedded tracks PROVED at play
+ *  time are ever written — never a guess, never a manual
+ *  pick (picking a server proves nothing about its type). */
+internal fun qualityTypeMemoryKey(
+    sourceName: String?,
+    quality: String,
+    url: String = ""
+): String {
+    fun clean(v: String) = v.replace(Regex("""[\t\r\n]+"""), " ")
+        .trim().lowercase()
+    // The stream host rides in the key (1.22.11 fresh
+    // review): two servers of one source can share the
+    // exact title ("1080p", "HD-1") while one is hard-sub
+    // and the other soft — source+title alone let a type
+    // proved on one label the other. Host is the stable
+    // server identity the link itself carries.
+    val host = url.substringAfter("://", url)
+        .substringBefore('/').substringBefore('?')
+        .substringBefore('#').substringAfterLast('@')
+        .substringBefore(':')
+    return clean(sourceName ?: "") + "\t" + clean(quality) +
+        "\t" + clean(host)
+}
+
+internal fun parseQualityTypeMemory(
+    raw: String?
+): Map<String, String> =
+    raw.orEmpty().lines().mapNotNull { line ->
+        val parts = line.split("\t")
+        // Key parts + type last; the pre-host two-part keys
+        // still parse (they simply never match a host-scoped
+        // lookup and age out of the capped memory).
+        if (parts.size >= 3 &&
+            parts.last() in setOf("hard", "soft", "dub")
+        ) {
+            parts.dropLast(1).joinToString("\t") to parts.last()
+        } else {
+            null
+        }
+    }.toMap()
+
+internal fun encodeQualityTypeMemory(
+    memory: Map<String, String>
+): String = memory.entries.takeLast(200)
+    .joinToString("\n") { (key, type) -> "$key\t$type" }
 
 /**
  * Skip Intro/Outro pill visibility (1.22.8, row 78): the
@@ -457,12 +578,15 @@ internal fun skipPillVisible(
 ): Boolean = hasActiveSkip && !autoSkip && !overlayOpen &&
     !baseBlocked && (chromeWanted || inAutoWindow)
 
-/** Plain group name for a sub-type ("" = the source didn't say). */
+/** Plain group name for a sub-type. "" = the source
+ *  didn't say, and the row/header says exactly that
+ *  (1.22.11, row 98 — "Other servers" hid the missing
+ *  type instead of naming it). */
 internal fun subTypeLabel(subType: String): String = when (subType) {
     "hard" -> "Hard sub"
     "dub" -> "Dub"
     "soft" -> "Soft sub"
-    else -> "Other servers"
+    else -> "Type not stated"
 }
 
 /**
@@ -472,16 +596,31 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
  * 1080p". Two 1080p rows always say which is which. A title
  * with no type marker keeps its own words.
  */
-internal fun videoLinkLabel(link: VideoLink): String {
+internal fun videoLinkLabel(
+    link: VideoLink,
+    // The row's effective type (effectiveSubType): the
+    // embedded/remembered evidence may name a type the
+    // link itself never carried.
+    effectiveType: String = link.subType
+): String {
     val res = link.resolution
         ?: Regex("""(\d{3,4})\s?p\b""", RegexOption.IGNORE_CASE)
             .find(link.quality)?.groupValues?.get(1)?.toIntOrNull()
     var server = link.quality
         .replace(
-            Regex(
-                """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|soft\s?-?sub|sub(bed)?|subs|dub(bed)?)\b""",
-                RegexOption.IGNORE_CASE
-            ), " "
+            // Type words are stripped only when the type is
+            // KNOWN (it leads the label instead). Unknown:
+            // the source's own words stay — a dual
+            // "SUB/DUB" server must not be flattened into
+            // a bare resolution (1.22.11, row 98).
+            if (effectiveType.isNotEmpty()) {
+                Regex(
+                    """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|soft\s?-?sub|multi\s?-?sub|sub(bed)?|subs|dub(bed)?)\b""",
+                    RegexOption.IGNORE_CASE
+                )
+            } else {
+                Regex("""(?!x)x""")
+            }, " "
         )
         .replace(Regex("""\b\d{3,4}\s?p\b""", RegexOption.IGNORE_CASE), " ")
         .replace(Regex("""[\[\](){}|/\\:;,_]+"""), " ")
@@ -489,7 +628,9 @@ internal fun videoLinkLabel(link: VideoLink): String {
         .trim()
     if (server.equals("auto", ignoreCase = true)) server = ""
     val parts = mutableListOf<String>()
-    if (link.subType.isNotEmpty()) parts += subTypeLabel(link.subType)
+    // Every row names its type — or plainly that the
+    // source didn't state one (1.22.11, row 98).
+    parts += subTypeLabel(effectiveType)
     if (server.isNotEmpty()) parts += server
     if (res != null) parts += "${res}p"
     return parts.joinToString(" · ").ifBlank { link.quality.ifBlank { "Auto" } }
@@ -538,7 +679,9 @@ private fun Video.toLink(baseUrl: String?): VideoLink? {
     val subType = parseSubType(
         videoTitle,
         subtitleTracks.isNotEmpty(),
-        audioTracks.map { it.lang }
+        audioTracks.map { it.lang },
+        urlEvidence = url,
+        subtitleTrackLangs = subtitleTracks.map { it.lang }
     )
     return VideoLink(
         url = url,
@@ -1467,6 +1610,74 @@ private fun Modifier.focusTrap(): Modifier =
     this.focusGroup().focusProperties {
         exit = { FocusRequester.Cancel }
     }
+
+/**
+ * Panel containment, exit-aware (1.22.11, row 97): while a
+ * panel is OPEN it traps focus as before; the moment it
+ * starts EXITING (the settings panel lingers ~240 ms for
+ * its slide-out) the trap comes OFF and the whole subtree
+ * goes non-focusable — canFocus=false on the group, focus
+ * entry cancelled, keys/taps consumed — so the seek bar's
+ * return claim can land IMMEDIATELY instead of being
+ * refused by the dying panel (the owner's "panel closed
+ * by itself, can't select, control returns some time
+ * later"). Episodes/sources panels unmount in the same
+ * frame they close, so they never have an exiting state;
+ * the verified claim below covers their close frame.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.panelContainment(exiting: Boolean): Modifier =
+    if (!exiting) {
+        this.focusTrap()
+    } else {
+        this
+            .focusGroup()
+            .focusProperties {
+                canFocus = false
+                enter = { FocusRequester.Cancel }
+            }
+            .onPreviewKeyEvent { true }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes
+                            .forEach { it.consume() }
+                    }
+                }
+            }
+    }
+
+/**
+ * Verified focus claim (1.22.11, row 97): claim, OBSERVE
+ * the landing, retry bounded — the claimNewPlacement
+ * shape, extended across a panel's exit linger. The old
+ * single claim() fired while the exiting panel still
+ * trapped focus, was refused silently, and nothing ever
+ * reclaimed: arrows went to a disposed node until the
+ * controls auto-hid. [stillWanted] is re-read before
+ * every round, so a viewer who has already navigated
+ * somewhere deliberate (pill row, Skip) is never yanked
+ * back; a key lost inside the dying panel does NOT stop
+ * the retry — the next arrow must work.
+ */
+private suspend fun claimFocusVerified(
+    gate: FocusGate,
+    stillWanted: () -> Boolean
+): Boolean {
+    if (gate.isFocused) return true
+    repeat(6) {
+        if (!stillWanted()) return gate.isFocused
+        if (gate.claimNewPlacement(
+                gate.attachGeneration,
+                timeoutMs = 400L
+            )
+        ) {
+            return true
+        }
+        kotlinx.coroutines.delay(120L)
+    }
+    return gate.isFocused
+}
 
 /** Panel activity observer (1.22.8): reports pointer
  *  activity inside an open panel WITHOUT consuming it
@@ -2536,6 +2747,18 @@ private fun PlayerCore(
     // tried, so each attempt moves forward and the well runs dry
     // exactly when no source is left.
     var activeSourceName by remember { mutableStateOf(sourceName) }
+    // Remembered quality types (1.22.11, row 98): types
+    // the embedded tracks proved at play time, per
+    // source+server, so a later episode's unmarked rows
+    // can still say Soft/Dub honestly. Written below,
+    // only from embedded evidence.
+    var rememberedQualityTypes by remember {
+        mutableStateOf(
+            parseQualityTypeMemory(
+                prefs.getString("player_quality_type_memory", null)
+            )
+        )
+    }
     var showSourceOffer by remember { mutableStateOf(false) }
     var pendingSeekMs by remember { mutableLongStateOf(0L) }
     var historyLogged by remember { mutableStateOf(false) }
@@ -4822,6 +5045,81 @@ private fun PlayerCore(
             }
     }
 
+    // Effective quality types (1.22.11, row 98): parsed
+    // type, else the link's own files, else — current
+    // link only — the embedded tracks this stream
+    // reported, else the remembered type for this
+    // source+server. Embedded evidence is read only while
+    // the video's OWN audio plays (audioPick < 0): a
+    // merged separate dub file would otherwise "prove"
+    // Dub for a soft-sub server.
+    val embeddedAudioLangs = if (audioPick < 0) {
+        tracks?.groups
+            ?.filter { it.type == C.TRACK_TYPE_AUDIO }
+            ?.flatMap { g ->
+                (0 until g.length).map { i ->
+                    val format = g.getTrackFormat(i)
+                    format.language ?: format.label ?: ""
+                }
+            } ?: emptyList()
+    } else {
+        emptyList()
+    }
+    val qualityTypes = videos.mapIndexed { idx, link ->
+        effectiveSubType(
+            link = link,
+            embeddedTextTracks = idx == currentIndex &&
+                audioPick < 0 && subtitleOptions.isNotEmpty(),
+            embeddedAudioLangs = if (idx == currentIndex) {
+                embeddedAudioLangs
+            } else {
+                emptyList()
+            },
+            remembered = rememberedQualityTypes[
+                qualityTypeMemoryKey(
+                    activeSourceName, link.quality, link.url
+                )
+            ] ?: ""
+        )
+    }
+    // Learn from embedded proof (row 98): when the playing
+    // link's type was unknown to the source's words but
+    // its own tracks proved it, remember it for this
+    // source+server. Never from a manual pick.
+    val currentQualityType = qualityTypes.getOrNull(currentIndex)
+    LaunchedEffect(
+        currentQualityType, currentLink?.quality,
+        activeSourceName, currentIndex
+    ) {
+        val link = currentLink ?: return@LaunchedEffect
+        val type = currentQualityType ?: return@LaunchedEffect
+        if (link.subType.isNotEmpty() || type.isEmpty()) {
+            return@LaunchedEffect
+        }
+        // Only embedded-track proof teaches: the link's own
+        // files / an old memory re-deriving itself must not
+        // refresh the entry as if newly proven.
+        val fromEmbedded = link.subtitleUrls.isEmpty() &&
+            link.audioUrls.none { audioTrackIsDub(it.first) }
+        if (!fromEmbedded) return@LaunchedEffect
+        val key = qualityTypeMemoryKey(
+            activeSourceName, link.quality, link.url
+        )
+        if (rememberedQualityTypes[key] == type) {
+            return@LaunchedEffect
+        }
+        val updated = (rememberedQualityTypes + (key to type))
+            .entries.takeLast(200)
+            .associate { it.key to it.value }
+        rememberedQualityTypes = updated
+        prefs.edit()
+            .putString(
+                "player_quality_type_memory",
+                encodeQualityTypeMemory(updated)
+            )
+            .apply()
+    }
+
     fun selectAudio(option: TrackOption) {
         // A deliberate Audio-menu pick outranks server-label
         // intent for the rest of this session (fresh-review
@@ -5171,6 +5469,20 @@ private fun PlayerCore(
     // the full-screen anchor. Overlay close re-runs this
     // and lands back on the seek bar; navigating pills
     // does not re-run it (keys unchanged while open).
+    // Live reads for the verified claim's stillWanted
+    // guard (1.22.11, row 97): the retry must stand down
+    // the moment a panel reopens, the chrome hides, or
+    // the viewer lands somewhere deliberate (pill rows /
+    // Skip) — and must NOT stand down for a key that was
+    // lost inside the exiting panel.
+    val chromeWantedNow by rememberUpdatedState(chromeWanted)
+    val settingsOpenNow by rememberUpdatedState(settingsOpen)
+    val sourcesOpenNow by rememberUpdatedState(sourcesOpen)
+    val episodesOpenNow by rememberUpdatedState(episodesOpen)
+    val nextCardNow by rememberUpdatedState(nextCardVisible)
+    val skipWindowNow by rememberUpdatedState(skipAutoWindow)
+    val skipFocusedNow by rememberUpdatedState(skipPillFocused)
+    val pillFocusedNow by rememberUpdatedState(tvPillFocused)
     LaunchedEffect(chromeWanted, settingsOpen, sourcesOpen, episodesOpen, isTv) {
         if (isTv && chromeWanted && !settingsOpen &&
             !sourcesOpen && !episodesOpen && !nextCardVisible &&
@@ -5178,7 +5490,18 @@ private fun PlayerCore(
             // steal focus off Skip (fresh review).
             !(skipAutoWindow && skipPillFocused)
         ) {
-            seekGate.claim()
+            // Verified + bounded retry (row 97): covers
+            // EVERY panel close — settings (exit linger),
+            // quality/audio/subs (settings sections),
+            // episodes and sources (same-frame unmount) —
+            // manual, Back and the 15 s auto-close alike,
+            // because all of them flip these same flags.
+            claimFocusVerified(seekGate) {
+                chromeWantedNow && !settingsOpenNow &&
+                    !sourcesOpenNow && !episodesOpenNow &&
+                    !nextCardNow && !pillFocusedNow &&
+                    !(skipWindowNow && skipFocusedNow)
+            }
         }
     }
     // 1.22.8 (row 78): the skip pill rides the chrome now, so
@@ -5719,15 +6042,9 @@ private fun PlayerCore(
             }
         }
 
-        // Prev/Next row visibility (1.22.9): ONE truth for
-        // the row itself and for the note's placement — the
-        // note lifts above the row instead of printing over
-        // it (both used to sit at bottom 172dp, centred vs
-        // end-aligned, and a long note overlapped Prev/Next).
-        val phonePrevNextVisible = (onNext != null || onPrev != null) &&
-            chromeWanted && !nextCardVisible &&
-            !settingsOpen && !episodesOpen && !sourcesOpen &&
-            (activeSkip == null || autoSkipFor(activeSkip?.type))
+        // Prev/Next live IN the phone bottom bar now
+        // (1.22.11): no floating corner row to overlap
+        // Skip or the note.
 
         // Controls overlay — gradient scrims only, never solid
         // bars. Material 3 frame (1.5.0): topControls /
@@ -5793,17 +6110,36 @@ private fun PlayerCore(
                             settingsSection = null
                             settingsOpen = true
                         },
-                        sourceLabel = if (switchLoader != null && sourceOptions.size > 1) {
-                            if (activeSourceKeyState != null && activeSourceKeyState != "auto") {
-                                sourceOptions.firstOrNull { it.key == activeSourceKeyState }?.name
-                                    ?: "Source"
-                            } else {
+                        // Source changer always visible in
+                        // the TV player when a switcher exists
+                        // (1.22.11) — even with one source,
+                        // where the panel says so plainly.
+                        // Labelled "Source: name" so the door
+                        // reads as a changer, not a title.
+                        sourceLabel = if (switchLoader != null &&
+                            sourceOptions.isNotEmpty()
+                        ) {
+                            val activeName =
+                                if (activeSourceKeyState != null &&
+                                    activeSourceKeyState != "auto"
+                                ) {
+                                    sourceOptions.firstOrNull {
+                                        it.key == activeSourceKeyState
+                                    }?.name
+                                } else {
+                                    null
+                                }
+                            if (activeName.isNullOrBlank()) {
                                 "Source"
+                            } else {
+                                "Source: $activeName"
                             }
                         } else {
                             null
                         },
-                        onSource = if (switchLoader != null && sourceOptions.size > 1) {
+                        onSource = if (switchLoader != null &&
+                            sourceOptions.isNotEmpty()
+                        ) {
                             { sourcesOpen = true }
                         } else {
                             null
@@ -5849,6 +6185,13 @@ private fun PlayerCore(
                         onAudio = { settingsSection = "audio"; settingsOpen = true },
                         onSubtitles = { settingsSection = "subs"; settingsOpen = true },
                         onQuality = { settingsSection = "quality"; settingsOpen = true },
+                        // Skip reach (1.22.11, row 99): seek
+                        // Up lands on Skip while its interval
+                        // is active — controls-up and after
+                        // the 10 s window alike.
+                        skipGate = skipGate,
+                        skipActive = activeSkip != null &&
+                            !autoSkipFor(activeSkip?.type),
                         // ONE Next: pill suppressed while the
                         // card/settings/episodes/sources/skip
                         // surface owns the corner. Auto-skip
@@ -5885,6 +6228,58 @@ private fun PlayerCore(
                 }
             }
         } else if (chromeMounted) {
+            // Phone chrome (1.22.11, owner: ugly, cluttered
+            // corners, icon-only): ONE labelled-chip language
+            // top and bottom — every control says what it is,
+            // chips share the width evenly, nothing floats
+            // in a corner. Top: Back · title · Lock · PiP ·
+            // Settings. Bottom: seek, then two balanced
+            // labelled rows (see below).
+            val labelledChip: @Composable (
+                androidx.compose.ui.graphics.vector.ImageVector,
+                String, Modifier, Boolean, () -> Unit
+            ) -> Unit = { icon, label, chipModifier, accent, onClick ->
+                val content = if (accent) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    Color.White
+                }
+                Box(
+                    modifier = chipModifier
+                        .height(42.dp)
+                        .clip(
+                            androidx.compose.foundation.shape
+                                .RoundedCornerShape(14.dp)
+                        )
+                        .background(
+                            if (accent) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.White.copy(alpha = 0.14f)
+                            }
+                        )
+                        .clickable { onClick() }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            icon, contentDescription = label,
+                            tint = content,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            label, color = content, fontSize = 13.sp,
+                            fontWeight = androidx.compose.ui.text
+                                .font.FontWeight.SemiBold,
+                            maxLines = 1, softWrap = false,
+                            overflow = androidx.compose.ui.text.style
+                                .TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
             // Top bar — on a top gradient scrim.
             Row(
                 modifier = Modifier
@@ -5902,26 +6297,27 @@ private fun PlayerCore(
                             )
                         )
                     )
-                    .padding(horizontal = sidePad, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = sidePad, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement =
+                    androidx.compose.foundation.layout.Arrangement
+                        .spacedBy(8.dp)
             ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                ) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
+                labelledChip(
+                    Icons.Filled.ArrowBack, "Back",
+                    Modifier, false
+                ) { onBack() }
                 Column(modifier = Modifier.weight(1f)) {
                     if (title.isNotBlank()) {
                         Text(
-                            title, color = Color.White, fontSize = 15.sp,
+                            title, color = Color.White, fontSize = 14.sp,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style
                                 .TextOverflow.Ellipsis
                         )
                     }
                     Text(
-                        episodeLabel, color = Color.White, fontSize = 18.sp,
+                        episodeLabel, color = Color.White, fontSize = 17.sp,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style
@@ -5929,101 +6325,91 @@ private fun PlayerCore(
                     )
                 }
                 // Essentials on the chrome (1.22.9, rows
-                // 81-82): Lock and Picture in picture were
-                // buried in settings More; both live in the
-                // top bar now and hide with the controls.
-                IconButton(
-                    onClick = { lockScreen() },
-                    modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                ) {
-                    Icon(Icons.Filled.Lock, contentDescription = "Lock screen", tint = Color.White)
-                }
+                // 81-82), labelled now (1.22.11).
+                labelledChip(
+                    Icons.Filled.Lock, "Lock", Modifier, false
+                ) { lockScreen() }
                 if (pipAction != null) {
-                    IconButton(
-                        onClick = { pipAction.invoke() },
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
-                    ) {
-                        Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
-                    }
+                    labelledChip(
+                        Icons.Filled.PictureInPictureAlt, "PiP",
+                        Modifier, false
+                    ) { pipAction.invoke() }
                 }
-                IconButton(
-                    onClick = { settingsSection = null; settingsOpen = true },
-                    modifier = Modifier
-                        .focusGate(gearGate)
-                        .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
+                labelledChip(
+                    Icons.Filled.Settings, "Settings",
+                    Modifier.focusGate(gearGate), false
                 ) {
-                    Icon(Icons.Filled.Settings, contentDescription = "Playback settings", tint = Color.White)
+                    settingsSection = null; settingsOpen = true
                 }
             }
-            // Quick doors (audio / subtitles / source / full
-            // screen), one block both faces compose: TV keeps
-            // them in the seek row; the phone gets its own row
-            // under a full-width seek bar (1.18.3 audit: in one
-            // row the seek slider was crushed to ~100dp).
-            // 1.22.10 clean labelled bottom row: every door
-            // is icon + plain label, same height, balanced.
-            val doorChip: @Composable (
+            // Bottom doors: two balanced rows, every chip
+            // the same width (weight), icon + plain label,
+            // no scroll, no corner cluster (1.22.11).
+            // Row 1: Episodes · Audio · Subs · Quality.
+            // Row 2: Prev · Source · Speed · Fit · Full ·
+            // Next (absent doors simply leave wider chips).
+            val doorChip: @Composable androidx.compose.foundation
+                .layout.RowScope.(
                 androidx.compose.ui.graphics.vector.ImageVector,
-                String, () -> Unit
-            ) -> Unit = { icon, label, onClick ->
-                Box(
-                    modifier = Modifier
-                        .height(44.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.18f))
-                        .clickable { onClick() }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
+                String, Boolean, () -> Unit
+            ) -> Unit = { icon, label, accent, onClick ->
+                labelledChip(
+                    icon, label, Modifier.weight(1f), accent, onClick
+                )
+            }
+            val primaryDoors: @Composable androidx.compose
+                .foundation.layout.RowScope.() -> Unit = {
+                if (episodeNumbers.isNotEmpty() &&
+                    onSelectEpisode != null
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(label, color = Color.White, fontSize = 13.5.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                            maxLines = 1, softWrap = false)
+                    doorChip(Icons.Filled.List, "Episodes", false) {
+                        episodesOpen = true
                     }
                 }
-            }
-            val quickDoors: @Composable () -> Unit = {
-                // Audio / Subtitles quick doors (1.5.0): the two
-                // choices a viewer reaches for mid-episode open
-                // the SAME settings panel, pre-expanded to that
-                // section — the panel, its focus restore and its
-                // track logic are reused verbatim; these are
-                // doors, not a second implementation.
-                doorChip(Icons.Filled.Audiotrack, "Audio") {
+                doorChip(Icons.Filled.Audiotrack, "Audio", false) {
                     settingsSection = "audio"; settingsOpen = true
                 }
-                doorChip(Icons.Filled.Subtitles, "Subs") {
+                doorChip(Icons.Filled.Subtitles, "Subs", false) {
                     settingsSection = "subs"; settingsOpen = true
                 }
-                // Quality quick door (1.22.6): opens ONLY the
-                // quality section, like Audio/Subtitles.
-                doorChip(Icons.Filled.HighQuality, "Quality") {
+                doorChip(
+                    Icons.Filled.HighQuality, "Quality", false
+                ) {
                     settingsSection = "quality"; settingsOpen = true
                 }
-                // Source quick door (1.17.0, spec §4): the phone
-                // bottom bar's quick-door row (Audio / Subtitles /
-                // Full screen) has a natural slot for the same
-                // door — it opens the same sources panel; no bar
-                // restructuring was needed, so the switcher is
-                // NOT TV-only.
-                if (switchLoader != null && sourceOptions.size > 1) {
-                    doorChip(Icons.Filled.SwapHoriz, "Source") {
+            }
+            val secondaryDoors: @Composable androidx.compose
+                .foundation.layout.RowScope.() -> Unit = {
+                if (onPrev != null) {
+                    doorChip(
+                        Icons.Filled.SkipPrevious, "Prev", false
+                    ) { onPrev() }
+                }
+                if (switchLoader != null &&
+                    sourceOptions.isNotEmpty()
+                ) {
+                    doorChip(Icons.Filled.SwapHoriz, "Source", false) {
                         sourcesOpen = true
                     }
                 }
-                // Full screen (1.12.0, phone only): the button
-                // beside Subtitles in the bottom bar — see the
-                // fullScreen effect at the core's head for what
-                // it drives. TV never composes it (a TV is
-                // already the whole screen).
-                if (!isTv) {
-                    doorChip(
-                        if (fullScreen) Icons.Filled.FullscreenExit
-                        else Icons.Filled.Fullscreen,
-                        if (fullScreen) "Exit full" else "Full"
-                    ) { fullScreen = !fullScreen }
+                doorChip(
+                    Icons.Filled.Speed,
+                    "Speed ${speedChipLabel(speed)}", false
+                ) { cycleSpeed() }
+                doorChip(
+                    Icons.Filled.AspectRatio,
+                    fitChipLabel(resizePref), false
+                ) { cycleFit() }
+                doorChip(
+                    if (fullScreen) Icons.Filled.FullscreenExit
+                    else Icons.Filled.Fullscreen,
+                    if (fullScreen) "Exit full" else "Full",
+                    false
+                ) { fullScreen = !fullScreen }
+                if (onNext != null) {
+                    doorChip(Icons.Filled.SkipNext, "Next", true) {
+                        onNext()
+                    }
                 }
             }
             // Bottom bar — ONE full-width seek bar with the times
@@ -6049,7 +6435,7 @@ private fun PlayerCore(
                             )
                         )
                     )
-                    .padding(horizontal = sidePad, vertical = 12.dp)
+                    .padding(horizontal = sidePad, vertical = 10.dp)
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -6069,15 +6455,15 @@ private fun PlayerCore(
                             activeTrackColor = MaterialTheme.colorScheme.primary,
                             inactiveTrackColor = Color.White.copy(alpha = 0.30f)
                         ),
-                        // Normal thumb (1.22.10): small round,
-                        // not the oversized default.
+                        // Normal thumb (1.22.11, owner: huge):
+                        // a plain 14dp disc, no fat border ring.
                         thumb = {
                             Box(
                                 modifier = Modifier
-                                    .size(18.dp)
+                                    .size(14.dp)
                                     .clip(androidx.compose.foundation.shape.CircleShape)
                                     .background(MaterialTheme.colorScheme.primary)
-                                    .border(2.dp, Color.White, androidx.compose.foundation.shape.CircleShape)
+                                    .border(1.5.dp, Color.White, androidx.compose.foundation.shape.CircleShape)
                             )
                         },
                         modifier = Modifier
@@ -6122,153 +6508,23 @@ private fun PlayerCore(
                     }
                 }
                 Text(fmt(durationMs), color = Color.White, fontSize = 15.sp)
-                if (isTv) quickDoors()
               }
-              if (!isTv) {
-                // Essentials row (1.22.9): Speed chip (tap
-                // cycles) and Screen fit cycle above the
-                // Episodes/quick-doors row — visible,
-                // labelled with their current value, hiding
-                // with the chrome.
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement =
-                        androidx.compose.foundation.layout.Arrangement
-                            .SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement =
-                            androidx.compose.foundation.layout.Arrangement
-                                .spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .height(44.dp)
-                                .clip(
-                                    androidx.compose.foundation.shape
-                                        .RoundedCornerShape(50)
-                                )
-                                .background(
-                                    Color.White.copy(alpha = 0.18f)
-                                )
-                                .clickable { cycleSpeed() }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment =
-                                    Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Filled.Speed,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    speedChipLabel(speed),
-                                    color = Color.White,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = androidx.compose.ui.text
-                                        .font.FontWeight.SemiBold,
-                                    maxLines = 1, softWrap = false
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .height(44.dp)
-                                .clip(
-                                    androidx.compose.foundation.shape
-                                        .RoundedCornerShape(50)
-                                )
-                                .background(
-                                    Color.White.copy(alpha = 0.18f)
-                                )
-                                .clickable { cycleFit() }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment =
-                                    Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Filled.AspectRatio,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    fitChipLabel(resizePref),
-                                    color = Color.White,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = androidx.compose.ui.text
-                                        .font.FontWeight.SemiBold,
-                                    maxLines = 1, softWrap = false
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(1.dp))
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement =
-                        androidx.compose.foundation.layout.Arrangement
-                            .SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Episode list ON the chrome (1.22.7, row
-                    // 73): a labelled button, not buried in
-                    // video settings. TV's pill row already
-                    // carries Episodes.
-                    if (episodeNumbers.isNotEmpty() &&
-                        onSelectEpisode != null
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .height(44.dp)
-                                .clip(
-                                    androidx.compose.foundation.shape
-                                        .RoundedCornerShape(50)
-                                )
-                                .background(
-                                    Color.White.copy(alpha = 0.18f)
-                                )
-                                .clickable { episodesOpen = true }
-                                .padding(horizontal = 16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "☰  Episodes",
-                                color = Color.White,
-                                fontSize = 14.5.sp,
-                                fontWeight = androidx.compose.ui.text
-                                    .font.FontWeight.SemiBold,
-                                maxLines = 1, softWrap = false
-                            )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement =
-                            androidx.compose.foundation.layout.Arrangement
-                                .spacedBy(8.dp),
-                        modifier = Modifier.horizontalScroll(
-                            androidx.compose.foundation.rememberScrollState()
-                        )
-                    ) {
-                        quickDoors()
-                    }
-                }
-              }
+              Spacer(modifier = Modifier.height(8.dp))
+              Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement =
+                      androidx.compose.foundation.layout.Arrangement
+                          .spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically
+              ) { primaryDoors() }
+              Spacer(modifier = Modifier.height(8.dp))
+              Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement =
+                      androidx.compose.foundation.layout.Arrangement
+                          .spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically
+              ) { secondaryDoors() }
             }
             // Centre cluster (1.5.0, Material 3 player): the
             // M3 centreControls shape — SeekBack · PlayPause ·
@@ -6305,6 +6561,7 @@ private fun PlayerCore(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(if (isTv) 16.dp else 8.dp)
             ) {
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(
                     onClick = {
                         val target = (positionMs - skipAmountSec * 1000L)
@@ -6313,18 +6570,26 @@ private fun PlayerCore(
                         positionMs = target
                     },
                     modifier = Modifier
-                        .size(if (isTv) 72.dp else 56.dp)
+                        .size(52.dp)
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(
                         Icons.Filled.FastRewind,
                         contentDescription = "Back $skipAmountSec seconds",
                         tint = Color.White,
-                        modifier = Modifier.size(if (isTv) 40.dp else 32.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                 }
+                Text(
+                    "-${skipAmountSec}s", color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = androidx.compose.ui.text
+                        .font.FontWeight.SemiBold
+                )
+              }
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
-                    modifier = Modifier.size(if (isTv) 96.dp else 76.dp),
+                    modifier = Modifier.size(68.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedContent(
@@ -6340,13 +6605,13 @@ private fun PlayerCore(
                         if (isBuffering) {
                             CircularProgressIndicator(
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(if (isTv) 52.dp else 44.dp)
+                                modifier = Modifier.size(40.dp)
                             )
                         } else {
                             IconButton(
                                 onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
                                 modifier = Modifier
-                                    .size(if (isTv) 96.dp else 76.dp)
+                                    .size(68.dp)
                                     .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                             ) {
                                 AnimatedContent(
@@ -6363,13 +6628,21 @@ private fun PlayerCore(
                                         if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                         contentDescription = if (playing) "Pause" else "Play",
                                         tint = Color.White,
-                                        modifier = Modifier.size(if (isTv) 72.dp else 56.dp)
+                                        modifier = Modifier.size(50.dp)
                                     )
                                 }
                             }
                         }
                     }
                 }
+                Text(
+                    if (isPlaying) "Pause" else "Play",
+                    color = Color.White, fontSize = 12.sp,
+                    fontWeight = androidx.compose.ui.text
+                        .font.FontWeight.SemiBold
+                )
+              }
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(
                     onClick = {
                         val target = (positionMs + skipAmountSec * 1000L)
@@ -6378,97 +6651,27 @@ private fun PlayerCore(
                         positionMs = target
                     },
                     modifier = Modifier
-                        .size(if (isTv) 72.dp else 56.dp)
+                        .size(52.dp)
                         .tvFocus(isTv, androidx.compose.foundation.shape.CircleShape, focusedScale = 1.1f)
                 ) {
                     Icon(
                         Icons.Filled.FastForward,
                         contentDescription = "Forward $skipAmountSec seconds",
                         tint = Color.White,
-                        modifier = Modifier.size(if (isTv) 40.dp else 32.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                 }
+                Text(
+                    "+${skipAmountSec}s", color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = androidx.compose.ui.text
+                        .font.FontWeight.SemiBold
+                )
+              }
             }
-            // Next at BOTTOM (1.22.1 owner: centre Next caused
-            // accidental taps when skipping). Centre keeps
-            // play/pause + skip icons only.
-            // 1.22.4 ONE Next: hidden while the Up-next card,
-            // settings, or the skip pill owns that corner, and
-            // never composed as an invisible tap layer while
-            // chrome is fading/hidden (owner: two Next layers).
-            // Contract: exactly one visible/tappable Next
-            // while controls are shown; zero while chrome is
-            // hidden is intended. Auto-skip segment (skip pill
-            // hidden) still shows Next.
-            if (phonePrevNextVisible) {
-                Box(
-                    modifier = Modifier.align(Alignment.BottomEnd)
-                        .graphicsLayer { alpha = chromeProgress }
-                        .padding(end = 20.dp, bottom = 172.dp)
-                ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement =
-                        androidx.compose.foundation.layout.Arrangement
-                            .spacedBy(10.dp)
-                ) {
-                    // Previous beside Next (1.22.9); absent
-                    // on episode 1 (onPrev null there), and
-                    // still shown alone on the last episode.
-                    if (onPrev != null) {
-                        Button(
-                            onClick = { onPrev() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor =
-                                    Color.White.copy(alpha = 0.18f),
-                                contentColor = Color.White
-                            ),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                            modifier = Modifier
-                                .height(if (isTv) 56.dp else 48.dp)
-                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-                        ) {
-                            Icon(
-                                Icons.Filled.SkipPrevious,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                "Prev",
-                                fontSize = if (isTv) 17.sp else 15.sp,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                            )
-                        }
-                    }
-                    if (onNext != null) {
-                    Button(
-                        onClick = { onNext() },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .height(if (isTv) 56.dp else 48.dp)
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-                    ) {
-                        Icon(
-                            Icons.Filled.SkipNext,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            "Next",
-                            fontSize = if (isTv) 17.sp else 15.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                        )
-                    }
-                    }
-                }
-                }
-            }
+            // Prev/Next are labelled chips in the bottom
+            // bar (1.22.11) — the floating corner row that
+            // overlapped Skip/the note is gone.
             // (The failover note, skip pill and next-episode
             // card live in their own layers AFTER this chrome
             // block — 1.5.0 / 1.22.9. See their comments there.)
@@ -6495,10 +6698,12 @@ private fun PlayerCore(
                         .graphicsLayer { alpha = playerNoteAlpha }
                         .padding(
                             start = 20.dp, end = 20.dp,
-                            bottom = when {
-                                phonePrevNextVisible -> 232.dp
-                                chromeWanted -> 172.dp
-                                else -> 96.dp
+                            bottom = if (chromeWanted) {
+                                // Above the bottom bar
+                                // (seek + two chip rows).
+                                196.dp
+                            } else {
+                                96.dp
                             }
                         )
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
@@ -6519,6 +6724,7 @@ private fun PlayerCore(
             Box(
                 modifier = Modifier.graphicsLayer {
                     translationX = 24.dp.toPx() * (1f - panelProgress)
+                    alpha = panelProgress.coerceIn(0f, 1f)
                 }
             ) {
                 PlayerSettingsPanel(
@@ -6531,10 +6737,19 @@ private fun PlayerCore(
                     tracksReady = tracks != null,
                     hasPrev = onPrev != null,
                     onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
-                    qualities = videos.map { videoLinkLabel(it) },
-                    qualityGroups = videos.map {
-                        subTypeLabel(it.subType)
+                    qualities = videos.mapIndexed { idx, link ->
+                        videoLinkLabel(
+                            link,
+                            qualityTypes.getOrNull(idx) ?: link.subType
+                        )
                     },
+                    qualityGroups = videos.mapIndexed { idx, link ->
+                        subTypeLabel(
+                            qualityTypes.getOrNull(idx) ?: link.subType
+                        )
+                    },
+                    qualityPreferredType =
+                        PlaybackSettings.preferredSubType(context),
                     currentQuality = currentIndex,
                     onQuality = { idx ->
                         if (idx != currentIndex && idx in videos.indices) {
@@ -6850,8 +7065,9 @@ private fun PlayerCore(
                             bottom = du(176f)
                         )
                     } else {
-                        // Above the bottom bar/seek — never
-                        // overlapping it (1.22.10).
+                        // Clear above the bottom bar (seek +
+                        // two chip rows, ~168dp) — never
+                        // overlapping seek or doors (1.22.11).
                         Modifier.padding(end = sidePad, bottom = 184.dp)
                     }
                 )
@@ -6879,6 +7095,7 @@ private fun PlayerCore(
                         gate = skipGate,
                         seekGate = seekGate,
                         anchorGate = controlsAnchorGate,
+                        topRowRequester = topRowRequester,
                         controlsVisible = controlsVisible,
                         // 1.17.9: NO focus claim on appear —
                         // the pill used to seize focus the
@@ -7104,6 +7321,9 @@ private fun PlayerSettingsPanel(
     onPrevEpisode: () -> Unit,
     qualities: List<String>,
     qualityGroups: List<String> = emptyList(),
+    // The viewer's server-type preference orders the
+    // Quality groups (hard first by default — owner rule).
+    qualityPreferredType: String = "hard",
     currentQuality: Int,
     onQuality: (Int) -> Unit,
     audioOptions: List<TrackOption>,
@@ -7200,7 +7420,17 @@ private fun PlayerSettingsPanel(
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
             .focusProperties { canFocus = false }
-            .clickable { onDismiss() }
+            // Exiting (1.22.11, row 97): the scrim stops
+            // eating taps/keys the moment the panel starts
+            // closing — the player behind it is live again
+            // in the same frame, not after the slide-out.
+            .then(
+                if (exiting) {
+                    Modifier
+                } else {
+                    Modifier.clickable { onDismiss() }
+                }
+            )
     ) {
         Column(
             modifier = Modifier
@@ -7209,15 +7439,28 @@ private fun PlayerSettingsPanel(
                 .width(if (isTv) du(420f) else 360.dp)
                 .background(Color(0xFF121216))
                 .panelActivityObserver(onActivity)
-                .focusTrap()
+                // Exit-aware containment (1.22.11, row 97):
+                // open = trap; exiting = non-focusable, no
+                // trap, input consumed (see panelContainment).
+                .panelContainment(exiting)
                 .focusProperties { canFocus = false }
-                .clickable(
-                    interactionSource = remember {
-                        androidx.compose.foundation.interaction
-                            .MutableInteractionSource()
-                    },
-                    indication = null
-                ) { }
+                .then(
+                    if (exiting) {
+                        Modifier
+                    } else {
+                        // Tap consumer only (1.22.11 fresh
+                        // review): an empty clickable here was
+                        // a full-panel DEAD focus stop — D-pad
+                        // could land on the panel itself and OK
+                        // did nothing. pointerInput eats the
+                        // tap so the scrim never sees it, and
+                        // adds no focusable node; row taps are
+                        // consumed by the rows first.
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures { }
+                        }
+                    }
+                )
                 .padding(
                     start = if (isTv) du(22f) else 22.dp,
                     end = if (isTv) {
@@ -7357,18 +7600,23 @@ private fun PlayerSettingsPanel(
                                     iv
                                 }
                             }
-                            // Grouped by sub-type (1.22.7):
-                            // Soft sub / Dub / Hard sub headers,
-                            // source order kept inside a group.
-                            // Headers only when the source really
-                            // offers more than one type.
+                            // Grouped by sub-type (1.22.7),
+                            // ordered by the viewer's server
+                            // preference (1.22.11 fresh review:
+                            // the fixed Soft/Dub/Hard order
+                            // buried the hard-sub default the
+                            // owner ruled first), source order
+                            // kept inside a group.
                             fun groupRank(idx: Int): Int =
-                                when (qualityGroups.getOrNull(idx)) {
-                                    "Soft sub" -> 0
-                                    "Dub" -> 1
-                                    "Hard sub" -> 2
-                                    else -> 3
-                                }
+                                subTypeRank(
+                                    when (qualityGroups.getOrNull(idx)) {
+                                        "Hard sub" -> "hard"
+                                        "Soft sub" -> "soft"
+                                        "Dub" -> "dub"
+                                        else -> ""
+                                    },
+                                    qualityPreferredType
+                                )
                             val orderedQuality = qualityRows
                                 .sortedBy { groupRank(it.index) }
                             val visibleQuality =
@@ -7397,14 +7645,18 @@ private fun PlayerSettingsPanel(
                                         groupRank(it.index)
                                     }
                                 }
+                            // Headers ALWAYS (1.22.11, row 98):
+                            // a single-type list still names
+                            // its type ("TYPE NOT STATED"
+                            // included) instead of bare rows.
                             val showGroupHeaders =
-                                qualityGroups.distinct().size > 1
+                                qualityGroups.isNotEmpty()
                             val qualityEntries: List<Any> = buildList {
                                 var lastGroup: String? = null
                                 for (row in visibleQuality) {
                                     val group = qualityGroups
                                         .getOrNull(row.index)
-                                        ?: "Other servers"
+                                        ?: "Type not stated"
                                     if (showGroupHeaders &&
                                         group != lastGroup
                                     ) {
@@ -8931,8 +9183,13 @@ private fun TvChromeBottomBar(
     onTogglePlayPause: () -> Unit = {},
     // 1.22.10 consolidation moved Settings/Source/Prev to
     // the top row; their dead bottom-bar params are gone
-    // (fresh review). Seek-Up target = top row restorer.
+    // (fresh review). Seek-Up target = top row restorer —
+    // or Skip while its interval is active (1.22.11,
+    // row 99: seek Up -> Skip -> Up -> top row; Down/Back
+    // escape back to the seek bar).
     topRowRequester: FocusRequester? = null,
+    skipGate: FocusGate? = null,
+    skipActive: Boolean = false,
     onPillRowFocusChanged: (Boolean) -> Unit = {}
 ) {
     val accent = AccentStore.current.color
@@ -8979,7 +9236,22 @@ private fun TvChromeBottomBar(
                     accent = accent,
                     focusGate = seekGate,
                     downTarget = pillRowRequester,
-                    upTarget = topRowRequester,
+                    upTarget = if (skipActive && skipGate != null) {
+                        // Raw requester, not requesterOrDefault
+                        // (1.22.11 fresh review): attachment is
+                        // a StateFlow, not snapshot state, so
+                        // the pill attaching does not recompose
+                        // this bar — a bar composed before the
+                        // pill (paused in the intro, no ticker)
+                        // kept Cancel and seek-Up was dead.
+                        // The raw link goes live the moment
+                        // the pill attaches; while it is
+                        // genuinely absent the focus search
+                        // simply stays, as Cancel would.
+                        skipGate.requester
+                    } else {
+                        topRowRequester
+                    },
                     onSeekBy = onSeekBy,
                     skipAmountSec = skipAmountSec,
                     onTogglePlayPause = onTogglePlayPause,
@@ -9246,10 +9518,15 @@ private fun TvControlPill(
                     }
                     downToSeek -> {
                         up = FocusRequester.Cancel
-                        down = seekGate.requesterOrDefault()
+                        // Raw requester (1.22.11 fresh
+                        // review, as seek-Up/Skip): attachment
+                        // is not snapshot state, so a pill
+                        // composed before the seek bar kept
+                        // Cancel while paused — Down dead.
+                        down = seekGate.requester
                     }
                     else -> {
-                        up = seekGate.requesterOrDefault()
+                        up = seekGate.requester
                         down = FocusRequester.Cancel
                     }
                 }
@@ -9934,13 +10211,9 @@ private fun PhoneEpisodesPanel(
                 .background(Color(0xFF121216))
                 .panelActivityObserver(onActivity)
                 .focusTrap()
-                .clickable(
-                    interactionSource = remember {
-                        androidx.compose.foundation.interaction
-                            .MutableInteractionSource()
-                    },
-                    indication = null
-                ) { }
+                // Tap consumer, not a dead clickable focus
+                // stop (1.22.11 fresh review, as settings).
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 22.dp, vertical = 20.dp)
         ) {
             Text(
@@ -10019,6 +10292,11 @@ private fun PhoneSourcesPanel(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
+            // The scrim is a tap target, never a focus stop
+            // (1.22.11 fresh review: its siblings already
+            // carried this; this one could take D-pad focus
+            // full-screen with no visible cue).
+            .focusProperties { canFocus = false }
             .clickable { onDismiss() }
     ) {
         Column(
@@ -10029,10 +10307,9 @@ private fun PhoneSourcesPanel(
                 .background(com.xanyme.app.ui.theme.SurfaceDark)
                 .panelActivityObserver(onActivity)
                 .focusTrap()
-                .clickable(
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null
-                ) { }
+                // Tap consumer, not a dead clickable focus
+                // stop (1.22.11 fresh review, as settings).
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 24.dp, vertical = 20.dp)
         ) {
             Text(
@@ -10144,6 +10421,11 @@ private fun TvSkipPill(
     gate: FocusGate? = null,
     seekGate: FocusGate? = null,
     anchorGate: FocusGate? = null,
+    // 1.22.11 (row 99): seek Up lands here while the
+    // interval is active; Up again continues to the top
+    // row, Down/Back escape to the seek bar (Back is the
+    // core handler's skipPillFocused leg).
+    topRowRequester: FocusRequester? = null,
     controlsVisible: Boolean = true
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -10169,13 +10451,22 @@ private fun TvSkipPill(
             )
             .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
             .focusProperties {
-                // Down/Up leave to seek (controls up) or the
-                // anchor (fullscreen window) — no trap.
+                // Down escapes to seek (controls up) or the
+                // anchor (fullscreen window); Up continues
+                // to the top row when the controls are up
+                // (row 99 chain), else back to the anchor.
+                // No trap either way.
                 val back = if (controlsVisible) seekGate else anchorGate
                 down = back?.requesterOrDefault()
                     ?: FocusRequester.Cancel
-                up = back?.requesterOrDefault()
-                    ?: FocusRequester.Cancel
+                up = if (controlsVisible) {
+                    topRowRequester
+                        ?: seekGate?.requesterOrDefault()
+                        ?: FocusRequester.Cancel
+                } else {
+                    anchorGate?.requesterOrDefault()
+                        ?: FocusRequester.Cancel
+                }
                 left = FocusRequester.Cancel
                 right = FocusRequester.Cancel
             }
@@ -10249,9 +10540,14 @@ internal fun PlayerRootBox(
     onMediaPause: (() -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
 ) {
+    val anchorParkedNow by rememberUpdatedState(anchorParked)
     LaunchedEffect(anchorParked) {
         if (anchorParked) {
-            anchorGate.claim()
+            // Verified (1.22.11, row 97): a panel closing
+            // into the controls-hidden state must park
+            // focus here even if its exit refused the
+            // first claim.
+            claimFocusVerified(anchorGate) { anchorParkedNow }
         }
     }
     Box(

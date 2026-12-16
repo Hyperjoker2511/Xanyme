@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -55,9 +56,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-/** One rail destination (spec §2 decision 1 / §3.1): the six
+/** One rail destination (spec §2 decision 1 / §3.1): the
  *  items, in rail order. `library` is the My List route's
- *  existing route name in the tree's NavHost. */
+ *  existing route name in the tree's NavHost. Sources joined
+ *  the rail in 1.22.11 (owner ruling: the Anime/Source pill
+ *  on Home is removed, Sources is a nav door like every
+ *  other section — Home is always one Left + Up away, and
+ *  reopening the app can never strand the viewer on a
+ *  restored Sources tab). Its route is the existing
+ *  management catalogue ("sources"), the same surface the
+ *  pill used to swap in. */
 data class TvRailItem(val route: String, val label: String, val icon: ImageVector)
 
 val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
@@ -70,12 +78,15 @@ val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
     TvRailItem("history", "History", Icons.Filled.History),
     TvRailItem("downloads", "Downloads", Icons.Filled.Download),
     TvRailItem("schedule", "Schedule", Icons.Filled.DateRange),
+    TvRailItem("sources", "Sources", Icons.Filled.Source),
     TvRailItem("settings", "Settings", Icons.Filled.Settings)
 )
 
-/** The six routes the rail shells (spec correction C-B14,
+/** The routes the rail shells (spec correction C-B14,
  *  stated once there): every other route is a full screen over
- *  the shell — own Back, no rail, no shell inset. */
+ *  the shell — own Back, no rail, no shell inset. "sources"
+ *  is a tab route since 1.22.11, so it gets the rail, the
+ *  shell inset and Back-to-Home like every other door. */
 val TV_TAB_ROUTES: Set<String> = TV_RAIL_ITEMS.map { it.route }.toSet()
 
 /** The bar's geometry (1.17.2 — the approved hero-fix

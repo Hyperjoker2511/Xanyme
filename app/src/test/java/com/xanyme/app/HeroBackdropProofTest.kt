@@ -323,7 +323,7 @@ class HeroBackdropProofTest {
     fun homeScreenSource_heroIsFullBleedWithTheDesignScrims() {
         val home = sourceOf("src/main/java/com/xanyme/app/ui/screens/HomeScreen.kt")
         val tvStart = home.indexOf("private fun TvHomeScreen(")
-        val tvEnd = home.indexOf("private fun TvHomeHeader(")
+        val tvEnd = home.indexOf("private fun TvHeroStepButton(")
         assertTrue("TvHomeScreen present", tvStart >= 0 && tvEnd > tvStart)
         val tvRegion = home.substring(tvStart, tvEnd)
         assertFalse(

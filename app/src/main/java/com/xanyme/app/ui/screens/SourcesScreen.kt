@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,6 +73,8 @@ import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -188,7 +189,18 @@ internal fun PhonePullToRefresh(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+/**
+ * Sources catalogue (1.22.11: a TV rail door / tab route —
+ * the Home Anime/Source pill is removed). On TV inside the
+ * shell the page is wrapped in [TvPageFocusHost] like every
+ * other tab page: rail Right / re-select enters on Refresh
+ * (or the last row the viewer left, scroll-then-claim),
+ * Left from the page exits to the rail's Sources item, and
+ * Back pops to wherever the viewer came from (Home from the
+ * rail). Reopening the app starts on Home — no restored tab
+ * can strand the viewer here (row 100). Phone is unwrapped,
+ * exactly as shipped.
+ */
 @Composable
 fun SourcesScreen(
     isTv: Boolean,
@@ -196,23 +208,67 @@ fun SourcesScreen(
     onOpenSourcePage: (Long) -> Unit,
     highlightGuidance: Boolean = false,
     onBack: (() -> Unit)? = null,
-    // 1.22.5 doubt-review: when embedded as Home's Source
-    // Catalogue tab, Home owns the landing — the pill's
-    // Down/Back and the page host's entry claim land on
-    // [entryGate] (the search field, always composed even
-    // while loading/empty), and this screen's own initial
-    // claims (Refresh / first Install) must not race the
-    // pill switch claim. The standalone route keeps them.
     entryGate: com.xanyme.app.ui.components.FocusGate? = null,
     claimInitialFocus: Boolean = true
 ) {
-    // Own Back handling (1.17.11, audit B3): see
-    // DiagnosticsScreen. Registered ONLY when a caller passes
-    // onBack: this screen is also embedded in place as Home's
-    // Source Catalogue tab, where Home's own handler governs
-    // Back — a handler here would pop the Home destination
-    // itself. The route caller (MainActivity) passes the pop;
-    // the Home embedding passes nothing.
+    val shellFocus = LocalTvShellFocus.current
+    val gate = entryGate ?: remember { FocusGate() }
+    // First-install guidance claims the first Install instead
+    // of Refresh (body reports it); the host stands down then
+    // so the two claims never race.
+    var installClaimsFocus by remember { mutableStateOf(false) }
+    if (isTv && shellFocus != null) {
+        TvPageFocusHost(
+            route = "sources",
+            coordinator = shellFocus,
+            preferredTargetGate = gate,
+            fallbackAnchorGate = gate,
+            claimEnabled = !installClaimsFocus
+        ) { _ ->
+            SourcesScreenBody(
+                isTv = isTv,
+                db = db,
+                onOpenSourcePage = onOpenSourcePage,
+                highlightGuidance = highlightGuidance,
+                onBack = onBack,
+                entryGate = gate,
+                claimInitialFocus = claimInitialFocus,
+                onInstallClaimsFocus = { installClaimsFocus = it }
+            )
+        }
+    } else {
+        SourcesScreenBody(
+            isTv = isTv,
+            db = db,
+            onOpenSourcePage = onOpenSourcePage,
+            highlightGuidance = highlightGuidance,
+            onBack = onBack,
+            entryGate = entryGate,
+            claimInitialFocus = claimInitialFocus
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun SourcesScreenBody(
+    isTv: Boolean,
+    db: AppDatabase,
+    onOpenSourcePage: (Long) -> Unit,
+    highlightGuidance: Boolean = false,
+    onBack: (() -> Unit)? = null,
+    entryGate: com.xanyme.app.ui.components.FocusGate? = null,
+    claimInitialFocus: Boolean = true,
+    onInstallClaimsFocus: (Boolean) -> Unit = {}
+) {
+    // Own Back handling (1.17.11, audit B3): registered ONLY
+    // when a caller passes onBack (the route caller passes
+    // the pop). On TV this registers after the shell's
+    // tab-route handler, so Back pops to the previous screen
+    // — Home when Sources was opened from the rail, Details/
+    // player when opened from there. The search-editing and
+    // uninstall-dialog handlers register later still and win
+    // while they are up.
     if (onBack != null) {
         androidx.activity.compose.BackHandler { onBack() }
     }
@@ -274,8 +330,24 @@ fun SourcesScreen(
     val searching = query.isNotBlank()
     val loadErrors by LoadedExtensions.loadErrors.collectAsState()
     val scope = rememberCoroutineScope()
-    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
-    val listState = rememberLazyListState()
+    // Compact premium (1.22.11): inside the TV shell the
+    // shell already insets this tab page clear of the rail
+    // and safe frame — adding SafeMargins again (the old
+    // embedded-under-the-pill shape) squeezed the rows into
+    // a narrow, tall column (owner photo: huge). In-shell
+    // TV therefore adds no side pad; direct/phone keep theirs.
+    val inTvShell = isTv && LocalTvShellFocus.current != null
+    val sidePad = if (inTvShell) {
+        0.dp
+    } else {
+        com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+    }
+    // Deep-scroll return (1.22.11): the list place survives
+    // a drill into a source page and back (saveable per nav
+    // entry), instead of resetting to the top every return.
+    val listState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver
+    ) { androidx.compose.foundation.lazy.LazyListState() }
 
     // Source update detection (1.1.4): the repo index rows by
     // package — every source of one extension shares the extension's
@@ -621,6 +693,9 @@ fun SourcesScreen(
     // is the primary action and claims it; otherwise Refresh does
     // (the behaviour the screen shipped with).
     val installClaimsFocus = claimInitialFocus && isTv && guidanceVisible && nothingInstalled && firstStartHereId != null
+    LaunchedEffect(installClaimsFocus) {
+        onInstallClaimsFocus(installClaimsFocus)
+    }
 
     // 1.22.10 catalogue focus (rows 85-86): the header is
     // FIXED outside the LazyColumn, Refresh is the entry
@@ -707,10 +782,10 @@ fun SourcesScreen(
     ) {
             if (isTv) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                    Text("Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.weight(1f))
                     Button(
                         // Never disabled (1.22.8): this is the
@@ -725,7 +800,7 @@ fun SourcesScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier.height(40.dp)
                             .focusGate(refreshGate)
                             .onFocusChanged { state ->
                                 if (state.isFocused) {
@@ -734,13 +809,20 @@ fun SourcesScreen(
                             }
                             .focusProperties {
                                 // Entry chain: Down to search,
-                                // Up stays (pill is reached by
-                                // Back / host, never a trap),
-                                // Left exits to rail via host.
-                                down = searchGate.requesterOrDefault()
+                                // Up stays (top of page; Left
+                                // exits to the rail via the
+                                // host, Back returns Home/pop —
+                                // never a trap, row 100).
+                                // Raw requester: attachment
+                                // is not snapshot state, so
+                                // Refresh composing before the
+                                // field kept Cancel (Down dead)
+                                // until an unrelated recompose
+                                // (1.22.11 fresh review).
+                                down = searchGate.requester
                                 up = FocusRequester.Cancel
                             }
-                            .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus)
+                            .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus && !inTvShell)
                             .tvFocus(true, RoundedCornerShape(24.dp))
                     ) {
                         Text(
@@ -753,7 +835,7 @@ fun SourcesScreen(
                 // Mobile redesign (1.21.0): header + count,
                 // Refresh as a plain secondary action.
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(modifier = Modifier.weight(1f)) {
@@ -764,7 +846,7 @@ fun SourcesScreen(
                         )
                     }
                     Box(
-                        modifier = Modifier.height(44.dp)
+                        modifier = Modifier.height(40.dp)
                             .focusGate(refreshGate)
                             .clip(RoundedCornerShape(50))
                             .background(
@@ -802,7 +884,7 @@ fun SourcesScreen(
                     else -> lastChecked
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.5.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
@@ -842,8 +924,8 @@ fun SourcesScreen(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp)
-                    .height(52.dp)
+                    .padding(vertical = 6.dp)
+                    .height(44.dp)
                     .focusGate(searchGate)
                     .onFocusChanged { state ->
                         if (state.isFocused) {
@@ -879,7 +961,7 @@ fun SourcesScreen(
                         // row), Left stays deliberate-exit via
                         // the host. Keyboard opens only on
                         // OK/tap on this field itself.
-                        up = refreshGate.requesterOrDefault()
+                        up = refreshGate.requester
                     }
             )
     LazyColumn(
@@ -911,30 +993,30 @@ fun SourcesScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 4.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .padding(top = 8.dp, bottom = 2.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(SurfaceFill)
                         .then(
                             if (highlightGuidance) {
-                                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(18.dp))
+                                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
                             } else {
                                 Modifier
                             }
                         )
-                        .padding(14.dp)
+                        .padding(12.dp)
                 ) {
                     Text(
                         "Start here",
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 20.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     if (highlightGuidance && nothingInstalled) {
                         Text(
                             "You were sent here because no source is installed yet.",
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(top = 8.dp)
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.padding(top = 6.dp)
                         )
                     }
                     Text(
@@ -944,8 +1026,8 @@ fun SourcesScreen(
                             "Sources are where the anime comes from. Install one to start watching — 123Anime is a good first source."
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 15.sp,
-                        modifier = Modifier.padding(top = 8.dp)
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                 }
             }
@@ -967,16 +1049,16 @@ fun SourcesScreen(
                     )
                 },
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 18.sp,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
+                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
             )
         }
         if (updatePkgs.isNotEmpty()) {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(bottom = 8.dp)
+                    modifier = Modifier.padding(bottom = 6.dp)
                 ) {
                     Text(
                         "${updatePkgs.size} source update${if (updatePkgs.size == 1) "" else "s"} available",
@@ -1003,7 +1085,7 @@ fun SourcesScreen(
                             ),
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
-                                .height(48.dp)
+                                .height(40.dp)
                                 .tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) {
                             Text(
@@ -1202,7 +1284,7 @@ fun SourcesScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SurfaceFill)
                                 .clickable { onOpenSourcePage(section.id) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             sectionText(Modifier.weight(1f))
@@ -1219,7 +1301,7 @@ fun SourcesScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(SurfaceFill)
                                     .clickable { onOpenSourcePage(section.id) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
                             ) {
                                 sectionText(Modifier.fillMaxWidth())
                                 Box(
@@ -1239,7 +1321,7 @@ fun SourcesScreen(
         // Available — one clearly separated section PER REPO.
         if (loading) {
             item {
-                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -1249,7 +1331,7 @@ fun SourcesScreen(
                     "No sources available right now. Check the connection and tap Refresh.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 24.dp, bottom = 16.dp)
+                    modifier = Modifier.padding(top = 16.dp, bottom = 10.dp)
                 )
             }
         } else {
@@ -1261,7 +1343,7 @@ fun SourcesScreen(
                 // item 6c): results come from BOTH repos, and the
                 // language grouping below still applies.
                 item(key = "search-results-head") {
-                    Column(modifier = Modifier.padding(top = 14.dp)) {
+                    Column(modifier = Modifier.padding(top = 10.dp)) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1271,15 +1353,15 @@ fun SourcesScreen(
                         Text(
                             "Results for '$query'  •  ${visibleRepoSources.size} available",
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = 17.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 16.dp)
+                            modifier = Modifier.padding(top = 10.dp)
                         )
                     }
                 }
             } else {
             item(key = "repo-tabs") {
-                Column(modifier = Modifier.padding(top = 14.dp)) {
+                Column(modifier = Modifier.padding(top = 10.dp)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1287,8 +1369,8 @@ fun SourcesScreen(
                             .background(DividerDark)
                     )
                     Row(
-                        modifier = Modifier.padding(top = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         for ((repoUrl, repoSources) in repoSections) {
                             val tabLabel = "${repoDisplayName(repoUrl)}  •  ${repoSources.size}"
@@ -1305,7 +1387,7 @@ fun SourcesScreen(
                                             if (isTv) Modifier
                                             else Modifier.weight(1f)
                                         )
-                                        .height(44.dp)
+                                        .height(38.dp)
                                         .onFocusChanged { state -> if (state.isFocused && isTv) focusReporter?.invoke(refreshGate) }
                                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                                 ) {
@@ -1332,7 +1414,7 @@ fun SourcesScreen(
                                             if (isTv) Modifier
                                             else Modifier.weight(1f)
                                         )
-                                        .height(44.dp)
+                                        .height(38.dp)
                                         .onFocusChanged { state -> if (state.isFocused && isTv) focusReporter?.invoke(refreshGate) }
                                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                                 ) {
@@ -1370,9 +1452,9 @@ fun SourcesScreen(
                         Text(
                             "${languageName(lang)}  •  ${langSources.size}",
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = 17.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 2.dp)
+                            modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
                         )
                     }
                     itemsIndexed(langSources, key = { i, it -> "avail-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl + "|" + it.id + "|" + i }) { availIndex, src ->
@@ -1494,8 +1576,8 @@ fun SourcesScreen(
                                 // Initial tile (1.22.7): rows scan
                                 // by letter, less empty space.
                                 Box(
-                                    modifier = Modifier.size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                    modifier = Modifier.size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(
                                             MaterialTheme.colorScheme
                                                 .surfaceVariant
@@ -1513,7 +1595,7 @@ fun SourcesScreen(
                             Column(modifier = Modifier.weight(1f)
                                 .padding(start = 12.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(src.name, color = MaterialTheme.colorScheme.onBackground, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    Text(src.name, color = MaterialTheme.colorScheme.onBackground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                     if (isStartHere(src)) {
                                         Box(
                                             modifier = Modifier
@@ -1529,7 +1611,7 @@ fun SourcesScreen(
                                 Text(
                                     "${src.language.uppercase()}  •  v${src.version}  •  ${repoDisplayName(src.repoUrl)}",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 14.sp,
+                                    fontSize = 12.5.sp,
                                     modifier = Modifier.padding(top = 2.dp)
                                 )
                                 // Progress lives ON THE ROW while it
@@ -1581,7 +1663,7 @@ fun SourcesScreen(
                                 ),
                                 shape = RoundedCornerShape(24.dp),
                                 modifier = Modifier
-                                    .height(if (isTv) 46.dp else 40.dp)
+                                    .height(if (isTv) 40.dp else 38.dp)
                                     .focusGate(availGate)
                                     .onFocusChanged { state ->
                                         if (state.isFocused && isTv) {
@@ -1629,11 +1711,11 @@ fun SourcesScreen(
                                 modifier = Modifier
                                     .animateItem()
                                     .fillMaxWidth()
-                                    .padding(vertical = 3.dp)
-                                    .tvRowFocus(isTv, RoundedCornerShape(16.dp))
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .padding(vertical = 2.dp)
+                                    .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(SurfaceFill)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 cardText(Modifier.weight(1f))
@@ -1652,10 +1734,10 @@ fun SourcesScreen(
                                         )
                                     )
                                     .fillMaxWidth()
-                                    .padding(vertical = 3.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .padding(vertical = 2.dp)
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(SurfaceFill)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 cardText(Modifier.weight(1f))
@@ -1667,7 +1749,7 @@ fun SourcesScreen(
         }
         // Repo info footer
         item {
-            Column(modifier = Modifier.padding(top = 14.dp, bottom = 40.dp)) {
+            Column(modifier = Modifier.padding(top = 10.dp, bottom = if (isTv) 24.dp else 40.dp)) {
                 Text(lastChecked, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 TextButton(
                     onClick = { refresh() },
@@ -1695,7 +1777,7 @@ fun SourcesScreen(
                 Text(
                     "Uninstall ${target.name}?",
                     color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = if (isTv) 26.sp else 20.sp,
+                    fontSize = if (isTv) 22.sp else 19.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             },
@@ -1714,9 +1796,9 @@ fun SourcesScreen(
                         onClick = { uninstallTarget = null },
                         shape = RoundedCornerShape(28.dp),
                         modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
-                            .fillMaxWidth().height(56.dp)
+                            .fillMaxWidth().height(50.dp)
                             .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
-                    ) { Text("Cancel", fontSize = 18.sp) }
+                    ) { Text("Cancel", fontSize = 16.sp) }
                     Button(
                         onClick = {
                             uninstallTarget = null
@@ -1728,9 +1810,9 @@ fun SourcesScreen(
                         ),
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
-                            .fillMaxWidth().height(56.dp)
+                            .fillMaxWidth().height(50.dp)
                             .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
-                    ) { Text("Uninstall", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                    ) { Text("Uninstall", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                 }
             },
             confirmButton = {},
@@ -1881,7 +1963,7 @@ fun InstalledSourceRow(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(34.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             MaterialTheme.colorScheme.surfaceVariant
@@ -1896,11 +1978,11 @@ fun InstalledSourceRow(
                     )
                 }
                 Column(modifier = Modifier.padding(start = 12.dp)) {
-                    Text(name, color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(name, color = MaterialTheme.colorScheme.onBackground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Text(
                         metaLine,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp, maxLines = 1,
+                        fontSize = 12.5.sp, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
@@ -2012,8 +2094,8 @@ fun InstalledSourceRow(
                 ),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
-                    .padding(end = 12.dp)
-                    .height(46.dp)
+                    .padding(end = 8.dp)
+                    .height(40.dp)
                     .tvFocus(isTv, RoundedCornerShape(24.dp))
             ) {
                 if (updating) {
@@ -2029,7 +2111,7 @@ fun InstalledSourceRow(
                         modifier = Modifier.padding(start = 8.dp)
                     )
                 } else {
-                    Text("Update", fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, softWrap = false)
+                    Text("Update", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -2041,7 +2123,8 @@ fun InstalledSourceRow(
             enabled = loaded && !testing,
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier
-                .padding(end = 12.dp)
+                .padding(end = 8.dp)
+                .height(38.dp)
                 .tvFocus(isTv, RoundedCornerShape(24.dp))
         ) { Text(if (testing) "Testing…" else "Test again", maxLines = 1, softWrap = false) }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2080,7 +2163,8 @@ fun InstalledSourceRow(
             enabled = uninstallEnabled,
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier
-                .padding(start = 12.dp)
+                .padding(start = 8.dp)
+                .height(38.dp)
                 .tvFocus(isTv, RoundedCornerShape(24.dp))
         ) { Text("Uninstall", maxLines = 1, softWrap = false) }
     }
@@ -2088,11 +2172,11 @@ fun InstalledSourceRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 3.dp)
-                .tvRowFocus(isTv, RoundedCornerShape(16.dp))
-                .clip(RoundedCornerShape(16.dp))
+                .padding(vertical = 2.dp)
+                .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(SurfaceFill)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             textBlock(Modifier.weight(1f))
@@ -2102,16 +2186,16 @@ fun InstalledSourceRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .padding(vertical = 2.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(com.xanyme.app.ui.components.Pack.Card)
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             textBlock(Modifier.fillMaxWidth())
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
+                    .padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {

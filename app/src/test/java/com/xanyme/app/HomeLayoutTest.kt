@@ -60,18 +60,11 @@ class HomeLayoutTest {
         coverImage = CoverImage(large = "fake://cover$id")
     )
 
-    @Test fun `switch pill numbers - 1-17-2 hero-fix mockup`() {
-        // 1.17.2: the pill moved INSIDE the frame — the
-        // shell applies the frame insets and these pads are
-        // the mockup's 12 inside them (frame + 12 = the
-        // mockup's top 88px / right 120px at the reference
-        // window); tab text is the mockup's 13u.
-        assertEquals(12f, TvHomeSpec.SWITCH_TOP, 0.001f)
-        assertEquals(12f, TvHomeSpec.SWITCH_END, 0.001f)
-        assertEquals(6f, TvHomeSpec.SWITCH_PAD, 0.001f)
-        assertEquals(15f, TvHomeSpec.TAB_TEXT, 0.001f)
-        assertEquals(18f, TvHomeSpec.TAB_PAD_H, 0.001f)
-        assertEquals(9f, TvHomeSpec.TAB_PAD_V, 0.001f)
+    @Test fun `hero cluster end inset - pill removed 1-22-11`() {
+        // The Anime/Source pill is gone (Sources is a rail
+        // door); the hero Prev/Next cluster keeps the
+        // mockup's 12-unit end inset inside the safe frame.
+        assertEquals(12f, TvHomeSpec.HERO_CLUSTER_END, 0.001f)
     }
 
     @Test fun `hero numbers - 1-17-2 hero-fix mockup full-bleed`() {

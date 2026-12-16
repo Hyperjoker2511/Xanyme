@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -288,7 +289,14 @@ fun Modifier.tvFocus(
         animationSpec = spring(dampingRatio = 1f, stiffness = 600f),
         label = "tvFocusRing"
     )
-    val ringColor = MaterialTheme.colorScheme.primary
+    // 1.22.11 fresh review (owner: TV Settings AniList/MAL
+    // buttons "not selecting"): the ring was accent-coloured,
+    // and on an accent-filled control (selected segment,
+    // primary button, selected repo tab) accent-on-accent
+    // made focus indistinguishable from selection. The ring
+    // is now the on-surface colour — white on the dark TV
+    // frame, dark on a light one — visible on every fill.
+    val ringColor = MaterialTheme.colorScheme.onSurface
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .graphicsLayer {
@@ -318,11 +326,14 @@ fun Modifier.tvRowFocus(
 ): Modifier {
     if (!isTv) return this
     var focused by remember { mutableStateOf(false) }
-    // The ring colour is read HERE, where composition is legal,
-    // and threaded into the plain factory below (1.6.0 accent
-    // sweep, last site): the ring now follows the live accent
-    // (colorScheme.primary) like every other focus ring.
-    val ringColor = MaterialTheme.colorScheme.primary
+    // The colours are read HERE, where composition is legal,
+    // and threaded into the plain factory below. 1.22.11
+    // fresh review: the ring is the on-surface colour (white
+    // on the dark TV frame) so focus can never read as
+    // selection on an accent-filled row; the tint lift keeps
+    // the live accent.
+    val ringColor = MaterialTheme.colorScheme.onSurface
+    val tintColor = MaterialTheme.colorScheme.primary
     val ringAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
         animationSpec = spring(dampingRatio = 1f, stiffness = 600f),
@@ -330,7 +341,7 @@ fun Modifier.tvRowFocus(
     )
     return this
         .onFocusChanged { state -> focused = state.hasFocus || state.isFocused }
-        .tvRowFocusRing(focused, shape, ringColor, ringAlpha.value)
+        .tvRowFocusRing(focused, shape, ringColor, ringAlpha.value, tintColor)
 }
 
 /**
@@ -349,13 +360,16 @@ fun Modifier.tvRowFocusRing(
     ringColor: androidx.compose.ui.graphics.Color,
     // Animated by tvRowFocus; the harness's direct call
     // keeps the settled value for its focused state.
-    ringAlpha: Float = if (focused) 1f else 0f
+    ringAlpha: Float = if (focused) 1f else 0f,
+    // The tint lift's colour; defaults to the ring colour
+    // for direct harness calls.
+    tintColor: androidx.compose.ui.graphics.Color = ringColor
 ): Modifier =
     then(
         if (ringAlpha > 0.01f) {
             Modifier
                 .border(3.dp, ringColor.copy(alpha = ringAlpha), shape)
-                .background(ringColor.copy(alpha = 0.14f * ringAlpha), shape)
+                .background(tintColor.copy(alpha = 0.14f * ringAlpha), shape)
         } else {
             Modifier
         }
@@ -567,6 +581,24 @@ fun PosterCard(
                 }
                 .then(
                     if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier
+                )
+                // Card glow (1.22.11): accent/poster-colour
+                // shadow — every card on phone, the focused
+                // card on TV. Off = no shadow, as shipped.
+                .then(
+                    if (AppearanceStore.cardGlow && (!isTv || focused)) {
+                        val glow = com.xanyme.app.ui.theme
+                            .heroAccentColor(media.coverImage?.color)
+                        Modifier.shadow(
+                            elevation = 14.dp,
+                            shape = cardShape,
+                            clip = false,
+                            ambientColor = glow.copy(alpha = 0.50f),
+                            spotColor = glow.copy(alpha = 0.50f)
+                        )
+                    } else {
+                        Modifier
+                    }
                 )
                 .clip(cardShape)
                 .background(SurfaceFill)
@@ -1079,7 +1111,18 @@ private class FocusGateElement(
  * law on [FocusGate].
  */
 fun Modifier.trackFocusGate(gate: FocusGate): Modifier =
-    this.then(FocusGateElement(gate))
+    // 1.22.11 fresh review: the gate's isFocused was NEVER
+    // written — noteFocusChanged had no caller anywhere, so
+    // every claim-observation (panel auto-close focus return,
+    // Sources scroll-restore, Skip guarantee) waited out its
+    // full retry budget believing focus never landed, and
+    // the verified claim could yank the viewer back seconds
+    // after they had moved on. Observe it here, on the one
+    // modifier every gate target carries: hasFocus covers
+    // the clickable/focusable child below this node.
+    this.onFocusChanged { state ->
+        gate.noteFocusChanged(state.isFocused || state.hasFocus)
+    }.then(FocusGateElement(gate))
 
 /**
  * Attach [gate] to this node: its requester plus the

@@ -18,8 +18,14 @@ import androidx.compose.ui.graphics.Color
  * Theme/Pack/TvColors tokens; reduceAnimations -> TvMotion +
  * phone springs; heroChips -> HeroBanner; glassIntensity ->
  * NavGlass; libraryView/librarySort -> LibraryScreen;
- * subtitleColorName/subtitleBg -> player CaptionStyle + previews.
- * Defaults = the shipped look.
+ * subtitleColorName/subtitleBg -> player CaptionStyle + previews;
+ * heroEnabled/homeRow* -> TV TvHomeScreen + phone HomeScreen
+ * (hero item + row items, both faces); cardGlow -> tvFloatFocus
+ * focused shadow + PosterCard art shadow; dynamicPosterColor ->
+ * hero Play/eyebrow accent from AniList coverImage.color
+ * (fallback AccentStore) + glow colour. Defaults = shipped look
+ * (hero/rows on, glow/dynamic off), so switching back restores
+ * the exact previous screen.
  */
 object AppearanceStore {
     const val KEY_AMOLED = "appearance_amoled"
@@ -35,6 +41,16 @@ object AppearanceStore {
     const val KEY_LIBRARY_SORT = "appearance_library_sort"
     const val KEY_SUB_COLOR = "appearance_subtitle_color"
     const val KEY_SUB_BG = "appearance_subtitle_bg"
+    const val KEY_HERO = "appearance_home_hero"
+    const val KEY_ROW_CONTINUE = "appearance_home_row_continue"
+    const val KEY_ROW_TRENDING = "appearance_home_row_trending"
+    const val KEY_ROW_AIRING = "appearance_home_row_airing"
+    const val KEY_ROW_SEASON = "appearance_home_row_season"
+    const val KEY_ROW_UPCOMING = "appearance_home_row_upcoming"
+    const val KEY_ROW_RECOMMEND = "appearance_home_row_recommendations"
+    const val KEY_ROW_GENRE = "appearance_home_row_genre"
+    const val KEY_CARD_GLOW = "appearance_card_glow"
+    const val KEY_DYNAMIC_POSTER = "appearance_dynamic_poster_color"
 
     var amoled by mutableStateOf(false)
         private set
@@ -70,6 +86,47 @@ object AppearanceStore {
     /** 0 none / 1 soft (shipped) / 2 strong caption backing. */
     var subtitleBg by mutableStateOf(1)
         private set
+    /** Home hero on/off, both faces (AnymeX-style, 1.22.11). */
+    var heroEnabled by mutableStateOf(true)
+        private set
+    var homeRowContinue by mutableStateOf(true)
+        private set
+    var homeRowTrending by mutableStateOf(true)
+        private set
+    var homeRowAiring by mutableStateOf(true)
+        private set
+    var homeRowSeason by mutableStateOf(true)
+        private set
+    var homeRowUpcoming by mutableStateOf(true)
+        private set
+    var homeRowRecommendations by mutableStateOf(true)
+        private set
+    /** All genre rows together (Action leads them on TV). */
+    var homeRowGenre by mutableStateOf(true)
+        private set
+    /** Accent/poster glow shadow on cards (default off = shipped). */
+    var cardGlow by mutableStateOf(false)
+        private set
+    /** Hero accent from the poster's AniList colour (default off). */
+    var dynamicPosterColor by mutableStateOf(false)
+        private set
+
+    /**
+     * Whether a Home row key shows. Keys are the loaders' own
+     * ("cw", "trending", "airing", "season", "upcoming",
+     * "recommend", "genre:<name>"); unknown keys show, so a new
+     * row can never be silently hidden by an old toggle set.
+     */
+    fun homeRowVisible(key: String): Boolean = when {
+        key == "cw" -> homeRowContinue
+        key == "trending" -> homeRowTrending
+        key == "airing" -> homeRowAiring
+        key == "season" -> homeRowSeason
+        key == "upcoming" -> homeRowUpcoming
+        key == "recommend" -> homeRowRecommendations
+        key.startsWith("genre:") -> homeRowGenre
+        else -> true
+    }
 
     val subtitleColorOptions: List<Pair<String, Color>> = listOf(
         "White" to Color.White,
@@ -114,6 +171,16 @@ object AppearanceStore {
             ?.takeIf { name -> subtitleColorOptions.any { it.first == name } }
             ?: "White"
         subtitleBg = p.getInt(KEY_SUB_BG, 1).coerceIn(0, 2)
+        heroEnabled = p.getBoolean(KEY_HERO, true)
+        homeRowContinue = p.getBoolean(KEY_ROW_CONTINUE, true)
+        homeRowTrending = p.getBoolean(KEY_ROW_TRENDING, true)
+        homeRowAiring = p.getBoolean(KEY_ROW_AIRING, true)
+        homeRowSeason = p.getBoolean(KEY_ROW_SEASON, true)
+        homeRowUpcoming = p.getBoolean(KEY_ROW_UPCOMING, true)
+        homeRowRecommendations = p.getBoolean(KEY_ROW_RECOMMEND, true)
+        homeRowGenre = p.getBoolean(KEY_ROW_GENRE, true)
+        cardGlow = p.getBoolean(KEY_CARD_GLOW, false)
+        dynamicPosterColor = p.getBoolean(KEY_DYNAMIC_POSTER, false)
     }
 
     fun setAmoled(context: Context, value: Boolean) {
@@ -180,4 +247,102 @@ object AppearanceStore {
         subtitleBg = value.coerceIn(0, 2)
         prefs(context).edit().putInt(KEY_SUB_BG, subtitleBg).apply()
     }
+
+    fun setHeroEnabled(context: Context, value: Boolean) {
+        heroEnabled = value
+        prefs(context).edit().putBoolean(KEY_HERO, value).apply()
+    }
+
+    fun setHomeRowContinue(context: Context, value: Boolean) {
+        homeRowContinue = value
+        prefs(context).edit().putBoolean(KEY_ROW_CONTINUE, value).apply()
+    }
+
+    fun setHomeRowTrending(context: Context, value: Boolean) {
+        homeRowTrending = value
+        prefs(context).edit().putBoolean(KEY_ROW_TRENDING, value).apply()
+    }
+
+    fun setHomeRowAiring(context: Context, value: Boolean) {
+        homeRowAiring = value
+        prefs(context).edit().putBoolean(KEY_ROW_AIRING, value).apply()
+    }
+
+    fun setHomeRowSeason(context: Context, value: Boolean) {
+        homeRowSeason = value
+        prefs(context).edit().putBoolean(KEY_ROW_SEASON, value).apply()
+    }
+
+    fun setHomeRowUpcoming(context: Context, value: Boolean) {
+        homeRowUpcoming = value
+        prefs(context).edit().putBoolean(KEY_ROW_UPCOMING, value).apply()
+    }
+
+    fun setHomeRowRecommendations(context: Context, value: Boolean) {
+        homeRowRecommendations = value
+        prefs(context).edit().putBoolean(KEY_ROW_RECOMMEND, value).apply()
+    }
+
+    fun setHomeRowGenre(context: Context, value: Boolean) {
+        homeRowGenre = value
+        prefs(context).edit().putBoolean(KEY_ROW_GENRE, value).apply()
+    }
+
+    fun setCardGlow(context: Context, value: Boolean) {
+        cardGlow = value
+        prefs(context).edit().putBoolean(KEY_CARD_GLOW, value).apply()
+    }
+
+    fun setDynamicPosterColor(context: Context, value: Boolean) {
+        dynamicPosterColor = value
+        prefs(context).edit().putBoolean(KEY_DYNAMIC_POSTER, value).apply()
+    }
 }
+
+/**
+ * AniList coverImage.color ("#RRGGBB") as a usable accent, or
+ * null when absent/malformed — callers fall back to the picked
+ * accent, never to a guessed colour. Near-black poster colours
+ * are lifted toward white and near-white ones pulled down, so
+ * the hero Play pill stays readable on dark art in both cases;
+ * the hue itself is the poster's own. Pure, for the contract test.
+ */
+fun dynamicPosterColor(hex: String?): Color? {
+    val clean = hex?.trim()?.removePrefix("#") ?: return null
+    if (clean.length != 6) return null
+    val value = clean.toLongOrNull(16) ?: return null
+    var r = ((value shr 16) and 0xFF).toFloat() / 255f
+    var g = ((value shr 8) and 0xFF).toFloat() / 255f
+    var b = (value and 0xFF).toFloat() / 255f
+    val lum = 0.299f * r + 0.587f * g + 0.114f * b
+    when {
+        lum < 0.12f -> {
+            // Lift: mix 45% white in, hue preserved.
+            r += (1f - r) * 0.45f
+            g += (1f - g) * 0.45f
+            b += (1f - b) * 0.45f
+        }
+        lum > 0.90f -> {
+            r *= 0.72f; g *= 0.72f; b *= 0.72f
+        }
+    }
+    return Color(r, g, b)
+}
+
+/** Readable ink on [color] — same rule as AccentStore.onColor. */
+fun onColorFor(color: Color): Color {
+    val lum = 0.299f * color.red + 0.587f * color.green + 0.114f * color.blue
+    return if (lum > 0.55f) Color(0xFF0B0B10) else Color.White
+}
+
+/**
+ * The hero accent for a poster: its AniList colour when the
+ * dynamic option is on and the colour exists, else the picked
+ * accent exactly as shipped (switch-back).
+ */
+fun heroAccentColor(posterColorHex: String?): Color =
+    if (AppearanceStore.dynamicPosterColor) {
+        dynamicPosterColor(posterColorHex) ?: AccentStore.current.color
+    } else {
+        AccentStore.current.color
+    }

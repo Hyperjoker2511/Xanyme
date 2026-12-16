@@ -234,6 +234,16 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "card title show hide",
     "card episode count show hide",
     "hero genre chips show hide",
+    "home hero show hide banner",
+    "home continue watching row show hide",
+    "home trending row show hide",
+    "home top airing row show hide",
+    "home popular season row show hide",
+    "home upcoming row show hide",
+    "home recommendations row show hide",
+    "home genre rows show hide",
+    "card glow shadow accent",
+    "dynamic poster colour color accent hero",
     "glass intensity blur nav",
     "library view grid list",
     "library sort default order",
@@ -800,7 +810,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Speed new shows start at — a speed picked inside the player is remembered for that show only",
                 options = listOf(
                     "0.5" to "0.5x", "0.75" to "0.75x", "1.0" to "1x",
-                    "1.25" to "1.25x", "1.5" to "1.5x", "2.0" to "2x"
+                    "1.25" to "1.25x", "1.5" to "1.5x",
+                    // 1.75: the player's own speed list offers
+                    // it; without it here a stored 1.75 showed
+                    // no selected chip (1.22.11 fresh review).
+                    "1.75" to "1.75x", "2.0" to "2x"
                 ),
                 selected = defaultSpeed.toString()
             ) {
@@ -1010,6 +1024,87 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 AppearanceStore.heroChips,
                 isTv = isTv
             ) { AppearanceStore.setHeroChips(context, it) }
+        }
+        if (settingsMatches("home hero rows show hide") && sectionVisible("appearance")) item { SettingGroup("Home") }
+        if (settingsMatches("home hero show hide banner") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Show home hero",
+                "The big featured banner at the top of Home",
+                AppearanceStore.heroEnabled,
+                isTv = isTv
+            ) { AppearanceStore.setHeroEnabled(context, it) }
+        }
+        if (settingsMatches("home continue watching row show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Continue Watching row",
+                "Show this row on Home",
+                AppearanceStore.homeRowContinue,
+                isTv = isTv
+            ) { AppearanceStore.setHomeRowContinue(context, it) }
+        }
+        if (settingsMatches("home trending row show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Trending row",
+                "Show this row on Home",
+                AppearanceStore.homeRowTrending,
+                isTv = isTv
+            ) { AppearanceStore.setHomeRowTrending(context, it) }
+        }
+        if (settingsMatches("home top airing row show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Top Airing row",
+                "Show this row on Home",
+                AppearanceStore.homeRowAiring,
+                isTv = isTv
+            ) { AppearanceStore.setHomeRowAiring(context, it) }
+        }
+        if (settingsMatches("home popular season row show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Popular This Season row",
+                "Show this row on Home",
+                AppearanceStore.homeRowSeason,
+                isTv = isTv
+            ) { AppearanceStore.setHomeRowSeason(context, it) }
+        }
+        if (settingsMatches("home upcoming row show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Upcoming row",
+                "Show this row on Home",
+                AppearanceStore.homeRowUpcoming,
+                isTv = isTv
+            ) { AppearanceStore.setHomeRowUpcoming(context, it) }
+        }
+        if (settingsMatches("home recommendations row show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Recommendations row",
+                "Show this row on Home",
+                AppearanceStore.homeRowRecommendations,
+                isTv = isTv
+            ) { AppearanceStore.setHomeRowRecommendations(context, it) }
+        }
+        if (settingsMatches("home genre rows show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Genre rows",
+                "Action, Romance, Comedy and the other genre rows on Home",
+                AppearanceStore.homeRowGenre,
+                isTv = isTv
+            ) { AppearanceStore.setHomeRowGenre(context, it) }
+        }
+        if (settingsMatches("card glow shadow accent") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Card glow",
+                "A coloured glow shadow on poster cards",
+                AppearanceStore.cardGlow,
+                isTv = isTv
+            ) { AppearanceStore.setCardGlow(context, it) }
+        }
+        if (settingsMatches("dynamic poster colour color accent hero") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Dynamic poster colour",
+                "Hero Play button takes the poster's own colour",
+                AppearanceStore.dynamicPosterColor,
+                isTv = isTv
+            ) { AppearanceStore.setDynamicPosterColor(context, it) }
         }
         if (settingsMatches("glass intensity blur nav") && sectionVisible("appearance")) item {
             SettingChoiceRow(
@@ -2551,12 +2646,16 @@ private fun TvSettingsHub(
 
     val hubGate = remember { FocusGate() }
     val pageGate = remember { FocusGate() }
-    LaunchedEffect(Unit) {
-        hubGate.claim()
-    }
     LaunchedEffect(page) {
         if (page != null) {
             pageGate.claim()
+        } else {
+            // Hub entry AND sub-page return (1.22.11 fresh
+            // review): Back from a sub-page disposed the
+            // focused row and nothing re-claimed — focus
+            // died and the next arrows wandered from
+            // nowhere. The hub's first action claims again.
+            hubGate.claim(1_500L)
         }
         if (page == TvSettingsPage.ABOUT && !updateChecked) {
             updateChecked = true
@@ -2960,7 +3059,7 @@ private fun TvSettingsHub(
                                         openPicker(
                                             TvPickerRequest(
                                                 title = "Default playback speed",
-                                                options = listOf("0.5" to "0.5x", "0.75" to "0.75x", "1.0" to "1x", "1.25" to "1.25x", "1.5" to "1.5x", "2.0" to "2x"),
+                                                options = listOf("0.5" to "0.5x", "0.75" to "0.75x", "1.0" to "1x", "1.25" to "1.25x", "1.5" to "1.5x", "1.75" to "1.75x", "2.0" to "2x"),
                                                 current = tvDefaultSpeed.toString(),
                                                 onPick = { tvDefaultSpeed = it.toFloat()
                                                     @Suppress("DEPRECATION")
@@ -3233,6 +3332,76 @@ private fun TvSettingsHub(
                                         subtitle = "Genre pills on the home hero (off shows genres in the line under the title)",
                                         checked = AppearanceStore.heroChips
                                     ) { AppearanceStore.setHeroChips(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Show home hero",
+                                        subtitle = "The big featured banner at the top of Home",
+                                        checked = AppearanceStore.heroEnabled
+                                    ) { AppearanceStore.setHeroEnabled(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Continue Watching row",
+                                        subtitle = "Show this row on Home",
+                                        checked = AppearanceStore.homeRowContinue
+                                    ) { AppearanceStore.setHomeRowContinue(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Trending row",
+                                        subtitle = "Show this row on Home",
+                                        checked = AppearanceStore.homeRowTrending
+                                    ) { AppearanceStore.setHomeRowTrending(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Top Airing row",
+                                        subtitle = "Show this row on Home",
+                                        checked = AppearanceStore.homeRowAiring
+                                    ) { AppearanceStore.setHomeRowAiring(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Popular This Season row",
+                                        subtitle = "Show this row on Home",
+                                        checked = AppearanceStore.homeRowSeason
+                                    ) { AppearanceStore.setHomeRowSeason(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Upcoming row",
+                                        subtitle = "Show this row on Home",
+                                        checked = AppearanceStore.homeRowUpcoming
+                                    ) { AppearanceStore.setHomeRowUpcoming(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Recommendations row",
+                                        subtitle = "Show this row on Home",
+                                        checked = AppearanceStore.homeRowRecommendations
+                                    ) { AppearanceStore.setHomeRowRecommendations(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Genre rows",
+                                        subtitle = "Action, Romance, Comedy and the other genre rows on Home",
+                                        checked = AppearanceStore.homeRowGenre
+                                    ) { AppearanceStore.setHomeRowGenre(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Card glow",
+                                        subtitle = "A coloured glow shadow on the focused poster card",
+                                        checked = AppearanceStore.cardGlow
+                                    ) { AppearanceStore.setCardGlow(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Palette,
+                                        title = "Dynamic poster colour",
+                                        subtitle = "Hero Play button takes the poster's own colour",
+                                        checked = AppearanceStore.dynamicPosterColor
+                                    ) { AppearanceStore.setDynamicPosterColor(context, it) }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Tune,
@@ -4194,6 +4363,16 @@ private fun TvOptionPicker(
                     horizontal = du(24f), vertical = du(8f)
                 )
             )
+            // Claimant fallback (1.22.11 fresh review): when
+            // the stored value is not among the options
+            // (e.g. speed 1.75 picked in the player, a
+            // language outside the short list) no row was
+            // selected, currentGate attached nowhere, and
+            // the dialog opened with NO focus — dead D-pad.
+            // The first row claims then.
+            val claimantValue = options.firstOrNull {
+                it.first == current
+            }?.first ?: options.firstOrNull()?.first
             options.forEach { option ->
                 val value = option.first
                 val label = option.second
@@ -4203,8 +4382,11 @@ private fun TvOptionPicker(
                         .fillMaxWidth()
                         .tvFrameRowFocus(accent)
                         .then(
-                            if (selected) Modifier.focusGate(currentGate)
-                            else Modifier
+                            if (value == claimantValue) {
+                                Modifier.focusGate(currentGate)
+                            } else {
+                                Modifier
+                            }
                         )
                         .clickable { onPick(value) }
                         .padding(horizontal = du(24f), vertical = du(14f)),

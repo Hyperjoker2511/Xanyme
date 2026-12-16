@@ -309,15 +309,10 @@ class Round1172ProofTest {
             "hero meta must start at the content line 288px (got ${meta.left})",
             meta.left in 282f..294f
         )
-        val pill = composeRule.onNodeWithText("Source Catalogue")
-            .fetchSemanticsNode().boundsInRoot
+        // 1.22.11: no switch pill over Home.
         assertTrue(
-            "switch pill must end inside the frame: right <= 1806px (got ${pill.right})",
-            pill.right <= 1806f
-        )
-        assertTrue(
-            "switch pill must sit below the frame's top line 64px (got top ${pill.top})",
-            pill.top >= 60f
+            composeRule.onAllNodesWithText("Source Catalogue")
+                .fetchSemanticsNodes().isEmpty()
         )
         // The bar: the selected Home tile is centred in the
         // 104px-wide bar whose left edge is at 120px, so the
@@ -332,8 +327,8 @@ class Round1172ProofTest {
             homeTile.left in 132f..148f
         )
         assertTrue(
-            "nav bar must float centred: Home tile centre ${homeTile.center.y} within 330..375px",
-            homeTile.center.y in 330f..375f
+            "nav bar must float centred: Home tile centre ${homeTile.center.y} within 283..328px (8 rail items since 1.22.11)",
+            homeTile.center.y in 283f..328f
         )
         // Hero height: 780px of the window. The first row's
         // title (Upcoming) lands at 780 + 36 = 816px — the

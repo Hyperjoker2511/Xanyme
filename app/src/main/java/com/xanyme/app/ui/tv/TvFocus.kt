@@ -92,8 +92,14 @@ private val RowShape: Shape = RoundedCornerShape(10.dp)
 @Composable
 fun Modifier.tvFloatFocus(
     targetScale: Float = 1.06f,
-    shape: Shape = FloatShape
+    shape: Shape = FloatShape,
+    // Card glow (1.22.11): when the option is on, the focused
+    // shadow takes this colour (poster colour when dynamic
+    // is on, else the picked accent) instead of black. Off
+    // is the shipped black shadow exactly (switch-back).
+    glowColor: Color = AccentStore.current.color
 ): Modifier {
+    val glow = com.xanyme.app.ui.theme.AppearanceStore.cardGlow
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
         targetValue = if (focused) targetScale else 1f,
@@ -110,7 +116,7 @@ fun Modifier.tvFloatFocus(
         label = "tvFloatRing"
     )
     val elevation = animateDpAsState(
-        targetValue = if (focused) 22.dp else 0.dp,
+        targetValue = if (focused) (if (glow) 28.dp else 22.dp) else 0.dp,
         animationSpec = if (focused) {
             TvMotion.enter(TvMotion.Duration.Focus)
         } else {
@@ -124,8 +130,16 @@ fun Modifier.tvFloatFocus(
             elevation = elevation.value,
             shape = shape,
             clip = false,
-            ambientColor = Color.Black.copy(alpha = 0.6f),
-            spotColor = Color.Black.copy(alpha = 0.6f)
+            ambientColor = if (glow) {
+                glowColor.copy(alpha = 0.55f)
+            } else {
+                Color.Black.copy(alpha = 0.6f)
+            },
+            spotColor = if (glow) {
+                glowColor.copy(alpha = 0.55f)
+            } else {
+                Color.Black.copy(alpha = 0.6f)
+            }
         )
         .drawWithContent {
             drawContent()
@@ -204,9 +218,31 @@ fun Modifier.tvPillFocus(
         },
         label = "tvPillFill"
     )
+    // 1.22.11 fresh review (owner: TV Settings AniList/MAL
+    // primary-tracker buttons "not selecting"): the focused
+    // fill is the accent, and a SELECTED segment/pill rests
+    // on the same accent — focus and selection were the
+    // same picture, so the viewer could not tell where he
+    // was or what was chosen. The frame's focus colour
+    // (white on dark, near-black on light) now rings the
+    // focused pill on top of the accent fill.
+    val ringAlpha = animateFloatAsState(
+        targetValue = if (focused) 1f else 0f,
+        animationSpec = if (focused) {
+            TvMotion.enter(TvMotion.Duration.Focus)
+        } else {
+            TvMotion.exit(120)
+        },
+        label = "tvPillRing"
+    )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .background(fill.value, shape)
+        .border(
+            2.5.dp,
+            TvColors.FocusRing.copy(alpha = ringAlpha.value),
+            shape
+        )
         .graphicsLayer {
             val s = scale.value
             scaleX = s
@@ -303,5 +339,14 @@ fun Modifier.tvRowFocus(accent: Color): Modifier {
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .background(accent.copy(alpha = 0.10f * haloAlpha.value), RowShape)
-        .border(2.dp, accent.copy(alpha = 0.55f * haloAlpha.value), RowShape)
+        // 1.22.11 fresh review: the border is the frame's
+        // focus colour (white on dark), not accent at 55% —
+        // accent borders read as selection/branding, and on
+        // accent-tinted rows the focused row was hard to
+        // pick out. Tint keeps the accent identity.
+        .border(
+            2.dp,
+            TvColors.FocusRing.copy(alpha = haloAlpha.value),
+            RowShape
+        )
 }

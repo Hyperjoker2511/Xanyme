@@ -276,26 +276,11 @@ class HeroProductionProbeTest {
             XanymeTheme(darkTheme = true) { ProductionHome() }
         }
         awaitLoaded()
-        // 1.17.2 (hero-fix mockup): the pill sits INSIDE
-        // the frame — its container's top-right corner is
-        // the frame's corner + 12u, so the pill box ends at
-        // 960 - 48 - 12 = 900dp and the "Source Catalogue"
-        // text ends one segment pad (15u) + the container
-        // pad (3u) earlier: ≈ 882dp = 1764px. Its text top
-        // measured 94px on the proof run (47dp: the frame's
-        // 32 + the pill's 12 + its inner pads, less the
-        // text's own line-box inset).
-        val anime = nodeWithText("Anime")
-        val catalogue = nodeWithText("Source Catalogue")
-        val groupRightPx = catalogue.positionInRoot.x + catalogue.size.width
+        // 1.22.11: no Anime/Source pill over the hero —
+        // Sources is a rail door. The hero owns the top.
         assertTrue(
-            "the pill text must end inside the safe frame (right edge was ${groupRightPx}px of 1920)",
-            kotlin.math.abs(groupRightPx - 1764) <= 30
-        )
-        assertTrue(
-            "the pill must float just below the frame's top line (segment top was ${anime.positionInRoot.y}px, height ${anime.size.height}px)",
-            anime.positionInRoot.y >= 86f && anime.positionInRoot.y <= 102f &&
-                anime.positionInRoot.y + anime.size.height <= 156
+            composeRule.onAllNodesWithText("Source Catalogue")
+                .fetchSemanticsNodes().isEmpty()
         )
         // The hero title: one line at 52u inside the
         // full-bleed hero (top edge at the window's top —

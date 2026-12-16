@@ -78,7 +78,7 @@ interface AniListService {
 
 private const val MEDIA_FIELDS = """
     id idMal title { romaji english native } description
-    coverImage { large extraLarge } bannerImage
+    coverImage { large extraLarge color } bannerImage
     averageScore genres episodes duration status format season seasonYear isAdult
     nextAiringEpisode { airingAt episode }
     trailer { id site }
@@ -261,7 +261,7 @@ object AniListApi {
         }
         val fields = """
             id idMal title { romaji english native } description
-            coverImage { large extraLarge } bannerImage
+            coverImage { large extraLarge color } bannerImage
             averageScore genres episodes duration status format
             season seasonYear isAdult
             nextAiringEpisode { airingAt episode }
@@ -441,7 +441,7 @@ object AniListApi {
     // video itself.
     private const val AIRING_MEDIA_FIELDS = """
         id idMal title { romaji english native }
-        coverImage { large extraLarge } bannerImage
+        coverImage { large extraLarge color } bannerImage
         episodes status
         nextAiringEpisode { airingAt episode }
     """

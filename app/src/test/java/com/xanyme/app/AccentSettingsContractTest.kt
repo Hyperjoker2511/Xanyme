@@ -315,16 +315,26 @@ class AccentSettingsContractTest {
     fun common_lastAccentSite_threadedFromColorSchemePrimary() {
         val common = commonSource()
         assertFalse(
-            "no Accent identifier may remain in Common.kt (import, read, or comment)",
-            common.contains("Accent")
+            "no AccentStore read may remain in Common.kt",
+            common.contains("AccentStore")
+        )
+        // 1.22.11 fresh review: the ring is onSurface (white
+        // on the dark TV frame) so focus never reads as
+        // selection on an accent-filled row; the tint lift
+        // keeps the live accent, threaded as tintColor.
+        assertTrue(
+            "tvRowFocus ring must read the scheme onSurface",
+            common.contains("val ringColor = MaterialTheme.colorScheme.onSurface")
         )
         assertTrue(
-            "tvRowFocus must read the live scheme primary",
-            common.contains("val ringColor = MaterialTheme.colorScheme.primary")
+            "tvRowFocus tint must read the live scheme primary",
+            common.contains("val tintColor = MaterialTheme.colorScheme.primary")
         )
         assertTrue(
-            "tvRowFocus must pass the colour into tvRowFocusRing",
-            common.contains("tvRowFocusRing(focused, shape, ringColor)")
+            "tvRowFocus must pass the colours into tvRowFocusRing",
+            common.contains(
+                "tvRowFocusRing(focused, shape, ringColor, ringAlpha.value, tintColor)"
+            )
         )
         assertTrue(
             "tvRowFocusRing must take the colour as a parameter",
@@ -332,11 +342,13 @@ class AccentSettingsContractTest {
         )
         assertTrue(
             "the ring border must use the threaded colour",
-            common.contains(".border(3.dp, ringColor, shape)")
+            common.contains(".border(3.dp, ringColor.copy(alpha = ringAlpha), shape)")
         )
         assertTrue(
-            "the ring tint must use the threaded colour at 0.14 alpha",
-            common.contains(".background(ringColor.copy(alpha = 0.14f), shape)")
+            "the ring tint must use the threaded tint at 0.14 alpha",
+            common.contains(
+                ".background(tintColor.copy(alpha = 0.14f * ringAlpha), shape)"
+            )
         )
     }
 

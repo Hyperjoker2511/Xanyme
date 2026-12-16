@@ -32,9 +32,10 @@ import kotlinx.coroutines.launch
  * The TV shell (spec §3.1 + corrections C-B3 / C-B10 / C-B14,
  * 1.15.0). There is NO Scaffold topBar on any TV route in this
  * frame: the shell is the content plus the LEFT RAIL overlay
- * ([TvRail]) on the six tab routes, and nothing but the content
- * on full-screen routes (details, source details, sources,
- * installed, diagnostics, source-browse, player) — those carry
+ * ([TvRail]) on the tab routes (Sources included since
+ * 1.22.11; the Home Anime/Source pill is gone), and nothing
+ * but the content on full-screen routes (details, source
+ * details, installed, diagnostics, source-browse, player) — those carry
  * no rail and no shell inset and keep their own Back handling
  * (this shell's BackHandler is enabled only on tab routes).
  *
