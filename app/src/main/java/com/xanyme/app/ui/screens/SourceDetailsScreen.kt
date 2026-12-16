@@ -849,6 +849,7 @@ fun SourceDetailsScreen(
  * actions and the first episodes share the first screen and the
  * page's first focusable sits near its top.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SourceDetailsHeader(
     title: String,
