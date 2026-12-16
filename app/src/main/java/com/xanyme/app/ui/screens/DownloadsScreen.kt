@@ -318,7 +318,14 @@ private fun TvDownloadRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(
-            model = item.coverUrl,
+            model = coil.request.ImageRequest.Builder(
+                androidx.compose.ui.platform.LocalContext.current
+            ).data(com.xanyme.app.data.upgradeAniListCoverUrl(item.coverUrl))
+                .size(216, 312)
+                .precision(coil.request.Precision.EXACT)
+                .memoryCacheKey(
+                    "${com.xanyme.app.data.upgradeAniListCoverUrl(item.coverUrl)}@216x312"
+                ).crossfade(false).build(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -547,7 +554,15 @@ private fun DownloadPhoneCard(
                 contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
-                    model = item.coverUrl,
+                    model = coil.request.ImageRequest.Builder(
+                        androidx.compose.ui.platform.LocalContext.current
+                    ).data(
+                        com.xanyme.app.data.upgradeAniListCoverUrl(item.coverUrl)
+                    ).size(336, 189)
+                        .precision(coil.request.Precision.EXACT)
+                        .memoryCacheKey(
+                            "${com.xanyme.app.data.upgradeAniListCoverUrl(item.coverUrl)}@336x189"
+                        ).crossfade(false).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

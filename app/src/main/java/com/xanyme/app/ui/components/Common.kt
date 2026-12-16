@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.Precision
 import com.xanyme.app.data.Media
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
@@ -608,10 +609,25 @@ fun PosterCard(
             // phone from 1.21.0): decoding full-size covers
             // for 120dp cards was list jank + memory on the
             // 2 GB phone for no visible gain.
+            // 1.22.13 blur fix: Coil 2.7's memory-cache key
+            // is the URL alone (size is NOT in the key) and
+            // AsyncImage defaults to Precision.INEXACT, so
+            // whichever decode landed first — a 216px
+            // Library row, a 240px related card — was served
+            // to every larger slot, hero included. The key
+            // now carries the decode size and precision is
+            // EXACT, so a small bitmap can never serve a
+            // bigger slot (disk cache still holds the
+            // original bytes; only the decode repeats).
+            val artWpx = with(density) { width.roundToPx() }
+            val artHpx = with(density) { height.roundToPx() }
+            val artUrl = media.coverUrl().orEmpty()
             val imageModel: Any =
                 ImageRequest.Builder(LocalContext.current)
-                    .data(media.coverUrl().orEmpty())
-                    .size(with(density) { width.roundToPx() }, with(density) { height.roundToPx() })
+                    .data(artUrl)
+                    .size(artWpx, artHpx)
+                    .precision(Precision.EXACT)
+                    .memoryCacheKey("$artUrl@${artWpx}x$artHpx")
                     .crossfade(false)
                     .build()
             AsyncImage(

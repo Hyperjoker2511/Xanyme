@@ -199,7 +199,14 @@ fun Modifier.tvFloatFocus(
  */
 @Composable
 fun Modifier.tvPillFocus(
-    shape: Shape = PillShape
+    shape: Shape = PillShape,
+    // 1.22.13: controls whose SELECTED/resting state must
+    // never look focused (Settings login + primary tracker,
+    // owner: primary white while unselected — the default
+    // accent IS white) pass Color.White here and rest on a
+    // normal surface: white means focused, only focused.
+    // Every existing caller keeps the accent fill exactly.
+    focusedFill: Color = AccentStore.current.color
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
@@ -210,7 +217,7 @@ fun Modifier.tvPillFocus(
     // Fill fades with the scale — it used to snap white
     // around the animated grow.
     val fill = animateColorAsState(
-        targetValue = if (focused) AccentStore.current.color else Color.Transparent,
+        targetValue = if (focused) focusedFill else Color.Transparent,
         animationSpec = if (focused) {
             TvMotion.enter(TvMotion.Duration.Focus)
         } else {

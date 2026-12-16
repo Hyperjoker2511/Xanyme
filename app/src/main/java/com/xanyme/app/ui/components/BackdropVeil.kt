@@ -6,6 +6,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.drawable.BitmapDrawable
 import coil.Coil
 import coil.request.ImageRequest
+import coil.request.Precision
 import java.util.Collections
 
 /**
@@ -144,9 +145,15 @@ object BackdropVeil {
      */
     suspend fun measureTextZoneLuma(context: Context, url: String): Float? {
         cache[url]?.let { return it }
+        // Sized cache key + EXACT (1.22.13): Coil's key is
+        // URL-only and AsyncImage is INEXACT, so this 48x27
+        // measurement decode used to be served as the
+        // full-screen backdrop itself — a blurry hero.
         val request = ImageRequest.Builder(context)
             .data(url)
             .size(48, 27)
+            .precision(Precision.EXACT)
+            .memoryCacheKey("$url@48x27")
             // Pixel access below needs a software bitmap; the
             // backdrop's own request is free to stay hardware.
             .allowHardware(false)

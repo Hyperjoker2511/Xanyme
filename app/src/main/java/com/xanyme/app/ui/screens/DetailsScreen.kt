@@ -989,17 +989,32 @@ fun DetailsScreen(
             // by ~62% of the height, and from the left edge.
             AsyncImage(
                 model = coil.request.ImageRequest.Builder(tvContext)
-                    .data(m.bannerImage ?: m.coverUrl()).size(960, 540).crossfade(false).build(),
+                    .data(m.bannerImage ?: m.coverUrl()).size(960, 540)
+                    .precision(coil.request.Precision.EXACT)
+                    .memoryCacheKey("${m.bannerImage ?: m.coverUrl()}@960x540")
+                    .crossfade(false).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize()
             )
+            // 1.22.13 (owner: after scrolling down and back
+            // up, poster/text unreadable): the backdrop is
+            // FIXED behind the scrolling column, and the old
+            // scrims left the top 38% and the whole right
+            // side clear — so the header (title, synopsis,
+            // stats, which run to the right edge) and any
+            // episode row scrolled up into that band sat
+            // directly on bright banner art. Both scrims now
+            // cover the full frame: art still washes through
+            // on the right, but never at full strength under
+            // text. Image loading untouched.
             Box(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.38f to Color.Transparent,
+                            0f to TvColors.Bg.copy(alpha = 0.62f),
+                            0.38f to TvColors.Bg.copy(alpha = 0.78f),
                             0.62f to TvColors.Bg,
                             1f to TvColors.Bg
                         )
@@ -1010,9 +1025,9 @@ fun DetailsScreen(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.90f),
-                            0.5f to TvColors.Bg.copy(alpha = 0.40f),
-                            1f to Color.Transparent
+                            0f to TvColors.Bg.copy(alpha = 0.94f),
+                            0.5f to TvColors.Bg.copy(alpha = 0.72f),
+                            1f to TvColors.Bg.copy(alpha = 0.45f)
                         )
                     )
                 )
@@ -1045,13 +1060,27 @@ fun DetailsScreen(
                             Box {
                                 AsyncImage(
                                     model = coil.request.ImageRequest.Builder(tvContext)
-                                        .data(m.coverUrl()).size(288, 432).crossfade(false).build(),
+                                        .data(m.coverUrl()).size(288, 432)
+                                        .precision(coil.request.Precision.EXACT)
+                                        .memoryCacheKey("${m.coverUrl()}@288x432")
+                                        .crossfade(false).build(),
                                     contentDescription = m.titleText(),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(du(144f), du(216f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Surface2)
+                                        // 1.22.13: separate the
+                                        // poster from the backdrop
+                                        // (same art when the banner
+                                        // falls back to the cover —
+                                        // the poster melted into it
+                                        // on scroll-up).
+                                        .border(
+                                            1.dp,
+                                            TvColors.Text.copy(alpha = 0.35f),
+                                            RoundedCornerShape(du(10f))
+                                        )
 
                                 )
                             }
@@ -1149,7 +1178,7 @@ fun DetailsScreen(
                             m.title?.romaji?.takeIf { it.isNotBlank() && it != m.titleText() }?.let { romaji ->
                                 Text(
                                     romaji,
-                                    color = TvColors.Text.copy(alpha = 0.55f),
+                                    color = TvColors.Text.copy(alpha = 0.78f),
                                     fontSize = su(14f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1243,7 +1272,7 @@ fun DetailsScreen(
                             detailsInfoLine(m)?.let { infoLine ->
                                 Text(
                                     infoLine,
-                                    color = TvColors.Text.copy(alpha = 0.60f),
+                                    color = TvColors.Text.copy(alpha = 0.80f),
                                     fontSize = su(12f),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -1541,7 +1570,12 @@ fun DetailsScreen(
                                         ) {
                                             if (!rec.coverUrl().isNullOrBlank()) {
                                                 AsyncImage(
-                                                    model = rec.coverUrl(),
+                                                    model = coil.request.ImageRequest.Builder(
+                                                        androidx.compose.ui.platform.LocalContext.current
+                                                    ).data(rec.coverUrl()).size(354, 501)
+                                                        .precision(coil.request.Precision.EXACT)
+                                                        .memoryCacheKey("${rec.coverUrl()}@354x501")
+                                                        .crossfade(false).build(),
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
@@ -2188,7 +2222,10 @@ fun DetailsScreen(
                                     ) {
                                         AsyncImage(
                                             model = coil.request.ImageRequest.Builder(tvContext)
-                                                .data(node.coverUrl()).size(240, 360).crossfade(false).build(),
+                                                .data(node.coverUrl()).size(240, 360)
+                                                .precision(coil.request.Precision.EXACT)
+                                                .memoryCacheKey("${node.coverUrl()}@240x360")
+                                                .crossfade(false).build(),
                                             contentDescription = node.titleText(),
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -2392,10 +2429,17 @@ fun DetailsScreen(
         // own they still re-rasterized on every scroll-frame
         // invalidation of the root. In a layer, the compositor
         // re-uses the cached texture and only the list re-draws.
+        // Isolated size-key (1.22.13): this intentional
+        // 96x54 blur wash shared Coil's URL-only cache key
+        // with the 1080px hero below and, composing first,
+        // served it the tiny decode — the blurry hero.
+        val washUrl = m.bannerImage ?: m.coverUrl()
         AsyncImage(
             model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                .data(m.bannerImage ?: m.coverUrl())
+                .data(washUrl)
                 .size(96, 54)
+                .precision(coil.request.Precision.EXACT)
+                .memoryCacheKey("$washUrl@96x54")
                 .crossfade(false)
                 .build(),
             contentDescription = null,
@@ -2477,7 +2521,12 @@ fun DetailsScreen(
                         // the subject, owner flower crop),
                         // banner fallback, top-biased.
                         ).data(m.coverUrl() ?: m.bannerImage)
-                            .size(1080, 1320).crossfade(false).build(),
+                            .size(1080, 1320)
+                            .precision(coil.request.Precision.EXACT)
+                            .memoryCacheKey(
+                                "${m.coverUrl() ?: m.bannerImage}@1080x1320"
+                            )
+                            .crossfade(false).build(),
                         contentDescription = m.titleText(),
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
@@ -4601,7 +4650,10 @@ internal fun EpisodeThumbnailPlaceholder(
             AsyncImage(
                 model = coil.request.ImageRequest.Builder(
                     androidx.compose.ui.platform.LocalContext.current
-                ).data(coverUrl).size(300, 168).crossfade(false).build(),
+                ).data(coverUrl).size(300, 168)
+                    .precision(coil.request.Precision.EXACT)
+                    .memoryCacheKey("$coverUrl@300x168")
+                    .crossfade(false).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -4691,7 +4743,10 @@ internal fun DetailsEpisodeRow(
                         // during D-pad scroll. 2x the slot is plenty.
                         model = coil.request.ImageRequest.Builder(
                             androidx.compose.ui.platform.LocalContext.current
-                        ).data(aep.thumbnail).size(300, 168).crossfade(false).build(),
+                        ).data(aep.thumbnail).size(300, 168)
+                            .precision(coil.request.Precision.EXACT)
+                            .memoryCacheKey("${aep.thumbnail}@300x168")
+                            .crossfade(false).build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -4833,7 +4888,10 @@ internal fun DetailsEpisodeRow(
                     // per row were the episodes pane's scroll cost.
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
-                    ).data(thumb).size(300, 168).crossfade(false).build(),
+                    ).data(thumb).size(300, 168)
+                        .precision(coil.request.Precision.EXACT)
+                        .memoryCacheKey("$thumb@300x168")
+                        .crossfade(false).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -5926,7 +5984,10 @@ internal fun TvDetailsEpRow(
                     AsyncImage(
                         model = coil.request.ImageRequest.Builder(
                             androidx.compose.ui.platform.LocalContext.current
-                        ).data(aep.thumbnail).size(208, 117).crossfade(false).build(),
+                        ).data(aep.thumbnail).size(208, 117)
+                            .precision(coil.request.Precision.EXACT)
+                            .memoryCacheKey("${aep.thumbnail}@208x117")
+                            .crossfade(false).build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

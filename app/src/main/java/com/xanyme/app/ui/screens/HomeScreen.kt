@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -117,6 +118,7 @@ import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
+import coil.request.Precision
 import com.xanyme.app.R
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AppDatabase
@@ -204,15 +206,31 @@ import kotlin.math.roundToInt
 private fun Modifier.focusLink(
     upTarget: FocusGate? = null,
     downTarget: FocusGate? = null,
+    // 1.22.13: Left/Right links for row ends. Left from a
+    // row's FIRST poster used to be geometric: while the
+    // row's centring animation still held that poster right
+    // of the row-above's first poster, the row above was a
+    // legal Left candidate and won — Recommend Left landed
+    // on Popular, then the rail, and Right faithfully
+    // returned to the row above (owner box proof). The
+    // first poster now names the rail gate explicitly, and
+    // the last poster cancels Right instead of jumping
+    // diagonally to another row.
+    leftTarget: FocusGate? = null,
+    rightTarget: FocusGate? = null,
     // Stay-put stops: a direction with NO step beyond it
     // cancels instead of letting geometric search jump
     // across the screen to whatever happens to lie that
     // way (hero Play's Up used to land on the top-right
     // switch pill — the only focusable above it).
     upCancel: Boolean = false,
-    downCancel: Boolean = false
+    downCancel: Boolean = false,
+    rightCancel: Boolean = false
 ): Modifier =
-    if (upTarget == null && downTarget == null && !upCancel && !downCancel) {
+    if (upTarget == null && downTarget == null &&
+        leftTarget == null && rightTarget == null &&
+        !upCancel && !downCancel && !rightCancel
+    ) {
         this
     } else {
         this.focusProperties {
@@ -225,6 +243,39 @@ private fun Modifier.focusLink(
                 down = FocusRequester.Cancel
             } else if (downTarget != null) {
                 down = downTarget.requesterOrDefault()
+            }
+            if (leftTarget != null) {
+                left = leftTarget.requesterOrDefault()
+            }
+            if (rightCancel) {
+                right = FocusRequester.Cancel
+            } else if (rightTarget != null) {
+                right = rightTarget.requesterOrDefault()
+            }
+        }
+    }
+
+/**
+ * Exit stops for the TV Home body (1.22.13, owner: "Home
+ * scrolling suddenly nav"). While scrolling Down through
+ * the rows, a Down press whose next row had no composed
+ * focusable yet (skeleton / still-loading row, last row)
+ * fell through geometric search to the nav rail — the rail
+ * items sit below-left of a pivoted poster and are legal
+ * Down candidates. Down/Up/Right now stay inside Home
+ * when there is no step that way; Left alone exits,
+ * through the page host's wired exit to the rail, exactly
+ * as before (and a first poster's Left names the rail
+ * gate directly, see focusLink).
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.tvHomeExitStops(): Modifier =
+    this.focusGroup().focusProperties {
+        exit = { direction ->
+            if (direction == FocusDirection.Left) {
+                FocusRequester.Default
+            } else {
+                FocusRequester.Cancel
             }
         }
     }
@@ -2147,13 +2198,20 @@ private fun TvHomeScreen(
         // here claims entry focus any more.
         val shellFocus = LocalTvShellFocus.current
         val homeBody: @Composable () -> Unit = {
+        // Read inside the lambda: the host provides the
+        // reporter around homeBody(), not around this screen.
+        val homeFocusReporter = LocalTvFocusReporter.current
         // 1.22.11: no switch pill over Home — Sources is a
         // rail door to its own route. The hero owns the
         // window's top edge (or, hero off, the rows start
         // under a safe-frame spacer). Home is exempt from
         // the shell's tab inset (TvShell), so this root Box
         // IS the full window.
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .tvHomeExitStops()
+        ) {
         when {
                 error && !hasLocalContent -> {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -2343,6 +2401,7 @@ private fun TvHomeScreen(
                                             .clickable { onOpenDiagnostics() }
                                             .onFocusChanged { state ->
                                                 if (state.isFocused) {
+                                                    homeFocusReporter?.invoke(bannerTarget)
                                                     onAnyFocusGain()
                                                     heroFocusInside = false
                                                     probeFocusLabel = "Diagnostics banner"
@@ -2396,6 +2455,7 @@ private fun TvHomeScreen(
                                             .onFocusChanged { state ->
                                                 noticeDismissFocused = state.isFocused
                                                 if (state.isFocused) {
+                                                    homeFocusReporter?.invoke(noticeTarget)
                                                     onAnyFocusGain()
                                                     heroFocusInside = false
                                                     probeFocusLabel = "Update notice"
@@ -2768,6 +2828,8 @@ fun TvHero(
                             model = ImageRequest.Builder(LocalContext.current)
                                 .data(artUrl)
                                 .size(1280, 720)
+                                .precision(Precision.EXACT)
+                                .memoryCacheKey("$artUrl@1280x720")
                                 .crossfade(false)
                                 .build(),
                             contentDescription = null,
@@ -3375,10 +3437,21 @@ internal fun TvPosterRow(
             contentPadding = PaddingValues(0.dp),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
         ) {
-            itemsIndexed(items, key = { i, it -> "home-${it.id}-$i" }) { _, media ->
-                val index = items.indexOf(media)
+            itemsIndexed(items, key = { i, it -> "home-${it.id}-$i" }) { index, media ->
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
+                // 1.22.13: if this poster is the page host's
+                // last-focused gate but has scrolled out of
+                // the row's composition, its restore scrolls
+                // the row back to it so Right from the rail
+                // returns to THIS row, never the row above.
+                LaunchedEffect(cardTarget, index) {
+                    cardTarget.restoreAction = {
+                        scope.launch {
+                            runCatching { rowState.scrollToItem(index) }
+                        }
+                    }
+                }
                 if (isFirstRow && index == 0) {
                     LaunchedEffect(Unit) { onFirstRowEntry(cardTarget) }
                 }
@@ -3389,6 +3462,12 @@ internal fun TvPosterRow(
                     replayKey = title,
                     focusTarget = cardTarget,
                     upTarget = if (isFirstRow) firstRowUpTarget else null,
+                    leftTarget = if (index == 0) {
+                        LocalTvShellFocus.current?.railGateFor("home")
+                    } else {
+                        null
+                    },
+                    rightCancel = index == items.lastIndex,
                     onFocused = {
                         onFocusGain()
                         if (isFirstRow) onFirstRowEntry(cardTarget)
@@ -3436,6 +3515,8 @@ private fun TvPosterCard(
     replayKey: Any?,
     focusTarget: FocusGate,
     upTarget: FocusGate?,
+    leftTarget: FocusGate? = null,
+    rightCancel: Boolean = false,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -3474,7 +3555,11 @@ private fun TvPosterCard(
                     glowColor = com.xanyme.app.ui.theme
                         .heroAccentColor(media.coverImage?.color)
                 )
-                .focusLink(upTarget = upTarget)
+                .focusLink(
+                    upTarget = upTarget,
+                    leftTarget = leftTarget,
+                    rightCancel = rightCancel
+                )
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .onFocusChanged { state ->
                     if (state.isFocused) {
@@ -3529,15 +3614,18 @@ private fun TvPosterCard(
                     ImageRequest.Builder(context)
                         .data(artUrl)
                         .size(artWpx * 2, artHpx * 2)
+                        .precision(Precision.EXACT)
                         .crossfade(false)
-                        .memoryCacheKey(artUrl)
+                        // Size in the key (1.22.13): URL-only
+                        // let a small decode serve the hero.
+                        .memoryCacheKey("$artUrl@${artWpx * 2}x${artHpx * 2}")
                         .build()
                 }
                 var artLoaded by remember(artRequest) {
                     mutableStateOf(
                         runCatching {
                             Coil.imageLoader(context).memoryCache
-                                ?.get(MemoryCache.Key(artUrl)) != null
+                                ?.get(MemoryCache.Key("$artUrl@${artWpx * 2}x${artHpx * 2}")) != null
                         }.getOrDefault(false)
                     )
                 }
@@ -3718,10 +3806,18 @@ private fun TvContinueWatchingRow(
             contentPadding = PaddingValues(0.dp),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.CW_GAP))
         ) {
-            itemsIndexed(items, key = { i, it -> "cw-${it.first.id}-$i" }) { _, (media, progress) ->
-                val index = items.indexOfFirst { it.first.id == media.id }
+            itemsIndexed(items, key = { i, it -> "cw-${it.first.id}-$i" }) { index, (media, progress) ->
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
+                // 1.22.13: restore scrolls this row back to
+                // the poster (see TvPosterRow's copy).
+                LaunchedEffect(cardTarget, index) {
+                    cardTarget.restoreAction = {
+                        scope.launch {
+                            runCatching { rowState.scrollToItem(index) }
+                        }
+                    }
+                }
                 if (isFirstRow && index == 0) {
                     LaunchedEffect(Unit) { onFirstRowEntry(cardTarget) }
                 }
@@ -3732,6 +3828,12 @@ private fun TvContinueWatchingRow(
                     replayKey = "Continue Watching",
                     focusTarget = cardTarget,
                     upTarget = if (isFirstRow) firstRowUpTarget else null,
+                    leftTarget = if (index == 0) {
+                        LocalTvShellFocus.current?.railGateFor("home")
+                    } else {
+                        null
+                    },
+                    rightCancel = index == items.lastIndex,
                     onFocused = {
                         onFocusGain()
                         if (isFirstRow) onFirstRowEntry(cardTarget)
@@ -3766,6 +3868,8 @@ private fun TvContinueWatchingCard(
     replayKey: Any?,
     focusTarget: FocusGate,
     upTarget: FocusGate?,
+    leftTarget: FocusGate? = null,
+    rightCancel: Boolean = false,
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -3795,7 +3899,11 @@ private fun TvContinueWatchingCard(
                     glowColor = com.xanyme.app.ui.theme
                         .heroAccentColor(media.coverImage?.color)
                 )
-                .focusLink(upTarget = upTarget)
+                .focusLink(
+                    upTarget = upTarget,
+                    leftTarget = leftTarget,
+                    rightCancel = rightCancel
+                )
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .onFocusChanged { state ->
                     if (state.isFocused) {
@@ -3823,15 +3931,18 @@ private fun TvContinueWatchingCard(
                     ImageRequest.Builder(context)
                         .data(artUrl)
                         .size(artWpx * 2, artHpx * 2)
+                        .precision(Precision.EXACT)
                         .crossfade(false)
-                        .memoryCacheKey(artUrl)
+                        // Size in the key (1.22.13): URL-only
+                        // let a small decode serve the hero.
+                        .memoryCacheKey("$artUrl@${artWpx * 2}x${artHpx * 2}")
                         .build()
                 }
                 var artLoaded by remember(artRequest) {
                     mutableStateOf(
                         runCatching {
                             Coil.imageLoader(context).memoryCache
-                                ?.get(MemoryCache.Key(artUrl)) != null
+                                ?.get(MemoryCache.Key("$artUrl@${artWpx * 2}x${artHpx * 2}")) != null
                         }.getOrDefault(false)
                     )
                 }
@@ -4285,6 +4396,8 @@ internal fun BackdropArtwork(media: Media?) {
                         model = ImageRequest.Builder(context)
                             .data(target)
                             .size(720, 1080)
+                            .precision(Precision.EXACT)
+                            .memoryCacheKey("$target@720x1080")
                             .crossfade(false)
                             .build(),
                         contentDescription = null,
@@ -4300,6 +4413,8 @@ internal fun BackdropArtwork(media: Media?) {
                         model = ImageRequest.Builder(context)
                             .data(target)
                             .size(1280, 720)
+                            .precision(Precision.EXACT)
+                            .memoryCacheKey("$target@1280x720")
                             .crossfade(false)
                             .build(),
                         contentDescription = null,
@@ -4352,6 +4467,8 @@ private suspend fun loadBlurredBackdropBitmap(
     val request = ImageRequest.Builder(context)
         .data(url)
         .size(480, 720)
+        .precision(Precision.EXACT)
+        .memoryCacheKey("$url@480x720")
         .allowHardware(false)
         .build()
     val result = try {
@@ -4531,10 +4648,28 @@ fun HeroBanner(
                     // One Piece hero badly cropped). Portrait
                     // poster first, banner only as fallback,
                     // top-biased so faces/subject survive.
+                    // Decode at display px with a size-keyed
+                    // EXACT request (1.22.13): Coil's URL-only
+                    // key + INEXACT let the 116dp row poster's
+                    // ~305px decode serve this full-width
+                    // hero. Source ceiling stays AniList
+                    // extraLarge (~460x650); banner (1900x400)
+                    // crop-filled portrait would upscale
+                    // ~3.7x on height, cover ~2.3x on width.
+                    val heroDensity = androidx.compose.ui.platform.LocalDensity.current
+                    val heroScreenWdp = androidx.compose.ui.platform
+                        .LocalConfiguration.current.screenWidthDp
+                    val heroWpx = with(heroDensity) {
+                        heroScreenWdp.dp.roundToPx()
+                    }
+                    val heroHpx = with(heroDensity) { 560.dp.roundToPx() }
+                    val heroUrl = stageMedia.coverUrl() ?: stageMedia.bannerImage
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
-                            .data(stageMedia.coverUrl() ?: stageMedia.bannerImage)
-                            .size(1080, 1440)
+                            .data(heroUrl)
+                            .size(heroWpx, heroHpx)
+                            .precision(Precision.EXACT)
+                            .memoryCacheKey("$heroUrl@${heroWpx}x$heroHpx")
                             .crossfade(false)
                             .build(),
                         contentDescription = null,
@@ -4849,10 +4984,13 @@ fun ContinueWatchingRow(
                         // 1.17.1 (Defect 3): size-bound at
                         // 2× the 172×97dp slot — the bare
                         // string model decoded full-size.
+                        val cwUrl = m.bannerImage ?: m.coverUrl()
                         AsyncImage(
                             model = ImageRequest.Builder(LocalContext.current)
-                                .data(m.bannerImage ?: m.coverUrl())
+                                .data(cwUrl)
                                 .size(688, 388)
+                                .precision(Precision.EXACT)
+                                .memoryCacheKey("$cwUrl@688x388")
                                 .build(),
                             contentDescription = m.titleText(),
                             contentScale = ContentScale.Crop,

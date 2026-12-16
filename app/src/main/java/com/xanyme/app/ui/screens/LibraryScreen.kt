@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.Precision
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
@@ -736,9 +737,13 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box {
+                        val rowUrl = com.xanyme.app.data
+                            .upgradeAniListCoverUrl(e.coverUrl).orEmpty()
                         AsyncImage(
                             model = ImageRequest.Builder(LocalContext.current)
-                                .data(e.coverUrl.orEmpty()).size(216, 312)
+                                .data(rowUrl).size(216, 312)
+                                .precision(Precision.EXACT)
+                                .memoryCacheKey("$rowUrl@216x312")
                                 .crossfade(false).build(),
                             contentDescription = e.title,
                             contentScale = ContentScale.Crop,
@@ -1164,10 +1169,14 @@ private fun TvLibraryContent(
                             .padding(du(10f)),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val listUrl = com.xanyme.app.data
+                            .upgradeAniListCoverUrl(e.coverUrl).orEmpty()
                         AsyncImage(
                             model = ImageRequest.Builder(
                                 LocalContext.current
-                            ).data(e.coverUrl.orEmpty())
+                            ).data(listUrl).size(216, 304)
+                                .precision(Precision.EXACT)
+                                .memoryCacheKey("$listUrl@216x304")
                                 .crossfade(false).build(),
                             contentDescription = e.title,
                             contentScale = ContentScale.Crop,
@@ -1356,10 +1365,15 @@ internal fun TvMediaPosterCell(
         ) {
             val density = LocalDensity.current
             val posterW = du(cellWidthU)
+            val cellUrl = media.coverUrl().orEmpty()
+            val cellWpx = with(density) { posterW.roundToPx() }
+            val cellHpx = with(density) { (posterW * 1.5f).roundToPx() }
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
-                    .data(media.coverUrl().orEmpty())
-                    .size(with(density) { posterW.roundToPx() }, with(density) { (posterW * 1.5f).roundToPx() })
+                    .data(cellUrl)
+                    .size(cellWpx, cellHpx)
+                    .precision(Precision.EXACT)
+                    .memoryCacheKey("$cellUrl@${cellWpx}x$cellHpx")
                     .crossfade(false)
                     .build(),
                 contentDescription = media.titleText(),

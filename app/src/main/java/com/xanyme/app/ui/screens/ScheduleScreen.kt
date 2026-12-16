@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.Precision
 import com.xanyme.app.data.AiringScheduleEntry
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AppDatabase
@@ -358,10 +359,15 @@ private fun ScheduleRow(
         ) {
             // Sized, no-crossfade request, as on PosterCard: the
             // TV box's small GPU stays smooth while the week scrolls.
+            val thumbUrl = media.coverUrl().orEmpty()
+            val thumbWpx = with(density) { thumbW.roundToPx() }
+            val thumbHpx = with(density) { thumbH.roundToPx() }
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
-                    .data(media.coverUrl().orEmpty())
-                    .size(with(density) { thumbW.roundToPx() }, with(density) { thumbH.roundToPx() })
+                    .data(thumbUrl)
+                    .size(thumbWpx, thumbHpx)
+                    .precision(Precision.EXACT)
+                    .memoryCacheKey("$thumbUrl@${thumbWpx}x$thumbHpx")
                     .crossfade(false)
                     .build(),
                 contentDescription = media.titleText(),
@@ -711,10 +717,15 @@ private fun TvScheduleCard(
                 .clickable { onClick() }
         ) {
             val density = LocalDensity.current
+            val cellUrl = media.coverUrl().orEmpty()
+            val cellWpx = with(density) { du(134f).roundToPx() }
+            val cellHpx = with(density) { du(190f).roundToPx() }
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
-                    .data(media.coverUrl().orEmpty())
-                    .size(with(density) { du(134f).roundToPx() }, with(density) { du(190f).roundToPx() })
+                    .data(cellUrl)
+                    .size(cellWpx, cellHpx)
+                    .precision(Precision.EXACT)
+                    .memoryCacheKey("$cellUrl@${cellWpx}x$cellHpx")
                     .crossfade(false)
                     .build(),
                 contentDescription = media.titleText(),

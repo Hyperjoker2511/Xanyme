@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.Precision
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.LoadedExtensions
@@ -181,15 +182,22 @@ private fun SourceHitCard(
                 .background(com.xanyme.app.ui.theme.SurfaceFill)
         ) {
             val density = LocalDensity.current
-            val imageModel: Any = if (isTv) {
+            // Sized + EXACT + size-keyed on BOTH faces
+            // (1.22.13): the phone's bare-URL model let a
+            // small constraint-sized decode poison Coil's
+            // URL-only memory cache for larger slots.
+            val thumbUrl = com.xanyme.app.data
+                .upgradeAniListCoverUrl(anime.thumbnail_url).orEmpty()
+            val thumbWpx = with(density) { width.roundToPx() }
+            val thumbHpx = with(density) { height.roundToPx() }
+            val imageModel: Any =
                 ImageRequest.Builder(LocalContext.current)
-                    .data(anime.thumbnail_url.orEmpty())
-                    .size(with(density) { width.roundToPx() }, with(density) { height.roundToPx() })
+                    .data(thumbUrl)
+                    .size(thumbWpx, thumbHpx)
+                    .precision(Precision.EXACT)
+                    .memoryCacheKey("$thumbUrl@${thumbWpx}x$thumbHpx")
                     .crossfade(false)
                     .build()
-            } else {
-                anime.thumbnail_url.orEmpty()
-            }
             AsyncImage(
                 model = imageModel,
                 contentDescription = anime.title,
@@ -630,7 +638,11 @@ fun SearchScreen(
                                 val thumb = ep.thumbnail ?: m.bannerImage ?: m.coverImage?.extraLarge
                                 if (thumb != null) {
                                     AsyncImage(
-                                        model = thumb,
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(thumb).size(360, 202)
+                                            .precision(Precision.EXACT)
+                                            .memoryCacheKey("$thumb@360x202")
+                                            .crossfade(false).build(),
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -1251,7 +1263,11 @@ private fun TvSearchContent(
                                             val thumb = ep.thumbnail ?: m.bannerImage ?: m.coverImage?.extraLarge
                                             if (thumb != null) {
                                                 AsyncImage(
-                                                    model = thumb,
+                                                    model = ImageRequest.Builder(LocalContext.current)
+                                                        .data(thumb).size(360, 202)
+                                                        .precision(Precision.EXACT)
+                                                        .memoryCacheKey("$thumb@360x202")
+                                                        .crossfade(false).build(),
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()

@@ -140,12 +140,32 @@ data class Media(
 ) {
     fun scoreText(): String? = averageScore?.let { "%.1f".format(it / 10.0) }
     fun titleText(): String = title?.display() ?: "Unknown"
-    fun coverUrl(): String? = coverImage?.extraLarge ?: coverImage?.large
+    fun coverUrl(): String? =
+        upgradeAniListCoverUrl(coverImage?.extraLarge ?: coverImage?.large)
 
     /** The playable trailer's YouTube id, or null (1.17.7). */
     fun trailerYoutubeId(): String? =
         trailer?.takeIf { it.site.equals("youtube", ignoreCase = true) }
             ?.id?.takeIf { it.isNotBlank() }
+}
+
+/**
+ * AniList cover variants (1.22.13 image fix): the API field
+ * names are one step ABOVE the CDN folder names — the
+ * extraLarge field's URL lives under /cover/large/ (~460x650),
+ * large under /cover/medium/, medium under /cover/small/
+ * (verified against live API responses; there is no
+ * /cover/extraLarge/ folder). A stored medium/small URL
+ * (older library/history rows) shown in a 116dp poster
+ * (~305px on the owner's phone) or the mobile hero is an
+ * upscale blur, so rewrite those segments up to large.
+ * Non-AniList URLs (source thumbnails) pass through.
+ */
+fun upgradeAniListCoverUrl(url: String?): String? {
+    if (url == null || "anilistcdn" !in url) return url
+    return url
+        .replace("/cover/medium/", "/cover/large/")
+        .replace("/cover/small/", "/cover/large/")
 }
 
 // ---- Source (extension) model ----

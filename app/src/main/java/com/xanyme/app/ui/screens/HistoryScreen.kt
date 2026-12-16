@@ -366,7 +366,15 @@ private fun HistoryRow(
         ) {
             if (entry.coverUrl != null) {
                 AsyncImage(
-                    model = entry.coverUrl,
+                    model = coil.request.ImageRequest.Builder(
+                        androidx.compose.ui.platform.LocalContext.current
+                    ).data(
+                        com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)
+                    ).size(216, 312)
+                        .precision(coil.request.Precision.EXACT)
+                        .memoryCacheKey(
+                            "${com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)}@216x312"
+                        ).crossfade(false).build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -615,7 +623,15 @@ private fun PhoneHistory(
                     ) {
                         if (entry.coverUrl != null) {
                             AsyncImage(
-                                model = entry.coverUrl,
+                                model = coil.request.ImageRequest.Builder(
+                                    androidx.compose.ui.platform.LocalContext.current
+                                ).data(
+                                    com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)
+                                ).size(360, 202)
+                                    .precision(coil.request.Precision.EXACT)
+                                    .memoryCacheKey(
+                                        "${com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)}@360x202"
+                                    ).crossfade(false).build(),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

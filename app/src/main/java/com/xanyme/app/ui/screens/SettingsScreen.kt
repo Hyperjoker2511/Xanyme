@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -91,7 +93,9 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -2589,6 +2593,98 @@ private class TvPickerRequest(
     val onPick: (String) -> Unit
 )
 
+/**
+ * Row-by-row D-pad links for the TV Settings hub (1.22.13,
+ * owner box proof: Down jumped to the nav rail skipping the
+ * login buttons). Geometric search alone decides badly here:
+ * the login pills are small and right-aligned inside their
+ * cards, the primary-tracker segments are half-width, and
+ * once the column pivots a focused row to ~30% the rail
+ * items below-left are legal Down candidates when the next
+ * row is not composed yet — so Down could leave the page
+ * for the nav instead of stepping to the next row. Every
+ * hub stop now names its Up/Down neighbour explicitly; a
+ * neighbour that has not composed yet (below the fold)
+ * scrolls its item back via the gate's restoreAction and
+ * the press stays — never a geometric jump to the rail.
+ * The full-width rows also name the rail gate as their
+ * Left neighbour explicitly (geometric Left from a row
+ * spanning the page is not a reliable rail exit); other
+ * unnamed directions stay geometric (the page host's exit
+ * wires Left to the rail) except where a same-row
+ * neighbour is named.
+ *
+ * Resolution is LAZY, per press (reviewer hole): the old
+ * shape resolved every named neighbour inside the
+ * focusProperties builder, so evaluating the properties
+ * fired restoreAction scrolls for directions nobody
+ * pressed — composing the hub could scroll it to a
+ * below-fold neighbour on entry. The link is now a focus
+ * group whose exit lambda receives the ONE direction
+ * being pressed and resolves only that neighbour;
+ * unnamed directions answer Default (geometric/host)
+ * without touching any gate.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.tvHubLink(
+    up: FocusGate? = null,
+    down: FocusGate? = null,
+    left: FocusGate? = null,
+    right: FocusGate? = null,
+    upCancel: Boolean = false,
+    downCancel: Boolean = false,
+    rightCancel: Boolean = false
+): Modifier = this.focusGroup().focusProperties {
+    exit = { direction ->
+        fun resolve(gate: FocusGate): FocusRequester =
+            if (gate.isAttached) {
+                gate.requester
+            } else {
+                // Not composed yet: scroll its item into the
+                // column and stay this press; the next press
+                // lands on it. Cancel, never geometric search.
+                runCatching { gate.restoreAction?.invoke() }
+                FocusRequester.Cancel
+            }
+        when (direction) {
+            FocusDirection.Up ->
+                if (upCancel) FocusRequester.Cancel
+                else up?.let { resolve(it) } ?: FocusRequester.Default
+            FocusDirection.Down ->
+                if (downCancel) FocusRequester.Cancel
+                else down?.let { resolve(it) } ?: FocusRequester.Default
+            FocusDirection.Left ->
+                left?.let { resolve(it) } ?: FocusRequester.Default
+            FocusDirection.Right ->
+                if (rightCancel) FocusRequester.Cancel
+                else right?.let { resolve(it) } ?: FocusRequester.Default
+            else -> FocusRequester.Default
+        }
+    }
+}
+
+/**
+ * Exit stops for the whole TV Settings body (1.22.13): Down
+ * from the last row, Up from the first and Right from the
+ * right edge STAY in Settings — geometric search used to
+ * hand those presses to the nav rail (the rail items sit
+ * below-left of a pivoted row). Left alone exits, through
+ * the page host's wired exit to the rail, exactly as
+ * before. Dialogs (picker, sign-in, sign-out confirm) are
+ * separate windows and unaffected.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.tvSettingsExitStops(): Modifier =
+    this.focusGroup().focusProperties {
+        exit = { direction ->
+            if (direction == FocusDirection.Left) {
+                FocusRequester.Default
+            } else {
+                FocusRequester.Cancel
+            }
+        }
+    }
+
 @Composable
 private fun TvSettingsHub(
     dnsMode: String,
@@ -2671,6 +2767,62 @@ private fun TvSettingsHub(
 
     val hubGate = remember { FocusGate() }
     val pageGate = remember { FocusGate() }
+    // 1.22.13 row-by-row hub chain: one counted gate per
+    // hub stop, in visual order — AniList actions, MAL
+    // actions, QR row, primary-tracker segments, then the
+    // six settings rows. hubGate stays the AniList main
+    // action (the entry claim's target, unchanged).
+    val aniSignOutGate = remember { FocusGate() }
+    val malGate = remember { FocusGate() }
+    val malSignOutGate = remember { FocusGate() }
+    val qrGate = remember { FocusGate() }
+    val primaryAniGate = remember { FocusGate() }
+    val primaryMalGate = remember { FocusGate() }
+    val backupGate = remember { FocusGate() }
+    val sourcesGate = remember { FocusGate() }
+    val playbackGate = remember { FocusGate() }
+    val appearanceGate = remember { FocusGate() }
+    val advancedGate = remember { FocusGate() }
+    val aboutGate = remember { FocusGate() }
+    // The hub row that opened the current sub-page: Back
+    // returns focus to THAT row (reviewer hole — it used to
+    // always re-claim the AniList action at the top, however
+    // far down the hub the viewer had travelled). Null until
+    // a sub-page is opened; overwritten on every open.
+    var hubReturnGate by remember { mutableStateOf<FocusGate?>(null) }
+    fun openHubPage(target: TvSettingsPage, openingGate: FocusGate) {
+        hubReturnGate = openingGate
+        page = target
+    }
+    val hubListState = rememberLazyListState()
+    // A chain neighbour below the fold is not composed:
+    // its restore scrolls the hub item that holds it into
+    // the column (item order in the hub LazyColumn below:
+    // header, label, AniList card, spacer, MAL card,
+    // spacer, QR card, spacer, primary card, label,
+    // settings card, spacer).
+    LaunchedEffect(hubListState) {
+        fun restore(gate: FocusGate, item: Int) {
+            gate.restoreAction = {
+                hubScope.launch {
+                    runCatching { hubListState.scrollToItem(item) }
+                }
+            }
+        }
+        restore(hubGate, 2)
+        restore(aniSignOutGate, 2)
+        restore(malGate, 4)
+        restore(malSignOutGate, 4)
+        restore(qrGate, 6)
+        restore(primaryAniGate, 8)
+        restore(primaryMalGate, 8)
+        restore(backupGate, 10)
+        restore(sourcesGate, 10)
+        restore(playbackGate, 10)
+        restore(appearanceGate, 10)
+        restore(advancedGate, 10)
+        restore(aboutGate, 10)
+    }
     LaunchedEffect(page) {
         if (page != null) {
             pageGate.claim()
@@ -2679,8 +2831,15 @@ private fun TvSettingsHub(
             // review): Back from a sub-page disposed the
             // focused row and nothing re-claimed — focus
             // died and the next arrows wandered from
-            // nowhere. The hub's first action claims again.
-            hubGate.claim(1_500L)
+            // nowhere. Entry claims the hub's first action;
+            // a sub-page return claims the row that opened
+            // it, scrolling its item back first when the
+            // hub recomposed without it (below the fold).
+            val returnGate = hubReturnGate
+            if (returnGate != null && !returnGate.isAttached) {
+                runCatching { returnGate.restoreAction?.invoke() }
+            }
+            (returnGate ?: hubGate).claim(1_500L)
         }
         if (page == TvSettingsPage.ABOUT && !updateChecked) {
             updateChecked = true
@@ -2702,15 +2861,28 @@ private fun TvSettingsHub(
     // target; sub-pages keep their own first-row claims.
     val focusReporter = LocalTvFocusReporter.current
     val shellFocus = LocalTvShellFocus.current
+    // Every hub stop reports its gate, so Left to the rail
+    // and Right back returns to the SAME row (before
+    // 1.22.13 only the AniList action reported, and the
+    // return always landed there).
+    fun hubStop(gate: FocusGate, link: Modifier): Modifier =
+        Modifier.focusGate(gate)
+            .onFocusChanged { state ->
+                if (state.isFocused) focusReporter?.invoke(gate)
+            }
+            .then(link)
+    val aniSignedIn = aniListAuthTick.let { AniListAuth.isSignedIn(context) }
+    val malSignedIn = malAuthTick.let { MalAuth.isSignedIn(context) }
     val settingsBody: @Composable () -> Unit = {
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .tvSettingsExitStops()
             .background(TvColors.Bg)
     ) {
         val currentPage = page
         if (currentPage == null) {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(state = hubListState, modifier = Modifier.fillMaxSize()) {
                 item {
                     // Wordmark header (§3.8): the trailing "." is
                     // plain punctuation in the text colour — the
@@ -2752,10 +2924,26 @@ private fun TvSettingsHub(
                             ?: AniListAuth.lastSyncSummary(context)
                             ?: "Not synced yet",
                         syncRunning = running != null,
-                        firstActionModifier = Modifier.focusGate(hubGate)
-                            .onFocusChanged { state ->
-                                if (state.isFocused) focusReporter?.invoke(hubGate)
-                            },
+                        firstActionModifier = hubStop(
+                            hubGate,
+                            Modifier.tvHubLink(
+                                upCancel = true,
+                                down = malGate,
+                                // Left reaches Sign out when it
+                                // exists; signed out, Left exits
+                                // to the rail as before.
+                                left = if (aniSignedIn) aniSignOutGate else null,
+                                rightCancel = true
+                            )
+                        ),
+                        signOutModifier = hubStop(
+                            aniSignOutGate,
+                            Modifier.tvHubLink(
+                                upCancel = true,
+                                down = if (malSignedIn) malSignOutGate else malGate,
+                                right = hubGate
+                            )
+                        ),
                         onOpenSignIn = onOpenAniListPanel,
                         onSync = {
                             if (aniListSyncState !is SyncUiState.Running) {
@@ -2796,6 +2984,23 @@ private fun TvSettingsHub(
                             ?: MalAuth.lastSyncSummary(context)
                             ?: "Not synced yet",
                         syncRunning = running != null,
+                        firstActionModifier = hubStop(
+                            malGate,
+                            Modifier.tvHubLink(
+                                up = hubGate,
+                                down = qrGate,
+                                left = if (malSignedIn) malSignOutGate else null,
+                                rightCancel = true
+                            )
+                        ),
+                        signOutModifier = hubStop(
+                            malSignOutGate,
+                            Modifier.tvHubLink(
+                                up = if (aniSignedIn) aniSignOutGate else hubGate,
+                                down = qrGate,
+                                right = malGate
+                            )
+                        ),
                         onOpenSignIn = onOpenMalPanel,
                         onSync = {
                             if (malSyncState !is SyncUiState.Running) {
@@ -2821,7 +3026,16 @@ private fun TvSettingsHub(
                         TvSettingRow(
                             icon = Icons.Filled.QrCode2,
                             title = "Sign in with phone",
-                            subtitle = "Optional QR door — or sign in on this TV, or paste a code. Sync is automatic after sign-in."
+                            subtitle = "Optional QR door — or sign in on this TV, or paste a code. Sync is automatic after sign-in.",
+                            modifier = hubStop(
+                                qrGate,
+                                Modifier.tvHubLink(
+                                    up = malGate,
+                                    down = primaryAniGate,
+                                    left = shellFocus?.railGateFor("settings"),
+                                    rightCancel = true
+                                )
+                            )
                         ) { onOpenQrPanel() }
                     }
                 }
@@ -2829,7 +3043,24 @@ private fun TvSettingsHub(
                 item {
                     TvPrimaryTrackerSegmented(
                         primaryTracker = primaryTracker,
-                        onPrimaryTrackerChange = onPrimaryTrackerChange
+                        onPrimaryTrackerChange = onPrimaryTrackerChange,
+                        aniModifier = hubStop(
+                            primaryAniGate,
+                            Modifier.tvHubLink(
+                                up = qrGate,
+                                down = backupGate,
+                                right = primaryMalGate
+                            )
+                        ),
+                        malModifier = hubStop(
+                            primaryMalGate,
+                            Modifier.tvHubLink(
+                                up = qrGate,
+                                down = backupGate,
+                                left = primaryAniGate,
+                                rightCancel = true
+                            )
+                        )
                     )
                 }
                 item { TvGroupLabel("Settings") }
@@ -2838,38 +3069,92 @@ private fun TvSettingsHub(
                         TvSettingRow(
                             icon = Icons.Filled.CloudUpload,
                             title = "Backup & restore",
-                            subtitle = "Your library, progress and settings in one file"
-                        ) { page = TvSettingsPage.ACCOUNT }
+                            subtitle = "Your library, progress and settings in one file",
+                            modifier = hubStop(
+                                backupGate,
+                                Modifier.tvHubLink(
+                                    up = primaryAniGate,
+                                    down = sourcesGate,
+                                    left = shellFocus?.railGateFor("settings"),
+                                    rightCancel = true
+                                )
+                            )
+                        ) { openHubPage(TvSettingsPage.ACCOUNT, backupGate) }
                         TvSettingDivider()
                         TvSettingRow(
                             icon = Icons.Filled.Extension,
                             title = "Sources",
-                            subtitle = "Installed sources and how each one is doing"
-                        ) { page = TvSettingsPage.SOURCES }
+                            subtitle = "Installed sources and how each one is doing",
+                            modifier = hubStop(
+                                sourcesGate,
+                                Modifier.tvHubLink(
+                                    up = backupGate,
+                                    down = playbackGate,
+                                    left = shellFocus?.railGateFor("settings"),
+                                    rightCancel = true
+                                )
+                            )
+                        ) { openHubPage(TvSettingsPage.SOURCES, sourcesGate) }
                         TvSettingDivider()
                         TvSettingRow(
                             icon = Icons.Filled.PlayArrow,
                             title = "Playback",
-                            subtitle = "Autoplay, track languages, buffer and cache"
-                        ) { page = TvSettingsPage.PLAYBACK }
+                            subtitle = "Autoplay, track languages, buffer and cache",
+                            modifier = hubStop(
+                                playbackGate,
+                                Modifier.tvHubLink(
+                                    up = sourcesGate,
+                                    down = appearanceGate,
+                                    left = shellFocus?.railGateFor("settings"),
+                                    rightCancel = true
+                                )
+                            )
+                        ) { openHubPage(TvSettingsPage.PLAYBACK, playbackGate) }
                         TvSettingDivider()
                         TvSettingRow(
                             icon = Icons.Filled.Palette,
                             title = "Appearance",
-                            subtitle = "Accent colour, screen edges and poster size"
-                        ) { page = TvSettingsPage.INTERFACE }
+                            subtitle = "Accent colour, screen edges and poster size",
+                            modifier = hubStop(
+                                appearanceGate,
+                                Modifier.tvHubLink(
+                                    up = playbackGate,
+                                    down = advancedGate,
+                                    left = shellFocus?.railGateFor("settings"),
+                                    rightCancel = true
+                                )
+                            )
+                        ) { openHubPage(TvSettingsPage.INTERFACE, appearanceGate) }
                         TvSettingDivider()
                         TvSettingRow(
                             icon = Icons.Filled.Tune,
                             title = "Advanced",
-                            subtitle = "DNS-over-HTTPS, diagnostics and the install self-test"
-                        ) { page = TvSettingsPage.ADVANCED }
+                            subtitle = "DNS-over-HTTPS, diagnostics and the install self-test",
+                            modifier = hubStop(
+                                advancedGate,
+                                Modifier.tvHubLink(
+                                    up = appearanceGate,
+                                    down = aboutGate,
+                                    left = shellFocus?.railGateFor("settings"),
+                                    rightCancel = true
+                                )
+                            )
+                        ) { openHubPage(TvSettingsPage.ADVANCED, advancedGate) }
                         TvSettingDivider()
                         TvSettingRow(
                             icon = Icons.Filled.Info,
                             title = "About",
-                            subtitle = "Version and update news"
-                        ) { page = TvSettingsPage.ABOUT }
+                            subtitle = "Version and update news",
+                            modifier = hubStop(
+                                aboutGate,
+                                Modifier.tvHubLink(
+                                    up = advancedGate,
+                                    downCancel = true,
+                                    left = shellFocus?.railGateFor("settings"),
+                                    rightCancel = true
+                                )
+                            )
+                        ) { openHubPage(TvSettingsPage.ABOUT, aboutGate) }
                     }
                 }
                 item {
@@ -3755,6 +4040,7 @@ private fun TvAccountCard(
     lastSyncLine: String?,
     syncRunning: Boolean,
     firstActionModifier: Modifier = Modifier,
+    signOutModifier: Modifier = Modifier,
     onOpenSignIn: () -> Unit,
     onSync: () -> Unit,
     onSignOutConfirmed: () -> Unit
@@ -3842,6 +4128,7 @@ private fun TvAccountCard(
                     TvAccountActionPill(
                         label = "Sign out",
                         primary = false,
+                        modifier = signOutModifier,
                         onClick = { signOutConfirmOpen = true }
                     )
                     Spacer(modifier = Modifier.width(du(8f)))
@@ -3856,6 +4143,7 @@ private fun TvAccountCard(
                     TvAccountActionPill(
                         label = "Sign out",
                         primary = false,
+                        modifier = signOutModifier,
                         onClick = { signOutConfirmOpen = true }
                     )
                     Spacer(modifier = Modifier.width(du(8f)))
@@ -3921,9 +4209,15 @@ private fun TvAccountCard(
     }
 }
 
-/** One in-card action pill: white when it is the card's main
- *  action, Surface2 for Sign out; focus inverts to the white
- *  pill with black text (the frame's pill focus). */
+/** One in-card action pill (1.22.13): a NORMAL button at
+ *  rest — Surface2 for Sign in / Sync now / Sign out alike.
+ *  It used to rest on the accent fill, and the default
+ *  accent is white, so the login buttons looked focused /
+ *  selected while focus was somewhere else entirely
+ *  (owner box proof). White now means focused, only
+ *  focused: white fill, black text, focus ring. The main
+ *  action keeps a subtle resting border so it still reads
+ *  as the card's primary door without the white fill. */
 @Composable
 private fun TvAccountActionPill(
     label: String,
@@ -3935,8 +4229,19 @@ private fun TvAccountActionPill(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(if (primary) AccentStore.current.color else TvColors.Surface2)
-            .tvPillFocus()
+            .background(TvColors.Surface2)
+            .then(
+                if (primary && !focused) {
+                    Modifier.border(
+                        1.dp,
+                        TvColors.Text.copy(alpha = 0.35f),
+                        RoundedCornerShape(50)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .tvPillFocus(focusedFill = Color.White)
             .onFocusChanged { state -> focused = state.isFocused }
             .then(
                 if (focused) {
@@ -3955,7 +4260,7 @@ private fun TvAccountActionPill(
     ) {
         Text(
             label,
-            color = if (primary || focused) AccentStore.onColor else TvColors.Text,
+            color = if (focused) Color.Black else TvColors.Text,
             fontSize = su(13f),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -3967,15 +4272,22 @@ private fun TvAccountActionPill(
 /**
  * The primary-tracker choice on the TV hub as one simple
  * segmented control (accounts declutter): AniList |
- * MyAnimeList in a single pill track, the current side solid
- * white with black text, each side its own D-pad stop. This
- * replaces the old picker row (and its duplicate on the
- * removed Account page).
+ * MyAnimeList in a single pill track, each side its own
+ * D-pad stop. 1.22.13 (owner: "primary white unselected"):
+ * both sides are NORMAL buttons at rest — the selected
+ * side carries only its check mark and full-strength text,
+ * never a white/accent fill (the default accent is white,
+ * so the old selected fill read as focus). White fill +
+ * black text means focused, only focused. This replaces
+ * the old picker row (and its duplicate on the removed
+ * Account page).
  */
 @Composable
 private fun TvPrimaryTrackerSegmented(
     primaryTracker: String,
-    onPrimaryTrackerChange: (String) -> Unit
+    onPrimaryTrackerChange: (String) -> Unit,
+    aniModifier: Modifier = Modifier,
+    malModifier: Modifier = Modifier
 ) {
     Column(
         modifier = Modifier
@@ -4017,11 +4329,20 @@ private fun TvPrimaryTrackerSegmented(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (selected) AccentStore.current.color else Color.Transparent
+                        .then(
+                            if (value == MalAuth.TRACKER_ANILIST) {
+                                aniModifier
+                            } else {
+                                malModifier
+                            }
                         )
-                        .tvPillFocus()
+                        .clip(RoundedCornerShape(50))
+                        // Normal button at rest, selected or
+                        // not (1.22.13): no resting fill —
+                        // the track shows through, the check
+                        // below carries the selection.
+                        .background(Color.Transparent)
+                        .tvPillFocus(focusedFill = Color.White)
                         .onFocusChanged { state -> focused = state.isFocused }
                         .then(
                             if (focused) {
@@ -4040,13 +4361,14 @@ private fun TvPrimaryTrackerSegmented(
                 ) {
                     Text(
                         // Selected mark visible at rest
-                        // (1.22.12): check + accent fill;
-                        // focus adds the white ring above.
+                        // (1.22.13): the check + full-strength
+                        // text only. White fill + black text
+                        // is focus, and only focus.
                         if (selected) "\u2713 $label" else label,
-                        color = if (selected || focused) {
-                            AccentStore.onColor
-                        } else {
-                            TvColors.Secondary
+                        color = when {
+                            focused -> Color.Black
+                            selected -> TvColors.Text
+                            else -> TvColors.Secondary
                         },
                         fontSize = su(13f),
                         fontWeight = FontWeight.SemiBold,
