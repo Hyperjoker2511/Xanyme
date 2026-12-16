@@ -1141,9 +1141,10 @@ internal object PlayerPrefs {
     const val KEY_SUB_PREF = "player_sub_pref" // "auto" | "off" | "track:<key>"
     // Preferred track languages (1.3.0, C5): the canonical
     // language NAME ("Hindi"), or "" for no preference. Applied
-    // when an episode starts, strictly UNDER the per-show memory
-    // (the show keys below) — a choice made for a show always
-    // wins; the preference only speaks for shows never set by hand.
+    // when an episode starts, under the per-show memory (the
+    // show keys below) — a per-show track/off choice always
+    // wins; under Auto the subtitle preference picks the
+    // language (1.22.13, even when the show memory is "auto").
     const val KEY_SUB_LANG = "player_sub_lang"
     const val KEY_AUDIO_LANG = "player_audio_lang"
     // 1.22.6 player-settings rebuild (Option A): every new row
@@ -1654,6 +1655,64 @@ private fun dedupeSubtitleOptions(options: List<TrackOption>): List<TrackOption>
             option
         }
     }
+}
+
+/** One text track as the Auto pick sees it (1.22.13). */
+internal data class SubtitleCandidate(
+    val language: String?,
+    val label: String?,
+    val selectionFlags: Int,
+    val roleFlags: Int,
+    val supported: Boolean
+)
+
+/**
+ * Which subtitle Auto actually selects (1.22.13, dub subs
+ * not showing). Auto used to only clear overrides and trust
+ * the track selector: a soft server's external file is
+ * flagged DEFAULT (buildVideoMediaItem) so it showed, but a
+ * dub server's subtitles usually ride as an embedded
+ * rendition with no default flag and no preferred-text
+ * language is ever set on the selector — so it selected
+ * NOTHING and the dub played subtitle-less while the CC
+ * menu listed the track. Auto now pins a real track, the
+ * "Auto (first soft sub)" the summary always promised:
+ * the preferred language first (a full track before an SDH
+ * one), then the stream's own DEFAULT, then the first full
+ * track; forced (signs-only) tracks are the last resort,
+ * never ahead of a full track in any language. Unsupported
+ * tracks never win. -1 = no usable text track at all.
+ */
+internal fun subtitleAutoPickIndex(
+    candidates: List<SubtitleCandidate>,
+    preferredLang: String
+): Int {
+    val usable = candidates.indices.filter { candidates[it].supported }
+    if (usable.isEmpty()) return -1
+    fun forced(i: Int) =
+        candidates[i].selectionFlags and C.SELECTION_FLAG_FORCED != 0
+    fun sdh(i: Int) =
+        candidates[i].roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0
+    fun isDefault(i: Int) =
+        candidates[i].selectionFlags and C.SELECTION_FLAG_DEFAULT != 0
+    fun pref(i: Int) = preferredLang.isNotBlank() &&
+        (languageMatches(preferredLang, candidates[i].language) ||
+            languageMatches(preferredLang, candidates[i].label))
+    val tiers: List<(Int) -> Boolean> = listOf(
+        { pref(it) && !forced(it) && !sdh(it) },
+        { pref(it) && !forced(it) },
+        { isDefault(it) && !forced(it) && !sdh(it) },
+        { !forced(it) && !sdh(it) },
+        { isDefault(it) && !forced(it) },
+        { !forced(it) },
+        { pref(it) },
+        { isDefault(it) },
+        { true }
+    )
+    for (tier in tiers) {
+        usable.firstOrNull(tier)?.let { return it }
+    }
+    return -1
 }
 
 /** Input off for an EXITING layer: taps/keys/focus-entry are
@@ -2771,9 +2830,10 @@ private fun PlayerCore(
     var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
     var appliedAudioKey by remember { mutableStateOf<String?>(null) }
     // Preferred track languages (1.3.0, C5): the Settings-level
-    // defaults, consulted at episode start ONLY when this show
-    // has no memory of its own (per-show memory is strictly
-    // above them). Read once per player open.
+    // defaults, consulted at episode start under the per-show
+    // memory (a per-show track/off choice wins outright; under
+    // Auto the subtitle preference still picks the language,
+    // 1.22.13). Read once per player open.
     val prefSubLang = remember { prefs.getString(PlayerPrefs.KEY_SUB_LANG, "") ?: "" }
     val prefAudioLang = remember { prefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "") ?: "" }
     // Autoplay next episode (Settings switch, 1.6.0): read once
@@ -2798,9 +2858,6 @@ private fun PlayerCore(
         "op", "mixed-op" -> prefAutoSkipOp
         "ed", "mixed-ed" -> prefAutoSkipEd
         else -> prefAutoSkipOp && prefAutoSkipEd
-    }
-    val subPrefFromShow = remember {
-        showSubKey?.let { prefs.getString(it, null) } != null
     }
     // Skip times (1.3.0, Part B): the episode's raw AniSkip
     // results; length-matching against the real duration happens
@@ -3924,68 +3981,117 @@ private fun PlayerCore(
     }
 
     /**
-     * Apply the persisted subtitle choice: Off disables text
-     * tracks, Auto clears any override (the player's default — the
-     * first soft sub — wins), and a stored track key pins exactly
-     * that track when the current stream carries it. If the pinned
-     * track is absent from this stream, parameters stay untouched
-     * and the sheet shows the stream's real selection instead.
+     * Identity of one subtitle application (1.22.13): the
+     * link PLUS the text tracks the stream actually carries
+     * right now. The old key was the link alone, consumed on
+     * the FIRST onTracksChanged — when a dub stream's text
+     * rendition arrived in a later Tracks update, the
+     * persisted choice was never applied to it. Selection
+     * state is deliberately NOT in the signature, so the
+     * onTracksChanged our own override triggers does not
+     * re-apply (no loop); a changed text-track set does.
+     */
+    fun subtitleApplyKey(
+        link: VideoLink?,
+        index: Int,
+        current: Tracks?
+    ): String? {
+        link ?: return null
+        val textSig = current?.groups
+            ?.filter { it.type == C.TRACK_TYPE_TEXT }
+            ?.joinToString(";") { group ->
+                (0 until group.length).joinToString(",") { i ->
+                    val fmt = group.getTrackFormat(i)
+                    "${fmt.id}|${fmt.language}|${fmt.label}|" +
+                        "${fmt.selectionFlags}|${fmt.roleFlags}|" +
+                        group.isTrackSupported(i)
+                }
+            } ?: ""
+        return "${link.url}#$index|$textSig"
+    }
+
+    /**
+     * Apply the persisted subtitle choice (1.22.13 rework,
+     * dub subs not showing):
+     * - Off (a manual choice, global or per-show) disables
+     *   text tracks — respected on every server, dub included,
+     *   until the viewer turns subtitles back on.
+     * - A hard-sub server disables text too: its subtitles are
+     *   burned in, an embedded rendition pinned by a choice
+     *   made on another server would double-subtitle it.
+     *   Switching back re-prepares and re-applies, so the
+     *   dub/soft choice returns untouched.
+     * - Auto PINS a track ([subtitleAutoPickIndex]: preferred
+     *   language, else the stream default, else the first
+     *   full track) instead of clearing overrides and hoping
+     *   the selector picks one — embedded dub renditions
+     *   carry no default flag, so it picked none. The
+     *   preferred language applies under Auto even when the
+     *   per-show memory is itself "auto" (that memory names
+     *   no language; a per-show "track:"/"off" still wins
+     *   outright in its own branch).
+     * - A stored track key pins exactly that track when this
+     *   stream carries it (supported); when it does not — a
+     *   pick made on the soft server, now playing the dub —
+     *   the Auto pick stands in instead of leaving nothing
+     *   selected. Switching back finds the pinned track
+     *   again and re-pins it.
      */
     fun applySubtitlePref(current: Tracks?) {
         val t = current ?: return
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
-        when {
-            subPref == "off" -> builder
+        val hardSubbed = videos.getOrNull(currentIndex)?.hardSubbed == true
+        if (subPref == "off" || hardSubbed) {
+            builder
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            subPref == "auto" -> {
-                builder
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                // Preferred subtitle language (1.3.0, C5): under
-                // Auto and with NO per-show memory of its own,
-                // the Settings preference picks the first text
-                // track that names it. No match → the cleared
-                // Auto above stands (today's behaviour is the
-                // floor); a per-show choice ("track:" / "off",
-                // or a stored show value) never reaches this
-                // branch's preference step.
-                if (!subPrefFromShow && prefSubLang.isNotBlank()) {
-                    var found: TrackSelectionOverride? = null
-                    for (group in t.groups) {
-                        if (group.type != C.TRACK_TYPE_TEXT) continue
-                        for (i in 0 until group.length) {
-                            val fmt = group.getTrackFormat(i)
-                            if (languageMatches(prefSubLang, fmt.language) ||
-                                languageMatches(prefSubLang, fmt.label)
-                            ) {
-                                found = TrackSelectionOverride(group.mediaTrackGroup, listOf(i))
-                                break
-                            }
-                        }
-                        if (found != null) break
-                    }
-                    found?.let { builder.setOverrideForType(it) }
-                }
-            }
-            subPref.startsWith("track:") -> {
-                val key = subPref.removePrefix("track:")
-                var found: TrackSelectionOverride? = null
-                for (group in t.groups) {
-                    if (group.type != C.TRACK_TYPE_TEXT) continue
-                    for (i in 0 until group.length) {
-                        if (trackKey(group.getTrackFormat(i)) == key) {
-                            found = TrackSelectionOverride(group.mediaTrackGroup, listOf(i))
-                        }
-                    }
-                }
-                val override = found ?: return
-                builder
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    .setOverrideForType(override)
-            }
-            else -> return
+            exoPlayer.trackSelectionParameters = builder.build()
+            return
         }
+        // Every supported text track, in stream order, with
+        // the address an override needs.
+        val textTracks = mutableListOf<Triple<Tracks.Group, Int, Format>>()
+        for (group in t.groups) {
+            if (group.type != C.TRACK_TYPE_TEXT) continue
+            for (i in 0 until group.length) {
+                if (group.isTrackSupported(i)) {
+                    textTracks += Triple(group, i, group.getTrackFormat(i))
+                }
+            }
+        }
+        var override: TrackSelectionOverride? = null
+        if (subPref.startsWith("track:")) {
+            val key = subPref.removePrefix("track:")
+            override = textTracks
+                .firstOrNull { trackKey(it.third) == key }
+                ?.let {
+                    TrackSelectionOverride(it.first.mediaTrackGroup, listOf(it.second))
+                }
+        }
+        if (override == null) {
+            // Auto, an unknown stored value, or a pinned track
+            // this stream does not carry.
+            val pick = subtitleAutoPickIndex(
+                textTracks.map { (_, _, fmt) ->
+                    SubtitleCandidate(
+                        fmt.language, fmt.label,
+                        fmt.selectionFlags, fmt.roleFlags,
+                        supported = true
+                    )
+                },
+                prefSubLang
+            )
+            if (pick >= 0) {
+                val (group, i, _) = textTracks[pick]
+                override = TrackSelectionOverride(
+                    group.mediaTrackGroup, listOf(i)
+                )
+            }
+        }
+        builder
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        override?.let { builder.setOverrideForType(it) }
         exoPlayer.trackSelectionParameters = builder.build()
     }
 
@@ -4182,11 +4288,16 @@ private fun PlayerCore(
             override fun onTracksChanged(newTracks: Tracks) {
                 tracks = newTracks
                 // The persisted subtitle choice applies once per
-                // prepared item (prepare() resets the key).
+                // prepared item AND per text-track set
+                // (prepare() resets the key; 1.22.13: a dub
+                // stream whose text rendition lands in a later
+                // Tracks update re-applies instead of staying
+                // subtitle-less — see subtitleApplyKey).
                 val link = videos.getOrNull(currentIndex)
                 val itemKey = link?.let { "${it.url}#$currentIndex" }
-                if (itemKey != null && appliedSubPrefKey != itemKey) {
-                    appliedSubPrefKey = itemKey
+                val subKey = subtitleApplyKey(link, currentIndex, newTracks)
+                if (subKey != null && appliedSubPrefKey != subKey) {
+                    appliedSubPrefKey = subKey
                     applySubtitlePref(newTracks)
                 }
                 // Explicit audio selection (1.1.8): if the track
@@ -5359,8 +5470,9 @@ private fun PlayerCore(
         // The same choice is this show's memory (1.2.0, R5).
         showSubKey?.let { prefs.edit().putString(it, mode).apply() }
         // The once-per-item guard must not swallow the viewer's own
-        // tap: mark this item applied, then apply right now.
-        appliedSubPrefKey = currentLink?.let { "${it.url}#$currentIndex" }
+        // tap: mark this item + text-track set applied, then apply
+        // right now (1.22.13 key shape — see subtitleApplyKey).
+        appliedSubPrefKey = subtitleApplyKey(currentLink, currentIndex, tracks)
         applySubtitlePref(tracks)
         if (wasPlayWhenReady && !exoPlayer.playWhenReady) {
             exoPlayer.play()
