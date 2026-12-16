@@ -5700,6 +5700,38 @@ private fun PlayerCore(
                         onLock = { lockScreen() },
                         onCycleFit = { cycleFit() },
                         onCycleSpeed = { cycleSpeed() },
+                        // 1.22.10 consolidation: Settings /
+                        // Source / Previous live in the top
+                        // row; bottom keeps Play, Episodes,
+                        // Audio, Subs, Quality, Next only.
+                        onSettings = {
+                            settingsSection = null
+                            settingsOpen = true
+                        },
+                        sourceLabel = if (switchLoader != null && sourceOptions.size > 1) {
+                            if (activeSourceKeyState != null && activeSourceKeyState != "auto") {
+                                sourceOptions.firstOrNull { it.key == activeSourceKeyState }?.name
+                                    ?: "Source"
+                            } else {
+                                "Source"
+                            }
+                        } else {
+                            null
+                        },
+                        onSource = if (switchLoader != null && sourceOptions.size > 1) {
+                            { sourcesOpen = true }
+                        } else {
+                            null
+                        },
+                        onPrevEpisode = if (
+                            nextCardVisible || settingsOpen ||
+                            episodesOpen || sourcesOpen ||
+                            (activeSkip != null && !autoSkipFor(activeSkip?.type))
+                        ) {
+                            null
+                        } else {
+                            onPrev
+                        },
                         onPillRowFocusChanged = { tvPillFocused = it }
                     )
                 },
@@ -8652,6 +8684,10 @@ private fun TvChromeTopBar(
     onLock: () -> Unit = {},
     onCycleFit: () -> Unit = {},
     onCycleSpeed: () -> Unit = {},
+    onSettings: () -> Unit = {},
+    sourceLabel: String? = null,
+    onSource: (() -> Unit)? = null,
+    onPrevEpisode: (() -> Unit)? = null,
     onPillRowFocusChanged: (Boolean) -> Unit = {}
 ) {
     val accent = AccentStore.current.color
@@ -8741,6 +8777,31 @@ private fun TvChromeTopBar(
                     label = speedLabel,
                     icon = Icons.Filled.Speed,
                     onClick = onCycleSpeed,
+                    seekGate = seekGate,
+                    downToSeek = true
+                )
+                if (onPrevEpisode != null) {
+                    TvControlPill(
+                        label = "Prev",
+                        icon = Icons.Filled.SkipPrevious,
+                        onClick = onPrevEpisode,
+                        seekGate = seekGate,
+                        downToSeek = true
+                    )
+                }
+                if (onSource != null) {
+                    TvControlPill(
+                        label = sourceLabel ?: "Source",
+                        icon = Icons.Filled.SwapHoriz,
+                        onClick = onSource,
+                        seekGate = seekGate,
+                        downToSeek = true
+                    )
+                }
+                TvControlPill(
+                    label = "Settings",
+                    icon = Icons.Filled.Settings,
+                    onClick = onSettings,
                     seekGate = seekGate,
                     isLast = true,
                     downToSeek = true
@@ -8865,8 +8926,9 @@ private fun TvChromeBottomBar(
             }
             Spacer(modifier = Modifier.height(du(18f)))
             Row(
+                // 1.22.10: six stops max, all visible at
+                // 960dp, NO horizontal scroll.
                 modifier = Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .focusRequester(pillRowRequester)
                     .focusGroup()
                     .focusRestorer()
@@ -8888,21 +8950,10 @@ private fun TvChromeBottomBar(
                 )
                 TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes, seekGate = seekGate)
                 TvControlPill(label = "Audio", icon = Icons.Filled.Audiotrack, onClick = onAudio, seekGate = seekGate)
-                TvControlPill(label = "Subtitles", icon = Icons.Filled.Subtitles, onClick = onSubtitles, seekGate = seekGate)
-                TvControlPill(label = "Quality", icon = Icons.Filled.HighQuality, onClick = onQuality, seekGate = seekGate)
-                // 1.22.2: a real Settings gear pill on TV —
-                // the panel was only reachable through
-                // Audio & subs, and the gear existed only
-                // in the phone chrome.
-                TvControlPill(label = "Settings", icon = Icons.Filled.Settings, onClick = onSettings, seekGate = seekGate, isLast = onPrevEpisode == null && onNextEpisode == null && onSource == null)
-                if (onPrevEpisode != null) {
-                    TvControlPill(label = "Previous episode", icon = Icons.Filled.SkipPrevious, onClick = onPrevEpisode, seekGate = seekGate, isLast = onNextEpisode == null && onSource == null)
-                }
+                TvControlPill(label = "Subs", icon = Icons.Filled.Subtitles, onClick = onSubtitles, seekGate = seekGate)
+                TvControlPill(label = "Quality", icon = Icons.Filled.HighQuality, onClick = onQuality, seekGate = seekGate, isLast = onNextEpisode == null)
                 if (onNextEpisode != null) {
-                    TvControlPill(label = "Next", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = onSource == null)
-                }
-                if (onSource != null) {
-                    TvControlPill(label = sourceLabel ?: "Source", icon = Icons.Filled.SwapHoriz, onClick = onSource, seekGate = seekGate, isLast = true)
+                    TvControlPill(label = "Next", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = true)
                 }
             }
         }
