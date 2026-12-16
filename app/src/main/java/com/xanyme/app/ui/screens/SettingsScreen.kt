@@ -1113,7 +1113,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
-        if (settingsMatches("about update telegram version credits data anilist") && sectionVisible("about")) item { SettingGroup("About") }
+        if (settingsMatches("about update telegram version license mit credits data anilist") && sectionVisible("about")) item { SettingGroup("About") }
         if (settingsMatches("update check version about") && sectionVisible("about")) item {
             SettingRow(
                 "Update",
@@ -1157,6 +1157,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Version",
                 "Xanyme for Android + Android TV",
                 com.xanyme.app.data.UpdateNotice.currentVersion(context).ifEmpty { "1.3.0" },
+                isTv = isTv
+            )
+        }
+        if (settingsMatches("license mit about") && sectionVisible("about")) item {
+            SettingInfoRow(
+                "License",
+                "Xanyme is free and open source",
+                "MIT",
                 isTv = isTv
             )
         }
@@ -3224,6 +3232,13 @@ private fun TvSettingsHub(
                                         title = "Version",
                                         subtitle = "Xanyme for Android + Android TV",
                                         value = UpdateNotice.currentVersion(context).ifEmpty { "1.3.0" }
+                                    )
+                                    TvSettingDivider()
+                                    TvInfoRow(
+                                        icon = Icons.Filled.Info,
+                                        title = "License",
+                                        subtitle = "Xanyme is free and open source",
+                                        value = "MIT"
                                     )
                                     TvSettingDivider()
                                     TvSettingRow(
