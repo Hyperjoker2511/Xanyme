@@ -233,26 +233,32 @@ private fun Modifier.focusLink(
     ) {
         this
     } else {
+        // Lazy per-press resolution (fresh review): gates
+        // may attach after this composition (rail composes
+        // after content), so resolve inside exit, never
+        // snapshot requesterOrDefault() at composition.
         this.focusProperties {
-            if (upCancel) {
-                up = FocusRequester.Cancel
-            } else if (upTarget != null) {
-                up = upTarget.requesterOrDefault()
+            exit = { direction ->
+                fun resolve(gate: FocusGate?): FocusRequester =
+                    gate?.let {
+                        if (it.isAttached) it.requester
+                        else FocusRequester.Default
+                    } ?: FocusRequester.Default
+                when (direction) {
+                    FocusDirection.Up ->
+                        if (upCancel) FocusRequester.Cancel
+                        else resolve(upTarget)
+                    FocusDirection.Down ->
+                        if (downCancel) FocusRequester.Cancel
+                        else resolve(downTarget)
+                    FocusDirection.Left -> resolve(leftTarget)
+                    FocusDirection.Right ->
+                        if (rightCancel) FocusRequester.Cancel
+                        else resolve(rightTarget)
+                    else -> FocusRequester.Default
+                }
             }
-            if (downCancel) {
-                down = FocusRequester.Cancel
-            } else if (downTarget != null) {
-                down = downTarget.requesterOrDefault()
-            }
-            if (leftTarget != null) {
-                left = leftTarget.requesterOrDefault()
-            }
-            if (rightCancel) {
-                right = FocusRequester.Cancel
-            } else if (rightTarget != null) {
-                right = rightTarget.requesterOrDefault()
-            }
-        }
+        }.focusGroup()
     }
 
 /**
@@ -270,15 +276,21 @@ private fun Modifier.focusLink(
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun Modifier.tvHomeExitStops(): Modifier =
-    this.focusGroup().focusProperties {
+    // 1.22.14 (row 120): focusProperties BEFORE focusGroup
+    // (exit attaches to this group, not the LazyColumn),
+    // and Enter/Exit never Cancel — FocusRequester.focus()
+    // redirects re-enter with Enter, so cancelling Enter
+    // killed every Left-to-rail redirect in 1.22.13.
+    this.focusProperties {
         exit = { direction ->
-            if (direction == FocusDirection.Left) {
-                FocusRequester.Default
-            } else {
-                FocusRequester.Cancel
+            when (direction) {
+                FocusDirection.Left,
+                FocusDirection.Enter,
+                FocusDirection.Exit -> FocusRequester.Default
+                else -> FocusRequester.Cancel
             }
         }
-    }
+    }.focusGroup()
 
 /**
  * Home's bring-into-view spec (1.17.7 — the opening fix).
@@ -3090,6 +3102,8 @@ fun TvHero(
                     label = "Play",
                     primary = true,
                     gate = playTarget,
+                    leftTarget = LocalTvShellFocus.current
+                        ?.railGateFor("home"),
                     onFocused = { focusReporter?.invoke(playTarget) },
                     upTarget = upTarget,
                     downTarget = downTarget,
@@ -3268,6 +3282,7 @@ private fun TvHeroButton(
     gate: FocusGate? = null,
     upTarget: FocusGate?,
     downTarget: FocusGate?,
+    leftTarget: FocusGate? = null,
     upCancel: Boolean = false,
     // Dynamic poster colour (1.22.11): the primary fill/ink;
     // defaults are the picked accent exactly as shipped.
@@ -3294,6 +3309,7 @@ private fun TvHeroButton(
             .focusLink(
                 upTarget = upTarget,
                 downTarget = downTarget,
+                leftTarget = leftTarget,
                 // No Up target (1.22.11, pill gone): Up stays
                 // on the hero row, never a geometric jump.
                 upCancel = upCancel || upTarget == null

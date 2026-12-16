@@ -665,6 +665,39 @@ internal fun videoLinkLabel(
     return parts.joinToString(" · ").ifBlank { link.quality.ifBlank { "Auto" } }
 }
 
+/** Aniyomi-clear server detail (1.22.14): counts and
+ *  languages the source actually stated for this server —
+ *  never invented. Embedded tracks are named after play. */
+internal fun videoLinkDetail(
+    link: VideoLink,
+    effectiveType: String = link.subType
+): String {
+    val subLangs = link.subtitleUrls.mapNotNull {
+        canonicalLanguageName(cleanSubtitleLabel(it.first))
+    }.distinctBy { it.lowercase() }
+    val audioLangs = link.audioUrls.mapNotNull {
+        canonicalLanguageName(cleanSubtitleLabel(it.first))
+    }.distinctBy { it.lowercase() }
+    val parts = mutableListOf<String>()
+    when {
+        subLangs.isNotEmpty() -> parts +=
+            "Subtitles (${subLangs.size}): " +
+                subLangs.joinToString(", ")
+        effectiveType == "hard" ->
+            parts += "Subtitles built into video"
+        effectiveType == "dub" ->
+            parts += "Dub audio · subtitle languages shown after play"
+        effectiveType == "soft" ->
+            parts += "Soft sub · subtitle languages shown after play"
+        else -> parts += "Subtitle type not stated"
+    }
+    if (audioLangs.isNotEmpty()) {
+        parts += "Audio (${audioLangs.size}): " +
+            audioLangs.joinToString(", ")
+    }
+    return parts.joinToString(" · ")
+}
+
 /**
  * Clean a subtitle track's words (1.22.7): "English soft sub"
  * -> "English". Canonical language name when one is named;
@@ -1034,6 +1067,7 @@ object VideoResolver {
 private fun subtitleMime(url: String): String = when {
     url.contains(".srt", ignoreCase = true) -> MimeTypes.APPLICATION_SUBRIP
     url.contains(".ass", ignoreCase = true) || url.contains(".ssa", ignoreCase = true) -> MimeTypes.TEXT_SSA
+    url.contains(".ttml", ignoreCase = true) || url.contains(".dfxp", ignoreCase = true) -> MimeTypes.APPLICATION_TTML
     else -> MimeTypes.TEXT_VTT
 }
 
@@ -1059,13 +1093,13 @@ internal fun buildVideoMediaItem(
     // One external file per language (1.22.7): same-language
     // twins were half the duplicate-English rows; the embedded
     // twin is dropped in dedupeSubtitleOptions.
+    // Keep same-language alternates (1.22.14): UI/Auto
+    // dedupe to one row, but a dead first file must not
+    // delete the working twin before playback.
     val externalSubs = link.subtitleUrls
-        .groupBy { (lang, _) ->
-            canonicalLanguageName(lang) ?: cleanSubtitleLabel(lang).lowercase()
-        }
-        .values.map { it.first() }
     val subtitles = externalSubs.mapIndexed { idx, (lang, url) ->
         MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+            .setId("external:$idx")
             .setMimeType(subtitleMime(url))
             .setLanguage(lang)
             // The language in WORDS rides as the track's label
@@ -1074,7 +1108,9 @@ internal fun buildVideoMediaItem(
             // the name, never a bare code. Nothing is invented:
             // an unrecognised key displays as itself.
             .setLabel(cleanSubtitleLabel(lang))
-            .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
+            // No DEFAULT flag (1.22.14): an external file must
+            // never outrank the embedded same-language track.
+            .setSelectionFlags(0)
             .build()
     }
     val builder = MediaItem.Builder()
@@ -1451,7 +1487,21 @@ internal fun displayLanguageName(lang: String): String {
 internal fun canonicalLanguageName(raw: String?): String? {
     val t = raw?.trim()?.lowercase().orEmpty()
     if (t.isEmpty() || t == "und") return null
-    val primary = t.substringBefore('-').substringBefore('_').substringBefore(' ')
+    if (t in setOf("cc", "closed captions", "closed caption", "default")) {
+        return null
+    }
+    val base = t.substringBefore('(').trim()
+    val tokens = base.split(Regex("[^a-z]+")).filter { it.isNotEmpty() }
+    for (token in tokens) {
+        when (token) {
+            "english" -> return "English"
+            "hindi" -> return "Hindi"
+            "telugu" -> return "Telugu"
+            "tamil" -> return "Tamil"
+            "japanese" -> return "Japanese"
+        }
+    }
+    val primary = base.substringBefore('-').substringBefore('_').substringBefore(' ')
     when (primary) {
         "hi", "hin", "hindi" -> return "Hindi"
         "te", "tel", "telugu" -> return "Telugu"
@@ -1462,8 +1512,8 @@ internal fun canonicalLanguageName(raw: String?): String? {
     // A full name the source wrote out ("spanish", "portuguese"):
     // keep it as the name it is (from the normalised form, so the
     // capitalisation is canonical too).
-    if (t.length > 3 && t.all { it.isLetter() || it == ' ' }) {
-        return t.replaceFirstChar { it.uppercase() }
+    if (base.length > 3 && base.all { it.isLetter() || it == ' ' }) {
+        return base.replaceFirstChar { it.uppercase() }
     }
     // A BCP-47 primary subtag Locale knows ("fr", "deu" is not
     // BCP-47 — forLanguageTag handles the 2-letter forms).
@@ -1492,7 +1542,13 @@ internal fun languageMatches(preferred: String, candidateRaw: String?): Boolean 
 }
 
 private fun trackKey(format: Format): String =
-    (format.language ?: format.label ?: "track") + "|" + (format.id ?: "")
+    // 1.22.14: language intent, never a fragile id — the
+    // same English choice must land on the dub server's
+    // English track too. Old language|id keys migrate by
+    // reading the part before '|' as the language.
+    canonicalLanguageName(format.language)
+        ?: canonicalLanguageName(format.label)
+        ?: cleanSubtitleLabel(format.label ?: format.language ?: "Subtitles")
 
 private fun audioTrackLabel(format: Format): String {
     val base = format.label?.takeIf { it.isNotBlank() }
@@ -1557,7 +1613,7 @@ private fun subtitleTrackLabel(format: Format): String {
  * audio" entry shown when separate files exist. Nothing is listed
  * that the stream or the source does not actually carry.
  */
-private data class TrackOption(
+internal data class TrackOption(
     val label: String,
     val selected: Boolean,
     val group: Tracks.Group? = null,
@@ -1621,30 +1677,31 @@ private fun dedupeTrackOptions(options: List<TrackOption>): List<TrackOption> {
  * same-language subtitle twins are never distinct choices
  * a viewer can tell apart.
  */
-private fun dedupeSubtitleOptions(options: List<TrackOption>): List<TrackOption> {
+internal fun dedupeSubtitleOptions(options: List<TrackOption>): List<TrackOption> {
+    fun rank(o: TrackOption): Int {
+        val f = o.format ?: return 0
+        val external = f.id?.startsWith("external:") == true
+        val forced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0
+        val sdh = f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0
+        return when {
+            forced -> 4
+            sdh && external -> 3
+            sdh -> 2
+            external -> 1
+            else -> 0
+        }
+    }
     val byLanguage = options.groupBy { option ->
         val f = option.format
         val lang = canonicalLanguageName(f?.language)
             ?: canonicalLanguageName(f?.label)
-            ?: cleanSubtitleLabel(option.label).lowercase()
-        // Forced / SDH are distinct choices a viewer can tell
-        // apart — never merge them into the plain track.
-        val kind = when {
-            f != null && f.selectionFlags and
-                C.SELECTION_FLAG_FORCED != 0 -> "|forced"
-            f != null && f.roleFlags and
-                C.ROLE_FLAG_DESCRIBES_VIDEO != 0 -> "|sdh"
-            else -> ""
-        }
-        lang + kind
+        lang?.lowercase() ?: ("unknown:" + option.key)
     }
     val kept = byLanguage.values.map { twins ->
-        twins.firstOrNull { it.selected }
-            ?: twins.firstOrNull {
-                val flags = it.format?.selectionFlags ?: 0
-                flags and C.SELECTION_FLAG_FORCED == 0
-            }
-            ?: twins.first()
+        twins.sortedWith(
+            compareBy<TrackOption> { rank(it) }
+                .thenBy { if (it.selected) 0 else 1 }
+        ).first()
     }
     var seenSelected = false
     return kept.map { option ->
@@ -2828,6 +2885,8 @@ private fun PlayerCore(
         )
     }
     var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
+    var subTwinAttempt by remember { mutableStateOf(0) }
+    var subHealAttempts by remember { mutableStateOf(0) }
     var appliedAudioKey by remember { mutableStateOf<String?>(null) }
     // Preferred track languages (1.3.0, C5): the Settings-level
     // defaults, consulted at episode start under the per-show
@@ -4059,11 +4118,48 @@ private fun PlayerCore(
                 }
             }
         }
+        // One representative per language (1.22.14): the
+        // same dedupe the menu shows, embedded full track
+        // ahead of an external file, so Auto can never pin
+        // a dead external twin and hide the working one.
+        fun repRank(fmt: Format): Int {
+            val external = fmt.id?.startsWith("external:") == true
+            val forced = fmt.selectionFlags and
+                C.SELECTION_FLAG_FORCED != 0
+            val sdh = fmt.roleFlags and
+                C.ROLE_FLAG_DESCRIBES_VIDEO != 0
+            return when {
+                forced -> 4
+                sdh && external -> 3
+                sdh -> 2
+                external -> 1
+                else -> 0
+            }
+        }
+        val representatives = textTracks
+            .groupBy { (group, i, fmt) ->
+                (canonicalLanguageName(fmt.language)
+                    ?: canonicalLanguageName(fmt.label))
+                    ?.lowercase()
+                    ?: "unknown:${group.mediaTrackGroup.hashCode()}:$i"
+            }
+            .values.map { twins ->
+                val sorted = twins.sortedBy { repRank(it.third) }
+                // Re-tapping the selected language cycles
+                // twins, so a dead external file never hides
+                // its working alternate (fresh review).
+                sorted[subTwinAttempt % sorted.size]
+            }
         var override: TrackSelectionOverride? = null
         if (subPref.startsWith("track:")) {
-            val key = subPref.removePrefix("track:")
-            override = textTracks
-                .firstOrNull { trackKey(it.third) == key }
+            val rawKey = subPref.removePrefix("track:")
+            val key = canonicalLanguageName(
+                rawKey.substringBefore("|")
+            ) ?: rawKey.substringBefore("|")
+            override = representatives
+                .firstOrNull {
+                    trackKey(it.third).equals(key, ignoreCase = true)
+                }
                 ?.let {
                     TrackSelectionOverride(it.first.mediaTrackGroup, listOf(it.second))
                 }
@@ -4072,17 +4168,23 @@ private fun PlayerCore(
             // Auto, an unknown stored value, or a pinned track
             // this stream does not carry.
             val pick = subtitleAutoPickIndex(
-                textTracks.map { (_, _, fmt) ->
+                representatives.map { (_, _, fmt) ->
                     SubtitleCandidate(
                         fmt.language, fmt.label,
                         fmt.selectionFlags, fmt.roleFlags,
                         supported = true
                     )
                 },
-                prefSubLang
+                // 1.22.14 (row 121): no language preference
+                // set still means English first — the soft
+                // server's English file was DEFAULT-flagged
+                // and showed, the dub's embedded English was
+                // not and a Hindi-first rendition order
+                // could win Auto instead.
+                prefSubLang.ifBlank { "English" }
             )
             if (pick >= 0) {
-                val (group, i, _) = textTracks[pick]
+                val (group, i, _) = representatives[pick]
                 override = TrackSelectionOverride(
                     group.mediaTrackGroup, listOf(i)
                 )
@@ -4296,7 +4398,27 @@ private fun PlayerCore(
                 val link = videos.getOrNull(currentIndex)
                 val itemKey = link?.let { "${it.url}#$currentIndex" }
                 val subKey = subtitleApplyKey(link, currentIndex, newTracks)
-                if (subKey != null && appliedSubPrefKey != subKey) {
+                val noTextSelected = newTracks.groups
+                    .filter { it.type == C.TRACK_TYPE_TEXT }
+                    .none { g ->
+                        (0 until g.length).any { g.isTrackSelected(it) }
+                    }
+                if (subKey != null && (appliedSubPrefKey != subKey ||
+                    (noTextSelected && subPref != "off" &&
+                        link?.hardSubbed != true &&
+                        subHealAttempts < 3 &&
+                        newTracks.groups.any { g ->
+                            g.type == C.TRACK_TYPE_TEXT &&
+                                (0 until g.length).any {
+                                    g.isTrackSupported(it)
+                                }
+                        }))
+                ) {
+                    if (appliedSubPrefKey == subKey) {
+                        subHealAttempts++
+                    } else {
+                        subHealAttempts = 0
+                    }
                     appliedSubPrefKey = subKey
                     applySubtitlePref(newTracks)
                 }
@@ -5277,11 +5399,14 @@ private fun PlayerCore(
         tracks != null && subtitleOptions.isEmpty() ->
             "None in this stream"
         subPref == "off" -> "Off"
-        subPref == "auto" -> if (subtitleOptions.isEmpty()) {
-            "Auto"
-        } else {
-            "Auto (first soft sub)"
-        }
+        subPref == "auto" -> subtitleOptions
+            .firstOrNull { it.selected }?.label
+            ?.let { "Auto · $it" }
+            ?: if (subtitleOptions.isEmpty()) {
+                "Auto"
+            } else {
+                "Auto · none selected"
+            }
         else -> subtitleOptions.firstOrNull { it.selected }?.label
             ?: if (tracks != null) {
                 "Auto (chosen track not in this source)"
@@ -5486,6 +5611,7 @@ private fun PlayerCore(
 
     fun selectSubtitle(option: TrackOption) {
         val format = option.format ?: return
+        if (option.selected) subTwinAttempt++
         selectSubtitleMode("track:" + trackKey(format))
     }
 
@@ -6994,6 +7120,17 @@ private fun PlayerCore(
                     episodeLabel = episodeLabel,
                     currentAudioLabel = currentAudioLabel,
                     currentSubLabel = currentSubLabel,
+                    autoSubLabel = subtitleOptions
+                        .firstOrNull { it.selected }?.label
+                        ?.takeIf { subPref == "auto" }
+                        ?: subtitleOptions.firstOrNull {
+                            it.label.equals(
+                                prefSubLang.ifBlank { "English" },
+                                ignoreCase = true
+                            )
+                        }?.label
+                        ?: subtitleOptions.firstOrNull()?.label
+                        ?: "English first",
                     tracksReady = tracks != null,
                     hasPrev = onPrev != null,
                     onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
@@ -7005,6 +7142,12 @@ private fun PlayerCore(
                     },
                     qualityGroups = videos.mapIndexed { idx, link ->
                         subTypeLabel(
+                            qualityTypes.getOrNull(idx) ?: link.subType
+                        )
+                    },
+                    qualityDetails = videos.mapIndexed { idx, link ->
+                        videoLinkDetail(
+                            link,
                             qualityTypes.getOrNull(idx) ?: link.subType
                         )
                     },
@@ -7584,11 +7727,13 @@ private fun PlayerSettingsPanel(
     episodeLabel: String = "",
     currentAudioLabel: String,
     currentSubLabel: String,
+    autoSubLabel: String = "English first",
     tracksReady: Boolean = true,
     hasPrev: Boolean,
     onPrevEpisode: () -> Unit,
     qualities: List<String>,
     qualityGroups: List<String> = emptyList(),
+    qualityDetails: List<String> = emptyList(),
     // The viewer's server-type preference orders the
     // Quality groups (hard first by default — owner rule).
     qualityPreferredType: String = "hard",
@@ -7687,7 +7832,7 @@ private fun PlayerSettingsPanel(
     val title = when (initialExpanded) {
         "audio" -> "Audio"
         "subs" -> "Subtitles"
-        "quality" -> "Server"
+        "quality" -> "Quality"
         else -> "Player settings"
     }
     Box(
@@ -7809,7 +7954,7 @@ private fun PlayerSettingsPanel(
                         if ("episode" in sections) {
                             item {
                                 PlayerSettingsSummaryRow(
-                                    label = "Server",
+                                    label = "Quality",
                                     value = qualities.getOrNull(currentQuality) ?: "",
                                     expanded = expanded == "quality",
                                     isTv = isTv,
@@ -7926,6 +8071,27 @@ private fun PlayerSettingsPanel(
                             // included) instead of bare rows.
                             val showGroupHeaders =
                                 qualityGroups.isNotEmpty()
+                            val groupCounts = qualityGroups
+                                .groupingBy { it }.eachCount()
+                            if (qualities.size > 1) item(key = "q:overview") {
+                                PlayerSettingsNote(
+                                    "${qualities.size} servers" +
+                                        if (groupCounts.isEmpty()) {
+                                            ""
+                                        } else {
+                                            " · " + listOf(
+                                            "Hard sub", "Dub",
+                                            "Soft sub",
+                                            "Type not stated"
+                                        ).mapNotNull { g ->
+                                            groupCounts[g]?.let {
+                                                "$g $it"
+                                            }
+                                        }.joinToString(" · ")
+                                        },
+                                    isTv
+                                )
+                            }
                             val qualityEntries: List<Any> = buildList {
                                 var lastGroup: String? = null
                                 for (row in visibleQuality) {
@@ -7954,19 +8120,26 @@ private fun PlayerSettingsPanel(
                             ) { ei ->
                                 when (val e = qualityEntries[ei]) {
                                     is String -> PlayerSettingsGroupHeader(
-                                        e.uppercase(), isTv
+                                        e.uppercase() + " — " +
+                                            visibleQuality.count {
+                                                qualityGroups
+                                                    .getOrNull(it.index) == e
+                                            } + " OF " +
+                                            qualityGroups.count {
+                                                it == e
+                                            } + " SERVERS",
+                                        isTv
                                     )
                                     is IndexedValue<*> -> {
                                         val idx = e.index
                                         PlayerSettingsRow(
                                             label = e.value as String,
                                             selected = idx == currentQuality,
+                                            detail = qualityDetails
+                                                .getOrNull(idx),
                                             isTv = isTv,
                                             claimFocus = quick &&
-                                                qualityEntries
-                                                    .filterIsInstance<
-                                                        IndexedValue<*>>()
-                                                    .firstOrNull() == e,
+                                                idx == currentQuality,
                                             onClick = {
                                                 focusRestore
                                                     .onRowSelected("q:$idx")
@@ -7980,14 +8153,21 @@ private fun PlayerSettingsPanel(
                                     else -> Unit
                                 }
                             }
-                            if (!showAllQuality && qualityRows.size > 6) {
+                            if (qualityRows.size > 6) {
                                 item(key = "q:more") {
                                     PlayerSettingsRow(
-                                        label = "Show all ${qualityRows.size} servers",
+                                        label = if (showAllQuality) {
+                                            "Show fewer servers"
+                                        } else {
+                                            "Show all ${qualityRows.size} servers"
+                                        },
                                         selected = false,
                                         isTv = isTv,
                                         claimFocus = false,
-                                        onClick = { showAllQuality = true },
+                                        onClick = {
+                                            showAllQuality =
+                                                !showAllQuality
+                                        },
                                         focusKey = "q:more",
                                         focusRestore = focusRestore,
                                         focusGate = gateFor("q:more")
@@ -8066,6 +8246,18 @@ private fun PlayerSettingsPanel(
                                 }
                             }
                         }
+                        if (audioOptions.size > 1) {
+                            item {
+                                PlayerSettingsNote(
+                                    "${audioOptions.size} audio " +
+                                        "choices · " +
+                                        audioOptions.joinToString(
+                                            ", "
+                                        ) { it.label },
+                                    isTv
+                                )
+                            }
+                        }
                         items(
                             audioOptions.size,
                             key = { audioOptions[it].key }
@@ -8073,9 +8265,15 @@ private fun PlayerSettingsPanel(
                             val option = audioOptions[i]
                             PlayerSettingsRow(
                                 label = option.label,
+                                detail = option.format?.let {
+                                    audioFormatDetail(it)
+                                },
                                 selected = option.selected,
                                 isTv = isTv,
-                                claimFocus = quick && i == 0,
+                                claimFocus = quick &&
+                                    (audioOptions.indexOfFirst {
+                                        it.selected
+                                    }.takeIf { it >= 0 } ?: 0) == i,
                                 onClick = {
                                     focusRestore.onRowSelected(option.key)
                                     onAudio(option)
@@ -8147,13 +8345,31 @@ private fun PlayerSettingsPanel(
                                 )
                             }
                         }
+                        if (subtitleOptions.isNotEmpty()) {
+                            item {
+                                PlayerSettingsNote(
+                                    "${subtitleOptions.size} " +
+                                        if (subtitleOptions.size == 1) {
+                                            "choice"
+                                        } else {
+                                            "choices"
+                                        } + " · " +
+                                        subtitleOptions.joinToString(
+                                            ", "
+                                        ) { it.label },
+                                    isTv
+                                )
+                            }
+                        }
                         if (!tracksReady || subtitleOptions.isNotEmpty()) {
                         item {
                             PlayerSettingsRow(
                                 label = "Off",
+                                detail = "No subtitles",
                                 selected = subtitleMode == "off",
                                 isTv = isTv,
-                                claimFocus = quick,
+                                claimFocus = quick &&
+                                    subtitleMode == "off",
                                 onClick = {
                                     focusRestore.onRowSelected("submode:off")
                                     onSubtitleMode("off")
@@ -8165,10 +8381,12 @@ private fun PlayerSettingsPanel(
                         }
                         item {
                             PlayerSettingsRow(
-                                label = "Auto (first soft sub)",
+                                label = "Auto",
+                                detail = autoSubLabel,
                                 selected = subtitleMode == "auto",
                                 isTv = isTv,
-                                claimFocus = false,
+                                claimFocus = quick &&
+                                    subtitleMode != "off",
                                 onClick = {
                                     focusRestore.onRowSelected("submode:auto")
                                     onSubtitleMode("auto")
@@ -8186,6 +8404,16 @@ private fun PlayerSettingsPanel(
                             val option = subtitleOptions[i]
                             PlayerSettingsRow(
                                 label = option.label,
+                                detail = when {
+                                    option.format?.id
+                                        ?.startsWith("external:") == true ->
+                                        "External subtitle file"
+                                    option.label.contains("SDH") ->
+                                        "In stream · SDH"
+                                    option.label.contains("Forced") ->
+                                        "In stream · Forced"
+                                    else -> "In stream"
+                                },
                                 selected = option.selected &&
                                     subtitleMode.startsWith("track:"),
                                 isTv = isTv,
@@ -9173,6 +9401,7 @@ private fun PlayerSettingsToggleRow(
 private fun PlayerSettingsRow(
     label: String,
     selected: Boolean,
+    detail: String? = null,
     isTv: Boolean,
     claimFocus: Boolean,
     onClick: () -> Unit,
@@ -9194,7 +9423,11 @@ private fun PlayerSettingsRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTv) du(52f) else 52.dp)
+            .heightIn(
+                min = if (detail != null) {
+                    if (isTv) du(66f) else 66.dp
+                } else if (isTv) du(52f) else 52.dp
+            )
             .then(
                 if (claimFocus) {
                     Modifier.tvClaimFocusUntilDelivered(isTv)
@@ -9231,19 +9464,34 @@ private fun PlayerSettingsRow(
             .padding(horizontal = if (isTv) du(14f) else 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            label,
-            color = if (isTv && focused) AccentStore.onColor else Color.White,
-            fontSize = if (isTv) su(17f) else 17.sp,
-            fontWeight = if (selected) {
-                androidx.compose.ui.text.font.FontWeight.Bold
-            } else {
-                androidx.compose.ui.text.font.FontWeight.Medium
-            },
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                label,
+                color = if (isTv && focused) AccentStore.onColor else Color.White,
+                fontSize = if (isTv) su(17f) else 17.sp,
+                fontWeight = if (selected) {
+                    androidx.compose.ui.text.font.FontWeight.Bold
+                } else {
+                    androidx.compose.ui.text.font.FontWeight.Medium
+                },
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            if (detail != null) {
+                Text(
+                    detail,
+                    color = if (isTv && focused) {
+                        AccentStore.onColor.copy(alpha = 0.75f)
+                    } else {
+                        Color(0xFF9A9AA5)
+                    },
+                    fontSize = if (isTv) su(13f) else 13.sp,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style
+                        .TextOverflow.Ellipsis
+                )
+            }
+        }
         if (selected) {
             Icon(
                 Icons.Filled.Check,

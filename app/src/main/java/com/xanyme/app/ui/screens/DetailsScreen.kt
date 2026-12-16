@@ -120,6 +120,81 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+/**
+ * Details poster with a real fallback chain (1.22.14, row
+ * 117): upgraded cover -> the cover URLs exactly as AniList
+ * sent them -> banner -> a title placeholder. The 1.22.13
+ * poster had NO error path, so one failed request left a
+ * silent grey box forever while the backdrop art loaded.
+ * Never blank: the last state still names the show.
+ */
+@Composable
+private fun DetailsPoster(
+    media: Media,
+    widthPx: Int,
+    heightPx: Int,
+    modifier: Modifier = Modifier
+) {
+    val candidates = remember(media.id, media.coverImage, media.bannerImage) {
+        listOfNotNull(
+            media.coverUrl(),
+            media.coverImage?.extraLarge,
+            media.coverImage?.large,
+            media.bannerImage
+        ).filter { it.isNotBlank() }.distinct()
+    }
+    var attempt by remember(media.id, candidates) { mutableStateOf(0) }
+    var loaded by remember(media.id, candidates) { mutableStateOf(false) }
+    val url = candidates.getOrNull(attempt)
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (!loaded) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    media.titleText().take(1).uppercase(),
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = if (widthPx <= 400) su(40f) else 40.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    media.titleText(),
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = if (widthPx <= 400) su(13f) else 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+        if (url != null) {
+            val idx = attempt
+            AsyncImage(
+                model = coil.request.ImageRequest.Builder(
+                    androidx.compose.ui.platform.LocalContext.current
+                ).data(url)
+                    .size(widthPx, heightPx)
+                    .precision(coil.size.Precision.EXACT)
+                    .memoryCacheKey("$url@${widthPx}x$heightPx")
+                    .crossfade(false).build(),
+                contentDescription = media.titleText(),
+                contentScale = if (url == media.bannerImage &&
+                    url != media.coverUrl()) {
+                    ContentScale.Crop
+                } else {
+                    ContentScale.Fit
+                },
+                onSuccess = { loaded = true },
+                onError = { if (attempt == idx) attempt += 1 },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
 /** Per-source match state for the "Watch from" picker (plan Step 1). */
 sealed interface SourceMatch {
     val source: AnimeCatalogueSource
@@ -1059,35 +1134,20 @@ fun DetailsScreen(
                 item {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(24f))) {
                         Column(modifier = Modifier.width(du(144f))) {
-                            Box {
-                                AsyncImage(
-                                    model = coil.request.ImageRequest.Builder(tvContext)
-                                        .data(m.coverUrl()).size(288, 432)
-                                        .precision(coil.size.Precision.EXACT)
-                                        .memoryCacheKey("${m.coverUrl()}@288x432")
-                                        .crossfade(false).build(),
-                                    contentDescription = m.titleText(),
-                                    // 1.22.13: Fit — the whole
-                                    // poster, never cropped.
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .size(du(144f), du(216f))
-                                        .clip(RoundedCornerShape(du(10f)))
-                                        .background(TvColors.Surface2)
-                                        // 1.22.13: separate the
-                                        // poster from the backdrop
-                                        // (same art when the banner
-                                        // falls back to the cover —
-                                        // the poster melted into it
-                                        // on scroll-up).
-                                        .border(
-                                            1.dp,
-                                            TvColors.Text.copy(alpha = 0.35f),
-                                            RoundedCornerShape(du(10f))
-                                        )
-
-                                )
-                            }
+                            DetailsPoster(
+                                media = m,
+                                widthPx = 288,
+                                heightPx = 432,
+                                modifier = Modifier
+                                    .size(du(144f), du(216f))
+                                    .clip(RoundedCornerShape(du(10f)))
+                                    .background(TvColors.Surface2)
+                                    .border(
+                                        1.dp,
+                                        TvColors.Text.copy(alpha = 0.35f),
+                                        RoundedCornerShape(du(10f))
+                                    )
+                            )
                             // "Your progress" under the poster:
                             // watched of the AniList total, or
                             // of the matched count when AniList
@@ -2563,19 +2623,10 @@ fun DetailsScreen(
                                 RoundedCornerShape(16.dp)
                             )
                     ) {
-                        AsyncImage(
-                            model = coil.request.ImageRequest.Builder(
-                                androidx.compose.ui.platform.LocalContext.current
-                            ).data(m.coverUrl() ?: m.bannerImage)
-                                .size(720, 1080)
-                                .precision(coil.size.Precision.EXACT)
-                                .memoryCacheKey(
-                                    "${m.coverUrl() ?: m.bannerImage}@720x1080"
-                                )
-                                .crossfade(false).build(),
-                            contentDescription = m.titleText(),
-                            // Whole poster visible, not cropped.
-                            contentScale = ContentScale.Fit,
+                        DetailsPoster(
+                            media = m,
+                            widthPx = 720,
+                            heightPx = 1080,
                             modifier = Modifier.fillMaxSize()
                         )
                     }

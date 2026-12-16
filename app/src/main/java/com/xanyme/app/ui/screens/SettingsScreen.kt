@@ -840,7 +840,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Subtitle language",
                 "The subtitle language new episodes try first, when the source offers it",
                 options = languageOptions.map {
-                    it to it.ifBlank { "Any" }
+                    it to it.ifBlank { "English first" }
                 },
                 selected = subLang
             ) {
@@ -2675,15 +2675,18 @@ private fun Modifier.tvHubLink(
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun Modifier.tvSettingsExitStops(): Modifier =
-    this.focusGroup().focusProperties {
+    // 1.22.14 (row 120 twin): same Enter-cancel trap as
+    // Home — properties before group, Enter/Exit Default.
+    this.focusProperties {
         exit = { direction ->
-            if (direction == FocusDirection.Left) {
-                FocusRequester.Default
-            } else {
-                FocusRequester.Cancel
+            when (direction) {
+                FocusDirection.Left,
+                FocusDirection.Enter,
+                FocusDirection.Exit -> FocusRequester.Default
+                else -> FocusRequester.Cancel
             }
         }
-    }
+    }.focusGroup()
 
 @Composable
 private fun TvSettingsHub(
@@ -3443,13 +3446,13 @@ private fun TvSettingsHub(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Subtitle language",
                                         subtitle = "The subtitle language new episodes try first, when the source offers it",
-                                        value = subLang.ifBlank { "Any" }
+                                        value = subLang.ifBlank { "English first" }
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
                                                 title = "Subtitle language",
                                                 options = languageOptions.map { lang ->
-                                                    lang to lang.ifBlank { "Any" }
+                                                    lang to lang.ifBlank { "English first" }
                                                 },
                                                 current = subLang,
                                                 onPick = { onSubLangChange(it) }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -925,7 +926,7 @@ private fun SourcesScreenBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 6.dp)
-                    .height(44.dp)
+                    .heightIn(min = 52.dp)
                     .focusGate(searchGate)
                     .onFocusChanged { state ->
                         if (state.isFocused) {
@@ -1284,7 +1285,7 @@ private fun SourcesScreenBody(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SurfaceFill)
                                 .clickable { onOpenSourcePage(section.id) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             sectionText(Modifier.weight(1f))
@@ -1301,7 +1302,7 @@ private fun SourcesScreenBody(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(SurfaceFill)
                                     .clickable { onOpenSourcePage(section.id) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
                                 sectionText(Modifier.fillMaxWidth())
                                 Box(
@@ -1711,11 +1712,11 @@ private fun SourcesScreenBody(
                                 modifier = Modifier
                                     .animateItem()
                                     .fillMaxWidth()
-                                    .padding(vertical = 2.dp)
-                                    .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .padding(vertical = 4.dp)
+                                    .tvRowFocus(isTv, RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(SurfaceFill)
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 cardText(Modifier.weight(1f))
@@ -1734,10 +1735,10 @@ private fun SourcesScreenBody(
                                         )
                                     )
                                     .fillMaxWidth()
-                                    .padding(vertical = 2.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .padding(vertical = 4.dp)
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(SurfaceFill)
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 cardText(Modifier.weight(1f))
@@ -2172,11 +2173,11 @@ fun InstalledSourceRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp)
+                .padding(vertical = 5.dp)
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(SurfaceFill)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             textBlock(Modifier.weight(1f))
@@ -2186,18 +2187,18 @@ fun InstalledSourceRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .padding(vertical = 5.dp)
+                .clip(RoundedCornerShape(16.dp))
                 .background(com.xanyme.app.ui.components.Pack.Card)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             textBlock(Modifier.fillMaxWidth())
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 actions()
             }
