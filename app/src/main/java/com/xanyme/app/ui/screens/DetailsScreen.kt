@@ -991,7 +991,7 @@ fun DetailsScreen(
             AsyncImage(
                 model = coil.request.ImageRequest.Builder(tvContext)
                     .data(m.bannerImage ?: m.coverUrl()).size(960, 540)
-                    .precision(coil.request.Precision.EXACT)
+                    .precision(coil.size.Precision.EXACT)
                     .memoryCacheKey("${m.bannerImage ?: m.coverUrl()}@960x540")
                     .crossfade(false).build(),
                 contentDescription = null,
@@ -1062,7 +1062,7 @@ fun DetailsScreen(
                                 AsyncImage(
                                     model = coil.request.ImageRequest.Builder(tvContext)
                                         .data(m.coverUrl()).size(288, 432)
-                                        .precision(coil.request.Precision.EXACT)
+                                        .precision(coil.size.Precision.EXACT)
                                         .memoryCacheKey("${m.coverUrl()}@288x432")
                                         .crossfade(false).build(),
                                     contentDescription = m.titleText(),
@@ -1574,7 +1574,7 @@ fun DetailsScreen(
                                                     model = coil.request.ImageRequest.Builder(
                                                         androidx.compose.ui.platform.LocalContext.current
                                                     ).data(rec.coverUrl()).size(354, 501)
-                                                        .precision(coil.request.Precision.EXACT)
+                                                        .precision(coil.size.Precision.EXACT)
                                                         .memoryCacheKey("${rec.coverUrl()}@354x501")
                                                         .crossfade(false).build(),
                                                     contentDescription = null,
@@ -2224,7 +2224,7 @@ fun DetailsScreen(
                                         AsyncImage(
                                             model = coil.request.ImageRequest.Builder(tvContext)
                                                 .data(node.coverUrl()).size(240, 360)
-                                                .precision(coil.request.Precision.EXACT)
+                                                .precision(coil.size.Precision.EXACT)
                                                 .memoryCacheKey("${node.coverUrl()}@240x360")
                                                 .crossfade(false).build(),
                                             contentDescription = node.titleText(),
@@ -2439,7 +2439,7 @@ fun DetailsScreen(
             model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                 .data(washUrl)
                 .size(96, 54)
-                .precision(coil.request.Precision.EXACT)
+                .precision(coil.size.Precision.EXACT)
                 .memoryCacheKey("$washUrl@96x54")
                 .crossfade(false)
                 .build(),
@@ -2523,7 +2523,7 @@ fun DetailsScreen(
                         // banner fallback, top-biased.
                         ).data(m.coverUrl() ?: m.bannerImage)
                             .size(1080, 1320)
-                            .precision(coil.request.Precision.EXACT)
+                            .precision(coil.size.Precision.EXACT)
                             .memoryCacheKey(
                                 "${m.coverUrl() ?: m.bannerImage}@1080x1320"
                             )
@@ -4652,7 +4652,7 @@ internal fun EpisodeThumbnailPlaceholder(
                 model = coil.request.ImageRequest.Builder(
                     androidx.compose.ui.platform.LocalContext.current
                 ).data(coverUrl).size(300, 168)
-                    .precision(coil.request.Precision.EXACT)
+                    .precision(coil.size.Precision.EXACT)
                     .memoryCacheKey("$coverUrl@300x168")
                     .crossfade(false).build(),
                 contentDescription = null,
@@ -4745,7 +4745,7 @@ internal fun DetailsEpisodeRow(
                         model = coil.request.ImageRequest.Builder(
                             androidx.compose.ui.platform.LocalContext.current
                         ).data(aep.thumbnail).size(300, 168)
-                            .precision(coil.request.Precision.EXACT)
+                            .precision(coil.size.Precision.EXACT)
                             .memoryCacheKey("${aep.thumbnail}@300x168")
                             .crossfade(false).build(),
                         contentDescription = null,
@@ -4890,7 +4890,7 @@ internal fun DetailsEpisodeRow(
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
                     ).data(thumb).size(300, 168)
-                        .precision(coil.request.Precision.EXACT)
+                        .precision(coil.size.Precision.EXACT)
                         .memoryCacheKey("$thumb@300x168")
                         .crossfade(false).build(),
                     contentDescription = null,
@@ -5986,7 +5986,7 @@ internal fun TvDetailsEpRow(
                         model = coil.request.ImageRequest.Builder(
                             androidx.compose.ui.platform.LocalContext.current
                         ).data(aep.thumbnail).size(208, 117)
-                            .precision(coil.request.Precision.EXACT)
+                            .precision(coil.size.Precision.EXACT)
                             .memoryCacheKey("${aep.thumbnail}@208x117")
                             .crossfade(false).build(),
                         contentDescription = null,

@@ -5872,7 +5872,7 @@ private fun PlayerCore(
                 model = coil.request.ImageRequest.Builder(LocalContext.current)
                     .data(coverUrl)
                     .size(1280, 720)
-                    .precision(coil.request.Precision.EXACT)
+                    .precision(coil.size.Precision.EXACT)
                     .memoryCacheKey("$coverUrl@1280x720")
                     .crossfade(false)
                     .build(),
@@ -10044,7 +10044,7 @@ private fun TvEpisodesPanel(
                                     model = coil.request.ImageRequest.Builder(
                                         LocalContext.current
                                     ).data(thumb).size(224, 126)
-                                        .precision(coil.request.Precision.EXACT)
+                                        .precision(coil.size.Precision.EXACT)
                                         .memoryCacheKey("$thumb@224x126")
                                         .crossfade(false).build(),
                                     contentDescription = null,

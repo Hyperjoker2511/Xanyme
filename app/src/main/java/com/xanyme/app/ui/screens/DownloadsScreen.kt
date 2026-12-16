@@ -323,7 +323,7 @@ private fun TvDownloadRow(
                 androidx.compose.ui.platform.LocalContext.current
             ).data(com.xanyme.app.data.upgradeAniListCoverUrl(item.coverUrl))
                 .size(216, 312)
-                .precision(coil.request.Precision.EXACT)
+                .precision(coil.size.Precision.EXACT)
                 .memoryCacheKey(
                     "${com.xanyme.app.data.upgradeAniListCoverUrl(item.coverUrl)}@216x312"
                 ).crossfade(false).build(),
@@ -560,7 +560,7 @@ private fun DownloadPhoneCard(
                     ).data(
                         com.xanyme.app.data.upgradeAniListCoverUrl(item.coverUrl)
                     ).size(336, 189)
-                        .precision(coil.request.Precision.EXACT)
+                        .precision(coil.size.Precision.EXACT)
                         .memoryCacheKey(
                             "${com.xanyme.app.data.upgradeAniListCoverUrl(item.coverUrl)}@336x189"
                         ).crossfade(false).build(),

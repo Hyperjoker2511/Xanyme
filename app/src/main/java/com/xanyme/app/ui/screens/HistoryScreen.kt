@@ -372,7 +372,7 @@ private fun HistoryRow(
                     ).data(
                         com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)
                     ).size(216, 312)
-                        .precision(coil.request.Precision.EXACT)
+                        .precision(coil.size.Precision.EXACT)
                         .memoryCacheKey(
                             "${com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)}@216x312"
                         ).crossfade(false).build(),
@@ -629,7 +629,7 @@ private fun PhoneHistory(
                                 ).data(
                                     com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)
                                 ).size(360, 202)
-                                    .precision(coil.request.Precision.EXACT)
+                                    .precision(coil.size.Precision.EXACT)
                                     .memoryCacheKey(
                                         "${com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)}@360x202"
                                     ).crossfade(false).build(),
