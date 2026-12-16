@@ -3691,7 +3691,7 @@ fun DetailsScreen(
             title = {
                 Text(
                     "Episode $n",
-                    color = Color.White,
+                    color = com.xanyme.app.ui.theme.TextPrimary,
                     fontSize = if (isTv) 24.sp else 20.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -3725,7 +3725,7 @@ fun DetailsScreen(
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = SurfaceVariantDark,
-                            contentColor = Color.White
+                            contentColor = com.xanyme.app.ui.theme.TextPrimary
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3741,7 +3741,7 @@ fun DetailsScreen(
                         onClick = { epActionFor = null },
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
-                        Text("Cancel", color = Color.White, fontSize = 16.sp)
+                        Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
                     }
                 }
             },
@@ -3761,7 +3761,7 @@ fun DetailsScreen(
             title = {
                 Text(
                     "My List",
-                    color = Color.White,
+                    color = com.xanyme.app.ui.theme.TextPrimary,
                     fontSize = if (isTv) 22.sp else 20.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -3793,7 +3793,7 @@ fun DetailsScreen(
                         ) {
                             Text(
                                 label,
-                                color = Color.White,
+                                color = com.xanyme.app.ui.theme.TextPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                                 modifier = Modifier.weight(1f)
@@ -3839,14 +3839,14 @@ fun DetailsScreen(
                             },
                             modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                         ) {
-                            Text("AniList tracking", color = Color.White, fontSize = 16.sp)
+                            Text("AniList tracking", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
                         }
                     }
                     TextButton(
                         onClick = { statusSheetOpen = false },
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
-                        Text("Cancel", color = Color.White, fontSize = 16.sp)
+                        Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
                     }
                 }
             },
@@ -3870,7 +3870,7 @@ fun DetailsScreen(
             title = {
                 Text(
                     "AniList tracking",
-                    color = Color.White,
+                    color = com.xanyme.app.ui.theme.TextPrimary,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -3879,12 +3879,12 @@ fun DetailsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "Status: ${if (inLibrary) prettyLibraryStatus(libraryStatus) else "Not in your list"}",
-                        color = Color.White,
+                        color = com.xanyme.app.ui.theme.TextPrimary,
                         fontSize = 16.sp
                     )
                     Text(
                         "Progress: Episode $watchedEp${m.episodes?.let { " of $it" } ?: ""}",
-                        color = Color.White,
+                        color = com.xanyme.app.ui.theme.TextPrimary,
                         fontSize = 16.sp
                     )
                     libraryScore?.let { sc ->
@@ -3905,7 +3905,7 @@ fun DetailsScreen(
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SurfaceVariantDark,
-                            contentColor = Color.White
+                            contentColor = com.xanyme.app.ui.theme.TextPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -3919,7 +3919,7 @@ fun DetailsScreen(
                         onClick = { trackingSheetOpen = false },
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
                     ) {
-                        Text("Close", color = Color.White, fontSize = 16.sp)
+                        Text("Close", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
                     }
                 }
             },
@@ -4117,7 +4117,7 @@ private fun StatsRow(m: Media, isTv: Boolean) {
         for ((label, value) in stats) {
             Column {
                 Text(label.uppercase(), color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text(value, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp))
+                Text(value, color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 3.dp))
             }
         }
     }
@@ -4171,7 +4171,7 @@ internal fun PhoneStatsStrip(m: Media) {
                 )
                 Text(
                     value,
-                    color = Color.White,
+                    color = com.xanyme.app.ui.theme.TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -4211,7 +4211,7 @@ internal fun PhoneEpisodesEmptyState(
             // NO installed source has the anime — say that,
             // not "pick a source" (a pick was never the gate).
             if (showRows) "No source picked yet" else "No installed source has this anime",
-            color = Color.White,
+            color = com.xanyme.app.ui.theme.TextPrimary,
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold
         )
@@ -4282,7 +4282,7 @@ private fun PhonePickRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 title,
-                color = Color.White,
+                color = com.xanyme.app.ui.theme.TextPrimary,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
@@ -4296,7 +4296,7 @@ private fun PhonePickRow(
         }
         Text(
             if (selected) "Selected" else "Pick",
-            color = Color.White,
+            color = com.xanyme.app.ui.theme.TextPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold
         )
@@ -4326,7 +4326,7 @@ private fun CountdownLine(m: Media, nowSec: Long) {
     parts += "$mins ${if (mins == 1L) "min" else "mins"}"
     Text(
         "Episode $ep in ${parts.joinToString(" ")}",
-        color = Color.White,
+        color = com.xanyme.app.ui.theme.TextPrimary,
         fontSize = 16.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(top = 14.dp)
@@ -4344,7 +4344,7 @@ private fun CountdownLine(m: Media, nowSec: Long) {
 private fun DetailsSectionTitle(text: String, isTv: Boolean, modifier: Modifier = Modifier) {
     Text(
         text,
-        color = Color.White,
+        color = com.xanyme.app.ui.theme.TextPrimary,
         fontSize = if (isTv) 24.sp else 19.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = modifier
@@ -4597,7 +4597,7 @@ internal fun EpisodeThumbnailPlaceholder(
             )
             Text(
                 "EP $epNum",
-                color = Color.White,
+                color = com.xanyme.app.ui.theme.TextPrimary,
                 fontSize = if (isTv) 17.sp else 15.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -4914,7 +4914,7 @@ internal fun DetailsEpisodeRow(
                 ?: aniTitle?.takeIf { it.isNotBlank() }
             Text(
                 if (epTitle != null) "E$epNum - $epTitle" else "Episode $epNum",
-                color = Color.White,
+                color = com.xanyme.app.ui.theme.TextPrimary,
                 fontSize = if (isTv) 17.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
                 // Two lines on phone (1.12.0): with the tags
@@ -5131,19 +5131,19 @@ internal fun PhoneEpisodeDownloadButton(
                     if (pct != null) {
                         CircularProgressIndicator(
                             progress = { pct.coerceIn(0, 100) / 100f },
-                            color = Color.White,
+                            color = com.xanyme.app.ui.theme.TextPrimary,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(24.dp)
                         )
                         Text(
                             "$pct",
-                            color = Color.White,
+                            color = com.xanyme.app.ui.theme.TextPrimary,
                             fontSize = 8.sp,
                             fontWeight = FontWeight.Bold
                         )
                     } else {
                         CircularProgressIndicator(
-                            color = Color.White,
+                            color = com.xanyme.app.ui.theme.TextPrimary,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(20.dp)
                         )
@@ -5563,7 +5563,7 @@ internal fun rangeTickState(rangeNumbers: List<Int>, picked: Set<Int>): Int = wh
 private fun TvDetailsSectionLabel(text: String) {
     Text(
         text.uppercase(),
-        color = Color.White.copy(alpha = 0.62f),
+        color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.62f),
         fontSize = su(11f),
         fontWeight = FontWeight.Bold,
         letterSpacing = su(1f)
@@ -5602,7 +5602,7 @@ private fun TvDetailsEmptyState(
         if (body != null) {
             Text(
                 body,
-                color = Color.White.copy(alpha = 0.60f),
+                color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.60f),
                 fontSize = su(11f),
                 modifier = Modifier.padding(top = du(4f))
             )
@@ -5700,7 +5700,7 @@ private fun TvSourceCard(
             if (sub != null) {
                 Text(
                     sub,
-                    color = Color.White.copy(alpha = 0.45f),
+                    color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.45f),
                     fontSize = su(9f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -5942,7 +5942,7 @@ internal fun TvDetailsEpRow(
                     ) {
                         Text(
                             "${chipMins}m",
-                            color = Color.White,
+                            color = com.xanyme.app.ui.theme.TextPrimary,
                             fontSize = su(8f),
                             fontWeight = FontWeight.SemiBold
                         )
@@ -5977,7 +5977,7 @@ internal fun TvDetailsEpRow(
                 ) {
                     Text(
                         "EPISODE $epNum",
-                        color = Color.White.copy(alpha = 0.50f),
+                        color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.50f),
                         fontSize = su(9f),
                         fontWeight = FontWeight.Bold,
                         letterSpacing = su(0.8f)
@@ -6030,7 +6030,7 @@ internal fun TvDetailsEpRow(
                 if (!synopsis.isNullOrBlank()) {
                     Text(
                         synopsis,
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.55f),
                         fontSize = su(12f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -6045,14 +6045,14 @@ internal fun TvDetailsEpRow(
                     if (sep == null) {
                         Text(
                             if (sourceName != null) "Not on $sourceName" else "Not on any installed source",
-                            color = Color.White.copy(alpha = 0.50f),
+                            color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.50f),
                             fontSize = su(9f)
                         )
                     } else {
                         if (chipMins != null) {
                             Text(
                                 "$chipMins min",
-                                color = Color.White.copy(alpha = 0.50f),
+                                color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.50f),
                                 fontSize = su(9f)
                             )
                         }
@@ -6060,7 +6060,7 @@ internal fun TvDetailsEpRow(
                             val leftSec = (prog.positionMs / 1000).toInt()
                             Text(
                                 "Left at ${leftSec / 60}:${"%02d".format(leftSec % 60)}",
-                                color = Color.White.copy(alpha = 0.50f),
+                                color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.50f),
                                 fontSize = su(9f)
                             )
                         }
@@ -6089,12 +6089,12 @@ internal fun TvDetailsEpRow(
                                 }
                                 DownloadState.QUEUED -> Text(
                                     "Queued",
-                                    color = Color.White.copy(alpha = 0.60f),
+                                    color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.60f),
                                     fontSize = su(9f)
                                 )
                                 DownloadState.FAILED -> Text(
                                     dl.plainError ?: "Download failed",
-                                    color = Color.White.copy(alpha = 0.70f),
+                                    color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.70f),
                                     fontSize = su(9f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -6109,7 +6109,7 @@ internal fun TvDetailsEpRow(
                     if (zipAirDate != null) {
                         Text(
                             zipAirDate,
-                            color = Color.White.copy(alpha = 0.50f),
+                            color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.50f),
                             fontSize = su(9f)
                         )
                     }

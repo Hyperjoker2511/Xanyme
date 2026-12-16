@@ -2303,7 +2303,7 @@ private fun TvHomeScreen(
                                 ) {
                                     Text(
                                         "Your sources aren't answering right now",
-                                        color = Color.White,
+                                        color = TvColors.Text,
                                         fontSize = su(19f),
                                         fontWeight = FontWeight.Bold
                                     )
@@ -2318,10 +2318,10 @@ private fun TvHomeScreen(
                                             .padding(top = du(14f))
                                             .height(du(48f))
                                             .clip(RoundedCornerShape(du(10f)))
-                                            .background(Color.White.copy(alpha = 0.16f))
+                                            .background(TvColors.Text.copy(alpha = 0.12f))
                                             .border(
                                                 1.dp,
-                                                Color.White.copy(alpha = 0.16f),
+                                                TvColors.Text.copy(alpha = 0.20f),
                                                 RoundedCornerShape(du(10f))
                                             )
                                             .tvBoxFocus()
@@ -2347,7 +2347,7 @@ private fun TvHomeScreen(
                                     ) {
                                         Text(
                                             "See Diagnostics",
-                                            color = Color.White,
+                                            color = TvColors.Text,
                                             fontSize = su(15f),
                                             fontWeight = FontWeight.Bold
                                         )
@@ -2372,7 +2372,7 @@ private fun TvHomeScreen(
                                 ) {
                                     Text(
                                         "Xanyme $updateAvailable is available — you have $updateCurrentLabel",
-                                        color = Color.White,
+                                        color = TvColors.Text,
                                         fontSize = su(15f),
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.weight(1f)
@@ -2400,7 +2400,7 @@ private fun TvHomeScreen(
                                     ) {
                                         Text(
                                             "Dismiss",
-                                            color = if (noticeDismissFocused) AccentStore.onColor else Color.White,
+                                            color = if (noticeDismissFocused) AccentStore.onColor else TvColors.Text,
                                             fontSize = su(15f),
                                             fontWeight = FontWeight.Bold
                                         )
@@ -4493,7 +4493,13 @@ private fun mediaMetaLine(media: Media): String = listOfNotNull(
     media.scoreText()?.let { "★ $it" },
     media.seasonYear?.toString(),
     media.episodes?.let { "$it episodes" },
-    media.genres?.take(3)?.joinToString(", ")
+    // Genres ONCE (1.22.7, row 68): chips carry them; the meta
+    // line only names them when chips are switched off.
+    if (com.xanyme.app.ui.theme.AppearanceStore.heroChips) {
+        null
+    } else {
+        media.genres?.take(3)?.joinToString(", ")
+    }
 ).joinToString(" · ")
 
 /**
@@ -4660,11 +4666,25 @@ fun HeroBanner(
                     }
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
+                    // Bottom reserve = buttons 54 + bottom 20 +
+                    // dots 52 (when paging) + genre chips 44
+                    // (when shown) + 26 gap. The fixed 152dp
+                    // ignored the chip row and the chips grew
+                    // into the meta line (row 68).
+                    val heroChipsShown =
+                        com.xanyme.app.ui.theme.AppearanceStore.heroChips &&
+                            !media.genres.isNullOrEmpty()
+                    val heroBottomReserve = 20.dp + 54.dp + 26.dp +
+                        (if (pageCount > 1) 52.dp else 0.dp) +
+                        (if (heroChipsShown) 44.dp else 0.dp)
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, bottom = 152.dp)
+                            .padding(
+                                start = 20.dp, end = 20.dp,
+                                bottom = heroBottomReserve
+                            )
                     ) {
                         Text(
                             text = stageMedia.titleText(),
@@ -4726,7 +4746,9 @@ fun HeroBanner(
             // Genre chips (1.22.5): tappable -> genre browse.
             // Static sibling like the buttons, so slide
             // changes never ghost them; genres follow media.
-            if (!media.genres.isNullOrEmpty()) {
+            if (com.xanyme.app.ui.theme.AppearanceStore.heroChips &&
+                !media.genres.isNullOrEmpty()
+            ) {
                 // Overflow guard (1.22.5 doubt-review): long
                 // genre names scroll sideways instead of
                 // pushing chips off the hero, and each chip

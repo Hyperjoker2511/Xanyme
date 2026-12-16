@@ -12,39 +12,64 @@ import androidx.compose.ui.graphics.Color
 object TvColors {
     /** Page background, everywhere on the TV face. */
     val Bg: Color
-        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
-            Color.Black
-        } else {
-            Color(0xFF0B0B0F)
+        get() = when {
+            !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
+                Color(0xFFF4F4F7)
+            com.xanyme.app.ui.theme.AppearanceStore.amoled -> Color.Black
+            else -> Color(0xFF0B0B0F)
         }
 
     /** Raised surface (menus, panels). */
     val Surface: Color
-        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
-            Color(0xFF0D0D10)
-        } else {
-            Color(0xFF16161C)
+        get() = when {
+            !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
+                Color.White
+            com.xanyme.app.ui.theme.AppearanceStore.amoled ->
+                Color(0xFF0D0D10)
+            else -> Color(0xFF16161C)
         }
 
     /** Second raised surface (resting buttons, chips). */
-    val Surface2: Color = Color(0xFF20212A)
+    val Surface2: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+            Color(0xFF20212A)
+        } else {
+            Color(0xFFE4E4EC)
+        }
 
     /** Settings card fill (spec §3.8). */
     val Card: Color
-        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
-            Color(0xFF08080A)
-        } else {
-            Color(0xFF111116)
+        get() = when {
+            !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
+                Color.White
+            com.xanyme.app.ui.theme.AppearanceStore.amoled ->
+                Color(0xFF08080A)
+            else -> Color(0xFF111116)
         }
 
     /** Primary text. */
-    val Text: Color = Color(0xFFFFFFFF)
+    val Text: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+            Color(0xFFFFFFFF)
+        } else {
+            Color(0xFF141419)
+        }
 
     /** Secondary text (titles under art, subtitles). */
-    val Secondary: Color = Color(0xFFA7A7B2)
+    val Secondary: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+            Color(0xFFA7A7B2)
+        } else {
+            Color(0xFF55555F)
+        }
 
     /** Tertiary text (chevrons, quiet hints). */
-    val Tertiary: Color = Color(0xFF6E6E78)
+    val Tertiary: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+            Color(0xFF6E6E78)
+        } else {
+            Color(0xFF8A8A96)
+        }
 
     /** The score star's gold (spec §3.3) — the frame's only
      *  saturated colour, and only in that one job. */

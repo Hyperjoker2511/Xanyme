@@ -220,6 +220,88 @@ private const val DEFAULT_UA =
  */
 private const val STALL_THRESHOLD_MS = 20_000L
 
+
+/**
+ * Sub-type from the source's own server title (1.22.7, rows
+ * 69-71): the extension API has no hard-sub flag, so the words
+ * the site itself shows (SUB / DUB / H-SUB servers) are parsed
+ * here, once. Hard wins over sub ("H-SUB" contains "SUB").
+ * No marker + separate subtitle files = soft; no marker and
+ * no files = "" (the source didn't say — never guessed).
+ */
+internal fun parseSubType(title: String, hasSubtitleFiles: Boolean): String {
+    val s = title.lowercase()
+    return when {
+        Regex("""\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|burned[- ]?in)\b""")
+            .containsMatchIn(s) -> "hard"
+        Regex("""\bdub(bed)?\b""").containsMatchIn(s) -> "dub"
+        Regex("""\b(soft\s?-?sub|sub(titles?|bed|s)?)\b""")
+            .containsMatchIn(s) -> "soft"
+        hasSubtitleFiles -> "soft"
+        else -> ""
+    }
+}
+
+/** Plain group name for a sub-type ("" = the source didn't say). */
+internal fun subTypeLabel(subType: String): String = when (subType) {
+    "hard" -> "Hard sub"
+    "dub" -> "Dub"
+    "soft" -> "Soft sub"
+    else -> "Other servers"
+}
+
+/**
+ * One server row's plain label (1.22.7): type first, then the
+ * server name with the type/resolution words stripped, then
+ * the resolution — "Soft sub · HD-2 · 1080p", "Hard sub ·
+ * 1080p". Two 1080p rows always say which is which. A title
+ * with no type marker keeps its own words.
+ */
+internal fun videoLinkLabel(link: VideoLink): String {
+    val res = link.resolution
+        ?: Regex("""(\d{3,4})\s?p\b""", RegexOption.IGNORE_CASE)
+            .find(link.quality)?.groupValues?.get(1)?.toIntOrNull()
+    var server = link.quality
+        .replace(
+            Regex(
+                """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|soft\s?-?sub|sub(bed)?|subs|dub(bed)?)\b""",
+                RegexOption.IGNORE_CASE
+            ), " "
+        )
+        .replace(Regex("""\b\d{3,4}\s?p\b""", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("""[\[\](){}|/\\:;,_]+"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    if (server.equals("auto", ignoreCase = true)) server = ""
+    val parts = mutableListOf<String>()
+    if (link.subType.isNotEmpty()) parts += subTypeLabel(link.subType)
+    if (server.isNotEmpty()) parts += server
+    if (res != null) parts += "${res}p"
+    return parts.joinToString(" · ").ifBlank { link.quality.ifBlank { "Auto" } }
+}
+
+/**
+ * Clean a subtitle track's words (1.22.7): "English soft sub"
+ * -> "English". Canonical language name when one is named;
+ * otherwise the label with sub-type words stripped.
+ */
+internal fun cleanSubtitleLabel(raw: String): String {
+    // Strip type words FIRST, then canonicalise: "Spanish subs"
+    // canonicalised whole read back as itself and never merged
+    // with the embedded "Spanish" twin (doubt review).
+    val cleaned = raw
+        .replace(
+            Regex(
+                """\b(soft\s?-?sub|hard\s?-?sub|subtitles?|subs?|dub(bed)?)\b""",
+                RegexOption.IGNORE_CASE
+            ), " "
+        )
+        .replace(Regex("""\s+"""), " ")
+        .trim(' ', '-', '·', '|')
+    canonicalLanguageName(cleaned)?.let { return it }
+    return cleaned.ifBlank { raw.trim() }
+}
+
 private fun Video.toLink(baseUrl: String?): VideoLink? {
     // ALL headers the source sent ride along to playback, not just
     // UA/Referer — some hosters refuse to stream without the rest.
@@ -235,20 +317,36 @@ private fun Video.toLink(baseUrl: String?): VideoLink? {
     // made usable is skipped by the caller (per-item tolerance) —
     // one malformed link never kills the whole list.
     val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(videoUrl, baseUrl) ?: return null
+    val subType = parseSubType(videoTitle, subtitleTracks.isNotEmpty())
     return VideoLink(
         url = url,
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
         headers = headers,
-        subtitleUrls = subtitleTracks.mapNotNull { t ->
-            eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)?.let { t.lang to it }
-        }.toMap(),
+        // Hard subs are burned into the picture: separate soft
+        // files on that server would double-subtitle it (and
+        // made the hard server look like a soft one). Dropped.
+        subtitleUrls = if (subType == "hard") {
+            emptyList()
+        } else {
+            subtitleTracks.mapNotNull { t ->
+                eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)
+                    ?.let { t.lang to it }
+            }.distinctBy { (lang, u) ->
+                (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
+            }
+        },
         // The source's separate audio files (usually the dub) ride
         // along too — up to 1.1.5 they were dropped here, so a source
         // could offer a dub the viewer could never hear.
         audioUrls = audioTracks.mapNotNull { t ->
-            eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)?.let { t.lang to it }
-        }.toMap(),
-        hardSubbed = false
+            eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)
+                ?.let { t.lang to it }
+        }.distinctBy { (lang, u) ->
+            (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
+        },
+        hardSubbed = subType == "hard",
+        subType = subType,
+        resolution = resolution
     )
 }
 
@@ -256,6 +354,18 @@ private fun Video.toLink(baseUrl: String?): VideoLink? {
  *  malformed item instead of failing the whole list (1.1.7). */
 private fun List<Video>.toLinks(baseUrl: String?): List<VideoLink> =
     mapNotNull { v -> runCatching { v.toLink(baseUrl) }.getOrNull() }
+        // Default server (doubt review): resolution-only order
+        // could open on Dub/Hard while a Soft server sat below.
+        // Stable rank soft/unknown, then hard, then dub —
+        // resolution order kept inside each type, and the
+        // failover ladder walks the same order.
+        .sortedBy {
+            when (it.subType) {
+                "hard" -> 1
+                "dub" -> 2
+                else -> 0
+            }
+        }
 
 /**
  * Staged resolver for the AniList road. Tries the preferred source
@@ -404,7 +514,15 @@ internal fun buildVideoMediaItem(
     override: com.xanyme.app.data.StreamTyping.MimeOverride =
         com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
 ): MediaItem {
-    val subtitles = link.subtitleUrls.entries.mapIndexed { idx, (lang, url) ->
+    // One external file per language (1.22.7): same-language
+    // twins were half the duplicate-English rows; the embedded
+    // twin is dropped in dedupeSubtitleOptions.
+    val externalSubs = link.subtitleUrls
+        .groupBy { (lang, _) ->
+            canonicalLanguageName(lang) ?: cleanSubtitleLabel(lang).lowercase()
+        }
+        .values.map { it.first() }
+    val subtitles = externalSubs.mapIndexed { idx, (lang, url) ->
         MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
             .setMimeType(subtitleMime(url))
             .setLanguage(lang)
@@ -413,7 +531,7 @@ internal fun buildVideoMediaItem(
             // is what it named — the player's track list shows
             // the name, never a bare code. Nothing is invented:
             // an unrecognised key displays as itself.
-            .setLabel(displayLanguageName(lang))
+            .setLabel(cleanSubtitleLabel(lang))
             .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
             .build()
     }
@@ -825,7 +943,11 @@ private fun audioFormatDetail(format: Format): String {
 }
 
 private fun subtitleTrackLabel(format: Format): String {
-    val base = format.label?.takeIf { it.isNotBlank() }
+    // Plain language words only (1.22.7): "English soft sub"
+    // and bare codes both read "English".
+    val base = format.language?.let { canonicalLanguageName(it) }
+        ?: format.label?.takeIf { it.isNotBlank() }
+            ?.let { cleanSubtitleLabel(it) }
         ?: format.language?.let { displayLanguageName(it) }
         ?: "Subtitles"
     val details = mutableListOf<String>()
@@ -895,6 +1017,53 @@ private fun dedupeTrackOptions(options: List<TrackOption>): List<TrackOption> {
     }
 }
 
+
+/**
+ * One subtitle row per language (1.22.7, row 71): external
+ * file + embedded rendition of the same language are ONE
+ * choice — the twin is dropped (selected wins, then the
+ * non-forced track, then the first). Labels are already
+ * cleaned by subtitleTrackLabel. Audio keeps the exact-
+ * identity rule (dedupeTrackOptions); subtitles do not —
+ * same-language subtitle twins are never distinct choices
+ * a viewer can tell apart.
+ */
+private fun dedupeSubtitleOptions(options: List<TrackOption>): List<TrackOption> {
+    val byLanguage = options.groupBy { option ->
+        val f = option.format
+        val lang = canonicalLanguageName(f?.language)
+            ?: canonicalLanguageName(f?.label)
+            ?: cleanSubtitleLabel(option.label).lowercase()
+        // Forced / SDH are distinct choices a viewer can tell
+        // apart — never merge them into the plain track.
+        val kind = when {
+            f != null && f.selectionFlags and
+                C.SELECTION_FLAG_FORCED != 0 -> "|forced"
+            f != null && f.roleFlags and
+                C.ROLE_FLAG_DESCRIBES_VIDEO != 0 -> "|sdh"
+            else -> ""
+        }
+        lang + kind
+    }
+    val kept = byLanguage.values.map { twins ->
+        twins.firstOrNull { it.selected }
+            ?: twins.firstOrNull {
+                val flags = it.format?.selectionFlags ?: 0
+                flags and C.SELECTION_FLAG_FORCED == 0
+            }
+            ?: twins.first()
+    }
+    var seenSelected = false
+    return kept.map { option ->
+        if (option.selected && seenSelected) {
+            option.copy(selected = false)
+        } else {
+            if (option.selected) seenSelected = true
+            option
+        }
+    }
+}
+
 /** Input off for an EXITING layer: taps/keys/focus-entry are
  *  consumed while it fades, so a half-gone Next/skip/chrome
  *  can never be pressed (transition duplicates). */
@@ -947,6 +1116,7 @@ fun PlayerScreen(
     var title by remember { mutableStateOf("") }
     var coverUrl by remember { mutableStateOf<String?>(null) }
     var totalEpisodes by remember { mutableStateOf<Int?>(null) }
+    var airedEpisodes by remember { mutableStateOf<Int?>(null) }
     // Cross-source failover session (1.1.9): the sources this play
     // attempt has already tried, and the one currently playing.
     // The loader marks its winner; the failover loader excludes the
@@ -969,6 +1139,8 @@ fun PlayerScreen(
             title = m.titleText()
             coverUrl = m.coverUrl()
             totalEpisodes = m.episodes
+            airedEpisodes = m.nextAiringEpisode?.episode
+                ?.minus(1)?.takeIf { it > 0 }
         }
         savedPick = runCatching { db.source().pick(mediaId)?.sourceId }.getOrNull()
         if (activeKey == null) {
@@ -1112,7 +1284,11 @@ fun PlayerScreen(
         },
         currentPrefetchKey = "anilist:$mediaId:$episode",
         nextPrefetchKey = "anilist:$mediaId:${episode + 1}",
-        episodeNumbers = totalEpisodes?.let { (1..it).toList() } ?: emptyList(),
+        // Airing shows have no AniList total — the pill must
+        // not vanish: aired count (next-1), else up to here.
+        episodeNumbers = (1..maxOf(
+            totalEpisodes ?: 0, airedEpisodes ?: 0, episode
+        )).toList(),
         onSelectEpisode = { onPlayEpisode(it) }
     )
 }
@@ -1435,12 +1611,16 @@ fun LocalPlayerScreen(
                 // (buildVideoMediaItem), keyed by each file's own
                 // name — the name the download saved it under is
                 // the label the track list shows.
-                val subs = LinkedHashMap<String, String>()
+                val subs = mutableListOf<Pair<String, String>>()
                 ep.subtitlePaths.forEachIndexed { i, p ->
                     val file = java.io.File(p)
                     val stem = file.nameWithoutExtension.ifBlank { "Subtitle ${i + 1}" }
-                    val label = if (subs.containsKey(stem)) "$stem ${i + 1}" else stem
-                    subs[label] = Uri.fromFile(file).toString()
+                    val label = if (subs.any { it.first == stem }) {
+                        "$stem ${i + 1}"
+                    } else {
+                        stem
+                    }
+                    subs += label to Uri.fromFile(file).toString()
                 }
                 listOf(
                     VideoLink(
@@ -1732,6 +1912,12 @@ private fun PlayerCore(
     var tracks by remember { mutableStateOf<Tracks?>(null) }
     var audioPick by remember { mutableStateOf(-1) }
     var subSize by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1)) }
+    // Read in composition (1.22.7): a subtitle colour/background
+    // pick recomposes the core so the AndroidView update
+    // re-applies the caption style at once, even while paused.
+    val subColorName =
+        com.xanyme.app.ui.theme.AppearanceStore.subtitleColorName
+    val subBgValue = com.xanyme.app.ui.theme.AppearanceStore.subtitleBg
     var subPos by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_POSITION, 1)) }
     var resizePref by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_RESIZE, 0)) }
     // Per-show track memory (1.2.0, hygiene R5): a subtitle or
@@ -2314,8 +2500,15 @@ private fun PlayerCore(
     fun setSpeedChoice(newSpeed: Float) {
         speed = newSpeed
         exoPlayer.setPlaybackSpeed(newSpeed)
-        prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, newSpeed).apply()
-        showSpeedKey?.let { prefs.edit().putFloat(it, newSpeed).apply() }
+        // Per-show memory only (1.22.7): the global KEY_SPEED is
+        // the Settings "Default playback speed" — a speed picked
+        // for one show must not rewrite every show's default.
+        // Source-only plays (no show key) write the global.
+        if (showSpeedKey != null) {
+            prefs.edit().putFloat(showSpeedKey, newSpeed).apply()
+        } else {
+            prefs.edit().putFloat(PlayerPrefs.KEY_SPEED, newSpeed).apply()
+        }
     }
 
     // Sleep timer expiry (1.16.0): while an end time is set, a
@@ -2391,12 +2584,12 @@ private fun PlayerCore(
         // intends audioTracks to be heard. audioPick < 0 plays the
         // video's own audio untouched.
         val audioEntry = if (audioPick >= 0) {
-            link.audioUrls.entries.toList().getOrNull(audioPick)
+            link.audioUrls.getOrNull(audioPick)
         } else {
             null
         }
         val playSource = if (audioEntry != null) {
-            val audioItem = buildAudioMediaItem(audioEntry.value, mimeOverride)
+            val audioItem = buildAudioMediaItem(audioEntry.second, mimeOverride)
             MergingMediaSource(mainSource, sourceFactory.createMediaSource(audioItem))
         } else {
             mainSource
@@ -2581,6 +2774,14 @@ private fun PlayerCore(
                             capturedPositionMs,
                             exoPlayer.currentPosition.coerceAtLeast(0L)
                         )
+                        // Capture the dub language from the OLD
+                        // link set BEFORE overwriting it — reading
+                        // it after the swap named the new source's
+                        // slot (doubt review).
+                        val oldDubLang = videos
+                            .getOrNull(currentIndex)
+                            ?.audioUrls?.map { it.first }
+                            ?.elementAtOrNull(audioPick)
                         activeSourceName = outcome.sourceName
                         activeSourceKeyState = key
                         videos = outcome.videos
@@ -2597,14 +2798,11 @@ private fun PlayerCore(
                         // an "original audio" memory). Absent ->
                         // original; per-show memory re-picks by
                         // language from the new stream's tracks.
-                        val dubLang = videos.getOrNull(currentIndex)
-                            ?.audioUrls?.keys
-                            ?.elementAtOrNull(audioPick)
-                        audioPick = if (dubLang == null) {
+                        audioPick = if (oldDubLang == null) {
                             -1
                         } else {
-                            outcome.videos[0].audioUrls.keys
-                                .indexOf(dubLang)
+                            outcome.videos[0].audioUrls.map { it.first }
+                                .indexOf(oldDubLang)
                         }
                         streamError = null
                         showSourceOffer = false
@@ -2909,7 +3107,7 @@ private fun PlayerCore(
                     if (audioMemory != null && audioMemory != "orig") {
                         if (audioMemory.startsWith("ext:") && link != null) {
                             val lang = audioMemory.removePrefix("ext:")
-                            val idx = link.audioUrls.keys.indexOf(lang)
+                            val idx = link.audioUrls.indexOfFirst { it.first == lang }
                             if (idx >= 0 && audioPick != idx) {
                                 audioPick = idx
                                 mergeFallbackUsed = false
@@ -2959,8 +3157,8 @@ private fun PlayerCore(
                     if (!memoryApplied && audioMemory == null &&
                         prefAudioLang.isNotBlank() && link != null
                     ) {
-                        val extIdx = link.audioUrls.keys
-                            .indexOfFirst { languageMatches(prefAudioLang, it) }
+                        val extIdx = link.audioUrls
+                            .indexOfFirst { languageMatches(prefAudioLang, it.first) }
                         if (extIdx >= 0) {
                             if (audioPick != extIdx) {
                                 audioPick = extIdx
@@ -3505,7 +3703,7 @@ private fun PlayerCore(
     // the same language in several groups/renditions, which
     // listed "English" two/three times (owner proof). Dedupe
     // by label, keeping the selected track when one is.
-    val subtitleOptions = dedupeTrackOptions(
+    val subtitleOptions = dedupeSubtitleOptions(
         tracks?.groups
             ?.filter { it.type == C.TRACK_TYPE_TEXT }
             ?.flatMapIndexed { gi, g ->
@@ -3545,13 +3743,13 @@ private fun PlayerCore(
     // External audio: dedupe only the exact same file (same
     // URL); same-language distinct files stay, disambiguated.
     val externalAudioOptions = run {
-        val all = currentLink?.audioUrls?.entries?.mapIndexed { idx, entry ->
+        val all = currentLink?.audioUrls?.mapIndexed { idx, entry ->
             TrackOption(
-                label = "Dub • ${displayLanguageName(entry.key)}",
+                label = "Dub • ${displayLanguageName(entry.first)}",
                 selected = audioPick == idx,
                 externalAudioIndex = idx,
-                key = "ext:$idx:${entry.key}"
-            ) to entry.value
+                key = "ext:$idx:${entry.first}"
+            ) to entry.second
         } ?: emptyList()
         val deduped = all.groupBy { it.second }.values
             .map { dupes -> dupes.firstOrNull { it.first.selected } ?: dupes.first() }
@@ -3601,9 +3799,19 @@ private fun PlayerCore(
                 "Default"
             }
     }
+    // Honest summary (1.22.7, row 70): never claim soft subs
+    // the stream doesn't carry. Hard server / no text tracks
+    // say so; "first soft sub" only when a soft track exists.
     val currentSubLabel = when {
+        currentLink?.hardSubbed == true -> "Hard subs (in video)"
+        tracks != null && subtitleOptions.isEmpty() ->
+            "None in this stream"
         subPref == "off" -> "Off"
-        subPref == "auto" -> "Auto (first soft sub)"
+        subPref == "auto" -> if (subtitleOptions.isEmpty()) {
+            "Auto"
+        } else {
+            "Auto (first soft sub)"
+        }
         else -> subtitleOptions.firstOrNull { it.selected }?.label
             ?: if (tracks != null) {
                 "Auto (chosen track not in this source)"
@@ -3630,7 +3838,7 @@ private fun PlayerCore(
                     playerNote = "Audio: ${option.label}"
                     return
                 }
-                currentLink?.audioUrls?.keys?.elementAtOrNull(option.externalAudioIndex)
+                currentLink?.audioUrls?.map { it.first }?.elementAtOrNull(option.externalAudioIndex)
                     ?.let { rememberAudio("ext:$it") }
                 audioPick = option.externalAudioIndex
                 // A fresh deliberate pick gets its own fall-back
@@ -4204,10 +4412,19 @@ private fun PlayerCore(
                         // themselves to the bottom edge past
                         // the viewer's offset setting.
                         setApplyEmbeddedStyles(false)
+                        val subStore =
+                            com.xanyme.app.ui.theme.AppearanceStore
                         setStyle(
                             androidx.media3.ui.CaptionStyleCompat(
-                                android.graphics.Color.WHITE,
-                                android.graphics.Color.argb(140, 0, 0, 0),
+                                android.graphics.Color.argb(
+                                    255,
+                                    (subStore.subtitleColor().red * 255).toInt(),
+                                    (subStore.subtitleColor().green * 255).toInt(),
+                                    (subStore.subtitleColor().blue * 255).toInt()
+                                ),
+                                android.graphics.Color.argb(
+                                    subStore.subtitleBgAlpha(), 0, 0, 0
+                                ),
                                 android.graphics.Color.TRANSPARENT,
                                 androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
                                 android.graphics.Color.BLACK,
@@ -4704,9 +4921,48 @@ private fun PlayerCore(
               if (!isTv) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                    horizontalArrangement =
+                        androidx.compose.foundation.layout.Arrangement
+                            .SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
-                ) { quickDoors() }
+                ) {
+                    // Episode list ON the chrome (1.22.7, row
+                    // 73): a labelled button, not buried in
+                    // video settings. TV's pill row already
+                    // carries Episodes.
+                    if (episodeNumbers.isNotEmpty() &&
+                        onSelectEpisode != null
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(
+                                    androidx.compose.foundation.shape
+                                        .RoundedCornerShape(50)
+                                )
+                                .background(
+                                    Color.White.copy(alpha = 0.18f)
+                                )
+                                .clickable { episodesOpen = true }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "☰  Episodes",
+                                color = Color.White,
+                                fontSize = 14.5.sp,
+                                fontWeight = androidx.compose.ui.text
+                                    .font.FontWeight.SemiBold,
+                                maxLines = 1, softWrap = false
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        quickDoors()
+                    }
+                }
               }
             }
             // Centre cluster (1.5.0, Material 3 player): the
@@ -4917,7 +5173,10 @@ private fun PlayerCore(
                     tracksReady = tracks != null,
                     hasPrev = onPrev != null,
                     onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
-                    qualities = videos.map { it.quality },
+                    qualities = videos.map { videoLinkLabel(it) },
+                    qualityGroups = videos.map {
+                        subTypeLabel(it.subType)
+                    },
                     currentQuality = currentIndex,
                     onQuality = { idx ->
                         if (idx != currentIndex && idx in videos.indices) {
@@ -4926,13 +5185,13 @@ private fun PlayerCore(
                             // never by slot (see switchSource).
                             val dubLang = videos
                                 .getOrNull(currentIndex)
-                                ?.audioUrls?.keys
+                                ?.audioUrls?.map { it.first }
                                 ?.elementAtOrNull(audioPick)
                             currentIndex = idx
                             audioPick = if (dubLang == null) {
                                 -1
                             } else {
-                                link.audioUrls.keys.indexOf(dubLang)
+                                link.audioUrls.indexOfFirst { it.first == dubLang }
                             }
                             // Sub/dub often rides as separate
                             // quality links: same truth rule as
@@ -4948,7 +5207,13 @@ private fun PlayerCore(
                     },
                     audioOptions = audioOptions,
                     onAudio = { selectAudio(it) },
-                    subtitleOptions = subtitleOptions,
+                    subtitleOptions = if (
+                        currentLink?.hardSubbed == true
+                    ) {
+                        emptyList()
+                    } else {
+                        subtitleOptions
+                    },
                     subtitleMode = subPref,
                     onSubtitleMode = { selectSubtitleMode(it) },
                     onSubtitle = { selectSubtitle(it) },
@@ -5007,6 +5272,16 @@ private fun PlayerCore(
                     onAutoplayNext = {
                         prefAutoplayNext = it
                         prefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
+                    },
+                    subBg = com.xanyme.app.ui.theme.AppearanceStore
+                        .subtitleBg,
+                    onSubColor = { name ->
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .setSubtitleColorName(context, name)
+                    },
+                    onSubBg = { v ->
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .setSubtitleBg(context, v)
                     },
                     subDelayMs = subDelayMs,
                     onSubDelay = {
@@ -5400,6 +5675,7 @@ private fun PlayerSettingsPanel(
     hasPrev: Boolean,
     onPrevEpisode: () -> Unit,
     qualities: List<String>,
+    qualityGroups: List<String> = emptyList(),
     currentQuality: Int,
     onQuality: (Int) -> Unit,
     audioOptions: List<TrackOption>,
@@ -5438,6 +5714,9 @@ private fun PlayerSettingsPanel(
     onAutoplayNext: (Boolean) -> Unit = {},
     subDelayMs: Int = 0,
     onSubDelay: (Int) -> Unit = {},
+    subBg: Int = 1,
+    onSubColor: (String) -> Unit = {},
+    onSubBg: (Int) -> Unit = {},
     boostMb: Int = 0,
     onBoost: (Int) -> Unit = {},
     brightness: Int = -1,
@@ -5484,7 +5763,7 @@ private fun PlayerSettingsPanel(
     val title = when (initialExpanded) {
         "audio" -> "Audio"
         "subs" -> "Subtitles"
-        "quality" -> "Quality"
+        "quality" -> "Server"
         else -> "Player settings"
     }
     Box(
@@ -5582,7 +5861,7 @@ private fun PlayerSettingsPanel(
                         if ("episode" in sections) {
                             item {
                                 PlayerSettingsSummaryRow(
-                                    label = "Quality",
+                                    label = "Server",
                                     value = qualities.getOrNull(currentQuality) ?: "",
                                     expanded = expanded == "quality",
                                     isTv = isTv,
@@ -5602,7 +5881,7 @@ private fun PlayerSettingsPanel(
                             if (qualities.size <= 1) {
                                 item {
                                     PlayerSettingsNote(
-                                        "Only one quality in this source.",
+                                        "Only one server in this source.",
                                         isTv
                                     )
                                 }
@@ -5610,7 +5889,7 @@ private fun PlayerSettingsPanel(
                             if (qualities.isEmpty()) {
                                 item {
                                     PlayerSettingsRow(
-                                        label = "Loading quality…",
+                                        label = "Loading servers…",
                                         selected = false,
                                         isTv = isTv,
                                         claimFocus = quick,
@@ -5638,42 +5917,106 @@ private fun PlayerSettingsPanel(
                                     iv
                                 }
                             }
+                            // Grouped by sub-type (1.22.7):
+                            // Soft sub / Dub / Hard sub headers,
+                            // source order kept inside a group.
+                            // Headers only when the source really
+                            // offers more than one type.
+                            fun groupRank(idx: Int): Int =
+                                when (qualityGroups.getOrNull(idx)) {
+                                    "Soft sub" -> 0
+                                    "Dub" -> 1
+                                    "Hard sub" -> 2
+                                    else -> 3
+                                }
+                            val orderedQuality = qualityRows
+                                .sortedBy { groupRank(it.index) }
                             val visibleQuality =
-                                if (showAllQuality || qualityRows.size <= 6) {
-                                    qualityRows
+                                if (showAllQuality || orderedQuality.size <= 6) {
+                                    orderedQuality
                                 } else {
-                                    val head = qualityRows.take(6)
-                                    val current = qualityRows
+                                    // First of EACH type always
+                                    // visible: head-6 alone buried
+                                    // Hard servers behind Show-all
+                                    // (the owner's missing choice).
+                                    val head = orderedQuality.take(6)
+                                    val extras = orderedQuality
+                                        .groupBy {
+                                            qualityGroups
+                                                .getOrNull(it.index)
+                                        }.values.map { it.first() }
+                                        .filter { it !in head }
+                                    val current = orderedQuality
                                         .firstOrNull { it.index == currentQuality }
-                                    if (current != null && current !in head) {
-                                        head + current
-                                    } else {
-                                        head
+                                    val withCurrent =
+                                        if (current != null &&
+                                            current !in head &&
+                                            current !in extras
+                                        ) extras + current else extras
+                                    (head + withCurrent).sortedBy {
+                                        groupRank(it.index)
                                     }
                                 }
+                            val showGroupHeaders =
+                                qualityGroups.distinct().size > 1
+                            val qualityEntries: List<Any> = buildList {
+                                var lastGroup: String? = null
+                                for (row in visibleQuality) {
+                                    val group = qualityGroups
+                                        .getOrNull(row.index)
+                                        ?: "Other servers"
+                                    if (showGroupHeaders &&
+                                        group != lastGroup
+                                    ) {
+                                        add(group)
+                                        lastGroup = group
+                                    }
+                                    add(row)
+                                }
+                            }
                             items(
-                                visibleQuality.size,
-                                key = { "q:" + visibleQuality[it].index }
-                            ) { vi ->
-                                val idx = visibleQuality[vi].index
-                                PlayerSettingsRow(
-                                    label = visibleQuality[vi].value,
-                                    selected = idx == currentQuality,
-                                    isTv = isTv,
-                                    claimFocus = quick && vi == 0,
-                                    onClick = {
-                                        focusRestore.onRowSelected("q:$idx")
-                                        onQuality(idx)
-                                    },
-                                    focusKey = "q:$idx",
-                                    focusRestore = focusRestore,
-                                    focusGate = gateFor("q:$idx")
-                                )
+                                qualityEntries.size,
+                                key = { ei ->
+                                    when (val e = qualityEntries[ei]) {
+                                        is String -> "qg:$e"
+                                        is IndexedValue<*> ->
+                                            "q:" + e.index
+                                        else -> "q:$ei"
+                                    }
+                                }
+                            ) { ei ->
+                                when (val e = qualityEntries[ei]) {
+                                    is String -> PlayerSettingsGroupHeader(
+                                        e.uppercase(), isTv
+                                    )
+                                    is IndexedValue<*> -> {
+                                        val idx = e.index
+                                        PlayerSettingsRow(
+                                            label = e.value as String,
+                                            selected = idx == currentQuality,
+                                            isTv = isTv,
+                                            claimFocus = quick &&
+                                                qualityEntries
+                                                    .filterIsInstance<
+                                                        IndexedValue<*>>()
+                                                    .firstOrNull() == e,
+                                            onClick = {
+                                                focusRestore
+                                                    .onRowSelected("q:$idx")
+                                                onQuality(idx)
+                                            },
+                                            focusKey = "q:$idx",
+                                            focusRestore = focusRestore,
+                                            focusGate = gateFor("q:$idx")
+                                        )
+                                    }
+                                    else -> Unit
+                                }
                             }
                             if (!showAllQuality && qualityRows.size > 6) {
                                 item(key = "q:more") {
                                     PlayerSettingsRow(
-                                        label = "Show all ${qualityRows.size} qualities",
+                                        label = "Show all ${qualityRows.size} servers",
                                         selected = false,
                                         isTv = isTv,
                                         claimFocus = false,
@@ -5813,7 +6156,7 @@ private fun PlayerSettingsPanel(
                             // One claimable honest row instead.
                             item {
                                 PlayerSettingsRow(
-                                    label = "Built into the video",
+                                    label = "Hard subs (built into the video)",
                                     selected = true,
                                     isTv = isTv,
                                     claimFocus = quick,
@@ -5896,7 +6239,23 @@ private fun PlayerSettingsPanel(
                         ) {
                             Text(
                                 "Subtitle preview",
-                                color = Color.White,
+                                color = com.xanyme.app.ui.theme
+                                    .AppearanceStore.subtitleColor(),
+                                modifier = Modifier
+                                    .clip(
+                                        androidx.compose.foundation.shape
+                                            .RoundedCornerShape(8.dp)
+                                    )
+                                    .background(
+                                        Color.Black.copy(
+                                            alpha = com.xanyme.app.ui.theme
+                                                .AppearanceStore
+                                                .subtitleBgAlpha() / 255f
+                                        )
+                                    )
+                                    .padding(
+                                        horizontal = 10.dp, vertical = 4.dp
+                                    ),
                                 fontSize = when (subSize) {
                                     0 -> if (isTv) su(17f) else 17.sp
                                     2 -> if (isTv) su(27f) else 27.sp
@@ -5974,6 +6333,87 @@ private fun PlayerSettingsPanel(
                                 focusKey = "pos:$i",
                                 focusRestore = focusRestore,
                                 focusGate = gateFor("pos:$i")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Subtitle colour",
+                            value = com.xanyme.app.ui.theme
+                                .AppearanceStore.subtitleColorName,
+                            expanded = expanded == "subcolor",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:subcolor")
+                                expanded = if (expanded == "subcolor") {
+                                    null
+                                } else {
+                                    "subcolor"
+                                }
+                            },
+                            focusKey = "sum:subcolor",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:subcolor")
+                        )
+                    }
+                    if (expanded == "subcolor") {
+                        val colorOptions = com.xanyme.app.ui.theme
+                            .AppearanceStore.subtitleColorOptions
+                        items(colorOptions.size) { i ->
+                            val name = colorOptions[i].first
+                            PlayerSettingsRow(
+                                label = name,
+                                selected = com.xanyme.app.ui.theme
+                                    .AppearanceStore
+                                    .subtitleColorName == name,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("subcolor:$i")
+                                    onSubColor(name)
+                                },
+                                focusKey = "subcolor:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("subcolor:$i")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Subtitle background",
+                            value = listOf("None", "Soft", "Strong")
+                                .getOrElse(subBg) { "Soft" },
+                            expanded = expanded == "subbg",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:subbg")
+                                expanded = if (expanded == "subbg") {
+                                    null
+                                } else {
+                                    "subbg"
+                                }
+                            },
+                            focusKey = "sum:subbg",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:subbg")
+                        )
+                    }
+                    if (expanded == "subbg") {
+                        items(3) { i ->
+                            PlayerSettingsRow(
+                                label = listOf("None", "Soft", "Strong")[i],
+                                selected = subBg == i,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("subbg:$i")
+                                    onSubBg(i)
+                                },
+                                focusKey = "subbg:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("subbg:$i")
                             )
                         }
                     }

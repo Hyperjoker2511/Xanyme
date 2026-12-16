@@ -56,15 +56,26 @@ fun Modifier.navGlass(
     tier: NavGlassTier,
     hazeState: HazeState?,
     shape: Shape,
-    base: Color = Color(0xFF121218)
+    base: Color = if (
+        com.xanyme.app.ui.theme.AppearanceStore.darkActive
+    ) {
+        Color(0xFF121218)
+    } else {
+        Color(0xFFF2F2F6)
+    }
 ): Modifier {
+    // Glass intensity (1.22.7): 0 soft / 1 standard (shipped
+    // values) / 2 strong — blur radius + tint alpha scale.
+    val intensity = com.xanyme.app.ui.theme.AppearanceStore.glassIntensity
+    val blurDp = when (intensity) { 0 -> 14.dp; 2 -> 48.dp; else -> 32.dp }
+    val tintAlpha = when (intensity) { 0 -> 0.45f; 2 -> 0.88f; else -> 0.72f }
     val glass = if (tier == NavGlassTier.Liquid && hazeState != null) {
         Modifier.hazeEffect(state = hazeState) {
-            blurRadius = 32.dp
+            blurRadius = blurDp
             noiseFactor = 0.04f
-            backgroundColor = base.copy(alpha = 0.55f)
-            tints = listOf(HazeTint(base.copy(alpha = 0.72f)))
-            fallbackTint = HazeTint(base.copy(alpha = 0.72f))
+            backgroundColor = base.copy(alpha = tintAlpha - 0.17f)
+            tints = listOf(HazeTint(base.copy(alpha = tintAlpha)))
+            fallbackTint = HazeTint(base.copy(alpha = tintAlpha))
         }
     } else {
         // Light frosted: a top-lit translucent gradient —
@@ -75,8 +86,8 @@ fun Modifier.navGlass(
             brush = Brush.verticalGradient(
                 colors = listOf(
                     Color.White.copy(alpha = 0.20f),
-                    base.copy(alpha = 0.55f),
-                    base.copy(alpha = 0.68f)
+                    base.copy(alpha = tintAlpha - 0.17f),
+                    base.copy(alpha = tintAlpha - 0.04f)
                 )
             ),
             shape = shape
@@ -85,5 +96,13 @@ fun Modifier.navGlass(
     return this
         .clip(shape)
         .then(glass)
-        .border(1.dp, Color.White.copy(alpha = 0.30f), shape)
+        .border(
+            1.dp,
+            if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+                Color.White.copy(alpha = 0.30f)
+            } else {
+                Color.Black.copy(alpha = 0.18f)
+            },
+            shape
+        )
 }

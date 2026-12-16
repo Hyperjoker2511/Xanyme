@@ -227,6 +227,17 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "accent colour color theme",
     "amoled black oled theme",
     "card score rating show hide",
+    "theme light dark system appearance",
+    "reduce animations motion",
+    "card roundness corners radius",
+    "card title show hide",
+    "card episode count show hide",
+    "hero genre chips show hide",
+    "glass intensity blur nav",
+    "library view grid list",
+    "library sort default order",
+    "default playback speed",
+    "subtitle colour color background preview",
     "help diagnostics self-test",
     "diagnostics help",
     "install self-test sources help",
@@ -386,6 +397,9 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     }
     var phoneSelfTestStatus by remember { mutableStateOf<String?>(null) }
     var phoneUpdateStatus by remember { mutableStateOf<String?>(null) }
+    var defaultSpeed by remember {
+        mutableStateOf(playerPrefs.getFloat(PlayerPrefs.KEY_SPEED, 1f))
+    }
 
     // Entry focus: the TV hub owns it (hubGate inside
     // TvSettingsHub, hosted by TvPageFocusHost). The phone list
@@ -737,6 +751,21 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putString(PlayerPrefs.KEY_AUDIO_LANG, it).apply()
             }
         }
+        if (settingsMatches("default playback speed") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Default playback speed",
+                "Speed new shows start at — a speed picked inside the player is remembered for that show only",
+                options = listOf(
+                    "0.5" to "0.5x", "0.75" to "0.75x", "1.0" to "1x",
+                    "1.25" to "1.25x", "1.5" to "1.5x", "2.0" to "2x"
+                ),
+                selected = defaultSpeed.toString()
+            ) {
+                defaultSpeed = it.toFloat()
+                playerPrefs.edit()
+                    .putFloat(PlayerPrefs.KEY_SPEED, defaultSpeed).apply()
+            }
+        }
         if (settingsMatches("subtitles language default") && sectionVisible("video")) item { SettingGroup("Video & subtitles") }
         if (settingsMatches("subtitles by default") && sectionVisible("video")) item {
             SettingSwitch("Subtitles by default", "Show subtitles when the source offers them", subtitlesOn, isTv = isTv) {
@@ -757,6 +786,51 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 subLang = it
                 playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, it).apply()
             }
+        }
+        if (settingsMatches("subtitle colour color background preview") && sectionVisible("video")) item {
+            Column {
+                Box(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black)
+                        .padding(vertical = 16.dp, horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Subtitle preview",
+                        color = AppearanceStore.subtitleColor(),
+                        fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                Color.Black.copy(
+                                    alpha = AppearanceStore
+                                        .subtitleBgAlpha() / 255f
+                                )
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+        if (settingsMatches("subtitle colour color") && sectionVisible("video")) item {
+            SettingChoiceRow(
+                "Subtitle colour",
+                "Colour of the subtitle words in the player",
+                options = AppearanceStore.subtitleColorOptions
+                    .map { it.first to it.first },
+                selected = AppearanceStore.subtitleColorName
+            ) { AppearanceStore.setSubtitleColorName(context, it) }
+        }
+        if (settingsMatches("subtitle background") && sectionVisible("video")) item {
+            SettingChoiceRow(
+                "Subtitle background",
+                "Dark backing behind subtitle words",
+                options = listOf(
+                    "0" to "None", "1" to "Soft", "2" to "Strong"
+                ),
+                selected = AppearanceStore.subtitleBg.toString()
+            ) { AppearanceStore.setSubtitleBg(context, it.toInt()) }
         }
         if (settingsMatches("connection dns https cloudflare google custom") && sectionVisible("sources")) item { SettingGroup("Sources & network") }
         if (settingsMatches("dns connection https cloudflare google custom") && sectionVisible("sources")) item {
@@ -840,6 +914,90 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 AppearanceStore.cardScore,
                 isTv = isTv
             ) { AppearanceStore.setCardScore(context, it) }
+        }
+        if (settingsMatches("theme light dark system appearance") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Theme",
+                "Light, dark, or follow the device",
+                options = listOf(
+                    "dark" to "Dark", "light" to "Light",
+                    "system" to "System"
+                ),
+                selected = AppearanceStore.themeMode
+            ) { AppearanceStore.setThemeMode(context, it) }
+        }
+        if (settingsMatches("reduce animations motion") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Reduce animations",
+                "Calmer movement — also lighter on slow devices",
+                AppearanceStore.reduceAnimations,
+                isTv = isTv
+            ) { AppearanceStore.setReduceAnimations(context, it) }
+        }
+        if (settingsMatches("card roundness corners radius") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Card roundness",
+                "How round poster card corners are",
+                options = listOf(
+                    "8" to "Slight", "18" to "Standard", "28" to "Round"
+                ),
+                selected = AppearanceStore.cardRoundnessDp.toString()
+            ) { AppearanceStore.setCardRoundnessDp(context, it.toInt()) }
+        }
+        if (settingsMatches("card title show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Show title on cards",
+                "The show name under poster cards",
+                AppearanceStore.cardTitle,
+                isTv = isTv
+            ) { AppearanceStore.setCardTitle(context, it) }
+        }
+        if (settingsMatches("card episode count show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Show episode count on cards",
+                "Episode numbers on poster cards and library rows",
+                AppearanceStore.cardEpisodes,
+                isTv = isTv
+            ) { AppearanceStore.setCardEpisodes(context, it) }
+        }
+        if (settingsMatches("hero genre chips show hide") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Hero genre chips",
+                "Genre pills on the home hero (off shows genres in the line under the title)",
+                AppearanceStore.heroChips,
+                isTv = isTv
+            ) { AppearanceStore.setHeroChips(context, it) }
+        }
+        if (settingsMatches("glass intensity blur nav") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Glass intensity",
+                "How strong the frosted navigation glass is",
+                options = listOf(
+                    "0" to "Soft", "1" to "Standard", "2" to "Strong"
+                ),
+                selected = AppearanceStore.glassIntensity.toString()
+            ) { AppearanceStore.setGlassIntensity(context, it.toInt()) }
+        }
+        if (settingsMatches("library view grid list") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Library view",
+                "Poster grid or list rows in your library",
+                options = listOf(
+                    "" to "Default", "grid" to "Grid", "list" to "List"
+                ),
+                selected = AppearanceStore.libraryView
+            ) { AppearanceStore.setLibraryView(context, it) }
+        }
+        if (settingsMatches("library sort default order") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Library sort",
+                "Order your library opens in",
+                options = listOf(
+                    "recent" to "Recently updated",
+                    "az" to "A to Z", "score" to "Score"
+                ),
+                selected = AppearanceStore.librarySort
+            ) { AppearanceStore.setLibrarySort(context, it) }
         }
         if (settingsMatches("help diagnostics self-test install sources") && sectionVisible("about")) item { SettingGroup("Help") }
         if (settingsMatches("diagnostics help") && sectionVisible("about")) item {
@@ -2233,6 +2391,14 @@ private fun TvSettingsHub(
     var posterSizeValue by remember {
         mutableStateOf(PosterSizeSetting.current(context))
     }
+    var tvDefaultSpeed by remember {
+        mutableStateOf(
+            @Suppress("DEPRECATION")
+            android.preference.PreferenceManager
+                .getDefaultSharedPreferences(context)
+                .getFloat(PlayerPrefs.KEY_SPEED, 1f)
+        )
+    }
     var selfTestStatus by remember { mutableStateOf<String?>(null) }
     var updateAvailable by remember { mutableStateOf<String?>(null) }
     var updateChecked by remember { mutableStateOf(false) }
@@ -2626,6 +2792,29 @@ private fun TvSettingsHub(
                                             cacheBytes = PlaybackCache.sizeBytes(context)
                                         }
                                     }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Speed,
+                                        title = "Default playback speed",
+                                        subtitle = "Speed new shows start at — a speed picked in the player is remembered for that show only",
+                                        value = "${tvDefaultSpeed}x"
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Default playback speed",
+                                                options = listOf("0.5" to "0.5x", "0.75" to "0.75x", "1.0" to "1x", "1.25" to "1.25x", "1.5" to "1.5x", "2.0" to "2x"),
+                                                current = tvDefaultSpeed.toString(),
+                                                onPick = { tvDefaultSpeed = it.toFloat()
+                                                    @Suppress("DEPRECATION")
+                                                    android.preference.PreferenceManager
+                                                        .getDefaultSharedPreferences(context)
+                                                        .edit().putFloat(
+                                                            PlayerPrefs.KEY_SPEED,
+                                                            tvDefaultSpeed
+                                                        ).apply() }
+                                            )
+                                        )
+                                    }
                                 }
                             }
                             item { TvGroupLabel("Tracks") }
@@ -2670,6 +2859,66 @@ private fun TvSettingsHub(
                                                 },
                                                 current = subLang,
                                                 onPick = { onSubLangChange(it) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.Black)
+                                            .padding(vertical = du(14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "Subtitle preview",
+                                            color = AppearanceStore
+                                                .subtitleColor(),
+                                            fontSize = su(18f),
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(
+                                                    Color.Black.copy(
+                                                        alpha = AppearanceStore
+                                                            .subtitleBgAlpha() / 255f
+                                                    )
+                                                )
+                                                .padding(
+                                                    horizontal = du(10f),
+                                                    vertical = du(4f)
+                                                )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Subtitles,
+                                        title = "Subtitle colour",
+                                        subtitle = "Colour of the subtitle words in the player",
+                                        value = AppearanceStore.subtitleColorName
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Subtitle colour",
+                                                options = AppearanceStore.subtitleColorOptions.map { it.first to it.first },
+                                                current = AppearanceStore.subtitleColorName,
+                                                onPick = { AppearanceStore.setSubtitleColorName(context, it) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Subtitles,
+                                        title = "Subtitle background",
+                                        subtitle = "Dark backing behind subtitle words",
+                                        value = listOf("None", "Soft", "Strong").getOrElse(AppearanceStore.subtitleBg) { "Soft" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Subtitle background",
+                                                options = listOf("0" to "None", "1" to "Soft", "2" to "Strong"),
+                                                current = AppearanceStore.subtitleBg.toString(),
+                                                onPick = { AppearanceStore.setSubtitleBg(context, it.toInt()) }
                                             )
                                         )
                                     }
@@ -2737,6 +2986,114 @@ private fun TvSettingsHub(
                                     ) {
                                         AppearanceStore.setCardScore(
                                             context, !AppearanceStore.cardScore
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Palette,
+                                        title = "Theme",
+                                        subtitle = "Light, dark, or follow the device",
+                                        value = when (AppearanceStore.themeMode) { "light" -> "Light"; "system" -> "System"; else -> "Dark" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Theme",
+                                                options = listOf("dark" to "Dark", "light" to "Light", "system" to "System"),
+                                                current = AppearanceStore.themeMode,
+                                                onPick = { AppearanceStore.setThemeMode(context, it) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Reduce animations",
+                                        subtitle = "Calmer movement — also lighter on slow devices",
+                                        checked = AppearanceStore.reduceAnimations
+                                    ) { AppearanceStore.setReduceAnimations(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Card roundness",
+                                        subtitle = "How round poster card corners are",
+                                        value = when (AppearanceStore.cardRoundnessDp) { 8 -> "Slight"; 28 -> "Round"; else -> "Standard" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Card roundness",
+                                                options = listOf("8" to "Slight", "18" to "Standard", "28" to "Round"),
+                                                current = AppearanceStore.cardRoundnessDp.toString(),
+                                                onPick = { AppearanceStore.setCardRoundnessDp(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Show title on cards",
+                                        subtitle = "The show name under poster cards",
+                                        checked = AppearanceStore.cardTitle
+                                    ) { AppearanceStore.setCardTitle(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Show episode count on cards",
+                                        subtitle = "Episode numbers on poster cards and library rows",
+                                        checked = AppearanceStore.cardEpisodes
+                                    ) { AppearanceStore.setCardEpisodes(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Hero genre chips",
+                                        subtitle = "Genre pills on the home hero (off shows genres in the line under the title)",
+                                        checked = AppearanceStore.heroChips
+                                    ) { AppearanceStore.setHeroChips(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Glass intensity",
+                                        subtitle = "How strong the frosted navigation glass is",
+                                        value = listOf("Soft", "Standard", "Strong").getOrElse(AppearanceStore.glassIntensity) { "Standard" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Glass intensity",
+                                                options = listOf("0" to "Soft", "1" to "Standard", "2" to "Strong"),
+                                                current = AppearanceStore.glassIntensity.toString(),
+                                                onPick = { AppearanceStore.setGlassIntensity(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Library view",
+                                        subtitle = "Poster grid or list rows in your library",
+                                        value = when (AppearanceStore.libraryView) { "grid" -> "Grid"; "list" -> "List"; else -> "Default" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Library view",
+                                                options = listOf("" to "Default", "grid" to "Grid", "list" to "List"),
+                                                current = AppearanceStore.libraryView,
+                                                onPick = { AppearanceStore.setLibraryView(context, it) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Library sort",
+                                        subtitle = "Order your library opens in",
+                                        value = when (AppearanceStore.librarySort) { "az" -> "A to Z"; "score" -> "Score"; else -> "Recently updated" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Library sort",
+                                                options = listOf("recent" to "Recently updated", "az" to "A to Z", "score" to "Score"),
+                                                current = AppearanceStore.librarySort,
+                                                onPick = { AppearanceStore.setLibrarySort(context, it) }
+                                            )
                                         )
                                     }
                                 }

@@ -23,22 +23,50 @@ val AccentDarkText = Color(0xFF0B0B10)
 // tokens follow AppearanceStore too — the Material scheme
 // alone left most screens on the old near-black, so the toggle
 // looked dead. Snapshot reads in composition recompose live.
+// Light/Dark/System (1.22.7): tokens follow the effective
+// dark state MainActivity resolves; AMOLED only darkens dark.
 val BackgroundDark: Color
-    get() = if (AppearanceStore.amoled) Color.Black
-    else Color(0xFF050507)
+    get() = when {
+        !AppearanceStore.darkActive -> Color(0xFFF4F4F7)
+        AppearanceStore.amoled -> Color.Black
+        else -> Color(0xFF050507)
+    }
 val SurfaceDark: Color
-    get() = if (AppearanceStore.amoled) Color(0xFF0A0A0A)
-    else Color(0xFF101014)
-val SurfaceVariantDark = Color(0xFF1B1B22)
-val TextPrimary = Color(0xFFF4F2FA)
-val TextSecondary = Color(0xFFA7A3B8)
-val TextFaint = Color(0xFF6E6A82)
-val DividerDark = Color(0xFF23232B)
+    get() = when {
+        !AppearanceStore.darkActive -> Color.White
+        AppearanceStore.amoled -> Color(0xFF0A0A0A)
+        else -> Color(0xFF101014)
+    }
+val SurfaceVariantDark: Color
+    get() = if (AppearanceStore.darkActive) Color(0xFF1B1B22)
+    else Color(0xFFE8E8EE)
+val TextPrimary: Color
+    get() = if (AppearanceStore.darkActive) Color(0xFFF4F2FA)
+    else Color(0xFF141419)
+val TextSecondary: Color
+    get() = if (AppearanceStore.darkActive) Color(0xFFA7A3B8)
+    else Color(0xFF55555F)
+val TextFaint: Color
+    get() = if (AppearanceStore.darkActive) Color(0xFF6E6A82)
+    else Color(0xFF8A8A96)
+val DividerDark: Color
+    get() = if (AppearanceStore.darkActive) Color(0xFF23232B)
+    else Color(0xFFDCDCE4)
 
 // Full Bleed surfaces (DESIGN-V1 tokens): translucent white fills over
 // the canvas / artwork — never solid grey boxes.
-val SurfaceFill = Color.White.copy(alpha = 0.06f)
-val SurfaceFillRaised = Color.White.copy(alpha = 0.12f)
+val SurfaceFill: Color
+    get() = if (AppearanceStore.darkActive) {
+        Color.White.copy(alpha = 0.06f)
+    } else {
+        Color.Black.copy(alpha = 0.05f)
+    }
+val SurfaceFillRaised: Color
+    get() = if (AppearanceStore.darkActive) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        Color.Black.copy(alpha = 0.09f)
+    }
 
 // TV type scale (DESIGN-V1 tokens): hero/details title 48sp bold,
 // screen title 32sp bold, section title 26sp semibold, card title
@@ -118,7 +146,7 @@ fun XanymeTheme(
     content: @Composable () -> Unit
 ) {
     val colors = when {
-        amoled -> darkColorScheme(
+        amoled && darkTheme -> darkColorScheme(
             primary = accent,
             onPrimary = onAccent,
             background = Color.Black,

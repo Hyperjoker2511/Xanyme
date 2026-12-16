@@ -472,16 +472,19 @@ fun PosterCard(
     focusRequester: FocusRequester? = null
 ) {
     var focused by remember { mutableStateOf(false) }
-    val cardShape = RoundedCornerShape(18.dp)
+    val cardShape = RoundedCornerShape(
+        AppearanceStore.cardRoundnessDp.dp
+    )
     // Spring focus grow (1.20.0 redesign): the TV card eases
     // to its focused size instead of snapping — same end
     // state, same focus chain, ColorOS-style motion.
     val focusScale by animateFloatAsState(
         targetValue = if (isTv && focused) 1.06f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = 420f
-        ),
+        animationSpec = if (AppearanceStore.reduceAnimations) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(dampingRatio = 0.72f, stiffness = 420f)
+        },
         label = "posterFocusScale"
     )
     // Bring-into-view: when D-pad focus lands on this card, ask the
@@ -646,6 +649,7 @@ fun PosterCard(
                 )
             }
         }
+        if (AppearanceStore.cardTitle) {
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = media.titleText(),
@@ -657,13 +661,24 @@ fun PosterCard(
             modifier = Modifier.padding(horizontal = if (backed) 10.dp else 0.dp)
                 .height(if (isTv) 48.dp else 34.dp)
         )
+        }
         val sub = subtitle ?: run {
             val score = if (AppearanceStore.cardScore) media.scoreText()?.let { "★ $it" } else null
-            val eps = media.episodes?.let { "$it Ep" }
+            val eps = if (AppearanceStore.cardEpisodes) {
+                media.episodes?.let { "$it Ep" }
+            } else {
+                null
+            }
             listOfNotNull(score, eps).joinToString("  •  ")
         }
-        // Always reserve subtitle line (layout-jump fix).
-        Box(modifier = Modifier.height(if (isTv) 22.dp else 16.dp)) {
+        // Reserve the meta line only when it has words: with
+        // score+episodes both hidden the empty reserve was
+        // dead space under every card (1.22.7).
+        Box(
+            modifier = Modifier.height(
+                if (sub.isEmpty()) 0.dp else if (isTv) 22.dp else 16.dp
+            )
+        ) {
         if (sub.isNotEmpty()) {
             Text(
                 text = sub,

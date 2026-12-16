@@ -51,26 +51,46 @@ object Pack {
     // AMOLED: phone canvas/surfaces go true black / near-black
     // with the toggle (see Theme.kt BackgroundDark).
     val Bg: Color
-        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
-            Color.Black
-        } else {
-            Color(0xFF0A0A0C)
+        get() = when {
+            !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
+                Color(0xFFF4F4F7)
+            com.xanyme.app.ui.theme.AppearanceStore.amoled -> Color.Black
+            else -> Color(0xFF0A0A0C)
         }
     val Surface: Color
-        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
-            Color(0xFF0A0A0A)
-        } else {
-            Color(0xFF121215)
+        get() = when {
+            !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
+                Color.White
+            com.xanyme.app.ui.theme.AppearanceStore.amoled ->
+                Color(0xFF0A0A0A)
+            else -> Color(0xFF121215)
         }
     val Card: Color
-        get() = if (com.xanyme.app.ui.theme.AppearanceStore.amoled) {
-            Color(0xFF101013)
-        } else {
-            Color(0xFF1A1A1F)
+        get() = when {
+            !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
+                Color.White
+            com.xanyme.app.ui.theme.AppearanceStore.amoled ->
+                Color(0xFF101013)
+            else -> Color(0xFF1A1A1F)
         }
-    val Card2 = Color(0xFF25252C)
-    val Muted = Color(0xFF9B9BA7)
-    val Text = Color.White
+    val Card2: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+            Color(0xFF25252C)
+        } else {
+            Color(0xFFE8E8EE)
+        }
+    val Muted: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+            Color(0xFF9B9BA7)
+        } else {
+            Color(0xFF5C5C68)
+        }
+    val Text: Color
+        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+            Color.White
+        } else {
+            Color(0xFF141419)
+        }
     val Gutter = 20.dp
     val NavClearance = 130.dp
 }

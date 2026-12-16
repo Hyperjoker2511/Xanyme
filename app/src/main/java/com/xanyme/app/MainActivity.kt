@@ -371,8 +371,21 @@ class MainActivity : ComponentActivity() {
         com.xanyme.app.ui.theme.AccentStore.init(this)
         com.xanyme.app.ui.theme.AppearanceStore.init(this)
         setContent {
+            // Light/Dark/System (1.22.7): resolve the effective
+            // dark state here (system needs the configuration)
+            // and publish it for the token getters.
+            val systemDark =
+                androidx.compose.foundation.isSystemInDarkTheme()
+            val darkActive = when (
+                com.xanyme.app.ui.theme.AppearanceStore.themeMode
+            ) {
+                "light" -> false
+                "system" -> systemDark
+                else -> true
+            }
+            com.xanyme.app.ui.theme.AppearanceStore.darkActive = darkActive
             XanymeTheme(
-                darkTheme = true,
+                darkTheme = darkActive,
                 amoled = com.xanyme.app.ui.theme.AppearanceStore.amoled,
                 accent = com.xanyme.app.ui.theme.AccentStore.current.color,
                 onAccent = com.xanyme.app.ui.theme.AccentStore.onColor
@@ -445,7 +458,8 @@ fun XanymeApp(db: AppDatabase) {
     // above — dual trees strand focus on the box, and
     // the 2 GB tier stays light). Frosted-tier phones
     // (low devices) get a short plain fade instead.
-    val springy = glassTier == NavGlassTier.Liquid
+    val springy = glassTier == NavGlassTier.Liquid &&
+        !com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
     val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
         if (isTv) ({ EnterTransition.None }) else ({
             androidx.compose.animation.fadeIn(
@@ -1121,7 +1135,7 @@ fun XanymeApp(db: AppDatabase) {
                                 tint = if (selected) {
                                     com.xanyme.app.ui.theme.AccentStore.onColor
                                 } else {
-                                    androidx.compose.ui.graphics.Color.White.copy(alpha = 0.78f)
+                                    com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.78f)
                                 },
                                 modifier = Modifier
                                     .size(22.dp)

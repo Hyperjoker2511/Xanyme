@@ -141,6 +141,17 @@ internal fun libraryQuickPlay(
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+internal fun sortLibraryEntries(
+    entries: List<LibraryEntry>,
+    sort: String
+): List<LibraryEntry> = when (sort) {
+    "az" -> entries.sortedBy { it.title.lowercase() }
+    "score" -> entries.sortedByDescending { it.score ?: 0 }
+    else -> entries.sortedByDescending {
+        maxOf(it.updatedAt, it.lastWatched)
+    }
+}
+
 @Composable
 fun LibraryScreen(
     isTv: Boolean,
@@ -289,7 +300,11 @@ fun LibraryScreen(
     var selectedStatus by remember { mutableStateOf("WATCHING") }
     // Phone status filter (1.21.0 redesign chips).
     var phoneFilter by remember { mutableStateOf("WATCHING") }
-    var phoneSort by remember { mutableStateOf("recent") }
+    var phoneSort by remember {
+        mutableStateOf(
+            com.xanyme.app.ui.theme.AppearanceStore.librarySort
+        )
+    }
     val statusGroups = listOf(
         Triple("WATCHING", "Watching", watching),
         Triple("PLANNING", "Watchlist", watchlist),
@@ -298,7 +313,11 @@ fun LibraryScreen(
         Triple("ON_HOLD", "On hold", onHold),
         Triple("DROPPED", "Dropped", dropped)
     )
-    val selectedEntries = statusGroups.firstOrNull { it.first == selectedStatus }?.third ?: watching
+    val selectedEntries = sortLibraryEntries(
+        statusGroups.firstOrNull { it.first == selectedStatus }?.third
+            ?: watching,
+        com.xanyme.app.ui.theme.AppearanceStore.librarySort
+    )
 
     val rememberedFocusKey = remember { TvFocusMemory.lastDetailsId }
     val cardKeysInOrder = if (isTv) {
@@ -493,13 +512,9 @@ fun LibraryScreen(
             "DROPPED" -> dropped
             else -> library
         }
-        val shownEntries = when (phoneSort) {
-            "az" -> baseEntries.sortedBy { it.title.lowercase() }
-            "score" -> baseEntries.sortedByDescending { it.score ?: 0 }
-            else -> baseEntries.sortedByDescending {
-                maxOf(it.updatedAt, it.lastWatched)
-            }
-        }
+        val shownEntries = sortLibraryEntries(baseEntries, phoneSort)
+        val phoneGrid =
+            com.xanyme.app.ui.theme.AppearanceStore.libraryView == "grid"
         val libContext = LocalContext.current
         var aniTick by remember { mutableStateOf(0) }
         var aniPanelOpen by remember { mutableStateOf(false) }
@@ -560,7 +575,7 @@ fun LibraryScreen(
                         Text(
                             if (aniSignedIn) "AniList · two-way sync"
                             else "Connect AniList",
-                            color = Color.White, fontSize = 15.sp,
+                            color = com.xanyme.app.ui.components.Pack.Text, fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
@@ -621,16 +636,21 @@ fun LibraryScreen(
                             modifier = Modifier.height(32.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(
-                                    if (phoneSort == key) Color.White.copy(alpha = 0.20f)
+                                    if (phoneSort == key) com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.20f)
                                     else Color.Transparent
                                 )
-                                .clickable { phoneSort = key }
+                                .clickable {
+                                    phoneSort = key
+                                    com.xanyme.app.ui.theme
+                                        .AppearanceStore
+                                        .setLibrarySort(libContext, key)
+                                }
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 label,
-                                color = if (phoneSort == key) Color.White
+                                color = if (phoneSort == key) com.xanyme.app.ui.components.Pack.Text
                                 else com.xanyme.app.ui.components.Pack.Muted,
                                 fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
                                 maxLines = 1, softWrap = false
@@ -656,10 +676,56 @@ fun LibraryScreen(
                     )
                 }
             }
+            if (phoneGrid) {
+                itemsIndexed(
+                    shownEntries.chunked(3),
+                    key = { i, _ -> "libgrid-$i" }
+                ) { _, rowEntries ->
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val cellW = (maxWidth - 24.dp) / 3
+                        Row(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowEntries.forEach { e ->
+                                PosterCard(
+                                    media = Media(
+                                        id = e.mediaId,
+                                        title = MediaTitle(
+                                            english = e.title
+                                        ),
+                                        coverImage = CoverImage(
+                                            large = e.coverUrl
+                                        ),
+                                        episodes = e.totalEpisodes,
+                                        averageScore = e.score
+                                    ),
+                                    width = cellW,
+                                    height = cellW * 1.5f,
+                                    onClick = { openEntry(e) },
+                                    onLongClick = { actionEntry = e },
+                                    badge = if (
+                                        e.mediaId in newEpisodeIds
+                                    ) {
+                                        "NEW"
+                                    } else {
+                                        null
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
             itemsIndexed(shownEntries, key = { _, e -> e.mediaId }) { _, e ->
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(
+                            RoundedCornerShape(
+                                com.xanyme.app.ui.theme.AppearanceStore
+                                    .cardRoundnessDp.dp
+                            )
+                        )
                         .background(com.xanyme.app.ui.components.Pack.Card)
                         .combinedClickable(
                             onClick = { openEntry(e) },
@@ -676,7 +742,13 @@ fun LibraryScreen(
                             contentDescription = e.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.width(72.dp).height(104.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(
+                                    RoundedCornerShape(
+                                        com.xanyme.app.ui.theme
+                                            .AppearanceStore
+                                            .cardRoundnessDp.dp
+                                    )
+                                )
                                 .background(com.xanyme.app.ui.components.Pack.Card2)
                         )
                         if (e.mediaId in newEpisodeIds) {
@@ -693,22 +765,29 @@ fun LibraryScreen(
                         }
                     }
                     Column(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
-                        Text(e.title, color = Color.White, fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold, lineHeight = 19.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (com.xanyme.app.ui.theme.AppearanceStore
+                                .cardTitle
+                        ) {
+                            Text(e.title, color = com.xanyme.app.ui.components.Pack.Text, fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold, lineHeight = 19.sp,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                         Text(
                             filters.firstOrNull { it.first == e.status }?.second
                                 ?: e.status,
                             color = com.xanyme.app.ui.components.Pack.Muted,
                             fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp)
                         )
+                        if (com.xanyme.app.ui.theme.AppearanceStore
+                                .cardEpisodes
+                        ) {
                         Row(
                             modifier = Modifier.padding(top = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 "Ep ${e.watchedEpisode}",
-                                color = Color.White, fontSize = 13.sp,
+                                color = com.xanyme.app.ui.components.Pack.Text, fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
@@ -723,10 +802,11 @@ fun LibraryScreen(
                             })?.let { sc ->
                                 Text(
                                     "   ★ ${"%.1f".format(sc / 10.0)}",
-                                    color = Color.White.copy(alpha = 0.8f),
+                                    color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.8f),
                                     fontSize = 13.sp, fontWeight = FontWeight.SemiBold
                                 )
                             }
+                        }
                         }
                         val total = e.totalEpisodes ?: 0
                         if (total > 0) {
@@ -734,7 +814,7 @@ fun LibraryScreen(
                                 modifier = Modifier.fillMaxWidth()
                                     .padding(top = 8.dp).height(6.dp)
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.20f))
+                                    .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.20f))
                             ) {
                                 Box(
                                     modifier = Modifier.fillMaxWidth(
@@ -761,6 +841,7 @@ fun LibraryScreen(
                     }
                 }
             }
+            }
             if (history.isNotEmpty() && phoneFilter == "ALL") {
                 item {
                     com.xanyme.app.ui.components.MobileSectionTitle(
@@ -774,7 +855,7 @@ fun LibraryScreen(
                         history.take(20).forEach { h ->
                             Text(
                                 text = "${h.title}  •  Episode ${h.episode}",
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.85f),
                                 fontSize = 14.5.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth()
@@ -1033,6 +1114,103 @@ private fun TvLibraryContent(
             }
             return@Column
         }
+        // List view (1.22.7): same entries/gates/doors, one
+        // compact row each. Default stays the grid.
+        if (com.xanyme.app.ui.theme.AppearanceStore.libraryView ==
+            "list"
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = du(12f), bottom = du(40f)
+                ),
+                verticalArrangement = Arrangement.spacedBy(du(10f))
+            ) {
+                items(entries, key = { e -> e.mediaId }) { e ->
+                    val cellGate = remember(e.mediaId) { FocusGate() }
+                    DisposableEffect(cellGate) {
+                        if (cardFocusGates[e.mediaId] == null) {
+                            cardFocusGates[e.mediaId] = cellGate
+                        }
+                        onDispose {
+                            if (cardFocusGates[e.mediaId] == cellGate) {
+                                cardFocusGates.remove(e.mediaId)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .focusGate(cellGate)
+                            .onFocusChanged { state ->
+                                if (state.isFocused) onCardFocused(e)
+                            }
+                            .tvFloatFocus(1.02f)
+                            .clip(
+                                RoundedCornerShape(
+                                    com.xanyme.app.ui.theme
+                                        .AppearanceStore
+                                        .cardRoundnessDp.dp
+                                )
+                            )
+                            .background(TvColors.Card)
+                            .combinedClickable(
+                                onClick = { onClick(e) },
+                                onLongClick = { onLongClick(e) }
+                            )
+                            .padding(du(10f)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(
+                                LocalContext.current
+                            ).data(e.coverUrl.orEmpty())
+                                .crossfade(false).build(),
+                            contentDescription = e.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.width(du(54f))
+                                .height(du(76f))
+                                .clip(
+                                    RoundedCornerShape(
+                                        com.xanyme.app.ui.theme
+                                            .AppearanceStore
+                                            .cardRoundnessDp.dp
+                                    )
+                                )
+                                .background(TvColors.Surface2)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f)
+                                .padding(start = du(16f))
+                        ) {
+                            if (com.xanyme.app.ui.theme
+                                    .AppearanceStore.cardTitle
+                            ) {
+                                Text(
+                                    e.title, color = TvColors.Text,
+                                    fontSize = su(17f),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (com.xanyme.app.ui.theme
+                                    .AppearanceStore.cardEpisodes
+                            ) {
+                                Text(
+                                    "Ep ${e.watchedEpisode}" +
+                                        " / ${e.totalEpisodes ?: "?"}",
+                                    color = TvColors.Secondary,
+                                    fontSize = su(14f),
+                                    modifier = Modifier
+                                        .padding(top = du(4f))
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
         // Grid: padding L40 T12 R40 B40, cross spacing 18u, main
         // spacing 22u; columns by the one column rule.
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -1129,7 +1307,9 @@ internal fun TvMediaPosterCell(
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val posterShape = RoundedCornerShape(du(12f))
+    val posterShape = RoundedCornerShape(
+        com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp
+    )
     Column(
         modifier = Modifier
             .width(du(cellWidthU))
@@ -1178,21 +1358,43 @@ internal fun TvMediaPosterCell(
                 ) {
                     Text(
                         chipText,
-                        color = TvColors.Text,
+                        // Black pill in both themes: white words.
+                        color = androidx.compose.ui.graphics.Color.White,
                         fontSize = su(9f),
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
         }
-        Spacer(modifier = Modifier.height(du(10f)))
-        Text(
-            text = media.titleText(),
-            color = TvColors.Secondary,
-            fontSize = su(14f),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle ||
+            (com.xanyme.app.ui.theme.AppearanceStore.cardEpisodes &&
+                media.episodes != null)
+        ) {
+            Spacer(modifier = Modifier.height(du(10f)))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
+                    Text(
+                        text = media.titleText(),
+                        color = TvColors.Secondary,
+                        fontSize = su(14f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (com.xanyme.app.ui.theme.AppearanceStore
+                        .cardEpisodes && media.episodes != null
+                ) {
+                    Text(
+                        text = "${media.episodes} Ep",
+                        color = TvColors.Tertiary,
+                        fontSize = su(12f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, softWrap = false
+                    )
+                }
+            }
+        }
     }
 }

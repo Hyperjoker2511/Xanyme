@@ -209,6 +209,10 @@ fun TvShell(
         // every TvMotion spec (Worker C's object) to snap/short
         // fades. Both writes are side effects, not composition
         // state, so they ride SideEffect.
+        // Read in composition so toggling the setting
+        // recomposes the shell and re-runs the SideEffect.
+        val reduceAnimations =
+            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
         SideEffect {
             TvWindowInfo.current = window
             val animatorScale = runCatching {
@@ -218,7 +222,7 @@ fun TvShell(
                     1f
                 )
             }.getOrDefault(1f)
-            TvMotion.reduced = animatorScale == 0f
+            TvMotion.reduced = animatorScale == 0f || reduceAnimations
         }
         // ONE window entry per cold start, beside the install
         // self-test's results in Diagnostics, so a size report

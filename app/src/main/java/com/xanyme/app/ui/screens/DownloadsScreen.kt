@@ -443,7 +443,7 @@ private fun DownloadsPhone(
                 }
                 Column(modifier = Modifier.padding(start = 14.dp)) {
                     Text(storageLine,
-                        color = androidx.compose.ui.graphics.Color.White,
+                        color = com.xanyme.app.ui.components.Pack.Text,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold, lineHeight = 20.sp)
                     Text(
@@ -491,7 +491,7 @@ private fun DownloadsPhone(
         if (active.isNotEmpty()) {
             item {
                 Text("In progress",
-                    color = androidx.compose.ui.graphics.Color.White,
+                    color = com.xanyme.app.ui.components.Pack.Text,
                     fontSize = 17.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 8.dp))
             }
@@ -508,7 +508,7 @@ private fun DownloadsPhone(
         if (done.isNotEmpty()) {
             item {
                 Text("Ready to watch offline",
-                    color = androidx.compose.ui.graphics.Color.White,
+                    color = com.xanyme.app.ui.components.Pack.Text,
                     fontSize = 17.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 8.dp))
             }
@@ -557,7 +557,7 @@ private fun DownloadPhoneCard(
                         modifier = Modifier.size(36.dp)
                             .clip(RoundedCornerShape(50))
                             .background(
-                                androidx.compose.ui.graphics.Color.White
+                                com.xanyme.app.ui.components.Pack.Text
                                     .copy(alpha = 0.9f)
                             ),
                         contentAlignment = Alignment.Center
@@ -570,14 +570,14 @@ private fun DownloadPhoneCard(
             }
             Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(item.title,
-                    color = androidx.compose.ui.graphics.Color.White,
+                    color = com.xanyme.app.ui.components.Pack.Text,
                     fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Text(
                     "Episode ${item.episodeNumber}" +
                         (item.episodeTitle.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-                    color = androidx.compose.ui.graphics.Color.White
+                    color = com.xanyme.app.ui.components.Pack.Text
                         .copy(alpha = 0.7f),
                     fontSize = 12.5.sp, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,

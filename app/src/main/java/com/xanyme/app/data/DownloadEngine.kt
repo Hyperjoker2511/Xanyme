@@ -310,7 +310,7 @@ object DownloadEngine {
                                 sourceName = out.sourceName,
                                 videoUrl = link.url,
                                 headers = link.headers.entries.map { it.key to it.value },
-                                subtitleTracks = link.subtitleUrls.entries.map { it.key to it.value },
+                                subtitleTracks = link.subtitleUrls,
                                 resolution = parseQuality(link.quality)
                             )
                         )
@@ -974,7 +974,7 @@ object DownloadEngine {
                         sourceName = out.sourceName,
                         videoUrl = link.url,
                         headers = link.headers.entries.map { it.key to it.value },
-                        subtitleTracks = link.subtitleUrls.entries.map { it.key to it.value },
+                        subtitleTracks = link.subtitleUrls,
                         resolution = parseQuality(link.quality)
                     )
                 }

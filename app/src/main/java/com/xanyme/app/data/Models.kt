@@ -157,15 +157,18 @@ data class SourceInfo(
 // A playable video link from a source
 data class VideoLink(
     val url: String,
-    val quality: String,     // e.g. "1080p", "720p", "Auto"
+    val quality: String,     // raw source title, e.g. "SUB HD-2"
     val headers: Map<String, String> = emptyMap(),
-    val subtitleUrls: Map<String, String> = emptyMap(), // lang -> url (soft subs)
-    // Separate audio files the source offers for this video (the
-    // extension Video model's audioTracks — usually dub audio).
-    // lang -> url, in the source's own order. Dropped on the floor
-    // up to 1.1.5; the player now merges the chosen one into
-    // playback and offers the rest in its track sheet (1.1.6).
-    val audioUrls: Map<String, String> = emptyMap(),
-    val hardSubbed: Boolean = false
+    // (lang, url) soft-sub files, source order. A LIST, not a
+    // map (1.22.7): the old lang->url map silently collapsed
+    // same-language tracks (last won) while duplicates showed.
+    val subtitleUrls: List<Pair<String, String>> = emptyList(),
+    // Separate audio files (usually dub), same list shape.
+    val audioUrls: List<Pair<String, String>> = emptyList(),
+    val hardSubbed: Boolean = false,
+    // Sub-type parsed from the source's server title (1.22.7):
+    // "hard" / "dub" / "soft" / "" (source didn't say).
+    val subType: String = "",
+    val resolution: Int? = null
 )
 

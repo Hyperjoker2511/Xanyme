@@ -52,13 +52,36 @@ object AccentStore {
         AccentPreset("Teal", Color(0xFF2DD4BF)),
         AccentPreset("Green", Color(0xFF4ADE80)),
         AccentPreset("Amber", Color(0xFFFBBF24)),
-        AccentPreset("Rose", Color(0xFFFB7185))
+        AccentPreset("Rose", Color(0xFFFB7185)),
+        // Monochrome (1.22.7): grey accent, no colour cast.
+        AccentPreset("Monochrome", Color(0xFFB8B8BE))
     )
 
     /** The default — White (owner ruling, 2026-12-02). */
     val defaultPreset: AccentPreset = presets.first()
 
-    var current: AccentPreset by mutableStateOf(defaultPreset)
+    private var picked: AccentPreset by mutableStateOf(defaultPreset)
+
+    /**
+     * The effective preset. In Light theme the pale presets
+     * (White default, Monochrome) would vanish on light
+     * surfaces — white buttons on a white page (doubt review).
+     * They darken to near-black / mid-grey while light is
+     * active; the picked NAME never changes, and Dark restores
+     * the exact shipped colour (switch-back).
+     */
+    var current: AccentPreset
+        get() {
+            if (AppearanceStore.darkActive) return picked
+            return when (picked.name) {
+                "White" -> picked.copy(color = Color(0xFF141419))
+                "Monochrome" -> picked.copy(color = Color(0xFF5A5A62))
+                else -> picked
+            }
+        }
+        set(value) {
+            picked = value
+        }
 
     /** Readable text/icon colour on the current accent
      *  (1.22.6): every preset is light, so near-black; the

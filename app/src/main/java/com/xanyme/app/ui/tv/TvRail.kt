@@ -336,7 +336,11 @@ private fun RailItem(
         label = "railPillFill"
     )
     val iconTint by animateColorAsState(
-        targetValue = if (lit) AccentStore.onColor else Color.White.copy(alpha = 0.62f),
+        targetValue = if (lit) {
+            AccentStore.onColor
+        } else {
+            com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.62f)
+        },
         animationSpec = if (focused) {
             TvMotion.enter(TvMotion.Duration.Focus)
         } else {

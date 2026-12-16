@@ -445,9 +445,9 @@ private fun PhoneHistory(
                     onValueChange = { query = it },
                     singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(
-                        color = Color.White, fontSize = 15.sp
+                        color = com.xanyme.app.ui.components.Pack.Text, fontSize = 15.sp
                     ),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(com.xanyme.app.ui.components.Pack.Text),
                     decorationBox = { inner ->
                         Box(modifier = Modifier.padding(start = 10.dp)) {
                             if (query.isEmpty()) {
@@ -559,11 +559,11 @@ private fun PhoneHistory(
                         }
                     }
                     Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
-                        Text(entry.title, color = Color.White, fontSize = 14.5.sp,
+                        Text(entry.title, color = com.xanyme.app.ui.components.Pack.Text, fontSize = 14.5.sp,
                             fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         Text("Episode ${entry.episode}",
-                            color = Color.White.copy(alpha = 0.7f),
+                            color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.7f),
                             fontSize = 12.5.sp, maxLines = 1,
                             modifier = Modifier.padding(top = 2.dp))
                         Text(
@@ -579,7 +579,7 @@ private fun PhoneHistory(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
-                    Text("✕", color = Color.White.copy(alpha = 0.5f),
+                    Text("✕", color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.5f),
                         fontSize = 17.sp,
                         modifier = Modifier.clickable { onRemove(entry) }
                             .padding(10.dp))
@@ -591,7 +591,7 @@ private fun PhoneHistory(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { clearOpen = false },
             containerColor = Color(0xFF1B1B20),
-            title = { Text("Clear all history?", color = Color.White) },
+            title = { Text("Clear all history?", color = com.xanyme.app.ui.components.Pack.Text) },
             text = {
                 Text(
                     "This removes your watch record on this phone. " +
@@ -607,7 +607,7 @@ private fun PhoneHistory(
             dismissButton = {
                 androidx.compose.material3.TextButton(
                     onClick = { clearOpen = false }
-                ) { Text("Keep it", color = Color.White) }
+                ) { Text("Keep it", color = com.xanyme.app.ui.components.Pack.Text) }
             }
         )
     }
