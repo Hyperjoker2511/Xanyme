@@ -463,6 +463,7 @@ fun HomeScreen(
     // its skeleton instead of vanishing while it waits its
     // turn in the staged queue (see HomeLoads).
     var pendingRows by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var failedRows by remember { mutableStateOf<Set<String>>(emptySet()) }
     var continueItems by remember { mutableStateOf(HomeStateCache.continueItems) }
     // Whether the Continue Watching load has settled
     // (1.14.0): TvHomeScreen needs it to tell a still-loading
@@ -520,6 +521,51 @@ fun HomeScreen(
     // on landing, so the screen settles early and the work
     // (and the image burst) spreads out. The error flag
     // keeps its meaning: all three primaries empty.
+    val rowRetryScope = rememberCoroutineScope()
+    fun publishDeferred(key: String, items: List<Media>) {
+        when (key) {
+            HomeLoads.KEY_UPCOMING -> {
+                upcoming = items; HomeStateCache.upcoming = items
+            }
+            HomeLoads.KEY_RECOMMEND -> {
+                recommendations = items; HomeStateCache.recommendations = items
+            }
+            else -> {
+                val genre = key.removePrefix(HomeLoads.GENRE_KEY_PREFIX)
+                genreRows = (genreRows.filter { it.first != genre } + (genre to items))
+                    .sortedBy { HOME_GENRES.indexOf(it.first) }
+                HomeStateCache.genreRows = genreRows
+            }
+        }
+    }
+    fun retryRow(key: String) {
+        if (key in pendingRows) return
+        failedRows = failedRows - key
+        pendingRows = pendingRows + key
+        rowRetryScope.launch {
+            val items = try {
+                withTimeoutOrNull(HomeLoads.ROW_TIMEOUT_MS) {
+                    when (key) {
+                        HomeLoads.KEY_UPCOMING -> loadUpcoming()
+                        HomeLoads.KEY_RECOMMEND -> loadRecommendations()
+                        else -> loadGenre(
+                            key.removePrefix(HomeLoads.GENRE_KEY_PREFIX)
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            pendingRows = pendingRows - key
+            if (items.isNullOrEmpty()) {
+                failedRows = failedRows + key
+            } else {
+                publishDeferred(key, items)
+            }
+        }
+    }
     LaunchedEffect(reloadKey) {
         // 1.17.9: a fresh cache IS this visit's data — the
         // states above already hold it, so the staged load
@@ -536,6 +582,7 @@ fun HomeScreen(
         HomeStateCache.deferredComplete = false
         loading = true; error = false
         pendingRows = HomeLoads.deferredRowKeys()
+        failedRows = emptySet()
         try {
             val allPrimaryEmpty = HomeLoads.runStaged(
                 primaries = listOf(
@@ -557,22 +604,8 @@ fun HomeScreen(
                         else -> { popularSeason = items; HomeStateCache.popularSeason = items }
                     }
                 },
-                onDeferred = { key, items ->
-                    when (key) {
-                        HomeLoads.KEY_UPCOMING -> {
-                            upcoming = items; HomeStateCache.upcoming = items
-                        }
-                        HomeLoads.KEY_RECOMMEND -> {
-                            recommendations = items; HomeStateCache.recommendations = items
-                        }
-                        else -> {
-                            val genre = key.removePrefix(HomeLoads.GENRE_KEY_PREFIX)
-                            genreRows = (genreRows.filter { it.first != genre } + (genre to items))
-                                .sortedBy { HOME_GENRES.indexOf(it.first) }
-                            HomeStateCache.genreRows = genreRows
-                        }
-                    }
-                },
+                onDeferred = { key, items -> publishDeferred(key, items) },
+                onDeferredFailed = { key -> failedRows = failedRows + key },
                 onPending = { pendingRows = it },
                 onPrimariesSettled = { settledAllEmpty ->
                     error = settledAllEmpty
@@ -752,6 +785,8 @@ fun HomeScreen(
                 recommendations = recommendations,
                 genreRows = genreRows,
                 pendingRows = pendingRows,
+                failedRows = failedRows,
+                onRetryRow = { retryRow(it) },
                 continueItems = continueItems,
                 cwLoaded = cwLoaded,
                 loading = loading,
@@ -1212,13 +1247,18 @@ internal object HomeLoads {
      * have all landed — before the deferred queue starts —
      * so the caller can drop its loading state early.
      */
+    /** Per-row deadline (1.22.10): a hung AniList call can
+     *  never shimmer forever or block the other rows. */
+    const val ROW_TIMEOUT_MS = 15_000L
+
     suspend fun runStaged(
         primaries: List<suspend () -> List<Media>>,
         deferred: List<Pair<String, suspend () -> List<Media>>>,
         onPrimary: (Int, List<Media>) -> Unit,
         onDeferred: (String, List<Media>) -> Unit,
         onPending: (Set<String>) -> Unit,
-        onPrimariesSettled: (Boolean) -> Unit
+        onPrimariesSettled: (Boolean) -> Unit,
+        onDeferredFailed: (String) -> Unit = {}
     ): Boolean {
         val pending = deferred.map { it.first }.toMutableSet()
         onPending(pending.toSet())
@@ -1226,7 +1266,8 @@ internal object HomeLoads {
             primaries.mapIndexed { index, load ->
                 async {
                     val items = try {
-                        load()
+                        withTimeoutOrNull(ROW_TIMEOUT_MS) { load() }
+                            ?: emptyList()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -1239,17 +1280,30 @@ internal object HomeLoads {
         }
         val allEmpty = primaryResults.all { it.isEmpty() }
         onPrimariesSettled(allEmpty)
-        for ((key, load) in deferred) {
-            val items = try {
-                load()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                emptyList()
-            }
-            onDeferred(key, items)
-            pending.remove(key)
-            onPending(pending.toSet())
+        // Rows load INDEPENDENTLY (1.22.10): one slow or
+        // hung row never blocks the rest; each publishes
+        // or fails honestly on its own deadline.
+        coroutineScope {
+            deferred.map { (key, load) ->
+                async {
+                    val items = try {
+                        withTimeoutOrNull(ROW_TIMEOUT_MS) { load() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (items.isNullOrEmpty()) {
+                        onDeferredFailed(key)
+                    } else {
+                        onDeferred(key, items)
+                    }
+                    synchronized(pending) {
+                        pending.remove(key)
+                        onPending(pending.toSet())
+                    }
+                }
+            }.map { it.await() }
         }
         return allEmpty
     }
@@ -1353,6 +1407,8 @@ private fun TvHomeScreen(
     recommendations: List<Media>,
     genreRows: List<Pair<String, List<Media>>>,
     pendingRows: Set<String>,
+    failedRows: Set<String> = emptySet(),
+    onRetryRow: (String) -> Unit = {},
     continueItems: List<Pair<Media, WatchProgress>>,
     cwLoaded: Boolean,
     loading: Boolean,
@@ -2529,6 +2585,10 @@ private fun TvHomeScreen(
                                     )
                                     }
                                     }
+                                }
+                            } else if (key in failedRows && key !in pendingRows) {
+                                item(key = "row-$key-error") {
+                                    TvRowError(title = title, onRetry = { onRetryRow(key) })
                                 }
                             } else if (loading || key in pendingRows) {
                                 item(key = "row-$key-skeleton") {
@@ -4273,6 +4333,39 @@ private fun TvContinueWatchingCard(
  * list is in flight: the real section title + shimmering
  * card skeletons. Never focusable.
  */
+@Composable
+@Composable
+private fun TvRowError(title: String, onRetry: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.padding(horizontal = du(28f), vertical = du(10f))) {
+        Text(title, color = Color.White, fontSize = su(18f), fontWeight = FontWeight.Bold)
+        Text(
+            "Couldn't load this row. Check the connection and try again.",
+            color = Color.White.copy(alpha = 0.72f),
+            fontSize = su(14f),
+            modifier = Modifier.padding(top = du(4f))
+        )
+        Box(
+            modifier = Modifier
+                .padding(top = du(10f))
+                .clip(RoundedCornerShape(du(24f)))
+                .background(
+                    if (focused) Color.White else Color.White.copy(alpha = 0.14f)
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .clickable { onRetry() }
+                .padding(horizontal = du(22f), vertical = du(10f))
+        ) {
+            Text(
+                "Retry",
+                color = if (focused) Color(0xFF0B0B10) else Color.White,
+                fontSize = su(15f),
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
 @Composable
 private fun TvSkeletonRow(
     title: String,
