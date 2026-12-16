@@ -70,6 +70,10 @@ interface AniListService {
 
     @POST("/")
     suspend fun recommendations(@Body body: GraphQlRequest): GraphQlResponse<RecommendationPageWrapper>
+
+    @POST("/")
+    suspend fun raw(@Body body: GraphQlRequest):
+        GraphQlResponse<com.google.gson.JsonObject>
 }
 
 private const val MEDIA_FIELDS = """
@@ -204,6 +208,87 @@ object AniListApi {
                 .distinctBy { it.id }
                 .take(perPage)
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * ALL Home rows in ONE GraphQL request (1.22.10 speed):
+     * aliases run server-side in parallel and cost ONE
+     * rate-gate token, replacing 11 spaced requests
+     * (2.1 s apart = 23 s before the last row could even
+     * start — the owner's "trending last, next never
+     * loads"). Light card fields only (no description /
+     * trailer payload) so low-memory boxes decode less.
+     * Null = failed; caller falls back to staged loads.
+     * Keys: trending/airing/season/upcoming/recommend/
+     * genre:<name>.
+     */
+    suspend fun homeRows(genres: List<String>): Map<String, List<Media>>? {
+        val (season, year) = currentSeason()
+        val (nextSeason, nextYear) = when (season) {
+            "WINTER" -> "SPRING" to year
+            "SPRING" -> "SUMMER" to year
+            "SUMMER" -> "FALL" to year
+            else -> "WINTER" to year + 1
+        }
+        val fields = """
+            id idMal title { romaji english native }
+            coverImage { large extraLarge } bannerImage
+            averageScore genres episodes status format
+            season seasonYear isAdult
+            nextAiringEpisode { airingAt episode }
+        """
+        fun page(alias: String, args: String) =
+            "$alias: Page(page: 1, perPage: 12) { media(type: ANIME, isAdult: false, $args) { $fields } }"
+        val genrePages = genres.mapIndexed { i, g ->
+            page("g$i", "genre: \"$g\", sort: POPULARITY_DESC")
+        }.joinToString("\n")
+        val q = """
+            query {
+                ${page("trending", "sort: TRENDING_DESC")}
+                ${page("airing", "status: RELEASING, sort: SCORE_DESC")}
+                ${page("season", "season: $season, seasonYear: $year, sort: POPULARITY_DESC")}
+                ${page("upcoming", "season: $nextSeason, seasonYear: $nextYear, status: NOT_YET_RELEASED, sort: POPULARITY_DESC")}
+                recommend: Page(page: 1, perPage: 12) {
+                    recommendations(sort: RATING_DESC) {
+                        mediaRecommendation { $fields }
+                    }
+                }
+                $genrePages
+            }
+        """
+        return runCatching {
+            AniListRateGate.shared.acquire()
+            val data = service.raw(GraphQlRequest(q)).data
+                ?: return@runCatching null
+            fun mediaList(alias: String): List<Media> {
+                val arr = data.getAsJsonObject(alias)
+                    ?.getAsJsonArray("media") ?: return emptyList()
+                return arr.mapNotNull {
+                    runCatching {
+                        gson.fromJson(it, Media::class.java)
+                    }.getOrNull()
+                }
+            }
+            val out = mutableMapOf<String, List<Media>>()
+            out["trending"] = mediaList("trending")
+            out["airing"] = mediaList("airing")
+            out["season"] = mediaList("season")
+            out["upcoming"] = mediaList("upcoming")
+            val recArr = data.getAsJsonObject("recommend")
+                ?.getAsJsonArray("recommendations")
+            out["recommend"] = recArr?.mapNotNull { el ->
+                runCatching {
+                    gson.fromJson(
+                        el.asJsonObject.get("mediaRecommendation"),
+                        Media::class.java
+                    )
+                }.getOrNull()
+            }?.distinctBy { it.id }?.take(12) ?: emptyList()
+            genres.forEachIndexed { i, g ->
+                out["genre:$g"] = mediaList("g$i")
+            }
+            if (out.values.all { it.isEmpty() }) null else out
+        }.getOrNull()
     }
 
     suspend fun browse(

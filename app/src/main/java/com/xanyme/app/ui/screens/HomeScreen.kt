@@ -584,6 +584,52 @@ fun HomeScreen(
         pendingRows = HomeLoads.deferredRowKeys()
         failedRows = emptySet()
         try {
+            // Fast path (1.22.10): all rows in ONE AniList
+            // request. Only when it fails does the staged
+            // per-row load below run.
+            val fast = withTimeoutOrNull(20_000L) {
+                com.xanyme.app.data.AniListApi.homeRows(HOME_GENRES)
+            }
+            if (fast != null) {
+                trending = fast["trending"].orEmpty()
+                topAiring = fast["airing"].orEmpty()
+                popularSeason = fast["season"].orEmpty()
+                HomeStateCache.trending = trending
+                HomeStateCache.topAiring = topAiring
+                HomeStateCache.popularSeason = popularSeason
+                publishDeferred(
+                    HomeLoads.KEY_UPCOMING,
+                    fast[HomeLoads.KEY_UPCOMING].orEmpty()
+                )
+                publishDeferred(
+                    HomeLoads.KEY_RECOMMEND,
+                    fast[HomeLoads.KEY_RECOMMEND].orEmpty()
+                )
+                HOME_GENRES.forEach { genre ->
+                    val items = fast[HomeLoads.genreRowKey(genre)].orEmpty()
+                    if (items.isEmpty()) {
+                        failedRows = failedRows + HomeLoads.genreRowKey(genre)
+                    } else {
+                        publishDeferred(HomeLoads.genreRowKey(genre), items)
+                    }
+                }
+                if (upcoming.isEmpty()) {
+                    failedRows = failedRows + HomeLoads.KEY_UPCOMING
+                }
+                if (recommendations.isEmpty()) {
+                    failedRows = failedRows + HomeLoads.KEY_RECOMMEND
+                }
+                val allEmpty = trending.isEmpty() &&
+                    topAiring.isEmpty() && popularSeason.isEmpty()
+                error = allEmpty
+                loading = false
+                pendingRows = emptySet()
+                HomeStateCache.primariesLoaded = true
+                HomeStateCache.allPrimaryEmpty = allEmpty
+                HomeStateCache.loadedAtMs = System.currentTimeMillis()
+                HomeStateCache.deferredComplete = true
+                return@LaunchedEffect
+            }
             val allPrimaryEmpty = HomeLoads.runStaged(
                 primaries = listOf(
                     { loadTrending() },
