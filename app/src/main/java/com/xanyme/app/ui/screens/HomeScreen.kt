@@ -422,17 +422,19 @@ fun HomeScreen(
     // behaviour is unchanged in effect. Top Rated's seam is
     // GONE in 1.14.0 (spec §4.2): the load, the state and
     // the row leave Home on both faces.
-    loadTrending: suspend () -> List<Media> = { AniListApi.trending(1, 12) },
-    loadTopAiring: suspend () -> List<Media> = { AniListApi.topAiring(1, 12) },
-    loadPopularSeason: suspend () -> List<Media> = { AniListApi.popularThisSeason(1, 12) },
+    // Outcome-honest seams (fresh review): null = row
+    // FAILED, empty = AniList answered with no rows.
+    loadTrending: suspend () -> List<Media>? = { AniListApi.trendingDetailed(1, 12) },
+    loadTopAiring: suspend () -> List<Media>? = { AniListApi.topAiringDetailed(1, 12) },
+    loadPopularSeason: suspend () -> List<Media>? = { AniListApi.popularThisSeasonDetailed(1, 12) },
     // 1.17.0 (Home v2): the full AniList row set's seams, in
     // the same injectable shape. The genre seam is guarded
     // per genre at the load site (a genre failure lands as
     // an empty row, never as Home's error state — the error
     // flag stays driven by the original three, below).
-    loadUpcoming: suspend () -> List<Media> = { AniListApi.upcoming(1, 12) },
-    loadRecommendations: suspend () -> List<Media> = { AniListApi.recommendations(12) },
-    loadGenre: suspend (String) -> List<Media> = { g -> AniListApi.byGenre(g, 1, 12) },
+    loadUpcoming: suspend () -> List<Media>? = { AniListApi.upcomingDetailed(1, 12) },
+    loadRecommendations: suspend () -> List<Media>? = { AniListApi.recommendationsDetailed(12) },
+    loadGenre: suspend (String) -> List<Media>? = { g -> AniListApi.byGenreDetailed(g, 1, 12) },
     loadMediaById: suspend (Int) -> Media? = { id -> AniListApi.mediaById(id) }
 ) {
     // TV-class hardening: MainActivity decides isTv from the UI mode
@@ -524,6 +526,15 @@ fun HomeScreen(
     val rowRetryScope = rememberCoroutineScope()
     fun publishDeferred(key: String, items: List<Media>) {
         when (key) {
+            "trending" -> {
+                trending = items; HomeStateCache.trending = items
+            }
+            "airing" -> {
+                topAiring = items; HomeStateCache.topAiring = items
+            }
+            "season" -> {
+                popularSeason = items; HomeStateCache.popularSeason = items
+            }
             HomeLoads.KEY_UPCOMING -> {
                 upcoming = items; HomeStateCache.upcoming = items
             }
@@ -546,6 +557,9 @@ fun HomeScreen(
             val items = try {
                 withTimeoutOrNull(HomeLoads.ROW_TIMEOUT_MS) {
                     when (key) {
+                        "trending" -> loadTrending()
+                        "airing" -> loadTopAiring()
+                        "season" -> loadPopularSeason()
                         HomeLoads.KEY_UPCOMING -> loadUpcoming()
                         HomeLoads.KEY_RECOMMEND -> loadRecommendations()
                         else -> loadGenre(
@@ -559,7 +573,9 @@ fun HomeScreen(
                 null
             }
             pendingRows = pendingRows - key
-            if (items.isNullOrEmpty()) {
+            // Empty is empty (publish it, row rests);
+            // only null/timeout is a failure with Retry.
+            if (items == null) {
                 failedRows = failedRows + key
             } else {
                 publishDeferred(key, items)
@@ -585,40 +601,36 @@ fun HomeScreen(
         failedRows = emptySet()
         try {
             // Fast path (1.22.10): all rows in ONE AniList
-            // request. Only when it fails does the staged
-            // per-row load below run.
-            val fast = withTimeoutOrNull(20_000L) {
+            // request, 15 s deadline like every row (fresh
+            // review: was 20 s). Partial alias failures
+            // publish the good rows and mark only the
+            // failed rows for Retry — no whole-home
+            // fallback for one bad alias. Only a whole-
+            // request failure runs the bounded staged load
+            // below (total Home load <= 15 + 30 s).
+            val fast = withTimeoutOrNull(HomeLoads.ROW_TIMEOUT_MS) {
                 com.xanyme.app.data.AniListApi.homeRows(HOME_GENRES)
             }
             if (fast != null) {
-                trending = fast["trending"].orEmpty()
-                topAiring = fast["airing"].orEmpty()
-                popularSeason = fast["season"].orEmpty()
-                HomeStateCache.trending = trending
-                HomeStateCache.topAiring = topAiring
-                HomeStateCache.popularSeason = popularSeason
+                val rows = fast.rows
+                publishDeferred("trending", rows["trending"].orEmpty())
+                publishDeferred("airing", rows["airing"].orEmpty())
+                publishDeferred("season", rows["season"].orEmpty())
                 publishDeferred(
                     HomeLoads.KEY_UPCOMING,
-                    fast[HomeLoads.KEY_UPCOMING].orEmpty()
+                    rows[HomeLoads.KEY_UPCOMING].orEmpty()
                 )
                 publishDeferred(
                     HomeLoads.KEY_RECOMMEND,
-                    fast[HomeLoads.KEY_RECOMMEND].orEmpty()
+                    rows[HomeLoads.KEY_RECOMMEND].orEmpty()
                 )
                 HOME_GENRES.forEach { genre ->
-                    val items = fast[HomeLoads.genreRowKey(genre)].orEmpty()
-                    if (items.isEmpty()) {
-                        failedRows = failedRows + HomeLoads.genreRowKey(genre)
-                    } else {
-                        publishDeferred(HomeLoads.genreRowKey(genre), items)
-                    }
+                    publishDeferred(
+                        HomeLoads.genreRowKey(genre),
+                        rows[HomeLoads.genreRowKey(genre)].orEmpty()
+                    )
                 }
-                if (upcoming.isEmpty()) {
-                    failedRows = failedRows + HomeLoads.KEY_UPCOMING
-                }
-                if (recommendations.isEmpty()) {
-                    failedRows = failedRows + HomeLoads.KEY_RECOMMEND
-                }
+                failedRows = fast.failed
                 val allEmpty = trending.isEmpty() &&
                     topAiring.isEmpty() && popularSeason.isEmpty()
                 error = allEmpty
@@ -627,7 +639,9 @@ fun HomeScreen(
                 HomeStateCache.primariesLoaded = true
                 HomeStateCache.allPrimaryEmpty = allEmpty
                 HomeStateCache.loadedAtMs = System.currentTimeMillis()
-                HomeStateCache.deferredComplete = true
+                // Failed rows retry on return, not cached
+                // as settled for the fresh window.
+                HomeStateCache.deferredComplete = fast.failed.isEmpty()
                 return@LaunchedEffect
             }
             val allPrimaryEmpty = HomeLoads.runStaged(
@@ -636,11 +650,11 @@ fun HomeScreen(
                     { loadTopAiring() },
                     { loadPopularSeason() }
                 ),
-                deferred = listOf<Pair<String, suspend () -> List<Media>>>(
+                deferred = listOf<Pair<String, suspend () -> List<Media>?>>(
                     HomeLoads.KEY_UPCOMING to { loadUpcoming() },
                     HomeLoads.KEY_RECOMMEND to { loadRecommendations() }
                 ) + HOME_GENRES.map { genre ->
-                    val genreLoad: suspend () -> List<Media> = { loadGenre(genre) }
+                    val genreLoad: suspend () -> List<Media>? = { loadGenre(genre) }
                     HomeLoads.genreRowKey(genre) to genreLoad
                 },
                 onPrimary = { index, items ->
@@ -652,6 +666,13 @@ fun HomeScreen(
                 },
                 onDeferred = { key, items -> publishDeferred(key, items) },
                 onDeferredFailed = { key -> failedRows = failedRows + key },
+                onPrimaryFailed = { index ->
+                    failedRows = failedRows + when (index) {
+                        0 -> "trending"
+                        1 -> "airing"
+                        else -> "season"
+                    }
+                },
                 onPending = { pendingRows = it },
                 onPrimariesSettled = { settledAllEmpty ->
                     error = settledAllEmpty
@@ -987,6 +1008,8 @@ fun HomeScreen(
                     recommendations = recommendations,
                     genreRows = genreRows,
                     pendingRows = pendingRows,
+                    failedRows = failedRows,
+                    onRetryRow = { retryRow(it) },
                     onOpenDiagnostics = onOpenDiagnostics,
                     onDismissUpdate = {
                         com.xanyme.app.data.UpdateNotice.dismiss(noticeContext, updateAvailable!!)
@@ -1297,59 +1320,85 @@ internal object HomeLoads {
      *  never shimmer forever or block the other rows. */
     const val ROW_TIMEOUT_MS = 15_000L
 
+    /** Bounded staged-fallback budget (fresh review):
+     *  fast path 15 s + staged 30 s = Home always settles
+     *  within 45 s; rows the budget cannot reach fail
+     *  honestly with Retry instead of queueing for
+     *  minutes behind the rate gate. */
+    const val STAGED_BUDGET_MS = 30_000L
+
     suspend fun runStaged(
-        primaries: List<suspend () -> List<Media>>,
-        deferred: List<Pair<String, suspend () -> List<Media>>>,
+        primaries: List<suspend () -> List<Media>?>,
+        deferred: List<Pair<String, suspend () -> List<Media>?>>,
         onPrimary: (Int, List<Media>) -> Unit,
         onDeferred: (String, List<Media>) -> Unit,
         onPending: (Set<String>) -> Unit,
         onPrimariesSettled: (Boolean) -> Unit,
-        onDeferredFailed: (String) -> Unit = {}
+        onDeferredFailed: (String) -> Unit = {},
+        onPrimaryFailed: (Int) -> Unit = {},
+        budgetMs: Long = STAGED_BUDGET_MS
     ): Boolean {
+        val startedAt = System.currentTimeMillis()
+        fun remainingMs(): Long =
+            (startedAt + budgetMs - System.currentTimeMillis())
+                .coerceAtLeast(0L)
         val pending = deferred.map { it.first }.toMutableSet()
         onPending(pending.toSet())
         val primaryResults = coroutineScope {
             primaries.mapIndexed { index, load ->
                 async {
                     val items = try {
-                        withTimeoutOrNull(ROW_TIMEOUT_MS) { load() }
-                            ?: emptyList()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        emptyList()
-                    }
-                    onPrimary(index, items)
-                    items
-                }
-            }.map { it.await() }
-        }
-        val allEmpty = primaryResults.all { it.isEmpty() }
-        onPrimariesSettled(allEmpty)
-        // Rows load INDEPENDENTLY (1.22.10): one slow or
-        // hung row never blocks the rest; each publishes
-        // or fails honestly on its own deadline.
-        coroutineScope {
-            deferred.map { (key, load) ->
-                async {
-                    val items = try {
-                        withTimeoutOrNull(ROW_TIMEOUT_MS) { load() }
+                        withTimeoutOrNull(
+                            minOf(ROW_TIMEOUT_MS, remainingMs())
+                                .coerceAtLeast(1L)
+                        ) { load() }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         null
                     }
-                    if (items.isNullOrEmpty()) {
-                        onDeferredFailed(key)
+                    if (items == null) {
+                        onPrimaryFailed(index)
+                        emptyList()
                     } else {
-                        onDeferred(key, items)
-                    }
-                    synchronized(pending) {
-                        pending.remove(key)
-                        onPending(pending.toSet())
+                        onPrimary(index, items)
+                        items
                     }
                 }
             }.map { it.await() }
+        }
+        val allEmpty = primaryResults.all { it.isEmpty() }
+        onPrimariesSettled(allEmpty)
+        // Deferred rows run ONE at a time in row order:
+        // the shared rate gate spaces request starts
+        // 2.1 s apart, so launching all at once only made
+        // later rows burn their 15 s deadline in the gate
+        // queue and fail untouched. Sequential + budget:
+        // each row gets min(15 s, remaining budget); a
+        // row the budget cannot reach fails honestly.
+        // Empty publishes empty; null/throw/timeout fails.
+        for ((key, load) in deferred) {
+            val remaining = remainingMs()
+            val items = if (remaining <= 0L) {
+                null
+            } else {
+                try {
+                    withTimeoutOrNull(minOf(ROW_TIMEOUT_MS, remaining)) {
+                        load()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            if (items == null) {
+                onDeferredFailed(key)
+            } else {
+                onDeferred(key, items)
+            }
+            pending.remove(key)
+            onPending(pending.toSet())
         }
         return allEmpty
     }
@@ -1919,7 +1968,7 @@ private fun TvHomeScreen(
     // no published row.
     val returnTarget: Pair<Int, Int>? = remember(
         cwItems, upcoming, popularSeason, recommendations,
-        topAiring, trending, genreRows, loading, pendingRows,
+        topAiring, trending, genreRows, loading, pendingRows, failedRows,
         cwLoaded, localLoaded, allSourcesDown, updateAvailable
     ) {
         val id = returnIdAtEntry
@@ -1956,7 +2005,8 @@ private fun TvHomeScreen(
                 val occupies = if (i == 0) {
                     cwOccupies
                 } else {
-                    items.isNotEmpty() || loading || rowKeys[i] in pendingRows
+                    items.isNotEmpty() || loading ||
+                        rowKeys[i] in pendingRows || rowKeys[i] in failedRows
                 }
                 if (!occupies) continue
                 val at = items.indexOfFirst { it.id == id }
@@ -5474,6 +5524,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
     recommendations: List<Media> = emptyList(),
     genreRows: List<Pair<String, List<Media>>> = emptyList(),
     pendingRows: Set<String> = emptySet(),
+    failedRows: Set<String> = emptySet(),
+    onRetryRow: (String) -> Unit = {},
     onOpenDiagnostics: () -> Unit,
     onDismissUpdate: () -> Unit,
     onOpenDetails: (Int) -> Unit,
@@ -5574,66 +5626,52 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
         }
         item { Spacer(modifier = Modifier.height(28.dp)) }
     }
-    // Rows
-    if (trending.isNotEmpty()) {
-        item {
-            HomeRow(
-                "Trending Now", trending, cardW, cardH, sidePad, onOpenDetails,
-                onPosterLongClick = { onPosterLongClick(it, false) }
-            )
+    // Rows: keyed, per-row honest (fresh review) — a
+    // failed row shows its own Retry on phone too; an
+    // empty row rests with nothing.
+    fun phoneRow(key: String, title: String, items: List<Media>) {
+        if (items.isNotEmpty()) {
+            item(key = "row-$key") {
+                HomeRow(
+                    title, items, cardW, cardH, sidePad, onOpenDetails,
+                    onPosterLongClick = { onPosterLongClick(it, false) }
+                )
+            }
+            item(key = "row-$key-gap") { Spacer(modifier = Modifier.height(28.dp)) }
+        } else if (key in failedRows && key !in pendingRows) {
+            item(key = "row-$key-error") {
+                Column(
+                    modifier = Modifier.padding(horizontal = sidePad, vertical = 8.dp)
+                ) {
+                    Text(
+                        title, color = Color.White, fontSize = 17.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                    Text(
+                        "Couldn't load this row. Check the connection and try again.",
+                        color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    Button(
+                        onClick = { onRetryRow(key) },
+                        modifier = Modifier.padding(top = 10.dp).height(44.dp)
+                    ) { Text("Retry", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
+                }
+            }
+            item(key = "row-$key-error-gap") { Spacer(modifier = Modifier.height(20.dp)) }
         }
-        item { Spacer(modifier = Modifier.height(28.dp)) }
     }
-    if (topAiring.isNotEmpty()) {
-        item {
-            HomeRow(
-                "Top Airing", topAiring, cardW, cardH, sidePad, onOpenDetails,
-                onPosterLongClick = { onPosterLongClick(it, false) }
-            )
-        }
-        item { Spacer(modifier = Modifier.height(28.dp)) }
-    }
-    if (popularSeason.isNotEmpty()) {
-        item {
-            HomeRow(
-                "Popular This Season", popularSeason, cardW, cardH, sidePad, onOpenDetails,
-                onPosterLongClick = { onPosterLongClick(it, false) }
-            )
-        }
-        item { Spacer(modifier = Modifier.height(28.dp)) }
-    }
-    // Rows keep going (mobile redesign): the phone used to
-    // stop after three rows while TV carried the full set.
-    // Same already-loaded data, same row component.
-    if (recommendations.isNotEmpty()) {
-        item {
-            HomeRow(
-                "Recommended for You", recommendations, cardW, cardH, sidePad, onOpenDetails,
-                onPosterLongClick = { onPosterLongClick(it, false) }
-            )
-        }
-        item { Spacer(modifier = Modifier.height(28.dp)) }
-    }
-    if (upcoming.isNotEmpty()) {
-        item {
-            HomeRow(
-                "Upcoming", upcoming, cardW, cardH, sidePad, onOpenDetails,
-                onPosterLongClick = { onPosterLongClick(it, false) }
-            )
-        }
-        item { Spacer(modifier = Modifier.height(28.dp)) }
-    }
-    for ((genre, items) in genreRows) {
-        if (items.isEmpty()) continue
-        item(key = "genre-$genre") {
-            HomeRow(
-                genre, items, cardW, cardH, sidePad, onOpenDetails,
-                onPosterLongClick = { onPosterLongClick(it, false) }
-            )
-        }
-        item(key = "genre-gap-$genre") {
-            Spacer(modifier = Modifier.height(28.dp))
-        }
+    phoneRow("trending", "Trending Now", trending)
+    phoneRow("airing", "Top Airing", topAiring)
+    phoneRow("season", "Popular This Season", popularSeason)
+    phoneRow(HomeLoads.KEY_RECOMMEND, "Recommended for You", recommendations)
+    phoneRow(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming)
+    val genreByName = genreRows.toMap()
+    for (genre in HOME_GENRES) {
+        phoneRow(
+            HomeLoads.genreRowKey(genre), genre,
+            genreByName[genre] ?: emptyList()
+        )
     }
     if (pendingRows.isNotEmpty()) {
         item(key = "rows-loading-more") {

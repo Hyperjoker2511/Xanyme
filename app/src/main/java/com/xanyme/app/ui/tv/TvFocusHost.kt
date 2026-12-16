@@ -472,6 +472,12 @@ fun TvPageFocusHost(
         onClaimOutcome(settled)
     }
 
+    // Enter-restore attempts (fresh review): the first
+    // enter on a detached restorable row scrolls + stays;
+    // a SECOND enter must reach the fallback ladder
+    // (Refresh/preferred) instead of Cancel every time.
+    var restoreEnterGate by remember(route) { mutableStateOf<FocusGate?>(null) }
+    var restoreEnterAttempts by remember(route) { mutableStateOf(0) }
     val reporter: (FocusGate) -> Unit = remember(route) {
         { gate -> lastFocusedGate.value = gate }
     }
@@ -490,11 +496,22 @@ fun TvPageFocusHost(
                     // next enter if the row never returns.
                     val last = lastFocusedGate.value
                     if (last != null && !last.isAttached &&
-                        last.restoreAction != null
+                        last.restoreAction != null &&
+                        !(restoreEnterGate === last &&
+                            restoreEnterAttempts >= 1)
                     ) {
+                        if (restoreEnterGate !== last) {
+                            restoreEnterGate = last
+                            restoreEnterAttempts = 0
+                        }
+                        restoreEnterAttempts += 1
                         runCatching { last.restoreAction?.invoke() }
                         FocusRequester.Cancel
                     } else {
+                    if (last == null || last.isAttached) {
+                        restoreEnterGate = null
+                        restoreEnterAttempts = 0
+                    }
                     lastFocusedGate.value?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: preferredTargetGate?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: fallbackAnchorGate?.takeIf { it.isAttached }?.requesterOrDefault()

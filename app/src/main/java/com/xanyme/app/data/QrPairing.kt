@@ -49,12 +49,70 @@ object QrPairingBus {
     var phoneActive: Boolean = false
 
     fun publish(uri: String) {
-        if (uri.startsWith("xanyme://pair")) _pairUri.value = uri
+        // Deep-link validation (fresh review): a crafted
+        // xanyme://pair link must never point the phone at
+        // an arbitrary host with attacker-chosen keys.
+        if (isValidPairUri(uri)) _pairUri.value = uri
     }
 
     fun consume() {
         _pairUri.value = null
     }
+}
+
+/**
+ * Validate a scanned xanyme://pair deep link before the
+ * phone trusts ANY of it: private-LAN IPv4 host only,
+ * sane port, nonce/match/expiry shapes, a decodable EC
+ * public key, and MAL challenge/state in the RFC 7636
+ * unreserved alphabet. Expiry must be near (the QR lives
+ * 5 minutes; small clock skew allowed).
+ */
+fun isValidPairUri(uriText: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (!uriText.startsWith("xanyme://pair?")) return false
+    val params = mutableMapOf<String, String>()
+    for (part in uriText.substringAfter('?').split('&')) {
+        val eq = part.indexOf('=')
+        if (eq <= 0) return false
+        val key = part.substring(0, eq)
+        if (params.containsKey(key)) return false
+        params[key] = runCatching {
+            java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+        }.getOrNull() ?: return false
+    }
+    val host = params["host"] ?: return false
+    val octets = host.split('.').map { it.toIntOrNull() ?: return false }
+    if (octets.size != 4) return false
+    if (octets.any { it !in 0..255 }) return false
+    val privateLan = octets[0] == 10 ||
+        (octets[0] == 172 && octets[1] in 16..31) ||
+        (octets[0] == 192 && octets[1] == 168) ||
+        (octets[0] == 169 && octets[1] == 254)
+    if (!privateLan) return false
+    val port = params["port"]?.toIntOrNull() ?: return false
+    if (port !in 1024..65535) return false
+    val nonce = params["nonce"] ?: return false
+    if (nonce.length !in 16..64 ||
+        !nonce.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+    ) return false
+    val match = params["match"] ?: return false
+    if (match.length != 4 || !match.all { it.isDigit() }) return false
+    val exp = params["exp"]?.toLongOrNull() ?: return false
+    if (exp < nowMs - 60_000L || exp > nowMs + 6 * 60_000L) return false
+    val pub = params["pub"] ?: return false
+    val pubOk = runCatching {
+        KeyFactory.getInstance("EC").generatePublic(
+            X509EncodedKeySpec(QrCrypto.unb64(pub))
+        )
+    }.isSuccess
+    if (!pubOk) return false
+    val mc = params["mc"] ?: return false
+    val ms = params["ms"] ?: return false
+    fun unreserved(s: String) =
+        s.all { it.isLetterOrDigit() || it in "-._~" }
+    if (mc.length !in 43..128 || !unreserved(mc)) return false
+    if (ms.length !in 16..128 || !unreserved(ms)) return false
+    return true
 }
 
 object QrCrypto {
@@ -148,12 +206,41 @@ class QrPairingServer(
     private val onPayload: (kind: String, code: String?, state: String?, backup: String?, encrypted: Boolean) -> Unit
 ) : NanoHTTPD(0) {
 
+    // One payload, once (fresh review): identical repeats
+    // (double-tap, browser retry, replay) are refused, and
+    // total attempts per session are capped.
+    private val seenPayloads = mutableSetOf<String>()
+    private var payloadAttempts = 0
+
+    @Synchronized
+    private fun claimPayload(kind: String, code: String?, backup: String?): Boolean {
+        if (kind !in setOf("anilist", "mal", "backup")) return false
+        if (++payloadAttempts > 20) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$kind\u0000${code.orEmpty()}\u0000${backup.orEmpty()}"
+                .toByteArray(Charsets.UTF_8))
+        return seenPayloads.add(QrCrypto.b64(digest))
+    }
+
     override fun serve(http: IHTTPSession): Response {
         return try {
             when {
-                http.method == Method.GET && http.uri.startsWith("/pair") ->
-                    html(pageHtml())
-                http.method == Method.POST && http.uri.startsWith("/encrypted") -> {
+                http.method == Method.GET && http.uri == "/pair" -> {
+                    // The nonce IS the credential (fresh
+                    // review HIGH): without it this page
+                    // embedded the nonce, the MAL verifier
+                    // and the deep link for anyone on the
+                    // LAN who guessed the port. No nonce /
+                    // wrong nonce / expired = plain refusal,
+                    // no secrets in the body.
+                    val nonce = http.parameters["nonce"]?.firstOrNull()
+                    if (nonce != session.nonce || session.expired()) {
+                        text("Scan the QR code on your TV to sign in.", 410)
+                    } else {
+                        html(pageHtml())
+                    }
+                }
+                http.method == Method.POST && http.uri == "/encrypted" -> {
                     val body = readBody(http)
                     val plain = QrCrypto.decrypt(session.keyPair.private, session.nonce, body)
                         ?: return text("Couldn't read that — scan the QR again.", 400)
@@ -161,16 +248,22 @@ class QrPairingServer(
                     if (obj.optString("nonce") != session.nonce || session.expired()) {
                         return text("That QR has expired — make a new one on the TV.", 410)
                     }
+                    val kind = obj.optString("kind")
+                    val code = obj.optString("code").ifBlank { null }
+                    val backup = obj.optString("backup").ifBlank { null }
+                    if (!claimPayload(kind, code, backup)) {
+                        return text("Already sent — check your TV screen.", 409)
+                    }
                     onPayload(
-                        obj.optString("kind"),
-                        obj.optString("code").ifBlank { null },
+                        kind,
+                        code,
                         obj.optString("state").ifBlank { null },
-                        obj.optString("backup").ifBlank { null },
+                        backup,
                         true
                     )
                     text("Sent to your TV. Check the TV screen.", 200)
                 }
-                http.method == Method.POST && http.uri.startsWith("/submit") -> {
+                http.method == Method.POST && http.uri == "/submit" -> {
                     // No-app fallback: pasted code from the
                     // phone browser, nonce-guarded.
                     val files = mutableMapOf<String, String>()
@@ -183,6 +276,11 @@ class QrPairingServer(
                     val kind = params["kind"]?.firstOrNull().orEmpty()
                     val code = params["code"]?.firstOrNull()?.trim().orEmpty()
                     if (code.isBlank()) return html("<p>Paste the code first.</p>")
+                    if (kind !in setOf("anilist", "mal") ||
+                        !claimPayload(kind, code, null)
+                    ) {
+                        return html("<p>Already sent — check your TV screen.</p>")
+                    }
                     onPayload(kind, code, params["state"]?.firstOrNull(), null, false)
                     html("<p>Sent to your TV. Check the TV screen and confirm your name there.</p>")
                 }

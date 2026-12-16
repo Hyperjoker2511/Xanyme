@@ -639,17 +639,41 @@ fun SourcesScreen(
             keyboard?.hide()
         }
     }
+    // Show order (fresh review): OK flips searchEditing,
+    // readOnly drops on recomposition, THEN show() — the
+    // old same-frame show() ran against a still-readOnly
+    // field and could no-op.
+    LaunchedEffect(isTv, searchEditing) {
+        if (isTv && searchEditing) keyboard?.show()
+    }
     val rowGates = remember { mutableMapOf<String, FocusGate>() }
     fun rowGate(key: String): FocusGate = rowGates.getOrPut(key) { FocusGate() }
-    var lastRestoreAt by remember { mutableStateOf(0L) }
+    var restoreInFlight by remember { mutableStateOf(false) }
     fun reportRow(gate: FocusGate, lazyIndex: Int) {
         gate.restoreAction = {
-            val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastRestoreAt > 700L) {
-                lastRestoreAt = now
+            // No throttle that silently DROPS the restore
+            // (fresh review): coalesce only while one is
+            // actually running, and a failed restore lands
+            // on the fixed Refresh header — never stranded.
+            if (!restoreInFlight) {
+                restoreInFlight = true
                 scope.launch {
-                    runCatching { listState.scrollToItem(lazyIndex.coerceAtLeast(0)) }
-                    gate.claim(1_500L)
+                    try {
+                        runCatching {
+                            listState.scrollToItem(lazyIndex.coerceAtLeast(0))
+                        }
+                        gate.claim(1_500L)
+                        if (!gate.isFocused) {
+                            // One retry, then Refresh.
+                            gate.tryRequestFocus()
+                            kotlinx.coroutines.delay(200L)
+                        }
+                        if (!gate.isFocused && isTv) {
+                            refreshGate.claim(1_000L)
+                        }
+                    } finally {
+                        restoreInFlight = false
+                    }
                 }
             }
         }
@@ -840,7 +864,6 @@ fun SourcesScreen(
                                     !searchEditing
                                 ) {
                                     searchEditing = true
-                                    keyboard?.show()
                                     true
                                 } else {
                                     false
@@ -1010,14 +1033,13 @@ fun SourcesScreen(
                 )
             }
         } else {
-            items(installedShown, key = { "inst-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.id }) { src ->
+            itemsIndexed(installedShown, key = { i, it -> "inst-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.id + "|" + i }) { instIndex, src ->
                 // 1.17.9: the wrapper reports this row's focus
                 // to the neighbour-focus memory; the row
                 // registers its claim target with it (below).
                 // 1.22.10: also the page host's last-focused,
                 // with scroll-then-claim restore.
-                val rowIndex = installedBase +
-                    installedShown.indexOf(src).coerceAtLeast(0)
+                val rowIndex = installedBase + instIndex
                 Box(
                     modifier = Modifier.onFocusChanged { state ->
                         if (state.hasFocus) {
@@ -1334,7 +1356,16 @@ fun SourcesScreen(
             val byLanguage = visibleRepoSources.groupBy { it.language.lowercase() }
                 .entries
                 .sortedWith(compareBy({ if (it.key == "en") 0 else 1 }, { languageName(it.key) }))
+            // EXACT lazy index of the first language header
+            // (fresh review): installed block + repo-tabs/
+            // search-head item. Each group then adds its
+            // header + rows — later groups no longer
+            // undershoot by the groups before them.
+            var langGroupStart = installedBase +
+                (if (installedShown.isEmpty()) 1 else installedShown.size) + 1
             for ((lang, langSources) in byLanguage) {
+                    val groupStart = langGroupStart
+                    langGroupStart += 1 + langSources.size
                     item(key = "lang-$selectedRepoUrl-$lang") {
                         Text(
                             "${languageName(lang)}  •  ${langSources.size}",
@@ -1554,18 +1585,12 @@ fun SourcesScreen(
                                     .focusGate(availGate)
                                     .onFocusChanged { state ->
                                         if (state.isFocused && isTv) {
-                                            // Approximate lazy index:
-                                            // exact enough to scroll
-                                            // the row back into
-                                            // composition; the gate
-                                            // claim does the rest and
-                                            // Refresh is the fallback.
+                                            // Exact lazy index:
+                                            // group header at
+                                            // groupStart, rows after.
                                             reportRow(
                                                 availGate,
-                                                installedBase +
-                                                    (if (installedShown.isEmpty()) 1
-                                                     else installedShown.size) +
-                                                    2 + availIndex
+                                                groupStart + 1 + availIndex
                                             )
                                         }
                                     }

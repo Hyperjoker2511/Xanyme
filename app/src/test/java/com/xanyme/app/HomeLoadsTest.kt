@@ -145,8 +145,9 @@ class HomeLoadsTest {
     }
 
     @Test
-    fun `a throwing row publishes empty and never stops the queue`() = runBlocking {
+    fun `a throwing row fails honestly and never stops the queue`() = runBlocking {
         val published = mutableMapOf<String, List<Media>>()
+        val failed = mutableListOf<String>()
         var primaryOne: List<Media>? = null
         val allEmpty = HomeLoads.runStaged(
             primaries = listOf(
@@ -160,12 +161,14 @@ class HomeLoadsTest {
             onPrimary = { index, items -> if (index == 1) primaryOne = items },
             onDeferred = { key, items -> published[key] = items },
             onPending = { },
-            onPrimariesSettled = { }
+            onPrimariesSettled = { },
+            onDeferredFailed = { failed += it }
         )
         // The healthy primary still published; the throwing
-        // deferred published empty; the queue continued past it.
+        // deferred FAILED (not published empty); queue continued.
         assertEquals(listOf(media(7)), primaryOne)
-        assertEquals(emptyList<Media>(), published["bad"])
+        assertEquals(listOf("bad"), failed)
+        assertFalse(published.containsKey("bad"))
         assertEquals(listOf(media(8)), published["good"])
         assertFalse(allEmpty)
     }
@@ -199,5 +202,45 @@ class HomeLoadsTest {
         for (genre in com.xanyme.app.ui.screens.HOME_GENRES) {
             assertTrue(genre in keys.map { it.removePrefix("genre:") } || HomeLoads.genreRowKey(genre) in keys)
         }
+    }
+
+    @Test
+    fun `empty row publishes empty, null row fails, budget bounds total`() = runBlocking {
+        val published = mutableMapOf<String, List<Media>>()
+        val failed = mutableListOf<String>()
+        HomeLoads.runStaged(
+            primaries = listOf(suspend { listOf(media(1)) }),
+            deferred = listOf(
+                "empty" to suspend { emptyList<Media>() },
+                "null" to suspend { null }
+            ),
+            onPrimary = { _, _ -> },
+            onDeferred = { key, items -> published[key] = items },
+            onPending = { },
+            onPrimariesSettled = { },
+            onDeferredFailed = { failed += it }
+        )
+        assertEquals(emptyList<Media>(), published["empty"])
+        assertEquals(listOf("null"), failed)
+
+        // Budget exhausted: later rows fail without launching.
+        var launched = false
+        val failed2 = mutableListOf<String>()
+        HomeLoads.runStaged(
+            primaries = listOf(suspend { listOf(media(1)) }),
+            deferred = listOf(
+                "late" to suspend { launched = true; listOf(media(2)) }
+            ),
+            onPrimary = { _, _ -> },
+            onDeferred = { _, _ -> },
+            onPending = { },
+            onPrimariesSettled = { },
+            onDeferredFailed = { failed2 += it },
+            budgetMs = 0L
+        )
+        // Primaries still ran (1ms floor); deferred budget
+        // was spent, so it failed unlaunched.
+        assertEquals(listOf("late"), failed2)
+        assertFalse(launched)
     }
 }

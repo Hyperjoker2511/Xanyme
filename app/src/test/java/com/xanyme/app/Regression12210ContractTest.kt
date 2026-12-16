@@ -3,6 +3,7 @@ package com.xanyme.app
 import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.QrCrypto
+import com.xanyme.app.data.isValidPairUri
 import com.xanyme.app.ui.screens.skipPillVisible
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,5 +100,24 @@ class Regression12210ContractTest {
                 "&state=state-456",
             url
         )
+    }
+
+    @Test
+    fun pairDeepLinkValidation() {
+        val tv = QrCrypto.generateKeyPair()
+        val pub = QrCrypto.b64(tv.public.encoded)
+        val now = 1_700_000_000_000L
+        fun uri(host: String, exp: Long = now + 240_000L) =
+            "xanyme://pair?host=$host&port=54321" +
+                "&nonce=abcdefghijklmnopqrstuv&match=1234&exp=$exp" +
+                "&pub=$pub&mc=${"a".repeat(64)}&ms=${"b".repeat(32)}"
+        assertTrue(isValidPairUri(uri("192.168.1.20"), now))
+        assertTrue(isValidPairUri(uri("10.0.0.5"), now))
+        // Public / loopback hosts and stale links refused.
+        assertFalse(isValidPairUri(uri("8.8.8.8"), now))
+        assertFalse(isValidPairUri(uri("127.0.0.1"), now))
+        assertFalse(isValidPairUri(uri("192.168.1.20", now - 3_600_000L), now))
+        assertFalse(isValidPairUri("xanyme://pair?host=192.168.1.20", now))
+        assertFalse(isValidPairUri("xanyme://oauth?code=x", now))
     }
 }

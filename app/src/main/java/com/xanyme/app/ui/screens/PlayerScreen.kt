@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
@@ -94,6 +95,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -2746,23 +2748,40 @@ private fun PlayerCore(
     // stole focus to the seek bar, stranding the card and
     // killing autoplay when the viewer tried to select).
     // Back/Cancel cancel; Play plays now.
-    LaunchedEffect(nextCardVisible) {
-        if (!nextCardVisible) return@LaunchedEffect
+    // Countdown clock: exactly 10 s of card-effective
+    // time. Panel/lock/PiP pauses it (nextCardEffective
+    // false); the focus claim runs beside the clock,
+    // never awaited in front of it.
+    val nextEffectiveNow by rememberUpdatedState(nextCardEffective)
+    val nextVisibleNow by rememberUpdatedState(nextCardVisible)
+    val nextStoppedNow by rememberUpdatedState(nextCardStopped)
+    LaunchedEffect(nextCardVisible, nextCardStopped) {
+        if (!nextCardVisible || nextCardStopped) return@LaunchedEffect
         nextFired = false
-        if (isTv) nextPlayGate.claim(2_000L)
-        while (nextCardVisible && !nextCardStopped && nextCountdown > 0) {
-            kotlinx.coroutines.delay(1000L)
-            if (nextCardEffective && !nextCardStopped) {
-                nextCountdown -= 1
-            }
+        var remainingMs = 10_000L
+        var lastTick = android.os.SystemClock.uptimeMillis()
+        while (nextVisibleNow && !nextStoppedNow && remainingMs > 0L) {
+            kotlinx.coroutines.delay(100L)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (nextEffectiveNow) remainingMs -= (now - lastTick)
+            lastTick = now
+            nextCountdown =
+                ((remainingMs.coerceAtLeast(0L) + 999L) / 1000L).toInt()
         }
-        if (nextCardVisible && !nextCardStopped &&
-            nextCountdown <= 0 && !nextFired
+        if (nextVisibleNow && !nextStoppedNow &&
+            remainingMs <= 0L && !nextFired
         ) {
             nextFired = true
             nextCardVisible = false
             onNext?.invoke()
         }
+    }
+    // Focus guarantee: whenever the card becomes
+    // effective — first show AND after a panel closes
+    // over it — Play holds focus (fresh review: panel
+    // close used to claim the seek bar under the card).
+    LaunchedEffect(nextCardEffective) {
+        if (isTv && nextCardEffective) nextPlayGate.claim(2_000L)
     }
     // Back discipline (1.2.0, hygiene item 1; handler made
     // unconditional in the 1.2.1 repair round): EVERY Back press
@@ -5037,11 +5056,15 @@ private fun PlayerCore(
             if (controlsVisible) seekGate.claim()
         }
     }
-    // Auto window: starts once per segment, 10 s, then the
-    // pill only rides the controls. TV focus is claimed
-    // ONLY at window start with controls hidden (easy OK);
-    // never after the window. Window end hands focus back
-    // to the anchor/seek so it never dies with the pill.
+    // Auto window: starts once per segment, exactly
+    // 10 s of PLAYING time (fresh review: the old clock
+    // ran while paused, and the awaited focus claim
+    // stretched it to ~11.5 s), then the pill only rides
+    // the controls. Focus guarantee is the separate
+    // effect below; window end hands focus back to the
+    // anchor so it never dies with the pill.
+    val isPlayingNow by rememberUpdatedState(isPlaying)
+    val controlsVisibleNow by rememberUpdatedState(controlsVisible)
     LaunchedEffect(activeSkip?.let { "${it.type}:${it.startSec}:${it.endSec}" }) {
         val iv = activeSkip
         if (iv == null) {
@@ -5054,17 +5077,38 @@ private fun PlayerCore(
         skipWindowKey = key
         if (autoSkipFor(iv.type)) return@LaunchedEffect
         skipAutoWindow = true
-        if (isTv && !controlsVisible && !screenLocked &&
-            !settingsOpen && !sourcesOpen && !episodesOpen &&
-            !nextCardVisible
-        ) {
-            skipGate.claim(1_500L)
+        var remainingMs = 10_000L
+        var lastTick = android.os.SystemClock.uptimeMillis()
+        while (remainingMs > 0L) {
+            kotlinx.coroutines.delay(50L)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (isPlayingNow) remainingMs -= (now - lastTick)
+            lastTick = now
         }
-        delay(10_000L)
         skipAutoWindow = false
-        if (skipPillFocused && !controlsVisible) {
+        if (skipPillFocused && !controlsVisibleNow) {
             skipPillFocused = false
             if (isTv) controlsAnchorGate.claim()
+        }
+    }
+    // Focus guarantee during the window (fresh review):
+    // OK must work whether controls were up or down at
+    // segment start. Controls hidden + window open + no
+    // overlay = Skip holds focus. Controls auto-hiding
+    // mid-window re-runs this and claims Skip; a panel
+    // closing mid-window does too. Deliberate Down off
+    // the pill does not re-run it (no key change), so
+    // escape stays escape.
+    LaunchedEffect(
+        skipAutoWindow, controlsVisible, settingsOpen,
+        sourcesOpen, episodesOpen, nextCardVisible, screenLocked
+    ) {
+        if (isTv && skipAutoWindow && !controlsVisible &&
+            !screenLocked && !settingsOpen && !sourcesOpen &&
+            !episodesOpen && !nextCardVisible &&
+            !skipGate.isFocused
+        ) {
+            skipGate.claim(1_500L)
         }
     }
     // Auto-skip (Round 1): with the Settings switch on, entering
@@ -5129,7 +5173,10 @@ private fun PlayerCore(
     // does not re-run it (keys unchanged while open).
     LaunchedEffect(chromeWanted, settingsOpen, sourcesOpen, episodesOpen, isTv) {
         if (isTv && chromeWanted && !settingsOpen &&
-            !sourcesOpen && !episodesOpen && !nextCardVisible
+            !sourcesOpen && !episodesOpen && !nextCardVisible &&
+            // Key-wake during the skip window must not
+            // steal focus off Skip (fresh review).
+            !(skipAutoWindow && skipPillFocused)
         ) {
             seekGate.claim()
         }
@@ -5796,10 +5843,6 @@ private fun PlayerCore(
                             positionMs = target
                         },
                         onEpisodes = { episodesOpen = true },
-                        onSettings = {
-                            settingsSection = null
-                            settingsOpen = true
-                        },
                         // 1.22.6: separate direct doors — Audio
                         // opens Audio only, Subtitles only,
                         // Quality only; Settings gear = full list.
@@ -5818,36 +5861,6 @@ private fun PlayerCore(
                             null
                         } else {
                             onNext
-                        },
-                        // Previous beside Next (1.22.9), same
-                        // suppression; absent on episode 1
-                        // (onPrev is null there).
-                        onPrevEpisode = if (
-                            nextCardVisible || settingsOpen ||
-                            episodesOpen || sourcesOpen ||
-                            (activeSkip != null && !autoSkipFor(activeSkip?.type))
-                        ) {
-                            null
-                        } else {
-                            onPrev
-                        },
-                        // Source pill (1.17.0): appended AFTER the
-                        // existing pills, and only when a switcher
-                        // exists with a real choice to offer.
-                        sourceLabel = if (switchLoader != null && sourceOptions.size > 1) {
-                            if (activeSourceKeyState != null && activeSourceKeyState != "auto") {
-                                sourceOptions.firstOrNull { it.key == activeSourceKeyState }?.name
-                                    ?: "Source"
-                            } else {
-                                "Source"
-                            }
-                        } else {
-                            null
-                        },
-                        onSource = if (switchLoader != null && sourceOptions.size > 1) {
-                            { sourcesOpen = true }
-                        } else {
-                            null
                         }
                     )
                 }
@@ -6997,6 +7010,9 @@ private fun PlayerCore(
                         onClick = {
                             nextCardStopped = true
                             nextCardVisible = false
+                            controlsVisible = true
+                            controlsTick++
+                            scope.launch { seekGate.claim() }
                         },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -8901,7 +8917,6 @@ private fun TvChromeBottomBar(
     seekGate: FocusGate,
     onSeekBy: (Long) -> Unit,
     onEpisodes: () -> Unit,
-    onSettings: () -> Unit = {},
     onAudio: () -> Unit,
     onSubtitles: () -> Unit,
     onQuality: () -> Unit,
@@ -8914,15 +8929,10 @@ private fun TvChromeBottomBar(
     isPlaying: Boolean = false,
     skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
     onTogglePlayPause: () -> Unit = {},
-    // Source pill (1.17.0, spec §4): appended after the existing
-    // pills so the bar's focus order is unchanged for everyone
-    // else; null [onSource] = no switcher, no pill.
-    sourceLabel: String? = null,
-    onSource: (() -> Unit)? = null,
-    // 1.22.9: seek-Up target (the essentials top row) and
-    // Previous beside Next (null on episode 1).
+    // 1.22.10 consolidation moved Settings/Source/Prev to
+    // the top row; their dead bottom-bar params are gone
+    // (fresh review). Seek-Up target = top row restorer.
     topRowRequester: FocusRequester? = null,
-    onPrevEpisode: (() -> Unit)? = null,
     onPillRowFocusChanged: (Boolean) -> Unit = {}
 ) {
     val accent = AccentStore.current.color
@@ -9268,7 +9278,12 @@ private fun TvControlPill(
                 androidx.compose.ui.text.font.FontWeight.Bold
             } else {
                 androidx.compose.ui.text.font.FontWeight.SemiBold
-            }
+            },
+            // Long source names ellipsize inside the pill
+            // instead of pushing Settings/title off-row.
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = du(200f))
         )
     }
 }
@@ -9372,7 +9387,7 @@ private fun TvEpisodesPanel(
                     modifier = Modifier.padding(top = du(16f)),
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(du(8f))
                 ) {
-                    items(ranges.size) { i ->
+                    items(ranges.size, key = { i -> "range-$i" }) { i ->
                         val chunk = ranges[i]
                         var chipFocused by remember { mutableStateOf(false) }
                         val selected = i == safeRange
@@ -9480,7 +9495,7 @@ private fun TvEpisodesPanel(
                         }
                     }
                 }
-                items(chunk.size) { i ->
+                items(chunk.size, key = { i -> "ep-$i-${chunk[i]}" }) { i ->
                     val n = chunk[i]
                     val current = n == currentEpisode
                     var rowFocused by remember { mutableStateOf(false) }
@@ -9781,7 +9796,7 @@ private fun TvSourcesPanel(
                         }
                     }
                 }
-                items(options.size) { i ->
+                items(options.size, key = { i -> "src-$i-${options[i].key}" }) { i ->
                     val option = options[i]
                     val active = option.key == activeKey
                     var rowFocused by remember { mutableStateOf(false) }
@@ -9946,7 +9961,7 @@ private fun PhoneEpisodesPanel(
                     ),
                 modifier = Modifier.padding(top = 8.dp)
             ) {
-                items(episodeNumbers.size) { i ->
+                items(episodeNumbers.size, key = { i -> "ep-$i-${episodeNumbers[i]}" }) { i ->
                     val n = episodeNumbers[i]
                     val current = n == currentEpisode
                     Row(
@@ -10035,7 +10050,7 @@ private fun PhoneSourcesPanel(
                     ),
                 modifier = Modifier.padding(top = 8.dp)
             ) {
-                items(options.size) { i ->
+                items(options.size, key = { i -> "src-$i-${options[i].key}" }) { i ->
                     val option = options[i]
                     val active = option.key == activeKey
                     Row(

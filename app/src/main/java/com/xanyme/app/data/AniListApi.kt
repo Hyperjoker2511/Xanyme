@@ -133,19 +133,36 @@ object AniListApi {
             }
         }"""
 
+    /** Outcome-honest page: null = FAILED (network, HTTP,
+     *  GraphQL errors, missing data); empty = AniList
+     *  answered with no rows. Home rows use this so an
+     *  empty row is never reported as a failure and a
+     *  failure is never hidden as empty (fresh review). */
+    private suspend fun pageDetailed(
+        sort: String, extra: String = "", page: Int = 1, perPage: Int = 12
+    ): List<Media>? = runCatching {
+        AniListRateGate.shared.acquire()
+        val res = service.query(
+            GraphQlRequest(
+                pageQuery(sort, extra),
+                mapOf("page" to page, "perPage" to perPage)
+            )
+        )
+        if (!res.errors.isNullOrEmpty()) null
+        else res.data?.Page?.media
+    }.onFailure { notePublicFailure(it) }.getOrNull()
+
+    suspend fun trendingDetailed(page: Int = 1, perPage: Int = 12): List<Media>? =
+        pageDetailed("TRENDING_DESC", page = page, perPage = perPage)
+
     suspend fun trending(page: Int = 1, perPage: Int = 12): List<Media> =
-        runCatching {
-            AniListRateGate.shared.acquire()
-            service.query(GraphQlRequest(pageQuery("TRENDING_DESC"), mapOf("page" to page, "perPage" to perPage)))
-                .data?.Page?.media.orEmpty()
-        }.getOrDefault(emptyList())
+        trendingDetailed(page, perPage).orEmpty()
+
+    suspend fun topAiringDetailed(page: Int = 1, perPage: Int = 12): List<Media>? =
+        pageDetailed("SCORE_DESC", "status: RELEASING", page, perPage)
 
     suspend fun topAiring(page: Int = 1, perPage: Int = 12): List<Media> =
-        runCatching {
-            AniListRateGate.shared.acquire()
-            service.query(GraphQlRequest(pageQuery("SCORE_DESC", "status: RELEASING"), mapOf("page" to page, "perPage" to perPage)))
-                .data?.Page?.media.orEmpty()
-        }.getOrDefault(emptyList())
+        topAiringDetailed(page, perPage).orEmpty()
 
     suspend fun topRated(page: Int = 1, perPage: Int = 12): List<Media> =
         runCatching {
@@ -154,20 +171,17 @@ object AniListApi {
                 .data?.Page?.media.orEmpty()
         }.getOrDefault(emptyList())
 
-    suspend fun popularThisSeason(page: Int = 1, perPage: Int = 12): List<Media> {
+    suspend fun popularThisSeasonDetailed(page: Int = 1, perPage: Int = 12): List<Media>? {
         val (season, year) = currentSeason()
-        return runCatching {
-            AniListRateGate.shared.acquire()
-            service.query(
-                GraphQlRequest(
-                    pageQuery("POPULARITY_DESC", "season: $season, seasonYear: $year"),
-                    mapOf("page" to page, "perPage" to perPage)
-                )
-            ).data?.Page?.media.orEmpty()
-        }.getOrDefault(emptyList())
+        return pageDetailed(
+            "POPULARITY_DESC", "season: $season, seasonYear: $year", page, perPage
+        )
     }
 
-    suspend fun upcoming(page: Int = 1, perPage: Int = 12): List<Media> {
+    suspend fun popularThisSeason(page: Int = 1, perPage: Int = 12): List<Media> =
+        popularThisSeasonDetailed(page, perPage).orEmpty()
+
+    suspend fun upcomingDetailed(page: Int = 1, perPage: Int = 12): List<Media>? {
         val (season, year) = currentSeason()
         val (nextSeason, nextYear) = when (season) {
             "WINTER" -> "SPRING" to year
@@ -175,24 +189,25 @@ object AniListApi {
             "SUMMER" -> "FALL" to year
             else -> "WINTER" to year + 1
         }
-        return runCatching {
-            AniListRateGate.shared.acquire()
-            service.query(
-                GraphQlRequest(
-                    pageQuery(
-                        "POPULARITY_DESC",
-                        "season: $nextSeason, seasonYear: $nextYear, status: NOT_YET_RELEASED"
-                    ),
-                    mapOf("page" to page, "perPage" to perPage)
-                )
-            ).data?.Page?.media.orEmpty()
-        }.getOrDefault(emptyList())
+        return pageDetailed(
+            "POPULARITY_DESC",
+            "season: $nextSeason, seasonYear: $nextYear, status: NOT_YET_RELEASED",
+            page, perPage
+        )
     }
 
-    suspend fun byGenre(genre: String, page: Int = 1, perPage: Int = 12): List<Media> =
-        browse(page, perPage, genre = genre, sort = "POPULARITY_DESC").first
+    suspend fun upcoming(page: Int = 1, perPage: Int = 12): List<Media> =
+        upcomingDetailed(page, perPage).orEmpty()
 
-    suspend fun recommendations(perPage: Int = 12): List<Media> {
+    suspend fun byGenreDetailed(genre: String, page: Int = 1, perPage: Int = 12): List<Media>? =
+        pageDetailed(
+            "POPULARITY_DESC", "genre: \"$genre\"", page, perPage
+        )
+
+    suspend fun byGenre(genre: String, page: Int = 1, perPage: Int = 12): List<Media> =
+        byGenreDetailed(genre, page, perPage).orEmpty()
+
+    suspend fun recommendationsDetailed(perPage: Int = 12): List<Media>? {
         val q = """query(${'$'}page: Int, ${'$'}perPage: Int) {
             Page(page: ${'$'}page, perPage: ${'$'}perPage) {
                 pageInfo { total currentPage hasNextPage }
@@ -201,14 +216,19 @@ object AniListApi {
         }"""
         return runCatching {
             AniListRateGate.shared.acquire()
-            service.recommendations(
+            val res = service.recommendations(
                 GraphQlRequest(q, mapOf("page" to 1, "perPage" to perPage))
-            ).data?.Page?.recommendations.orEmpty()
-                .mapNotNull { it.mediaRecommendation }
-                .distinctBy { it.id }
-                .take(perPage)
-        }.getOrDefault(emptyList())
+            )
+            if (!res.errors.isNullOrEmpty()) null
+            else res.data?.Page?.recommendations
+                ?.mapNotNull { it.mediaRecommendation }
+                ?.distinctBy { it.id }
+                ?.take(perPage)
+        }.onFailure { notePublicFailure(it) }.getOrNull()
     }
+
+    suspend fun recommendations(perPage: Int = 12): List<Media> =
+        recommendationsDetailed(perPage).orEmpty()
 
     /**
      * ALL Home rows in ONE GraphQL request (1.22.10 speed):
@@ -216,13 +236,22 @@ object AniListApi {
      * rate-gate token, replacing 11 spaced requests
      * (2.1 s apart = 23 s before the last row could even
      * start — the owner's "trending last, next never
-     * loads"). Light card fields only (no description /
-     * trailer payload) so low-memory boxes decode less.
-     * Null = failed; caller falls back to staged loads.
+     * loads"). Fields carry description/duration/trailer
+     * (fresh review: omitting them killed the hero
+     * Trailer button and meta). Per-row honest: a failed
+     * alias lands in [HomeRowsResult.failed] only, other
+     * rows still publish; an EMPTY alias is empty, not a
+     * failure. Null = whole request failed; caller falls
+     * back to the bounded staged load.
      * Keys: trending/airing/season/upcoming/recommend/
      * genre:<name>.
      */
-    suspend fun homeRows(genres: List<String>): Map<String, List<Media>>? {
+    data class HomeRowsResult(
+        val rows: Map<String, List<Media>>,
+        val failed: Set<String>
+    )
+
+    suspend fun homeRows(genres: List<String>): HomeRowsResult? {
         val (season, year) = currentSeason()
         val (nextSeason, nextYear) = when (season) {
             "WINTER" -> "SPRING" to year
@@ -231,11 +260,12 @@ object AniListApi {
             else -> "WINTER" to year + 1
         }
         val fields = """
-            id idMal title { romaji english native }
+            id idMal title { romaji english native } description
             coverImage { large extraLarge } bannerImage
-            averageScore genres episodes status format
+            averageScore genres episodes duration status format
             season seasonYear isAdult
             nextAiringEpisode { airingAt episode }
+            trailer { id site }
         """
         fun page(alias: String, args: String) =
             "$alias: Page(page: 1, perPage: 12) { media(type: ANIME, isAdult: false, $args) { $fields } }"
@@ -258,37 +288,61 @@ object AniListApi {
         """
         return runCatching {
             AniListRateGate.shared.acquire()
-            val data = service.raw(GraphQlRequest(q)).data
-                ?: return@runCatching null
-            fun mediaList(alias: String): List<Media> {
-                val arr = data.getAsJsonObject(alias)
-                    ?.getAsJsonArray("media") ?: return emptyList()
-                return arr.mapNotNull {
-                    runCatching {
-                        gson.fromJson(it, Media::class.java)
-                    }.getOrNull()
+            val response = service.raw(GraphQlRequest(q))
+            val data = response.data ?: return@runCatching null
+            // Aliases named by GraphQL error paths failed;
+            // aliases absent from data failed too. Present
+            // aliases publish even when others failed.
+            val errorAliases = response.errors.orEmpty().mapNotNull { err ->
+                (err["path"] as? List<*>)?.firstOrNull()?.toString()
+            }.toSet()
+            val aliasToKey = mutableMapOf(
+                "trending" to "trending",
+                "airing" to "airing",
+                "season" to "season",
+                "upcoming" to "upcoming",
+                "recommend" to "recommend"
+            )
+            genres.forEachIndexed { i, g -> aliasToKey["g$i"] = "genre:$g" }
+            val rows = mutableMapOf<String, List<Media>>()
+            val failed = mutableSetOf<String>()
+            for ((alias, key) in aliasToKey) {
+                val node = data.get(alias)
+                val listField = if (alias == "recommend") {
+                    "recommendations"
+                } else {
+                    "media"
+                }
+                val arr = if (node != null && node.isJsonObject) {
+                    node.asJsonObject.getAsJsonArray(listField)
+                } else {
+                    null
+                }
+                if (alias in errorAliases || arr == null) {
+                    failed += key
+                    rows[key] = emptyList()
+                } else if (alias == "recommend") {
+                    rows[key] = arr.mapNotNull { el ->
+                        runCatching {
+                            gson.fromJson(
+                                el.asJsonObject.get("mediaRecommendation"),
+                                Media::class.java
+                            )
+                        }.getOrNull()
+                    }.distinctBy { it.id }.take(12)
+                } else {
+                    rows[key] = arr.mapNotNull {
+                        runCatching {
+                            gson.fromJson(it, Media::class.java)
+                        }.getOrNull()
+                    }
                 }
             }
-            val out = mutableMapOf<String, List<Media>>()
-            out["trending"] = mediaList("trending")
-            out["airing"] = mediaList("airing")
-            out["season"] = mediaList("season")
-            out["upcoming"] = mediaList("upcoming")
-            val recArr = data.getAsJsonObject("recommend")
-                ?.getAsJsonArray("recommendations")
-            out["recommend"] = recArr?.mapNotNull { el ->
-                runCatching {
-                    gson.fromJson(
-                        el.asJsonObject.get("mediaRecommendation"),
-                        Media::class.java
-                    )
-                }.getOrNull()
-            }?.distinctBy { it.id }?.take(12) ?: emptyList()
-            genres.forEachIndexed { i, g ->
-                out["genre:$g"] = mediaList("g$i")
-            }
-            if (out.values.all { it.isEmpty() }) null else out
-        }.getOrNull()
+            // Every alias failed = whole-request failure;
+            // caller runs the bounded staged fallback.
+            if (failed.size == aliasToKey.size) null
+            else HomeRowsResult(rows, failed)
+        }.onFailure { notePublicFailure(it) }.getOrNull()
     }
 
     suspend fun browse(

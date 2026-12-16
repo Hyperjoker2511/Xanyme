@@ -59,6 +59,7 @@ import com.xanyme.app.data.QrPairingBus
 import com.xanyme.app.data.QrPairingServer
 import com.xanyme.app.data.QrSession
 import com.xanyme.app.data.extractCodeFromPinPageText
+import com.xanyme.app.data.isValidPairUri
 import com.xanyme.app.data.lanIpv4
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -86,6 +87,9 @@ import org.json.JSONObject
 private sealed interface QrConfirm {
     data class Ani(val token: String, val userId: Int, val username: String) : QrConfirm
     data class Mal(val exchanged: MalApi.Exchanged) : QrConfirm
+    // Backup copy import is NEVER automatic (fresh
+    // review HIGH): it waits for an explicit Yes on TV.
+    data class Backup(val json: String) : QrConfirm
 }
 
 private fun qrBitmap(text: String, size: Int = 640): Bitmap? = runCatching {
@@ -115,7 +119,9 @@ fun QrSignInPanel(
             expiresAtMs = System.currentTimeMillis() + 5 * 60_000L,
             keyPair = QrCrypto.generateKeyPair(),
             // MAL verifier generated HERE on the TV.
-            malPending = MalAuth.beginPendingAuth(context)
+            // In-memory only: never clobbers a normal MAL
+            // sign-in attempt stored on this TV.
+            malPending = MalAuth.newPendingAuth()
         )
     }
     var status by remember { mutableStateOf<String?>(null) }
@@ -139,6 +145,13 @@ fun QrSignInPanel(
     }
 
     fun handlePayload(kind: String, code: String?, state: String?, backup: String?) {
+        // One payload at a time: while a confirm is waiting
+        // on the TV, further payloads do not queue behind
+        // it or replace it.
+        if (confirm != null) {
+            status = "Confirm on this TV first, then send the next one."
+            return
+        }
         scope.launch {
             busy = true
             try {
@@ -185,18 +198,10 @@ fun QrSignInPanel(
                             status = "No copy arrived from the phone."
                             return@launch
                         }
-                        val result = withContext(Dispatchers.IO) {
-                            BackupStore.importJson(context, db, backup)
-                        }
-                        status = when (result) {
-                            is BackupStore.ImportResult.Done -> {
-                                val base = "Copied ${result.libraryCount} library shows and " +
-                                    "${result.progressCount} saved positions from your phone. Nothing here was deleted."
-                                if (result.reinstallNames.isEmpty()) base
-                                else "$base Reinstall these sources here: ${result.reinstallNames.joinToString(", ")}"
-                            }
-                            else -> "That copy couldn't be read — nothing was changed."
-                        }
+                        // Hold for TV confirm; import only
+                        // after an explicit Yes (finishConfirm).
+                        confirm = QrConfirm.Backup(backup)
+                        status = "A copy arrived from your phone." 
                     }
                     else -> status = "That didn't look like a sign-in code — try again."
                 }
@@ -261,6 +266,20 @@ fun QrSignInPanel(
                             if (!summary.isNullOrBlank()) {
                                 status = "AniList as ${pending.username}: $summary"
                             }
+                        }
+                    }
+                    is QrConfirm.Backup -> {
+                        val result = withContext(Dispatchers.IO) {
+                            BackupStore.importJson(context, db, pending.json)
+                        }
+                        status = when (result) {
+                            is BackupStore.ImportResult.Done -> {
+                                val base = "Copied ${result.libraryCount} library shows and " +
+                                    "${result.progressCount} saved positions from your phone. Nothing here was deleted."
+                                if (result.reinstallNames.isEmpty()) base
+                                else "$base Reinstall these sources here: ${result.reinstallNames.joinToString(", ")}"
+                            }
+                            else -> "That copy couldn't be read — nothing was changed."
                         }
                     }
                     is QrConfirm.Mal -> {
@@ -356,10 +375,16 @@ fun QrSignInPanel(
                 val name = when (pending) {
                     is QrConfirm.Ani -> "AniList as ${pending.username}"
                     is QrConfirm.Mal -> "MyAnimeList as ${pending.exchanged.username}"
+                    is QrConfirm.Backup -> "the library copy from your phone"
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "Sign in on this TV to $name?",
+                    if (pending is QrConfirm.Backup) {
+                        "Copy library, history and settings from your phone to this TV? " +
+                            "It merges — nothing here is deleted."
+                    } else {
+                        "Sign in on this TV to $name?"
+                    },
                     fontSize = 20.sp, fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -370,7 +395,12 @@ fun QrSignInPanel(
                         modifier = Modifier.height(52.dp)
                             .tvInitialFocusIf(isTv)
                             .tvFocus(isTv, RoundedCornerShape(24.dp))
-                    ) { Text("Yes, sign in", fontWeight = FontWeight.Bold) }
+                    ) {
+                        Text(
+                            if (pending is QrConfirm.Backup) "Yes, copy" else "Yes, sign in",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     OutlinedButton(
                         onClick = {
                             confirm = null
@@ -413,6 +443,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     val malChallenge = uri.getQueryParameter("mc").orEmpty()
     val malState = uri.getQueryParameter("ms").orEmpty()
     val expiresAt = uri.getQueryParameter("exp")?.toLongOrNull() ?: 0L
+    val linkValid = remember(uriText) { isValidPairUri(uriText) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var copyLibrary by remember { mutableStateOf(false) }
@@ -424,6 +455,10 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     BackHandler { onDismiss() }
 
     fun send(kind: String, code: String? = null, state: String? = null, backup: String? = null) {
+        if (!linkValid) {
+            status = "That pairing link isn't valid — scan the QR on your TV again."
+            return
+        }
         if (System.currentTimeMillis() > expiresAt) {
             status = "That QR expired — make a new one on the TV."
             return
@@ -473,6 +508,10 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     }
 
     fun openBrowser(url: String, failLine: String) {
+        if (!linkValid) {
+            status = "That pairing link isn't valid — scan the QR on your TV again."
+            return
+        }
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (t: Throwable) {
@@ -502,6 +541,14 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                 match, fontSize = 36.sp, fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onBackground
             )
+            if (!linkValid) {
+                Text(
+                    "That pairing link isn't valid — scan the QR on your TV again.",
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Spacer(Modifier.height(10.dp))
+            }
             Text(
                 "Approve each account in your browser (you're probably already " +
                     "signed in there). Codes go to the TV encrypted over your Wi-Fi; " +

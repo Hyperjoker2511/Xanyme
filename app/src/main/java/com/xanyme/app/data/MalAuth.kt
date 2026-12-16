@@ -134,6 +134,16 @@ object MalAuth {
         return pending
     }
 
+    /** Fresh attempt WITHOUT persisting it (QR pairing):
+     *  the TV's QR session holds its verifier in memory
+     *  only, so opening/regenerating a QR never clobbers a
+     *  normal MAL sign-in attempt already in flight on
+     *  this device (fresh-review hole). */
+    fun newPendingAuth(): PendingAuth = PendingAuth(
+        verifier = randomToken(64),
+        state = randomToken(32)
+    )
+
     fun pendingAuth(context: Context): PendingAuth? {
         val prefs = prefs(context)
         val verifier = prefs.getString(KEY_PENDING_VERIFIER, null)
