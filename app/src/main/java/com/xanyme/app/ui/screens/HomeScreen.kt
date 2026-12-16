@@ -4930,8 +4930,19 @@ fun HeroBanner(
                                 scaleY = artScale.value
                             }
                     ) {
-                        (stageMedia.coverUrl()
-                            ?: stageMedia.bannerImage)?.let { fillUrl ->
+                        // Fill is BANNER-first (reviewer
+                        // P1-11): when the cover request fails
+                        // and the foreground falls back to the
+                        // banner, a cover-first fill died with
+                        // the cover and the banner floated on
+                        // the bare base. Banner-first keeps a
+                        // blurred fill under that fallback;
+                        // cover-only shows still fill from the
+                        // cover, and neither loading still
+                        // leaves the Pack.Card base + title
+                        // placeholder — never blank.
+                        (stageMedia.bannerImage
+                            ?: stageMedia.coverUrl())?.let { fillUrl ->
                             BlurredCoverFill(url = fillUrl)
                         }
                     }
@@ -4943,12 +4954,30 @@ fun HeroBanner(
                         title = stageMedia.titleText(),
                         decodeWidthPx = 720,
                         decodeHeightPx = 1080,
-                        modifier = Modifier.fillMaxSize(),
-                        // Fit + centred: the WHOLE poster is
-                        // visible; the blurred fill takes the
-                        // side/top/bottom remainder.
+                        // Bottom inset lifts the poster's
+                        // bottom edge above the gradient's
+                        // opaque melt line (below), so the
+                        // whole poster reads instead of its
+                        // bottom third dissolving into Bg.
+                        modifier = Modifier.fillMaxSize()
+                            .padding(bottom = 28.dp),
+                        // Fit + TOP-pinned (reviewer P1-11):
+                        // the WHOLE poster is visible and any
+                        // remainder (narrow phones, where the
+                        // poster is width-limited) falls at
+                        // the BOTTOM behind the chrome, never
+                        // pushing the face/top down. The
+                        // blurred fill takes the side/bottom
+                        // remainder. Banner-only art keeps
+                        // centring: a wide strip pinned to
+                        // the top would hide under the brand
+                        // row and strand the middle empty.
                         contentScale = ContentScale.Fit,
-                        alignment = Alignment.Center,
+                        alignment = if (stageMedia.coverUrl() != null) {
+                            Alignment.TopCenter
+                        } else {
+                            Alignment.Center
+                        },
                         // Transparent, not Pack.Card: an opaque
                         // placeholder box would hide the
                         // blurred fill behind the poster. The
@@ -4963,13 +4992,32 @@ fun HeroBanner(
                         ),
                         placeholderFontSize = 20.sp
                     )
+                    // Softened melt (reviewer P1-11): the
+                    // old stops (Bg 0.55 at 0.65, opaque at
+                    // the bottom) buried the Fit poster's
+                    // bottom third under gradient + chrome.
+                    // Now the art stays clear through the
+                    // title zone and most of the chrome,
+                    // Bg only gathers over the last fifth,
+                    // and fully opaque is reached at the
+                    // very bottom edge alone (the melt into
+                    // the page / rounded corners). Title
+                    // readability no longer rides this
+                    // gradient — a feathered scrim band
+                    // sits behind the title/meta only (see
+                    // the content layer below). The top
+                    // stop is lighter and shorter too, so
+                    // the poster's face/top reads whole
+                    // under the brand row.
                     Box(
                         modifier = Modifier.fillMaxSize().background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0f to Color.Black.copy(alpha = 0.55f),
-                                    0.35f to Color.Transparent,
-                                    0.65f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.55f),
+                                    0f to Color.Black.copy(alpha = 0.48f),
+                                    0.22f to Color.Transparent,
+                                    0.60f to Color.Transparent,
+                                    0.80f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.30f),
+                                    0.93f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.62f),
                                     1f to com.xanyme.app.ui.components.Pack.Bg
                                 )
                             )
@@ -5010,6 +5058,41 @@ fun HeroBanner(
                     val heroBottomReserve = 20.dp + 54.dp + 26.dp +
                         (if (pageCount > 1) 52.dp else 0.dp) +
                         (if (heroChipsShown) 44.dp else 0.dp)
+                    // Title scrim band (reviewer P1-11):
+                    // with the backdrop melt softened, the
+                    // title/meta get their contrast from
+                    // THIS feathered band behind the text
+                    // only — Pack.Bg (dark scrim + white
+                    // text in dark theme, light scrim +
+                    // dark text in light theme), fading in
+                    // above the title and back out below
+                    // the meta line, so the poster above
+                    // and below the copy stays clear. It
+                    // is anchored to the same bottom
+                    // reserve as the copy column, so it
+                    // tracks the text when chips/dots come
+                    // and go; 150dp covers a two-line title
+                    // + meta with feather room both ends.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(
+                                bottom = (heroBottomReserve - 18.dp)
+                                    .coerceAtLeast(0.dp)
+                            )
+                            .height(150.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0f to Color.Transparent,
+                                        0.28f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.60f),
+                                        0.85f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.60f),
+                                        1f to Color.Transparent
+                                    )
+                                )
+                            )
+                    )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)

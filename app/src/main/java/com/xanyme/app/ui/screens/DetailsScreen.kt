@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -43,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -237,6 +240,69 @@ internal fun autoPickIndex(failedFlags: List<Boolean>): Int {
     if (failedFlags.isEmpty()) return -1
     val passed = failedFlags.indexOfFirst { !it }
     return if (passed >= 0) passed else 0
+}
+
+/**
+ * TV Details body bring-into-view distance (1.22.16 review):
+ * the platform pivot (focused child scrolled to 30% of the
+ * container, as HomeScreen's HomeBringIntoViewSpec
+ * reproduces — that spec is private to HomeScreen, so the
+ * pattern is copied locally, not shared) FLOORED by a bottom
+ * margin: the focused item's bottom must end at least
+ * [bottomMarginPx] above the body viewport's bottom edge.
+ *
+ * The end spacer + bottom contentPadding only provide the
+ * ROOM to scroll the last row clear of the bottom edge /
+ * overscan / download select bar; room is not delivery —
+ * a spec that is satisfied by "already visible" (or whose
+ * pivot target the end of the list cannot reach) rests the
+ * focused last row in that zone anyway. This distance
+ * always asks for at least the margin, and the spacer /
+ * padding room is what lets the list satisfy the ask at
+ * the end. Mid-list the pivot already clears the margin,
+ * so focus scrolling there is unchanged.
+ *
+ * A child too tall to satisfy both margins (a Related
+ * poster row / recommendation poster under the full
+ * header's short viewport) aligns its TOP to
+ * [topMarginPx] instead: top visibility wins over a
+ * bottom margin that cannot physically be met, rather
+ * than scrolling the child's top off-screen chasing it.
+ * Pure, so the contract tests can drive it directly.
+ */
+internal fun tvDetailsBringIntoViewDistance(
+    offset: Float,
+    size: Float,
+    containerSize: Float,
+    bottomMarginPx: Float,
+    topMarginPx: Float
+): Float {
+    if (containerSize <= 0f || size <= 0f) return 0f
+    if (size + bottomMarginPx + topMarginPx > containerSize) {
+        return offset - topMarginPx
+    }
+    val pivotDistance = offset - 0.3f * containerSize
+    val bottomMarginDistance =
+        (offset + size) - (containerSize - bottomMarginPx)
+    // Never scroll so far that the child's top passes the
+    // top margin (binds only in a very short viewport).
+    return maxOf(pivotDistance, bottomMarginDistance)
+        .coerceAtMost(offset - topMarginPx)
+}
+
+/** [tvDetailsBringIntoViewDistance] as the body list's spec. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private class TvDetailsBringIntoViewSpec(
+    private val bottomMarginPx: Float,
+    private val topMarginPx: Float
+) : BringIntoViewSpec {
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float
+    ): Float = tvDetailsBringIntoViewDistance(
+        offset, size, containerSize, bottomMarginPx, topMarginPx
+    )
 }
 
 @OptIn(
@@ -960,7 +1026,14 @@ fun DetailsScreen(
     // gains focus, not only after a scroll — the full
     // header left too small a body viewport, so focused
     // Sources cards / Related posters reached but cut off
-    // below).
+    // below; fit-aware expand, same round: scrolling the
+    // body back to its exact top restores the full header
+    // on Overview/Episodes, whose top items fit the short
+    // viewport, while Sources/Related stay slim at their
+    // top — their focused card/poster row would cut under
+    // the full header — until focus lands back on the
+    // tabs, which expands full on every tab, Play/actions
+    // one more Up from there).
     // Header (poster + "Your progress", pills,
     // title, romaji, 3-line synopsis, 5-stat card, countdown),
     // THREE actions (Resume/Play, Download, Status), the
@@ -984,15 +1057,27 @@ fun DetailsScreen(
         // the body gains focus (1.22.16 — waiting for a
         // scroll left the focused Sources card / Related
         // poster cut off under the full header) or scrolls
-        // past a small threshold, and it STAYS slim until
-        // the tabs are landed on / the tab switches while
-        // focus is outside the body (selectTab + the tab
-        // effect below). A pure
+        // past a small threshold. It expands again on a tab
+        // landing / a tab switch while focus is outside the
+        // body (selectTab + the tab effect below, every
+        // tab), and — fit-aware, 1.22.16 review — when the
+        // body is scrolled back to its exact top on
+        // Overview/Episodes only (the scroll effect below):
+        // collapse-on-body-focus alone broke option C's
+        // scroll-top-full there, but expanding at the
+        // Sources/Related top would cut the focused
+        // 88du card / ~197du poster row under the full
+        // header's ~120-185du viewport, so those tabs stay
+        // slim until the tabs are landed on. A pure
         // offset-derived collapse would loop on short tabs
         // (Sources): collapsing grows the body viewport, the
         // scroll clamps back to 0, the header re-expands, the
         // focused card falls below the fold and scrolls
-        // again. The latch breaks that cycle.
+        // again. The latch + the tab gate break that cycle:
+        // expand-at-top fires only on the TRANSITION into
+        // (0, 0), never continuously while resting there,
+        // so it cannot fight collapse-on-body-focus (which
+        // does not re-fire while the body keeps focus).
         var tvCollapsed by remember { mutableStateOf(false) }
         // Tab-landing scroll race (1.22.15 review): the
         // scroll-to-top selectTab launches is async; a fast
@@ -1024,6 +1109,37 @@ fun DetailsScreen(
         var selectMode by remember { mutableStateOf(false) }
         var pickedEps by remember { mutableStateOf<Set<Int>>(emptySet()) }
         var tvSelectFocusTick by remember { mutableStateOf(0) }
+        // Body bring-into-view spec (1.22.16 review): pivot
+        // floored by a ~72du bottom margin (the safe frame's
+        // inset wins where it is larger; 96du in download
+        // select mode, clearing the select bar that overlays
+        // the body's bottom), so the focused last row is
+        // actually scrolled clear of the bottom edge /
+        // overscan / select bar — the end spacer and bottom
+        // contentPadding below only provide the room for
+        // that scroll. Provided around the pane Column
+        // below; the body's nested horizontal LazyRows /
+        // range rails re-provide the PLATFORM spec (the
+        // HomeScreen pattern), so horizontal strip
+        // behaviour is untouched and the margin governs
+        // the vertical body list only.
+        val platformBringIntoViewSpec = LocalBringIntoViewSpec.current
+        val tvSpecSafeFrame = LocalTvSafeFrame.current
+        val tvBodyBottomMarginPx = with(tvDensity) {
+            if (selectMode && tab == 1) {
+                du(96f)
+            } else {
+                maxOf(du(72f), tvSpecSafeFrame.insetVDp.dp)
+            }.toPx()
+        }
+        val tvBodyTopMarginPx = with(tvDensity) { du(12f).toPx() }
+        val tvBodyBringIntoViewSpec = remember(
+            tvBodyBottomMarginPx, tvBodyTopMarginPx
+        ) {
+            TvDetailsBringIntoViewSpec(
+                tvBodyBottomMarginPx, tvBodyTopMarginPx
+            )
+        }
         fun exitSelectMode() {
             selectMode = false
             pickedEps = emptySet()
@@ -1063,22 +1179,64 @@ fun DetailsScreen(
                 tvPlayGate.claim()
             }
         }
-        // Collapse latch backstop (see tvCollapsed): the
-        // body gaining focus collapses immediately (the
-        // LazyColumn's onFocusChanged below); this covers a
+        // Collapse latch backstop + fit-aware expand-at-top
+        // (see tvCollapsed): the body gaining focus
+        // collapses immediately (the LazyColumn's
+        // onFocusChanged below); the scroll arm covers a
         // body scroll with no focus gain (programmatic
-        // jump / bring-into-view) past ~36du. Expand is
-        // only ever the tab-row landing / a tab switch with
-        // focus outside the body, never the offset
-        // returning to 0 on its own.
+        // jump / bring-into-view) past ~36du. The expand
+        // arm restores option C's scroll-top-full where it
+        // FITS: the body scrolled back to its exact top
+        // (index 0, offset 0) on Overview/Episodes expands
+        // the full header even while the body keeps focus
+        // — their top items (genre chips, the episodes
+        // header / first rows) show whole in the short
+        // viewport. Sources/Related do NOT expand at their
+        // top: the focused card / poster row would cut
+        // under the full header, so they stay slim until
+        // focus lands on the tabs (selectTab expands full
+        // on every tab; Play/actions are one more Up).
+        // Download select mode likewise stays slim at the
+        // top — the select bar overlays the body's bottom
+        // and needs the tall viewport; leaving select mode
+        // at the top re-emits here and expands.
+        // snapshotFlow emits on CHANGE, so expand fires on
+        // the transition into (0, 0) — or a tab/select
+        // change while resting there — never continuously:
+        // resting at the top after a body-focus collapse
+        // (short tab, no scroll ever happened) stays slim
+        // until the tabs, and expanding cannot loop with
+        // the collapse arms (neither re-fires while the
+        // body keeps focus at the top; moving Down again
+        // scrolls past the threshold and re-collapses).
         val tvCollapseThresholdPx = with(tvDensity) { du(36f).toPx() }
         LaunchedEffect(tvListState, tvCollapseThresholdPx) {
             androidx.compose.runtime.snapshotFlow {
-                tvListState.firstVisibleItemIndex to
-                    tvListState.firstVisibleItemScrollOffset
-            }.collect { (index, offset) ->
-                if (index > 0 || offset > tvCollapseThresholdPx) {
-                    tvCollapsed = true
+                Triple(
+                    tvListState.firstVisibleItemIndex,
+                    tvListState.firstVisibleItemScrollOffset,
+                    tab to selectMode
+                )
+            }.collect { (index, offset, tabAndSelect) ->
+                val (currentTab, inSelectMode) = tabAndSelect
+                when {
+                    index > 0 || offset > tvCollapseThresholdPx ->
+                        tvCollapsed = true
+                    // A programmatic switch into Sources/
+                    // Related while the body already holds
+                    // focus (See sources from a full-header
+                    // Episodes top) gets no body-focus gain
+                    // to collapse on — collapse here, or the
+                    // focused card/poster cuts under the
+                    // full header. A tab landing (body
+                    // unfocused) is untouched and stays full.
+                    (currentTab == 2 || currentTab == 3) &&
+                        tvBodyFocused[0] ->
+                        tvCollapsed = true
+                    index == 0 && offset == 0 &&
+                        (currentTab == 0 || currentTab == 1) &&
+                        !inSelectMode ->
+                        tvCollapsed = false
                 }
             }
         }
@@ -1227,10 +1385,20 @@ fun DetailsScreen(
             // focus (or scrolling) latches the slim bar at
             // once, giving the body the tall viewport its
             // cards/posters need to show whole (1.22.16);
-            // landing on the tabs restores the full header
-            // with the body back at its top.
+            // scrolling back to the exact top restores the
+            // full header on Overview/Episodes, Sources/
+            // Related stay slim there until landing on the
+            // tabs restores it (fit-aware, see tvCollapsed).
             // The tabs are ONE persistent node in both states,
             // so focus survives the collapse/expand.
+            // The bring-into-view provider wraps the Column
+            // (not just the LazyColumn, whose weight needs
+            // the ColumnScope): only the body list is a
+            // scrollable consumer, and its nested horizontal
+            // rows re-provide the platform spec.
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides tvBodyBringIntoViewSpec
+            ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Column(
                     modifier = Modifier
@@ -1720,11 +1888,16 @@ fun DetailsScreen(
                                 // focused item shows whole.
                                 // Focus stays on the same body
                                 // node (only the chrome above
-                                // shrinks); Up to the tabs
-                                // still expands full via
-                                // selectTab. Losing body focus
-                                // (sheet/dialog/select bar)
-                                // never expands on its own.
+                                // shrinks). Expand paths: scroll
+                                // back to the exact top on
+                                // Overview/Episodes, or Up to
+                                // the tabs on any tab (selectTab;
+                                // Sources/Related stay slim at
+                                // their top until then, Play/
+                                // actions one more Up). Losing
+                                // body focus (sheet/dialog/
+                                // select bar) never expands on
+                                // its own.
                                 tvCollapsed = true
                             }
                         },
@@ -1736,9 +1909,13 @@ fun DetailsScreen(
                         // sitting in the bottom overscan /
                         // focus-scale zone even when it
                         // could scroll; 72du (plus the end
-                        // spacer item below) lets the last
-                        // focusable row come fully clear of
-                        // the bottom edge. Mid-list rows
+                        // spacer item below) is the room
+                        // TvDetailsBringIntoViewSpec's
+                        // bottom margin needs to scroll the
+                        // last focusable row fully clear of
+                        // the bottom edge / select bar —
+                        // the spec asks, this room lets the
+                        // list satisfy it. Mid-list rows
                         // still render through the padding
                         // zone while scrolling — it only
                         // adds room past the end.
@@ -1756,6 +1933,11 @@ fun DetailsScreen(
                         item {
                             Column {
                                 TvDetailsSectionLabel("Genres")
+                                // Horizontal row: platform bring-into-view spec,
+                                // not the body margin spec (see above).
+                                CompositionLocalProvider(
+                                    LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                ) {
                                 LazyRow(
                                     modifier = Modifier.padding(top = du(6f)),
                                     horizontalArrangement = Arrangement.spacedBy(du(6f))
@@ -1778,6 +1960,7 @@ fun DetailsScreen(
                                         }
                                     }
                                 }
+                                }
                             }
                         }
                     }
@@ -1789,6 +1972,11 @@ fun DetailsScreen(
                         item {
                             Column {
                                 TvDetailsSectionLabel("Tags")
+                                // Horizontal row: platform bring-into-view spec,
+                                // not the body margin spec (see above).
+                                CompositionLocalProvider(
+                                    LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                ) {
                                 LazyRow(
                                     modifier = Modifier.padding(top = du(6f)),
                                     horizontalArrangement = Arrangement.spacedBy(du(6f))
@@ -1812,6 +2000,7 @@ fun DetailsScreen(
                                             )
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -1837,6 +2026,11 @@ fun DetailsScreen(
                             TvDetailsSectionLabel("Recommendations")
                         }
                         item {
+                            // Horizontal row: platform bring-into-view spec,
+                            // not the body margin spec (see above).
+                            CompositionLocalProvider(
+                                LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                            ) {
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(du(10f)),
                                 modifier = Modifier.padding(top = du(2f))
@@ -1878,6 +2072,7 @@ fun DetailsScreen(
                                         )
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -2165,6 +2360,11 @@ fun DetailsScreen(
                                     }
                                 }
                                 item {
+                                    // Horizontal row: platform bring-into-view spec,
+                                    // not the body margin spec (see above).
+                                    CompositionLocalProvider(
+                                        LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                    ) {
                                     TvEpisodeRangeRail(
                                         ranges = epRanges,
                                         activeIndex = activeChunkIdx,
@@ -2189,6 +2389,7 @@ fun DetailsScreen(
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                    }
                                 }
                             }
                             itemsIndexed(
@@ -2251,6 +2452,11 @@ fun DetailsScreen(
                             }
                             if (epChunks.size > 1) {
                                 item {
+                                    // Horizontal row: platform bring-into-view spec,
+                                    // not the body margin spec (see above).
+                                    CompositionLocalProvider(
+                                        LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                    ) {
                                     TvEpisodeRangeRail(
                                         ranges = epRanges,
                                         activeIndex = activeChunkIdx,
@@ -2283,6 +2489,7 @@ fun DetailsScreen(
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                    }
                                 }
                             }
                             item { Spacer(modifier = Modifier.height(du(20f))) }
@@ -2341,6 +2548,11 @@ fun DetailsScreen(
                                 TvSmallButton("Go to Sources", onClick = onOpenSources)
                             }
                         } else {
+                            // Horizontal row: platform bring-into-view spec,
+                            // not the body margin spec (see above).
+                            CompositionLocalProvider(
+                                LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                            ) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(du(8f))) {
                                 item {
                                     TvSourceCard(
@@ -2426,6 +2638,7 @@ fun DetailsScreen(
                                         }
                                     )
                                 }
+                            }
                             }
                         }
                     }
@@ -2594,13 +2807,19 @@ fun DetailsScreen(
                 // row, last episode) can always be brought
                 // fully above the bottom edge / overscan /
                 // select bar instead of resting cut off in
-                // it. Non-focusable: Down from the last row
+                // it. Room alone did not deliver that scroll
+                // (review): TvDetailsBringIntoViewSpec's
+                // bottom margin is what asks for it, this
+                // spacer + padding are the room that lets
+                // the list satisfy the ask at the end.
+                // Non-focusable: Down from the last row
                 // finds nothing here and focus simply stays —
                 // no trap, and Up/Down/tab paths are unchanged.
                 item(key = "tv-details-end-spacer") {
                     Spacer(modifier = Modifier.height(du(48f)))
                 }
                 }
+            }
             }
             // ---- Download select bar (spec §3) ----
             if (selectMode && tab == 1) {

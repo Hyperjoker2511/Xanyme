@@ -485,17 +485,35 @@ class QrPairingServer(
             <script>
             (function(){
               var d=document.getElementById('copy-fallback');
+              var copyKey='xanyme-copy-return-${session.nonce}';
+              var openedKey='xanyme-app-opened-${session.nonce}';
               var returning=false;
+              var storageOk=true;
               try{
-                returning=sessionStorage.getItem('xanyme-copy-return-${session.nonce}')==='1';
-                if(returning)sessionStorage.removeItem('xanyme-copy-return-${session.nonce}');
-              }catch(e){}
-              if(location.hash==='#copy'||returning){if(d)d.open=true;return;}
+                returning=sessionStorage.getItem(copyKey)==='1';
+              }catch(e){storageOk=false;}
+              if(location.hash==='#copy'||returning){
+                if(d)d.open=true;
+                // On the copy road now: mark the app road as
+                // already passed, so a later load of this
+                // page without the #copy hash never
+                // auto-opens the app over the paste step.
+                // The copy-return flag is deliberately left
+                // in place, not consumed — consuming it used
+                // to make the next load auto-open again.
+                try{sessionStorage.setItem(openedKey,'1');}catch(e){}
+                return;
+              }
+              // No working sessionStorage = no memory of
+              // having auto-opened, so auto-opening would
+              // fire on every return and trap the viewer.
+              // Manual button only then.
+              if(!storageOk)return;
               var opened=false;
               try{
-                opened=sessionStorage.getItem('xanyme-app-opened-${session.nonce}')==='1';
-                if(!opened)sessionStorage.setItem('xanyme-app-opened-${session.nonce}','1');
-              }catch(e){}
+                opened=sessionStorage.getItem(openedKey)==='1';
+                if(!opened)sessionStorage.setItem(openedKey,'1');
+              }catch(e){return;}
               if(!opened)setTimeout(function(){window.location.href='$jsLink';},350);
             })();
             </script>

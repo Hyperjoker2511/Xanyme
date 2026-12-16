@@ -599,11 +599,22 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
     // browser; on return the copied code sends itself —
     // there is no step-2 button to find. The clipboard
     // code from BEFORE Approve is remembered so a stale
-    // code already sitting there is never auto-sent, and
-    // the last auto-sent code is remembered so returning
-    // again does not re-send it. A small manual fallback
-    // stays while waiting.
+    // code already sitting there is never sent (auto or
+    // manual), and the last sent code is remembered so
+    // returning again does not re-send it — unless the
+    // send never landed (network failure or a TV
+    // refusal), which unlatches it for a same-code retry.
+    // awaitingAniListReturn is the consent window for
+    // reading the clipboard on resume: it closes when a
+    // return brings no new code (like AniListSignInPanel),
+    // so later resumes never re-read the clipboard. The
+    // small manual fallback is separate: it appears only
+    // once Approve has actually opened the browser, and
+    // stays after the window closes so a code copied
+    // late can still be sent by hand.
     var awaitingAniListReturn by remember { mutableStateOf(false) }
+    var aniListFallbackVisible by remember { mutableStateOf(false) }
+    var aniListReturnCheckRunning by remember { mutableStateOf(false) }
     var aniListClipboardBefore by remember { mutableStateOf<String?>(null) }
     var lastSentAniListCode by remember { mutableStateOf<String?>(null) }
 
@@ -618,7 +629,12 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
         code: String? = null,
         state: String? = null,
         backup: String? = null,
-        onDone: ((String?) -> Unit)? = null
+        // True only when the TV accepted the payload
+        // (HTTP success with its answer). A network
+        // failure, a TV refusal (non-2xx) and the local
+        // refusals below all report false, so the caller
+        // can restore its retry road.
+        onDone: ((Boolean) -> Unit)? = null
     ) {
         // Scoped QR: never even send the other tracker's
         // code (the TV would refuse it anyway). The
@@ -626,17 +642,17 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
         if (tracker != null && kind == tracker.other.kind) {
             status = "This QR is only for ${tracker.displayName} sign-in. " +
                 "For ${tracker.other.displayName}, open its sign-in on the TV and scan its own QR."
-            onDone?.invoke(null)
+            onDone?.invoke(false)
             return
         }
         if (!linkValid) {
             status = "That pairing link isn't valid — scan the QR on your TV again."
-            onDone?.invoke(null)
+            onDone?.invoke(false)
             return
         }
         if (System.currentTimeMillis() > expiresAt) {
             status = "That QR expired — make a new one on the TV."
-            onDone?.invoke(null)
+            onDone?.invoke(false)
             return
         }
         busy = true
@@ -657,14 +673,20 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                         .post(encrypted.toRequestBody("application/json".toMediaType()))
                         .build()
                     OkHttpClient().newCall(request).execute().use { response ->
-                        response.body?.string().orEmpty()
+                        // Keep the HTTP verdict beside the
+                        // words: a TV refusal answers with
+                        // plain text too, and must not read
+                        // as success to the retry logic.
+                        response.body?.string().orEmpty() to response.isSuccessful
                     }
                 }.getOrNull()
             }
             busy = false
-            status = result?.ifBlank { null }
+            status = result?.first?.ifBlank { null }
                 ?: "Couldn't reach the TV — check both are on the same Wi-Fi, then try again."
-            onDone?.invoke(result?.ifBlank { null })
+            onDone?.invoke(
+                result != null && result.second && result.first.isNotBlank()
+            )
         }
     }
 
@@ -685,46 +707,84 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
             ?.takeIf { it != match && it.length >= 16 }
     }
 
-    fun sendCopiedAniListCode(manual: Boolean) {
-        if (busy) return
+    /**
+     * Send the copied AniList code, if a new one is there.
+     * Returns true when there is nothing more to look for
+     * (a send started, or the code is already sent), false
+     * when no new code was found — the resume check uses
+     * that to retry a few times while window focus settles.
+     * [lastRetry] marks the final automatic look: only then
+     * does an empty/stale clipboard close the consent
+     * window (awaiting stops, like AniListSignInPanel), so
+     * later resumes never re-read the clipboard. The manual
+     * fallback stays visible after that (it is gated on
+     * Approve having been tapped, not on awaiting), but it
+     * refuses the stale pre-Approve code just like the
+     * automatic road.
+     */
+    fun sendCopiedAniListCode(manual: Boolean, lastRetry: Boolean = true): Boolean {
+        if (busy) return true
         val code = clipboardAniListCode()
-        if (code == null) {
-            if (manual) {
-                status = "No AniList code copied yet — approve first, " +
-                    "copy the long code it shows, then tap this again."
-            } else {
-                // Returned with nothing copied: keep waiting,
-                // so copying in the browser and coming back
-                // still sends itself.
-                status = "Approve AniList, copy the long code it shows, " +
-                    "then come back here — it sends to your TV by itself."
+        if (code == null || code == aniListClipboardBefore) {
+            // Nothing copied, or only the code that was
+            // already on the clipboard before Approve —
+            // not the new one. Never send either.
+            when {
+                manual -> status = if (code == null) {
+                    "No AniList code copied yet — approve first, " +
+                        "copy the long code it shows, then tap this again."
+                } else {
+                    "That is the code from before you tapped Approve — " +
+                        "approve AniList, copy the new long code it " +
+                        "shows, then tap this again."
+                }
+                lastRetry -> {
+                    awaitingAniListReturn = false
+                    status = "No new AniList code copied yet — approve " +
+                        "AniList, copy the long code it shows, come " +
+                        "back and tap \"Send copied code to TV\"."
+                }
+                // Earlier retries stay silent: the clipboard
+                // may simply not be readable yet (focus).
             }
-            return
-        }
-        if (!manual && code == aniListClipboardBefore) {
-            // The code that was already on the clipboard
-            // before Approve — not the new one. Keep waiting.
-            status = "Approve AniList, copy the long code it shows, " +
-                "then come back here — it sends to your TV by itself."
-            return
+            return false
         }
         if (code == lastSentAniListCode) {
+            awaitingAniListReturn = false
             if (manual) {
                 status = "That code was already sent — check your TV " +
                     "screen. If it didn't work, approve AniList again " +
                     "for a new code."
             }
-            return
+            return true
         }
         lastSentAniListCode = code
         awaitingAniListReturn = false
         status = "Sending AniList sign-in to your TV…"
-        send("anilist", code = code) { result ->
-            // Never reached the TV: unlatch so the fallback
-            // tap can retry the same code. A TV answer (even
-            // a refusal) keeps the latch — that code is spent.
-            if (result == null) lastSentAniListCode = null
+        send("anilist", code = code) { accepted ->
+            if (accepted) {
+                // Landed: the fallback has done its job.
+                // Approve again reopens it for a new code.
+                aniListFallbackVisible = false
+            } else if (lastSentAniListCode == code) {
+                // Network failure or a TV refusal: unlatch
+                // the same code and restore both roads —
+                // awaiting (so coming back retries by
+                // itself) and the manual fallback — instead
+                // of stranding the viewer with a spent latch
+                // and no button. An expired/invalid QR is
+                // the exception: retrying cannot help, so
+                // the consent window stays closed.
+                lastSentAniListCode = null
+                if (linkValid && System.currentTimeMillis() <= expiresAt) {
+                    awaitingAniListReturn = true
+                    aniListFallbackVisible = true
+                    status = (status?.plus(" ") ?: "") +
+                        "Tap \"Send copied code to TV\" to try the same code again."
+                }
+            }
         }
+        return true
     }
 
     // Returning from the AniList browser approval: the
@@ -736,16 +796,37 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
         } else {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME &&
-                    awaitingAniListReturn && !busy
+                    awaitingAniListReturn && !busy &&
+                    !aniListReturnCheckRunning
                 ) {
-                    // Short beat for window focus: Android
-                    // only lets the focused app read the
-                    // clipboard, and ON_RESUME can land
-                    // just before focus does.
+                    // A few looks, spaced out, for window
+                    // focus: Android only lets the focused
+                    // app read the clipboard, and ON_RESUME
+                    // can land just before focus does — one
+                    // early read sees an empty clipboard and
+                    // would close the consent window on a
+                    // code that IS copied. Only the last
+                    // look may stop awaiting. Leaving again
+                    // mid-check abandons it quietly; the
+                    // next resume starts a fresh check.
+                    aniListReturnCheckRunning = true
                     scope.launch {
-                        delay(400)
-                        if (awaitingAniListReturn && !busy) {
-                            sendCopiedAniListCode(manual = false)
+                        try {
+                            val waitsMs = listOf(400L, 500L, 800L, 1_200L)
+                            for ((index, waitMs) in waitsMs.withIndex()) {
+                                delay(waitMs)
+                                if (!awaitingAniListReturn || busy) break
+                                if (!activity.lifecycle.currentState
+                                        .isAtLeast(Lifecycle.State.RESUMED)
+                                ) break
+                                val settled = sendCopiedAniListCode(
+                                    manual = false,
+                                    lastRetry = index == waitsMs.lastIndex
+                                )
+                                if (settled) break
+                            }
+                        } finally {
+                            aniListReturnCheckRunning = false
                         }
                     }
                 }
@@ -863,6 +944,12 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                         "No browser found — sign in on the TV instead."
                     )
                     if (opened) {
+                        // The manual fallback exists only from
+                        // here: Approve tapped and the browser
+                        // actually opened. It outlives the
+                        // awaiting window (an empty return
+                        // closes that, not this).
+                        aniListFallbackVisible = true
                         status = "Approve AniList, copy the long code it " +
                             "shows, then come back here — it sends to " +
                             "your TV by itself."
@@ -872,7 +959,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) { Text("Approve AniList in browser", fontWeight = FontWeight.Bold) }
-            if (awaitingAniListReturn) {
+            if (aniListFallbackVisible) {
                 // Small fallback only (1.22.16): the copied
                 // code normally sends itself on return.
                 TextButton(

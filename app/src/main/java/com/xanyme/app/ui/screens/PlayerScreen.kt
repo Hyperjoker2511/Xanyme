@@ -659,17 +659,31 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
  * names the doors that do (Soft sub / Hard sub in
  * Quality). "Playable" is deliberate: the panel sees the
  * supported options only, so an unsupported track in the
- * stream must not be reported as absent. [subType]
- * "local" is the downloaded-file token the caller passes
- * — a file has no Quality servers to try.
+ * stream must not be reported as absent. [subType] is the
+ * EFFECTIVE type (the one type truth panel/note/Diagnostics
+ * share); "local" is the downloaded-file token the caller
+ * passes — a file has no Quality servers to try. Subtitle
+ * files stated but producing no playable track are a load
+ * failure, never "carries none" — on a downloaded file
+ * exactly as on a stream.
  */
 internal fun noSubtitlePanelNote(
     hardSubbed: Boolean,
-    subType: String
+    subType: String,
+    hasSubtitleFiles: Boolean = false
 ): String = when {
     hardSubbed || subType == "hard" ->
         "Subtitles are built into the video (hard subs) — " +
             "there is no soft subtitle choice on this server."
+    hasSubtitleFiles && subType == "local" ->
+        "Subtitle files are with this file, but none " +
+            "loaded as a playable track — nothing for " +
+            "the app to show."
+    hasSubtitleFiles ->
+        "Subtitle files were given, but none loaded as " +
+            "a playable track — nothing for the app to " +
+            "show. Try a Soft sub or Hard sub server " +
+            "in Quality."
     subType == "local" ->
         "This file carries no subtitles — " +
             "nothing for the app to show."
@@ -678,10 +692,9 @@ internal fun noSubtitlePanelNote(
             "nothing for the app to show. Try a Soft sub " +
             "or Hard sub server in Quality."
     subType == "soft" ->
-        "No playable subtitles in this stream, even " +
-            "though the source labelled this server " +
-            "Soft sub. Try another Soft sub or a " +
-            "Hard sub server in Quality."
+        "No playable subtitles in this stream on " +
+            "this Soft sub server. Try another Soft " +
+            "sub or a Hard sub server in Quality."
     else ->
         "This server carries no playable subtitles — " +
             "nothing for the app to show. Try a Soft sub " +
@@ -701,10 +714,15 @@ internal fun noSubtitlePlayerNote(
     localMode: Boolean,
     hasSubtitleFiles: Boolean
 ): String = when {
-    localMode -> "This file carries no subtitles."
+    // Files given but not loaded outranks the local/stream
+    // split: a downloaded file whose subtitle files failed
+    // to load must not be reported as carrying none.
+    hasSubtitleFiles && localMode ->
+        "Subtitle files didn't load in this file."
     hasSubtitleFiles ->
         "Subtitles didn't load in this stream — " +
             "try Soft sub or Hard sub in Quality."
+    localMode -> "This file carries no subtitles."
     subType == "dub" ->
         "This Dub server has no subtitles — " +
             "try Soft sub or Hard sub in Quality."
@@ -740,10 +758,13 @@ internal fun textTrackVerdict(
     subPref == "off" ->
         "Verdict: subtitles off by viewer — " +
             "text tracks ($trackCount)" +
-            if (trackCount == 0 && !hasSubtitleFiles) {
-                " · this server also carries none"
-            } else {
-                ""
+            when {
+                trackCount == 0 && hasSubtitleFiles ->
+                    " · subtitle files given but no " +
+                        "text track loaded"
+                trackCount == 0 ->
+                    " · this server also carries none"
+                else -> ""
             }
     trackCount == 0 && hasSubtitleFiles ->
         "Verdict: subtitle files given but no text " +
@@ -784,7 +805,7 @@ internal fun videoLinkResolution(link: VideoLink): Int? =
  */
 internal fun videoLinkServerName(
     link: VideoLink,
-    effectiveType: String = link.subType
+    effectiveType: String = effectiveSubType(link)
 ): String {
     var server = link.quality
         .replace(
@@ -816,7 +837,7 @@ internal fun videoLinkServerName(
  */
 internal fun videoLinkRowLabel(
     link: VideoLink,
-    effectiveType: String = link.subType
+    effectiveType: String = effectiveSubType(link)
 ): String {
     val server = videoLinkServerName(link, effectiveType)
         .ifBlank { "Server" }
@@ -835,7 +856,7 @@ internal fun videoLinkLabel(
     // The row's effective type (effectiveSubType): the
     // embedded/remembered evidence may name a type the
     // link itself never carried.
-    effectiveType: String = link.subType
+    effectiveType: String = effectiveSubType(link)
 ): String {
     val parts = mutableListOf<String>()
     // Every standalone label names its type — or plainly
@@ -893,7 +914,8 @@ internal fun qualityRowIndices(
             ?.lowercase() ?: ""
     val groups = linkedMapOf<String, MutableList<Int>>()
     links.forEachIndexed { idx, link ->
-        val type = types.getOrNull(idx) ?: link.subType
+        val type = types.getOrNull(idx)
+            ?: effectiveSubType(link)
         val server = videoLinkServerName(link, type).lowercase()
         val res = videoLinkResolution(link)?.toString() ?: "auto"
         val key = listOf(
@@ -921,7 +943,7 @@ internal fun qualityRowIndices(
  */
 internal fun videoLinkDetail(
     link: VideoLink,
-    effectiveType: String = link.subType,
+    effectiveType: String = effectiveSubType(link),
     embeddedSubtitleLangs: List<String> = emptyList(),
     embeddedAudioLangs: List<String> = emptyList()
 ): String {
@@ -1105,13 +1127,19 @@ private fun List<Video>.toLinks(
     mapNotNull { v -> runCatching { v.toLink(baseUrl) }.getOrNull() }
         .sortedBy { subTypeRank(it.subType, preferredSubType) }
 
-/** Plain name for one link in a note: its type when the
- *  source named one ("Soft sub"), else its full row label. */
-internal fun linkNoteName(link: VideoLink): String =
-    if (link.subType.isNotEmpty()) {
-        subTypeLabel(link.subType)
+/** Plain name for one link in a note: its EFFECTIVE type
+ *  when one is known ("Soft sub" — parsed, or proved by
+ *  the link's own files/audio), else its full row label.
+ *  The caller may pass a fuller effective type (embedded /
+ *  remembered evidence for the playing link). */
+internal fun linkNoteName(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String =
+    if (effectiveType.isNotEmpty()) {
+        subTypeLabel(effectiveType)
     } else {
-        videoLinkLabel(link)
+        videoLinkLabel(link, effectiveType)
     }
 
 /** Failover note naming the TYPES (1.22.9, row 84):
@@ -1121,17 +1149,19 @@ internal fun linkNoteName(link: VideoLink): String =
 internal fun failoverNote(
     from: VideoLink,
     to: VideoLink,
-    stall: Boolean = false
+    stall: Boolean = false,
+    fromType: String = effectiveSubType(from),
+    toType: String = effectiveSubType(to)
 ): String {
     val verb = if (stall) "stopped loading" else "wouldn't play"
-    val toPart = if (from.subType.isNotEmpty() &&
-        from.subType == to.subType
+    val toPart = if (fromType.isNotEmpty() &&
+        fromType == toType
     ) {
-        "another ${linkNoteName(to)} server"
+        "another ${linkNoteName(to, toType)} server"
     } else {
-        linkNoteName(to)
+        linkNoteName(to, toType)
     }
-    return "${linkNoteName(from)} $verb — trying $toPart"
+    return "${linkNoteName(from, fromType)} $verb — trying $toPart"
 }
 
 /** Dropped-hoster note (1.22.9, row 84): "Soft sub server
@@ -1141,23 +1171,25 @@ internal fun failoverNote(
  *  hoster is named by its own words, a blank one plainly. */
 internal fun droppedHosterNote(
     dropped: List<ExtensionBridge.DroppedHoster>,
-    playing: VideoLink
+    playing: VideoLink,
+    playingType: String = effectiveSubType(playing)
 ): String? {
     if (dropped.isEmpty()) return null
     val pick = dropped.firstOrNull {
         val t = parseSubType(it.hosterName, false)
-        t.isNotEmpty() && t != playing.subType
+        t.isNotEmpty() && t != playingType
     } ?: dropped.first()
     val type = parseSubType(pick.hosterName, false)
     val who = when {
-        type.isNotEmpty() && type == playing.subType ->
+        type.isNotEmpty() && type == playingType ->
             "Another ${subTypeLabel(type)} server"
         type.isNotEmpty() -> "${subTypeLabel(type)} server"
         pick.hosterName.isNotBlank() ->
             "\"${pick.hosterName.trim()}\" server"
         else -> "One server"
     }
-    return "$who didn't answer — playing ${linkNoteName(playing)}"
+    return "$who didn't answer — playing " +
+        linkNoteName(playing, playingType)
 }
 
 /** Speed chip ladder (1.22.9): the settings panel's own
@@ -3347,6 +3379,32 @@ private fun PlayerCore(
     var cueDeadNoteTrackKey by remember {
         mutableStateOf<String?>(null)
     }
+    // Deferred subtitle note (reviewer P1): a no-subtitle /
+    // dead-track / cue-heal note earned while a panel, the
+    // lock, PiP, loading, an error or the resume prompt
+    // covers the picture must not fire into the cover and
+    // consume its once-key unseen. It waits here (key to
+    // text; the key names its kind for delivery checks)
+    // and shows when the picture is clear. A fresh prepare
+    // or a manual subtitle pick supersedes it.
+    var pendingSubtitleNote by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    // Tracks-ready settle (reviewer P1): an early Tracks
+    // update can carry NO groups at all — that is "not
+    // reported yet", never "this stream has no subtitles".
+    // The panel may only claim an empty list once groups
+    // exist, or once the stream has PLAYED the settle
+    // window with groups still empty (the no-subtitle
+    // note's own evidence bar). Keyed per link; prepare()
+    // resets it, so a re-prepare never inherits readiness.
+    var tracksSettledLinkKey by remember {
+        mutableStateOf<String?>(null)
+    }
+    var tracksSettleWatchKey by remember {
+        mutableStateOf<String?>(null)
+    }
+    var tracksSettleSinceMs by remember { mutableLongStateOf(0L) }
     var appliedAudioKey by remember { mutableStateOf<String?>(null) }
     // Preferred track languages (1.3.0, C5): the Settings-level
     // defaults, consulted at episode start under the per-show
@@ -3556,6 +3614,90 @@ private fun PlayerCore(
     var resumePrompt by remember { mutableStateOf<WatchProgress?>(null) }
     var startAtMs by remember { mutableStateOf<Long?>(null) }
     val isTv = remember { context.isTv() }
+
+    /**
+     * The ONE type truth (reviewer P1): every surface that
+     * names the playing server's type — settings panel,
+     * player note, Diagnostics — reads the effective type
+     * from here, never the raw parsed [VideoLink.subType]
+     * on one surface and the effective type on another.
+     * Parsed type first, then the link's own files/audio,
+     * then — only when [embeddedTracks] is passed, i.e.
+     * for the link actually playing — the embedded tracks
+     * it reported, then the remembered type. Embedded
+     * evidence counts only while the video's OWN audio
+     * plays (audioPick < 0), exactly as the Quality list
+     * derives it: a merged separate dub file must not
+     * "prove" Dub for a soft-sub server. Local files have
+     * no server type; callers keep their "local" token.
+     */
+    fun effectiveTypeForLink(
+        link: VideoLink,
+        embeddedTracks: Tracks? = null,
+        // Null = the source feeding playback now.
+        memorySourceName: String? = null
+    ): String {
+        val embeddedText = audioPick < 0 &&
+            embeddedTracks?.groups?.any { group ->
+                group.type == C.TRACK_TYPE_TEXT &&
+                    (0 until group.length).any {
+                        group.isTrackSupported(it)
+                    }
+            } == true
+        val embeddedAudioLangs = if (audioPick < 0) {
+            embeddedTracks?.groups
+                ?.filter { it.type == C.TRACK_TYPE_AUDIO }
+                ?.flatMap { group ->
+                    (0 until group.length).map { i ->
+                        val format = group.getTrackFormat(i)
+                        format.language ?: format.label ?: ""
+                    }
+                } ?: emptyList()
+        } else {
+            emptyList()
+        }
+        return effectiveSubType(
+            link = link,
+            embeddedTextTracks = embeddedText,
+            embeddedAudioLangs = embeddedAudioLangs,
+            remembered = rememberedQualityTypes[
+                qualityTypeMemoryKey(
+                    memorySourceName ?: activeSourceName,
+                    link.quality, link.url
+                )
+            ] ?: ""
+        )
+    }
+
+    /** Effective type of the link on the picture now. */
+    fun currentEffectiveSubType(
+        link: VideoLink,
+        currentTracks: Tracks?
+    ): String = effectiveTypeForLink(link, currentTracks)
+
+    /**
+     * True while the picture is covered (reviewer P1): a
+     * panel (settings / sources / episodes), the lock,
+     * PiP, loading (resolve or source switch), an error,
+     * or the resume prompt. Subtitle notes earned under a
+     * cover defer until it clears instead of firing and
+     * consuming their once-key unseen.
+     */
+    fun subtitleNotesBlocked(): Boolean =
+        settingsOpen || sourcesOpen || episodesOpen ||
+            screenLocked || inPip || loading ||
+            sourceSwitching || streamError != null ||
+            loadError != null || resumePrompt != null
+
+    /** Show a subtitle note now, or defer it until clear. */
+    fun showSubtitleNote(key: String, text: String) {
+        if (subtitleNotesBlocked()) {
+            pendingSubtitleNote = key to text
+        } else {
+            playerNote = text
+        }
+    }
+
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
     // Full screen mechanism (1.12.0, phone only — TV never sees
     // the button and this effect never fires there): entering
@@ -4111,7 +4253,11 @@ private fun PlayerCore(
      * finished in onTracksChanged (tracks don't exist yet).
      */
     fun applyServerAudioIntent(link: VideoLink, prevDubLang: String?) {
-        serverAudioIntent = serverAudioIntentFor(link.subType)
+        // Label = playback reads the effective type too:
+        // a server the panel calls Dub (files/remembered
+        // proof) plays its dub audio, Soft/Hard original.
+        serverAudioIntent =
+            serverAudioIntentFor(effectiveTypeForLink(link))
         val memoryLang = showAudioKey
             ?.let { prefs.getString(it, null) }
             ?.removePrefix("ext:")?.removePrefix("lang:")
@@ -4228,6 +4374,13 @@ private fun PlayerCore(
         noSubWatchLinkKey = null
         noSubWatchSinceMs = 0L
         cueDeadNoteTrackKey = null
+        // A deferred subtitle note belonged to the old
+        // item; the new stream earns its own. Tracks
+        // readiness likewise never rides across a prepare.
+        pendingSubtitleNote = null
+        tracksSettledLinkKey = null
+        tracksSettleWatchKey = null
+        tracksSettleSinceMs = 0L
         // 1.22.6 (owner: source1 soft subs -> source2 hard subs
         // showed stale subtitle options; changing subtitles
         // stopped playing): track overrides from the OLD stream
@@ -4270,16 +4423,33 @@ private fun PlayerCore(
         servingSource: String?
     ) {
         if (links.isEmpty()) return
+        // Effective types (the one type truth): parsed, the
+        // link's own files/audio, remembered — embedded
+        // evidence belongs to the playing link's own
+        // text-track record, not this pre-play list.
+        val types = links.map { link ->
+            effectiveTypeForLink(
+                link,
+                memorySourceName =
+                    servingSource ?: activeSourceName
+            )
+        }
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
                 db, servingSource ?: activeSourceName ?: "Unknown source",
                 "", "Playing the stream",
                 "Link list (${links.size}) — playing " +
-                    "${videoLinkLabel(links[0])} (1 of ${links.size})",
+                    videoLinkLabel(links[0], types[0]) +
+                    " (1 of ${links.size})",
                 buildString {
                     links.forEachIndexed { i, link ->
-                        append("${i + 1}. ${videoLinkLabel(link)}")
-                        append(" [type=${link.subType.ifBlank { "?" }}]")
+                        append(
+                            "${i + 1}. " +
+                                videoLinkLabel(link, types[i])
+                        )
+                        append(
+                            " [type=${types[i].ifBlank { "?" }}]"
+                        )
                         append("\n")
                     }
                     if (dropped.isNotEmpty()) {
@@ -4578,7 +4748,15 @@ private fun PlayerCore(
     fun applySubtitlePref(current: Tracks?) {
         val t = current ?: return
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
-        val hardSubbed = videos.getOrNull(currentIndex)?.hardSubbed == true
+        // Hard suppression reads the effective type (the
+        // one type truth): a server proved hard on an
+        // earlier play suppresses text exactly like a
+        // parsed hard server — unless this stream's own
+        // tracks/files prove soft first, which the
+        // effective derivation already outranks.
+        val playingLink = videos.getOrNull(currentIndex)
+        val hardSubbed = playingLink != null &&
+            currentEffectiveSubType(playingLink, t) == "hard"
         if (subPref == "off" || hardSubbed) {
             builder
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -4693,10 +4871,17 @@ private fun PlayerCore(
         if (link == null || current.groups.isEmpty()) return
         val entries = playerTextTracks(current)
         val selected = entries.firstOrNull { it.selected }
+        // The effective type (the one type truth the panel
+        // and the player note also read) — never the raw
+        // parsed type, which called a remembered-Dub
+        // server generic while the panel said Dub. It rides
+        // the de-dupe key so a type proved by a later
+        // Tracks update records a fresh verdict.
+        val effectiveType = currentEffectiveSubType(link, current)
         val diagKey = "${link?.url}#$currentIndex|" +
             entries.joinToString(";") {
                 "${it.key}:${it.selected}:${it.supported}"
-            } + "|$subPref|${link?.hardSubbed}"
+            } + "|$subPref|$effectiveType"
         if (textTrackDiagKey == diagKey) return
         textTrackDiagKey = diagKey
         // Plain verdict first (1.22.16): the summary itself
@@ -4705,7 +4890,7 @@ private fun PlayerCore(
         // unsupported/unselected, or selected (the cue
         // heal's record then proves or convicts its cues).
         val verdict = textTrackVerdict(
-            hardSubbed = link.hardSubbed,
+            hardSubbed = effectiveType == "hard",
             subPref = subPref,
             trackCount = entries.size,
             supportedCount = entries.count { it.supported },
@@ -4713,7 +4898,7 @@ private fun PlayerCore(
                 it.languageName ?: it.format.label
                     ?: "unnamed track"
             },
-            subType = link.subType,
+            subType = effectiveType,
             hasSubtitleFiles = link.subtitleUrls.isNotEmpty()
         )
         scope.launch {
@@ -4724,8 +4909,10 @@ private fun PlayerCore(
                 buildString {
                     append(verdict + "\n")
                     append(
-                        "Link: " + videoLinkLabel(link) +
-                            " · type=${link.subType.ifBlank { "?" }}" +
+                        "Link: " +
+                            videoLinkLabel(link, effectiveType) +
+                            " · type=" +
+                            effectiveType.ifBlank { "?" } +
                             " · subtitle files stated: " +
                             "${link.subtitleUrls.size}" +
                             " · subtitle choice: $subPref" +
@@ -4774,6 +4961,50 @@ private fun PlayerCore(
     }
 
     /**
+     * Tracks-ready settle (reviewer P1), checked by the
+     * position ticker: groups reported = ready at once
+     * (the panel reads that directly); groups still EMPTY
+     * after the stream has PLAYED the settle window =
+     * settled-empty, so the panel may finally claim an
+     * empty list instead of loading forever. Buffering /
+     * paused time never counts — a gap restarts the
+     * window, so a late first report still gets its
+     * chance, exactly the no-subtitle note's bar. Runs
+     * regardless of Off/hard: readiness is about the
+     * track list, not the subtitle choice.
+     */
+    fun checkTracksSettle() {
+        val link = videos.getOrNull(currentIndex)
+        val current = tracks
+        if (link == null || current == null ||
+            current.groups.isNotEmpty()
+        ) {
+            tracksSettleWatchKey = null
+            tracksSettleSinceMs = 0L
+            return
+        }
+        val key = "$mediaId:$episodeNumber|${link.url}#$currentIndex"
+        if (tracksSettledLinkKey == key) return
+        if (!exoPlayer.isPlaying) {
+            tracksSettleSinceMs = 0L
+            return
+        }
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (tracksSettleWatchKey != key ||
+            tracksSettleSinceMs == 0L
+        ) {
+            tracksSettleWatchKey = key
+            tracksSettleSinceMs = nowMs
+            return
+        }
+        if (nowMs - tracksSettleSinceMs >= NO_SUB_NOTE_SETTLE_MS) {
+            tracksSettledLinkKey = key
+            tracksSettleWatchKey = null
+            tracksSettleSinceMs = 0L
+        }
+    }
+
+    /**
      * No-subtitle player note (1.22.16), checked by the
      * position ticker beside the cue heal: the stream has
      * PLAYED for [NO_SUB_NOTE_SETTLE_MS] with zero text
@@ -4783,13 +5014,17 @@ private fun PlayerCore(
      * is the false-claim guard: a text rendition landing
      * in a later Tracks update cancels the watch before
      * anything is said, and buffering/paused time never
-     * counts. Off and hard-sub servers return before
-     * anything and never consume the once-key — turning
-     * subtitles on later on this link still earns the
-     * note; a type remembered hard from an earlier play's
-     * embedded proof is likewise built-in, not absent.
-     * Unsupported tracks are NOT zero tracks: no note
-     * here, the panel's playable wording covers them.
+     * counts. Off and hard servers (effective type — the
+     * one truth panel/Diagnostics read, so a type proved
+     * hard on an earlier play is built-in, not absent)
+     * return before anything and never consume the
+     * once-key — turning subtitles on later on this link
+     * still earns the note. Earned under a cover (panel /
+     * lock / PiP / loading / error / resume prompt) the
+     * note defers until the picture is clear instead of
+     * firing unseen. Unsupported tracks are NOT zero
+     * tracks: no note here, the panel's playable wording
+     * covers them.
      */
     fun checkNoSubtitleNote() {
         fun clearWatch() {
@@ -4797,18 +5032,17 @@ private fun PlayerCore(
             noSubWatchSinceMs = 0L
         }
         val link = videos.getOrNull(currentIndex)
-        if (link == null || subPref == "off" || link.hardSubbed) {
+        val current = tracks
+        val effectiveType = link?.let {
+            currentEffectiveSubType(it, current)
+        } ?: ""
+        if (link == null || subPref == "off" ||
+            effectiveType == "hard"
+        ) {
             clearWatch()
             return
         }
-        val rememberedHard = rememberedQualityTypes[
-            qualityTypeMemoryKey(
-                activeSourceName, link.quality, link.url
-            )
-        ] == "hard"
-        val current = tracks
-        if (rememberedHard || current == null ||
-            current.groups.isEmpty() ||
+        if (current == null || current.groups.isEmpty() ||
             playerTextTracks(current).isNotEmpty()
         ) {
             clearWatch()
@@ -4834,10 +5068,14 @@ private fun PlayerCore(
         }
         noSubNoteLinkKey = key
         clearWatch()
-        playerNote = noSubtitlePlayerNote(
-            subType = link.subType,
-            localMode = localMode,
-            hasSubtitleFiles = link.subtitleUrls.isNotEmpty()
+        showSubtitleNote(
+            "nosub:$key",
+            noSubtitlePlayerNote(
+                subType = effectiveType,
+                localMode = localMode,
+                hasSubtitleFiles =
+                    link.subtitleUrls.isNotEmpty()
+            )
         )
     }
 
@@ -4873,7 +5111,13 @@ private fun PlayerCore(
      */
     fun checkSubtitleCueHeal() {
         val link = videos.getOrNull(currentIndex) ?: return
-        if (subPref == "off" || link.hardSubbed) {
+        // Off / hard suppression reads the effective type
+        // (the one type truth), exactly as applySubtitlePref
+        // disables text there — the heal never fights it.
+        // The heal itself still runs under a cover; only
+        // its notes defer (showSubtitleNote).
+        val effectiveType = currentEffectiveSubType(link, tracks)
+        if (subPref == "off" || effectiveType == "hard") {
             cueWatchTrackKey = null
             cueWatchAccumMs = 0L
             cueWatchLastTickMs = 0L
@@ -4996,23 +5240,28 @@ private fun PlayerCore(
                 ?: "selected track"
             if (cueDeadNoteTrackKey != selected.key) {
                 cueDeadNoteTrackKey = selected.key
-                playerNote = when {
-                    localMode && capReached ->
-                        "Subtitles: $deadName gave none " +
-                            "in this file."
-                    localMode ->
-                        "Subtitles: $deadName gave none, " +
-                            "no other track in this file."
-                    capReached ->
-                        "Subtitles: $deadName gave none — " +
-                            "try Soft sub or Hard sub " +
-                            "in Quality."
-                    else ->
-                        "Subtitles: $deadName gave none, " +
-                            "no other track to try — " +
-                            "try Soft sub or Hard sub " +
-                            "in Quality."
-                }
+                // Deferred under a cover, never consumed
+                // unseen; Diagnostics below records now.
+                showSubtitleNote(
+                    "dead:${selected.key}",
+                    when {
+                        localMode && capReached ->
+                            "Subtitles: $deadName gave none " +
+                                "in this file."
+                        localMode ->
+                            "Subtitles: $deadName gave none, " +
+                                "no other track in this file."
+                        capReached ->
+                            "Subtitles: $deadName gave none — " +
+                                "try Soft sub or Hard sub " +
+                                "in Quality."
+                        else ->
+                            "Subtitles: $deadName gave none, " +
+                                "no other track to try — " +
+                                "try Soft sub or Hard sub " +
+                                "in Quality."
+                    }
+                )
                 val attemptsBefore = cueHealAttempts
                 scope.launch {
                     com.xanyme.app.data.Diagnostics.record(
@@ -5032,7 +5281,7 @@ private fun PlayerCore(
                             "id=${selected.format.id}) produced " +
                             "zero cues while playing for " +
                             "${CUE_HEAL_WINDOW_MS / 1000} seconds " +
-                            "on ${videoLinkLabel(link)}; " +
+                            "on ${videoLinkLabel(link, effectiveType)}; " +
                             if (capReached) {
                                 "cue-heal cap already spent " +
                                     "($attemptsBefore/3), so no " +
@@ -5078,8 +5327,10 @@ private fun PlayerCore(
             subtitleApplyKey(link, currentIndex, tracks)
         val fromName = selected.languageName ?: "selected track"
         val toName = next.languageName ?: "another track"
-        playerNote =
+        showSubtitleNote(
+            "heal:${next.key}",
             "Subtitles: switched to $toName — $fromName gave none"
+        )
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
                 db, activeSourceName ?: "Unknown source", "",
@@ -5092,7 +5343,8 @@ private fun PlayerCore(
                     "id=${selected.format.id}) produced zero cues " +
                     "while playing for " +
                     "${CUE_HEAL_WINDOW_MS / 1000} seconds on " +
-                    "${videoLinkLabel(link)}; switched to $toName " +
+                    "${videoLinkLabel(link, effectiveType)}; " +
+                    "switched to $toName " +
                     "(${if (next.external) "external" else "embedded"}, " +
                     "id=${next.format.id}). Stored subtitle " +
                     "choice unchanged ($subPref)."
@@ -5321,7 +5573,12 @@ private fun PlayerCore(
                     }
                 if (subKey != null && (appliedSubPrefKey != subKey ||
                     (noTextSelected && subPref != "off" &&
-                        link?.hardSubbed != true &&
+                        // Effective-hard suppression, the
+                        // same truth applySubtitlePref reads.
+                        (link == null ||
+                            currentEffectiveSubType(
+                                link, newTracks
+                            ) != "hard") &&
                         subHealAttempts < 3 &&
                         newTracks.groups.any { g ->
                             g.type == C.TRACK_TYPE_TEXT &&
@@ -6114,6 +6371,41 @@ private fun PlayerCore(
         }
     }
 
+    // Deferred subtitle note delivery (reviewer P1): the
+    // note earned under a cover shows the moment the
+    // picture is clear — panel closed, unlocked, out of
+    // PiP, loading/error/resume gone. It is re-checked
+    // against the present before it speaks: subtitles
+    // turned Off (or a hard server reached) under the
+    // cover, text tracks that landed meanwhile, or cues
+    // the "dead" track finally produced all retire it
+    // silently; a retired no-subtitle note frees its
+    // once-key so the link can earn it again honestly.
+    val subtitleCoverUp = subtitleNotesBlocked()
+    LaunchedEffect(pendingSubtitleNote, subtitleCoverUp) {
+        val pending = pendingSubtitleNote ?: return@LaunchedEffect
+        if (subtitleCoverUp) return@LaunchedEffect
+        pendingSubtitleNote = null
+        val (key, text) = pending
+        val link = videos.getOrNull(currentIndex)
+        val stillTrue = subPref != "off" &&
+            (link == null ||
+                currentEffectiveSubType(link, tracks) != "hard") &&
+            when {
+                key.startsWith("nosub:") ->
+                    playerTextTracks(tracks).isEmpty()
+                key.startsWith("dead:") ->
+                    cueSeenTrackKey !=
+                        key.removePrefix("dead:")
+                else -> true
+            }
+        if (stillTrue) {
+            playerNote = text
+        } else if (key.startsWith("nosub:")) {
+            noSubNoteLinkKey = null
+        }
+    }
+
     // Position ticker + periodic progress save while playing.
     LaunchedEffect(Unit) {
         var ticks = 0
@@ -6160,6 +6452,10 @@ private fun PlayerCore(
                     handleStall()
                 }
             }
+            // Tracks-ready settle (reviewer P1): empty
+            // groups become settled-empty only after the
+            // playing settle window.
+            checkTracksSettle()
             // Cue heal (row 128): selected-but-dead text
             // track check, same half-second heartbeat.
             checkSubtitleCueHeal()
@@ -6217,6 +6513,27 @@ private fun PlayerCore(
     // track list plus the current link's separate audio files.
     // Nothing is offered that is not actually there.
     val currentLink = videos.getOrNull(currentIndex)
+    // The playing server's effective type (the one type
+    // truth): summary, panel note, hard suppression and
+    // the player note / Diagnostics all read this
+    // derivation. Local files have no server type — the
+    // panel keeps its "local" token for them.
+    val currentEffectiveType = if (localMode) {
+        ""
+    } else {
+        currentLink?.let { currentEffectiveSubType(it, tracks) }
+            ?: ""
+    }
+    // Tracks ready (reviewer P1): groups reported, or the
+    // empty-groups settle elapsed for THIS link. A bare
+    // non-null Tracks with no groups is not evidence of
+    // an empty subtitle list.
+    val currentTracksKey = currentLink?.let {
+        "$mediaId:$episodeNumber|${it.url}#$currentIndex"
+    }
+    val tracksReady = tracks?.groups?.isNotEmpty() == true ||
+        (currentTracksKey != null &&
+            tracksSettledLinkKey == currentTracksKey)
     // 1.22.4: one row per subtitle choice. Streams often carry
     // the same language in several groups/renditions, which
     // listed "English" two/three times (owner proof). Dedupe
@@ -6318,13 +6635,17 @@ private fun PlayerCore(
             }
     }
     // Honest summary (1.22.7, row 70): never claim soft subs
-    // the stream doesn't carry. Hard server / no text tracks
-    // say so; "first soft sub" only when a soft track exists.
+    // the stream doesn't carry. Hard server (effective
+    // type) / settled-empty text tracks say so; "first
+    // soft sub" only when a soft track exists. Off outranks
+    // the empty claim: the viewer's own choice is the
+    // summary, and the panel note names the empty list —
+    // hiding Off behind "None" is how it trapped.
     val currentSubLabel = when {
-        currentLink?.hardSubbed == true -> "Hard subs (in video)"
-        tracks != null && subtitleOptions.isEmpty() ->
-            "None in this stream"
+        currentEffectiveType == "hard" -> "Hard subs (in video)"
         subPref == "off" -> "Off"
+        tracksReady && subtitleOptions.isEmpty() ->
+            "None in this stream"
         subPref == "auto" -> subtitleOptions
             .firstOrNull { it.selected }?.label
             ?.let { "Auto · $it" }
@@ -6334,7 +6655,7 @@ private fun PlayerCore(
                 "Auto · none selected"
             }
         else -> subtitleOptions.firstOrNull { it.selected }?.label
-            ?: if (tracks != null) {
+            ?: if (tracksReady) {
                 "Auto (chosen track not in this source)"
             } else {
                 "Chosen track"
@@ -6526,6 +6847,9 @@ private fun PlayerCore(
         cueWatchLastTickMs = 0L
         cueWatchLastPositionMs = -1L
         cueDeadNoteTrackKey = null
+        // A deliberate pick supersedes any deferred
+        // subtitle note about the old choice.
+        pendingSubtitleNote = null
         subPref = mode
         prefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, mode).apply()
         // The same choice is this show's memory (1.2.0, R5).
@@ -8073,7 +8397,7 @@ private fun PlayerCore(
                         }?.label
                         ?: subtitleOptions.firstOrNull()?.label
                         ?: "English first",
-                    tracksReady = tracks != null,
+                    tracksReady = tracksReady,
                     hasPrev = onPrev != null,
                     onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
                     // Quality sections (1.22.15, row 126):
@@ -8088,20 +8412,20 @@ private fun PlayerCore(
                         videoLinkRowLabel(
                             videos[idx],
                             qualityTypes.getOrNull(idx)
-                                ?: videos[idx].subType
+                                ?: effectiveSubType(videos[idx])
                         )
                     },
                     qualityGroups = qualityRowIdx.map { idx ->
                         subTypeLabel(
                             qualityTypes.getOrNull(idx)
-                                ?: videos[idx].subType
+                                ?: effectiveSubType(videos[idx])
                         )
                     },
                     qualityServers = qualityRowIdx.map { idx ->
                         videoLinkServerName(
                             videos[idx],
                             qualityTypes.getOrNull(idx)
-                                ?: videos[idx].subType
+                                ?: effectiveSubType(videos[idx])
                         ).ifBlank { "Server" }
                     },
                     qualityResolutions = qualityRowIdx.map { idx ->
@@ -8117,7 +8441,7 @@ private fun PlayerCore(
                         videoLinkDetail(
                             videos[idx],
                             qualityTypes.getOrNull(idx)
-                                ?: videos[idx].subType,
+                                ?: effectiveSubType(videos[idx]),
                             embeddedSubtitleLangs = if (isCurrent) {
                                 playerTextTracks(tracks).mapNotNull {
                                     it.languageName
@@ -8178,24 +8502,36 @@ private fun PlayerCore(
                     },
                     audioOptions = audioOptions,
                     onAudio = { selectAudio(it) },
+                    // Hard suppression (effective type):
+                    // built-in subs offer no soft choice.
                     subtitleOptions = if (
-                        currentLink?.hardSubbed == true
+                        currentEffectiveType == "hard"
                     ) {
                         emptyList()
                     } else {
                         subtitleOptions
                     },
                     // Server identity for the empty-subtitle
-                    // note (1.22.16): hard flag + effective
-                    // type, so a Dub server with no tracks
-                    // is never labelled hard subs.
-                    hardSubbed = currentLink?.hardSubbed == true,
+                    // note (1.22.16; reviewer P1): the
+                    // effective type — the one truth the
+                    // player note and Diagnostics read — so
+                    // a Dub server with no tracks is never
+                    // labelled hard subs, plus whether
+                    // subtitle files were stated, so files
+                    // given but not loaded are never
+                    // reported as carries-none. Local files
+                    // keep their token and the same files
+                    // input.
+                    hardSubbed =
+                        currentEffectiveType == "hard",
                     currentSubType = if (localMode) {
                         "local"
                     } else {
-                        currentQualityType
-                            ?: currentLink?.subType ?: ""
+                        currentEffectiveType
                     },
+                    hasSubtitleFiles =
+                        currentLink?.subtitleUrls
+                            ?.isNotEmpty() == true,
                     subtitleMode = subPref,
                     onSubtitleMode = { selectSubtitleMode(it) },
                     onSubtitle = { selectSubtitle(it) },
@@ -8754,11 +9090,15 @@ private fun PlayerSettingsPanel(
     subtitleOptions: List<TrackOption>,
     // What this server IS (1.22.16), so the empty-subtitle
     // note can tell built-in hard subs from a server that
-    // carries none: the link's parsed hard flag plus its
-    // effective type ("hard"/"soft"/"dub"/""; "local" for
-    // a downloaded file, which has no Quality servers).
+    // carries none: the effective type ("hard"/"soft"/
+    // "dub"/""; "local" for a downloaded file, which has
+    // no Quality servers) — the one truth the player note
+    // and Diagnostics read — plus whether subtitle files
+    // were stated, so given-but-not-loaded is never
+    // reported as carries-none (local files included).
     hardSubbed: Boolean = false,
     currentSubType: String = "",
+    hasSubtitleFiles: Boolean = false,
     subtitleMode: String,
     onSubtitleMode: (String) -> Unit,
     onSubtitle: (TrackOption) -> Unit,
@@ -8833,6 +9173,12 @@ private fun PlayerSettingsPanel(
     BackHandler(enabled = !exiting) { onDismiss() }
     val sections = playerPanelSections(initialExpanded)
     val quick = initialExpanded != null
+    // Hard server (effective type): built-in subs suppress
+    // the soft choice entirely. Every other server — even
+    // one with an empty subtitle list — keeps Off/Auto
+    // selectable, so a per-show/global Off can always be
+    // undone here instead of trapping (reviewer P1).
+    val hardServer = hardSubbed || currentSubType == "hard"
     // In the full list one section unfolds at a time; a quick
     // door starts with its section already open.
     var expanded by remember(initialExpanded) {
@@ -9335,45 +9681,54 @@ private fun PlayerSettingsPanel(
                                         "Loading subtitle options…"
                                     } else {
                                         // Honest empty note
-                                        // (1.22.16): built-in
-                                        // only on a hard
-                                        // server; a Dub/Soft/
-                                        // unnamed server with
-                                        // no playable tracks
-                                        // says it carries none
-                                        // and names the Soft/
-                                        // Hard doors.
-                                        // A per-show Off is
-                                        // invisible here (no
-                                        // Off row on an empty
-                                        // list) — name it, so
-                                        // it is never mistaken
-                                        // for a source fault.
+                                        // (1.22.16; reviewer
+                                        // P1): built-in only
+                                        // on a hard server;
+                                        // files given but
+                                        // not loaded say so;
+                                        // a Dub/Soft/unnamed
+                                        // server with no
+                                        // playable tracks
+                                        // says it carries
+                                        // none and names the
+                                        // Soft/Hard doors.
+                                        // Name a per-show
+                                        // Off too, so it is
+                                        // never mistaken for
+                                        // a source fault —
+                                        // its row stays
+                                        // selectable below.
                                         // Hard subs show in
                                         // the picture either
                                         // way, so no Off line
                                         // there.
                                         (if (subtitleMode == "off" &&
-                                            !hardSubbed &&
-                                            currentSubType != "hard"
+                                            !hardServer
                                         ) {
                                             "Subtitles are off. "
                                         } else {
                                             ""
                                         }) + noSubtitlePanelNote(
                                             hardSubbed,
-                                            currentSubType
+                                            currentSubType,
+                                            hasSubtitleFiles
                                         )
                                     },
                                     isTv
                                 )
                             }
                         }
-                        if (tracksReady && subtitleOptions.isEmpty()) {
-                            // No soft choice exists — Off/Auto
-                            // rows would be fake doors. Honest
-                            // note above + Close claimant
-                            // (1.22.8), never a dead OK row.
+                        if (tracksReady &&
+                            subtitleOptions.isEmpty() && hardServer
+                        ) {
+                            // Hard server only: built-in subs,
+                            // Off/Auto rows would be fake
+                            // doors. Honest note above + Close
+                            // claimant (1.22.8), never a dead
+                            // OK row. A non-hard empty server
+                            // keeps Off/Auto below instead —
+                            // hiding them trapped a per-show/
+                            // global Off with no way back.
                             item {
                                 PlayerSettingsRow(
                                     label = "Close",
@@ -9403,7 +9758,10 @@ private fun PlayerSettingsPanel(
                                 )
                             }
                         }
-                        if (!tracksReady || subtitleOptions.isNotEmpty()) {
+                        if (!tracksReady ||
+                            subtitleOptions.isNotEmpty() ||
+                            !hardServer
+                        ) {
                         item {
                             PlayerSettingsRow(
                                 label = "Off",
@@ -9424,7 +9782,18 @@ private fun PlayerSettingsPanel(
                         item {
                             PlayerSettingsRow(
                                 label = "Auto",
-                                detail = autoSubLabel,
+                                // On an empty non-hard server
+                                // Auto stays selectable (the
+                                // Off-trap door) but must not
+                                // promise a language this
+                                // stream does not carry.
+                                detail = if (tracksReady &&
+                                    subtitleOptions.isEmpty()
+                                ) {
+                                    "None in this stream"
+                                } else {
+                                    autoSubLabel
+                                },
                                 selected = subtitleMode == "auto",
                                 isTv = isTv,
                                 claimFocus = quick &&
