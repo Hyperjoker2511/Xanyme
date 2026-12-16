@@ -584,7 +584,7 @@ fun ArtImageWithFallback(
         val key = request?.memoryCacheKey
         key != null && runCatching {
             Coil.imageLoader(context).memoryCache
-                ?.get(MemoryCache.Key(key)) != null
+                ?.get(key) != null
         }.getOrDefault(false)
     }
     val loaded = cachedSeed ||
