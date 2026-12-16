@@ -152,6 +152,7 @@ internal fun sortLibraryEntries(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     isTv: Boolean,
@@ -1042,6 +1043,7 @@ internal fun posterSizeSettingCount(context: android.content.Context): Int =
         else -> 6
     }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun TvLibraryContent(
     statusGroups: List<Triple<String, String, List<LibraryEntry>>>,
