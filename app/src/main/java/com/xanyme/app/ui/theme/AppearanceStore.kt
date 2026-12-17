@@ -24,11 +24,18 @@ import androidx.compose.ui.graphics.Color
  * librarySort -> LibraryScreen both faces; subtitle* -> player
  * CaptionStyle + previews (hard subs unaffected, labelled);
  * heroEnabled/homeRow* -> both Home faces AND the loader
- * (hidden rows are not fetched; hero keeps trending+airing);
+ * (hidden rows are not fetched — Continue Watching's
+ * per-card lookups run only while its row shows, the TV
+ * hero's local fallback aside; hero keeps trending+airing);
  * cardGlow -> tvFloatFocus + PosterCard/source/CW/list shadows
- * (phone every card, TV focused, labelled); dynamicPosterColor
- * -> hero Play + glow colour from AniList coverImage.color
- * (fallback AccentStore). Defaults/keys unchanged, so
+ * (phone every poster card, TV the focused one, labelled —
+ * rows that are not poster cards, e.g. History/Downloads,
+ * do not glow); dynamicPosterColor -> hero Play/eyebrow +
+ * poster glow colour from AniList coverImage.color where
+ * the card carries it (Home/Library-grid/Search-AniList/
+ * Schedule/Details-related/CW; source cards and library
+ * rows store no poster colour and keep the accent,
+ * labelled). Defaults/keys unchanged, so
  * switching back restores the previous screen.
  */
 object AppearanceStore {

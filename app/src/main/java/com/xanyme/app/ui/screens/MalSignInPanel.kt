@@ -478,7 +478,7 @@ fun MalSignInPanel(
                             modifier = Modifier
                                 .alpha(if (busy) 0.55f else 1f)
                                 .height(52.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text("Copy code", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
@@ -502,7 +502,7 @@ fun MalSignInPanel(
                                 modifier = Modifier
                                     .alpha(if (busy) 0.55f else 1f)
                                     .height(52.dp)
-                                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                    .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                             ) {
                                 Text(
                                     if (busy) "Checking with MyAnimeList…"
@@ -541,7 +541,7 @@ fun MalSignInPanel(
                         .alpha(if (busy) 0.55f else 1f)
                         .height(60.dp)
                         .fillMaxWidth()
-                        .tvFocus(isTv, RoundedCornerShape(50.dp))
+                        .tvFocus(isTv, RoundedCornerShape(50.dp), ringColor = AccentStore.onColor)
                         .then(if (isTv) Modifier.tvInitialFocusIf(true) else Modifier)
                 ) {
                     Text(
@@ -610,7 +610,7 @@ fun MalSignInPanel(
                             modifier = Modifier
                                 .alpha(if (busy) 0.55f else 1f)
                                 .height(48.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text("Copy sign-in link", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }

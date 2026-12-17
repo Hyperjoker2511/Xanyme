@@ -812,7 +812,7 @@ fun AniListSignInPanel(
                         .alpha(if (busy) 0.55f else 1f)
                         .fillMaxWidth()
                         .height(60.dp)
-                        .tvFocus(isTv, RoundedCornerShape(50.dp))
+                        .tvFocus(isTv, RoundedCornerShape(50.dp), ringColor = AccentStore.onColor)
                         .then(if (isTv) Modifier.tvInitialFocusIf(true) else Modifier)
                 ) {
                     Text(
@@ -848,7 +848,7 @@ fun AniListSignInPanel(
                         modifier = Modifier
                             .alpha(if (busy) 0.55f else 1f)
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "I've copied the code — finish",

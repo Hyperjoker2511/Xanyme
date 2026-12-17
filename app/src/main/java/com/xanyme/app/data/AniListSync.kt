@@ -73,6 +73,26 @@ mutation (${'$'}id: Int, ${'$'}mediaId: Int, ${'$'}progress: Int) {
 
 const val COLLECTION_MAX_CHUNKS = 25
 private const val ABSENCE_CAP_ENTRIES = 11_000
+
+/**
+ * Completeness sanity for absence-deletion, shared by both
+ * trackers. A complete pull can still be a truncated or
+ * wrong-account answer wearing a 200: if a large share of
+ * the baselined shows is suddenly absent, that is suspect,
+ * never a mass deletion. A handful of removals always
+ * applies (the ordinary "removed it on the website" case,
+ * including in a small library where it is a large share);
+ * beyond that, absence applies only when at most a quarter
+ * of the baselined shows are absent. A legit mass removal
+ * past the threshold fails safe: the rows stay local and a
+ * diagnostic says why, instead of the library being cleared
+ * on a suspect answer. Pure.
+ */
+internal fun absenceDeletionSane(baselinedCount: Int, absentCount: Int): Boolean {
+    if (absentCount <= 0 || baselinedCount <= 0) return false
+    if (absentCount <= 10) return true
+    return absentCount * 4 <= baselinedCount
+}
 private const val SKEW_LIMIT_MS = 120_000L
 /** Tracker-first freshness: a pull older than this is stale.
  *  Foreground / Home / Library / Details triggers and any
@@ -341,10 +361,34 @@ object AniListSync {
         var skewConservative = false
         var skewOffsetMs = 0L
         var isFirstSync = false
+        // The account this run is bound to. If a different
+        // account signs in mid-run, the run aborts before
+        // reconciling / pushing anything against it.
+        var runAccountUserId: Int? = null
+        // Absence-deletion is allowed only when the baselines
+        // are proven to belong to this account (see
+        // sanitizeBaselines) AND the pull passes the
+        // completeness sanity threshold.
+        var absenceTrusted = false
+        // Entries skipped because they changed during the
+        // pull: also excluded from this run's push, or the
+        // push would send the stale local state over the
+        // remote change the merge never judged. The next
+        // pull merges first, then pushes.
+        val generationSkipped = mutableSetOf<Int>()
 
         try {
             // ---------- Full sync: pull + reconcile ----------
             if (full) {
+                // Local generations BEFORE any network: a row
+                // the viewer changes while the pull is in
+                // flight must be spared by reconcile and by
+                // absence-deletion, which only works if the
+                // snapshot predates the change. (Snapshotting
+                // after the pull baked the change into the
+                // "generation" and the guard never fired.)
+                val libraryStampsAtPull = database.library().all().first()
+                    .associate { it.mediaId to it.updatedAt }
                 var userId = AniListAuth.userId(context)
                 if (userId == null) {
                     val viewer = authClient.viewer()
@@ -354,6 +398,15 @@ object AniListSync {
                             syncPlainReason(viewer.httpStatus, viewer.errors),
                             detailOf(viewer))
                 }
+                runAccountUserId = userId
+                absenceTrusted = sanitizeBaselines(context, database, userId)
+                // Sync-state snapshot after sanitising, still
+                // before the collection network: reconcile and
+                // absence judge against this, and re-check the
+                // live row before writing.
+                val statesSnapshot = database.anilistSync().all()
+                    .associateBy { it.mediaId }
+                isFirstSync = statesSnapshot.values.none { it.lastSyncedAt != 0L }
 
                 // Complete pull (§5.1 rule 1): ALL chunks, or
                 // reconcile NOTHING.
@@ -361,6 +414,11 @@ object AniListSync {
                 var chunk = 1
                 var firstDateMs: Long? = null
                 var totalEntries = 0
+                // Entries/groups AniList sent in a shape we
+                // could not read. Any of these disables
+                // absence-deletion for the run: an unreadable
+                // entry must never read as a removed entry.
+                var malformedEntries = 0
                 while (true) {
                     if (chunk > COLLECTION_MAX_CHUNKS) {
                         return failRun(context, database, "Sync import",
@@ -379,10 +437,16 @@ object AniListSync {
                         ?: return failRun(context, database, "Sync import",
                             syncPlainReason(result.httpStatus, result.errors),
                             detailOf(result))
+                    if (collection.lists == null) malformedEntries++
                     val lists = collection.lists.orEmpty()
                     groups += lists
                     totalEntries += lists.sumOf { it.entries?.size ?: 0 }
                     if (collection.hasNextChunk == true) chunk++ else break
+                }
+                if (AniListAuth.userId(context) != runAccountUserId) {
+                    return failRun(context, database, "Sync import",
+                        "The AniList account changed during sync — nothing was changed here",
+                        "Account changed while the collection was being pulled; reconcile aborted")
                 }
 
                 // Skew guard (§5.4 clock model): device vs the
@@ -397,16 +461,18 @@ object AniListSync {
                     }
                 }
 
-                val absenceDisabled = totalEntries >= ABSENCE_CAP_ENTRIES
-
                 // present over ALL groups; importable from
                 // status groups only, status group wins.
                 val allEntries = LinkedHashMap<Int, ListEntryDto>()
                 val importable = LinkedHashMap<Int, ListEntryDto>()
                 for (group in groups) {
+                    if (group.entries == null) malformedEntries++
                     for (entry in group.entries.orEmpty()) {
-                        val mediaId = entry.mediaId ?: entry.media?.id ?: continue
-                        if (mediaId <= 0) continue
+                        val mediaId = entry.mediaId ?: entry.media?.id
+                        if (mediaId == null || mediaId <= 0) {
+                            malformedEntries++
+                            continue
+                        }
                         allEntries.putIfAbsent(mediaId, entry)
                         if (group.isCustomList == false) {
                             importable.putIfAbsent(mediaId, entry)
@@ -414,14 +480,8 @@ object AniListSync {
                     }
                 }
                 val present = allEntries.keys
-
-                val statesSnapshot = database.anilistSync().all().associateBy { it.mediaId }
-                // Local generations at pull time: the absence
-                // clear below spares any row written after
-                // this snapshot (changed during the pull).
-                val libraryStampsAtPull = database.library().all().first()
-                    .associate { it.mediaId to it.updatedAt }
-                isFirstSync = statesSnapshot.values.none { it.lastSyncedAt != 0L }
+                val absenceDisabled = totalEntries >= ABSENCE_CAP_ENTRIES ||
+                    malformedEntries > 0 || !absenceTrusted
                 // Primary tracker (1.20.1): when MAL is primary
                 // AND connected, status is MAL's call — an
                 // AniList pull must not overwrite the local
@@ -496,6 +556,19 @@ object AniListSync {
                     val remoteStamp = remote.updatedAt ?: 0L
                     val snapshotState = statesSnapshot[mediaId]
                     val local = database.library().get(mediaId)
+
+                    // Generation race: the row changed (or was
+                    // created) after the pre-network snapshot —
+                    // during the pull. Leave it entirely to the
+                    // next pull instead of merging against a
+                    // baseline/dirty picture from before the
+                    // viewer's change.
+                    if (local != null &&
+                        libraryStampsAtPull[mediaId] != local.updatedAt
+                    ) {
+                        generationSkipped += mediaId
+                        continue
+                    }
 
                     if (local == null) {
                         // Only remote → import (§5.4 field table).
@@ -679,54 +752,83 @@ object AniListSync {
                 // An empty remote list against existing
                 // baselines is treated as suspect (wrong
                 // account / truncated answer), never as a
-                // mass deletion.
-                val baselinedAbsent = statesSnapshot.values.filter {
+                // mass deletion. So is a pull where a large
+                // share of baselined shows is suddenly absent
+                // (absenceDeletionSane), a pull with unreadable
+                // entries, and baselines not proven to belong
+                // to this account (absenceDisabled covers the
+                // last two; unproven baselines are stripped
+                // before the pull, so they never reach here).
+                val baselined = statesSnapshot.values.filter {
                     it.mediaId > 0 && !it.deletedLocally &&
-                        it.lastSyncedAt != 0L && it.mediaId !in present &&
+                        it.lastSyncedAt != 0L &&
                         (it.anilistEntryId != null || it.remoteStatus != null)
                 }
+                val baselinedAbsent = baselined.filter { it.mediaId !in present }
                 if (!absenceDisabled && !isFirstSync && baselinedAbsent.isNotEmpty()) {
                     if (totalEntries == 0) {
                         Diagnostics.record(database, "AniList", "anilist", "Sync import",
                             "AniList sent an empty list — nothing was removed here",
                             "${baselinedAbsent.size} shows have an AniList baseline but the pulled list was empty; absence was not applied")
+                    } else if (!absenceDeletionSane(baselined.size, baselinedAbsent.size)) {
+                        Diagnostics.record(database, "AniList", "anilist", "Sync import",
+                            "AniList's list looked incomplete — nothing was removed here",
+                            "${baselinedAbsent.size} of ${baselined.size} baselined shows were absent from the pulled list; absence was not applied")
+                    } else if (AniListAuth.userId(context) != runAccountUserId) {
+                        Diagnostics.record(database, "AniList", "anilist", "Sync import",
+                            "The AniList account changed during sync — nothing was removed here",
+                            "Account changed during reconcile; absence was not applied")
                     } else {
                         for (state in baselinedAbsent) {
                             val stampAtPull = libraryStampsAtPull[state.mediaId]
                                 ?: continue
-                            if (primaryIsMalConnected) {
-                                if (!state.dirty) {
-                                    database.anilistSync().upsert(
-                                        state.copy(
-                                            anilistEntryId = null,
-                                            remoteStatus = null,
-                                            remoteUpdatedAt = 0L
-                                        )
-                                    )
-                                } else {
-                                    // Local change pending: keep
-                                    // it and re-push as a NEW
-                                    // entry (no entry id).
-                                    database.anilistSync().upsert(
-                                        state.copy(anilistEntryId = null)
-                                    )
+                            // Judge the LIVE row, never the
+                            // snapshot alone: the snapshot can
+                            // be stale by the time absence runs
+                            // (the viewer, or the other
+                            // tracker's sync, wrote during the
+                            // pull/reconcile). The baseline must
+                            // still be exactly the one absence
+                            // was judged against, and the
+                            // library generation must not have
+                            // moved since before the network.
+                            database.withTransaction {
+                                val current = database.anilistSync().get(state.mediaId)
+                                val currentLocal = database.library().get(state.mediaId)
+                                val baselineUnchanged = current != null &&
+                                    !current.deletedLocally &&
+                                    current.anilistEntryId == state.anilistEntryId &&
+                                    current.remoteStatus == state.remoteStatus &&
+                                    current.remoteUpdatedAt == state.remoteUpdatedAt &&
+                                    current.lastSyncedAt == state.lastSyncedAt
+                                if (!baselineUnchanged || currentLocal == null ||
+                                    currentLocal.updatedAt != stampAtPull
+                                ) {
+                                    return@withTransaction
                                 }
-                            } else {
-                                database.withTransaction {
-                                    val current = database.anilistSync().get(state.mediaId)
-                                    val currentLocal = database.library().get(state.mediaId)
-                                    // Generation race: a local
-                                    // write during the pull
-                                    // (updatedAt moved) spares
-                                    // the row this run; the
-                                    // next pull re-judges it.
-                                    if (current?.deletedLocally != true &&
-                                        currentLocal != null &&
-                                        currentLocal.updatedAt == stampAtPull
-                                    ) {
-                                        database.library().delete(state.mediaId)
-                                        database.anilistSync().delete(state.mediaId)
+                                if (primaryIsMalConnected) {
+                                    if (!current.dirty) {
+                                        database.anilistSync().upsert(
+                                            current.copy(
+                                                anilistEntryId = null,
+                                                remoteStatus = null,
+                                                remoteUpdatedAt = 0L,
+                                                lastSyncedAt = 0L
+                                            )
+                                        )
+                                    } else {
+                                        // Local change pending
+                                        // (live dirty flag, not the
+                                        // snapshot's): keep it and
+                                        // re-push as a NEW entry
+                                        // (no entry id).
+                                        database.anilistSync().upsert(
+                                            current.copy(anilistEntryId = null)
+                                        )
                                     }
+                                } else {
+                                    database.library().delete(state.mediaId)
+                                    database.anilistSync().delete(state.mediaId)
                                 }
                             }
                         }
@@ -736,12 +838,35 @@ object AniListSync {
                 // it even if the push below fails, so the
                 // frequent-pull throttle measures pull age,
                 // not push luck.
-                AniListAuth.recordPull(context, nowMs())
+                if (AniListAuth.userId(context) == runAccountUserId) {
+                    AniListAuth.recordPull(context, nowMs())
+                }
+            } else {
+                // Push-flush: baselines are still judged
+                // before use — a dirty entry's stored entry id
+                // belongs to the account that built it and
+                // must never be sent under a different (or
+                // unproven) account.
+                runAccountUserId = AniListAuth.userId(context)
+                absenceTrusted = sanitizeBaselines(
+                    context, database, runAccountUserId
+                )
+            }
+
+            if (runAccountUserId != null &&
+                AniListAuth.userId(context) != runAccountUserId
+            ) {
+                return failRun(context, database, "Sync push",
+                    "The AniList account changed during sync — nothing was sent",
+                    "Account changed before the push phase; push aborted")
             }
 
             // ---------- Push phase (rules 3/6; the whole of a
             // push-flush run) ----------
-            val pushResult = pushPhase(context, database, authClient, isFirstSync)
+            val pushResult = pushPhase(
+                context, database, authClient, isFirstSync,
+                runAccountUserId, generationSkipped
+            )
             if (pushResult.failed == 0) {
                 AniListAuth.recordPush(context, nowMs())
             }
@@ -787,23 +912,97 @@ object AniListSync {
 
     private data class PushOutcome(val updated: Int, val failed: Int)
 
+    /**
+     * Account binding for baselines, judged before any
+     * network use of them. Baselines (entry id / remote
+     * status / last-synced) describe ONE account's list: if
+     * they are not proven to belong to [userId] — a different
+     * account signed in, or legacy baselines whose owner was
+     * never recorded — they are stripped, never used. The
+     * library itself is never cleared on an account change;
+     * dirty flags and tombstones survive (a pending local
+     * change pushes as a new entry under the current
+     * account, a tombstone with no entry id deletes nothing
+     * remotely). Returns true when absence-deletion may be
+     * judged against the baselines this run.
+     */
+    private suspend fun sanitizeBaselines(
+        context: Context,
+        database: AppDatabase,
+        userId: Int?
+    ): Boolean {
+        val states = database.anilistSync().all()
+        val hasBaselines = states.any {
+            it.anilistEntryId != null || it.remoteStatus != null ||
+                it.lastSyncedAt != 0L
+        }
+        if (userId != null && userId > 0 &&
+            (!hasBaselines || AniListAuth.baselinesBelongTo(context, userId))
+        ) {
+            // No baselines, or proven same-account baselines:
+            // baselines built from here belong to this account.
+            AniListAuth.recordBaselineAccount(context, userId)
+            return true
+        }
+        if (hasBaselines) {
+            database.withTransaction {
+                for (state in states) {
+                    if (state.anilistEntryId != null ||
+                        state.remoteStatus != null ||
+                        state.lastSyncedAt != 0L
+                    ) {
+                        database.anilistSync().upsert(
+                            state.copy(
+                                anilistEntryId = null,
+                                remoteStatus = null,
+                                remoteUpdatedAt = 0L,
+                                lastSyncedAt = 0L
+                            )
+                        )
+                    }
+                }
+            }
+            Diagnostics.record(database, "AniList", "anilist", "Sync import",
+                "AniList sync started fresh for this account — your library was kept",
+                "Stored baselines were not proven to belong to the signed-in account and were cleared before use; absence-deletion was disabled for this run")
+        }
+        if (userId != null && userId > 0) {
+            AniListAuth.recordBaselineAccount(context, userId)
+        }
+        return false
+    }
+
     private suspend fun pushPhase(
         context: Context,
         database: AppDatabase,
         authClient: AniListAuthClient,
-        isFirstSync: Boolean
+        isFirstSync: Boolean,
+        runAccountUserId: Int?,
+        skipMediaIds: Set<Int> = emptySet()
     ): PushOutcome {
         var pushed = 0
         var failed = 0
 
         // Dirty entries, most-recently-changed first (§5.5).
         val states = database.anilistSync().all()
-        val dirtyEntries = states.filter { it.dirty && !it.deletedLocally && it.mediaId > 0 }
+        val dirtyEntries = states.filter {
+            it.dirty && !it.deletedLocally && it.mediaId > 0 &&
+                it.mediaId !in skipMediaIds
+        }
             .mapNotNull { state -> database.library().get(state.mediaId)?.let { state to it } }
             .sortedByDescending { it.second.updatedAt }
         val total = dirtyEntries.size
         var done = 0
         for ((state, local) in dirtyEntries) {
+            // Account changed mid-push: stop before sending
+            // this account's entry ids under another account.
+            if (runAccountUserId != null &&
+                AniListAuth.userId(context) != runAccountUserId
+            ) {
+                throw RunAbort(failRun(context, database, "Sync push",
+                    "The AniList account changed during sync — sending stopped",
+                    "Account changed during the push phase"))
+            }
             val remoteStatusForLocal = mapLocalStatusToRemote(local.status)
             if (remoteStatusForLocal == null) {
                 failed++
@@ -878,6 +1077,13 @@ object AniListSync {
         val tombstones = database.anilistSync().all()
             .filter { it.deletedLocally && it.mediaId > 0 }
         for (state in tombstones) {
+            if (runAccountUserId != null &&
+                AniListAuth.userId(context) != runAccountUserId
+            ) {
+                throw RunAbort(failRun(context, database, "Sync push",
+                    "The AniList account changed during sync — sending stopped",
+                    "Account changed during the push phase"))
+            }
             val entryId = state.anilistEntryId
             if (entryId == null) {
                 database.anilistSync().delete(state.mediaId)

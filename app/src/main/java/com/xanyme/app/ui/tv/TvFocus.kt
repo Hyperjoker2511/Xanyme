@@ -101,7 +101,13 @@ fun Modifier.tvFloatFocus(
     // shadow takes this colour (poster colour when dynamic
     // is on, else the picked accent) instead of black. Off
     // is the shipped black shadow exactly (switch-back).
-    glowColor: Color = AccentStore.current.color
+    glowColor: Color = AccentStore.current.color,
+    // Accent-on-accent (appearance review P1): a control
+    // whose resting/selected fill IS the accent passes its
+    // on-accent ink here, so the focus ring contrasts with
+    // the fill instead of vanishing into it. Every other
+    // caller keeps the accent ring exactly.
+    ringColor: Color = AccentStore.current.color
 ): Modifier {
     val glow = com.xanyme.app.ui.theme.AppearanceStore.cardGlow
     var focused by remember { mutableStateOf(false) }
@@ -171,7 +177,7 @@ fun Modifier.tvFloatFocus(
                     }
                 }
                 translate(inset, inset) {
-                    drawPath(path, color = AccentStore.current.color, alpha = a, style = Stroke(stroke))
+                    drawPath(path, color = ringColor, alpha = a, style = Stroke(stroke))
                 }
             }
         }

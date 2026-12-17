@@ -36,11 +36,17 @@ import org.json.JSONObject
  * Safety shape, deliberately simpler than the AniList engine:
  *  - Absence after a COMPLETE pull: when MAL is the primary
  *    tracker, a baselined show removed on MAL clears locally
- *    too (tracker-first, generation-guarded, empty-list
- *    guarded). As the secondary tracker, a removal only
- *    clears MAL's baseline — the row stays, and is re-added
- *    to MAL only if the viewer changes it here afterwards.
- *    A partial pull (any page failed) reconciles nothing.
+ *    too (tracker-first, generation-guarded against a
+ *    snapshot taken before the network, empty-list guarded,
+ *    and completeness-sanity gated — a large share of
+ *    baselined shows suddenly absent is a suspect answer,
+ *    never a mass deletion). As the secondary tracker, a
+ *    removal only clears MAL's baseline — the row stays, and
+ *    is re-added to MAL only if the viewer changes it here
+ *    afterwards. A partial or malformed pull (any page
+ *    failed or unreadable) reconciles nothing. Baselines are
+ *    bound to the account that built them; an account change
+ *    clears them, never the library.
  *  - Local writes from a pull go through LibraryStore, the one
  *    choke point, so a higher MAL progress also marks the entry
  *    dirty for AniList — both trackers converge on the higher
@@ -59,6 +65,8 @@ const val MAL_PARTIAL_PUSH_LINE =
     "Some shows couldn't be updated on MyAnimeList — they're saved here and will be tried again"
 const val MAL_RATE_LIMIT_LINE =
     "MyAnimeList asked the app to slow down — sync paused and will try again later"
+const val MAL_INCOMPLETE_LINE =
+    "MyAnimeList sent an incomplete list — sync paused and will try again later"
 
 /** Local status → MAL `my_list_status` status. */
 fun mapLocalStatusToMal(local: String): String? = when (local) {
@@ -90,6 +98,8 @@ object MalApi {
 
     private const val API_BASE = "https://api.myanimelist.net/v2"
     private const val TOKEN_URL = "https://myanimelist.net/v1/oauth2/token"
+    internal const val MAL_PAGE_LIMIT = 1000
+    private const val MAL_MAX_PAGES = 50
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -446,20 +456,37 @@ object MalApi {
 
     /** The viewer's whole MAL anime list (paged, 1,000 at a
      *  time). All pages or failure — reconciling against a
-     *  partial list would misread absence. */
+     *  partial list would misread absence. A malformed page
+     *  (missing data, an unreadable row, a broken paging
+     *  link, a full page with no continuation, a paging
+     *  loop, a duplicate id) fails the WHOLE pull for the
+     *  same reason: a row we cannot read must never read as
+     *  a row the viewer removed. */
     suspend fun fetchMyList(context: Context): ListResult {
         var token = freshAccessToken(context)
             ?: return ListResult.Failed(MAL_EXPIRED_LINE, "No usable MAL token")
         var url: String? =
-            "$API_BASE/users/@me/animelist?fields=list_status&limit=1000&nsfw=true"
+            "$API_BASE/users/@me/animelist?fields=list_status&limit=$MAL_PAGE_LIMIT&nsfw=true"
         val entries = LinkedHashMap<Int, MalListEntry>()
+        val seenUrls = HashSet<String>()
         var retriedAfterRefresh = false
+        var page = 0
         while (url != null) {
-            val result = getWithToken(url, token)
+            val pageUrl = url
+            if (!seenUrls.add(pageUrl) || page >= MAL_MAX_PAGES) {
+                return ListResult.Failed(
+                    MAL_INCOMPLETE_LINE,
+                    "GET animelist paging did not terminate (page ${page + 1})"
+                )
+            }
+            page++
+            val result = getWithToken(pageUrl, token)
             if (result.httpStatus == 401 && !retriedAfterRefresh) {
                 retriedAfterRefresh = true
                 token = freshAccessToken(context, forceRefresh = true)
                     ?: return ListResult.Failed(MAL_EXPIRED_LINE, "MAL answered HTTP 401")
+                seenUrls.remove(pageUrl)
+                page--
                 continue
             }
             if (result.httpStatus !in 200..299 || result.bodyText == null) {
@@ -472,36 +499,20 @@ object MalApi {
                     detail = "GET animelist answered HTTP ${result.httpStatus ?: "none"}"
                 )
             }
-            val root = runCatching { JSONObject(result.bodyText) }.getOrNull()
+            val parsed = parseMalListPage(result.bodyText, MAL_PAGE_LIMIT)
                 ?: return ListResult.Failed(
-                    MAL_NO_CONNECTION_LINE,
-                    "GET animelist returned unreadable JSON"
+                    MAL_INCOMPLETE_LINE,
+                    "GET animelist page $page was malformed or incomplete"
                 )
-            val data = root.optJSONArray("data")
-            if (data != null) {
-                for (i in 0 until data.length()) {
-                    val item = data.optJSONObject(i) ?: continue
-                    val malId = item.optJSONObject("node")?.optInt("id", 0) ?: 0
-                    if (malId <= 0) continue
-                    val listStatus = item.optJSONObject("list_status")
-                    entries[malId] = MalListEntry(
-                        malId = malId,
-                        localStatus = listStatus?.optString("status")
-                            ?.let {
-                                mapMalStatusToLocal(
-                                    it,
-                                    listStatus.optBoolean("is_rewatching", false)
-                                )
-                            },
-                        progress = listStatus?.optInt("num_episodes_watched", 0) ?: 0,
-                        updatedAtMs = parseMalUpdatedAt(
-                            listStatus?.optString("updated_at")
-                        )
+            for ((malId, entry) in parsed.entries) {
+                if (entries.put(malId, entry) != null) {
+                    return ListResult.Failed(
+                        MAL_INCOMPLETE_LINE,
+                        "GET animelist repeated id $malId across pages"
                     )
                 }
             }
-            url = root.optJSONObject("paging")?.optString("next")
-                ?.takeIf { it.isNotBlank() }
+            url = parsed.nextUrl
         }
         return ListResult.Ok(entries)
     }
@@ -576,6 +587,78 @@ internal fun parseMalUpdatedAt(raw: String?): Long {
     return runCatching {
         java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
     }.getOrDefault(0L)
+}
+
+/** One strictly-parsed MAL list page. */
+internal data class MalListPage(
+    val entries: Map<Int, MalApi.MalListEntry>,
+    val nextUrl: String?
+)
+
+/**
+ * Parse one MAL animelist page STRICTLY: null (the whole
+ * pull fails, nothing reconciles) when the body is not the
+ * shape MAL promises — no `data` array, a row without a
+ * usable node id / list_status / known status / progress,
+ * a duplicate id, a paging block or `next` link that is
+ * not a well-formed api.myanimelist.net URL (the bearer
+ * token rides that URL, so it is never followed off-host),
+ * or a full page with no continuation (a partial list
+ * wearing a complete one's clothes). Pure, so tests pin it.
+ */
+internal fun parseMalListPage(body: String, pageLimit: Int): MalListPage? {
+    val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+    val data = root.optJSONArray("data") ?: return null
+    if (data.length() > pageLimit) return null
+    val entries = LinkedHashMap<Int, MalApi.MalListEntry>()
+    for (i in 0 until data.length()) {
+        val item = data.optJSONObject(i) ?: return null
+        val node = item.optJSONObject("node") ?: return null
+        val malId = (node.opt("id") as? Number)?.toInt() ?: return null
+        if (malId <= 0 || malId in entries) return null
+        val listStatus = item.optJSONObject("list_status") ?: return null
+        val status = listStatus.opt("status") as? String ?: return null
+        val isRewatching = when (val flag = listStatus.opt("is_rewatching")) {
+            null -> false
+            is Boolean -> flag
+            else -> return null
+        }
+        val localStatus = mapMalStatusToLocal(status, isRewatching) ?: return null
+        val progress = (listStatus.opt("num_episodes_watched") as? Number)
+            ?.toInt() ?: return null
+        if (progress < 0) return null
+        val updatedAt = when (val stamp = listStatus.opt("updated_at")) {
+            null -> null
+            is String -> stamp
+            else -> return null
+        }
+        entries[malId] = MalApi.MalListEntry(
+            malId = malId,
+            localStatus = localStatus,
+            progress = progress,
+            updatedAtMs = parseMalUpdatedAt(updatedAt)
+        )
+    }
+    var nextUrl: String? = null
+    if (root.has("paging") && !root.isNull("paging")) {
+        val paging = root.optJSONObject("paging") ?: return null
+        if (paging.has("next") && !paging.isNull("next")) {
+            val next = paging.opt("next") as? String ?: return null
+            if (next.isBlank()) return null
+            val parsed = runCatching { next.toHttpUrl() }.getOrNull()
+                ?: return null
+            if (parsed.scheme != "https" ||
+                parsed.host != "api.myanimelist.net"
+            ) {
+                return null
+            }
+            nextUrl = next
+        }
+    }
+    // A full page must continue; without a next link the
+    // list is partial and absence would be misread.
+    if (data.length() == pageLimit && nextUrl == null) return null
+    return MalListPage(entries, nextUrl)
 }
 
 /**
@@ -917,6 +1000,18 @@ object MalSync {
             else "Sending your changes to MyAnimeList…"
         )
 
+        // Account + local generations BEFORE any network: a
+        // row the viewer changes while the list is being
+        // fetched must be spared by reconcile and by
+        // absence-deletion, and a different account signing
+        // in mid-run aborts the run instead of inheriting
+        // this run's snapshot.
+        val runAccountUserId = MalAuth.userId(context)
+        val allLocal = db.library().all().first()
+        val localEntries = allLocal.filter { it.mediaId > 0 }
+        val idMap = loadIdMap(context).toMutableMap()
+        val snapshot = loadSnapshot(context).toMutableMap()
+
         val malList = when (val result = MalApi.fetchMyList(context)) {
             is MalApi.ListResult.Ok -> result.entries
             is MalApi.ListResult.Failed -> {
@@ -932,13 +1027,25 @@ object MalSync {
             }
         }
 
+        if (runAccountUserId != null &&
+            MalAuth.userId(context) != runAccountUserId
+        ) {
+            val line =
+                "The MyAnimeList account changed during sync — nothing was changed here"
+            Diagnostics.record(
+                db, "MyAnimeList", "mal", "Sync", line,
+                "Account changed while the list was being pulled; reconcile aborted"
+            )
+            MalAuth.recordSync(context, line, MalAuth.lastSyncAt(context))
+            _uiState.value = SyncUiState.Done(line)
+            return line
+        }
+
         // fetchMyList is all-pages-or-failure, so reaching
         // here means the pull is COMPLETE: stamp it before
         // reconciling, whatever the push side then does.
         MalAuth.recordPull(context, System.currentTimeMillis())
 
-        val allLocal = db.library().all().first()
-        val localEntries = allLocal.filter { it.mediaId > 0 }
         // Shows the sync can never touch, counted so the
         // summary can say so instead of a silent zero
         // (owner proof 2026-12-15: "0 updated, 0 added,
@@ -952,11 +1059,29 @@ object MalSync {
                 .distinct().size
         }.getOrDefault(0)
 
-        val idMap = loadIdMap(context).toMutableMap()
         val lookupFailed = resolveIdMap(
             context, localEntries.map { it.mediaId }, idMap, full
         )
-        val snapshot = loadSnapshot(context).toMutableMap()
+        // Baseline account binding: saveSession/signOut clear
+        // the snapshot on a recorded account change, so a
+        // snapshot whose recorded owner is a DIFFERENT
+        // account arrived by some other road and is never
+        // trusted — its absent shows are neither deleted nor
+        // re-created this run, and the snapshot is rebuilt
+        // from shows actually seen. An unrecorded owner is
+        // the legacy pre-binding snapshot of this same
+        // account; it is trusted (absence still passes the
+        // sanity threshold) and bound at save time below.
+        val snapshotOwnerMismatch = snapshot.isNotEmpty() &&
+            MalAuth.baselineOwnerHash(context) != null &&
+            (runAccountUserId == null ||
+                !MalAuth.baselinesBelongTo(context, runAccountUserId))
+        val untrustedSnapshotIds = if (snapshotOwnerMismatch) {
+            snapshot.keys.toSet()
+        } else {
+            emptySet()
+        }
+        if (snapshotOwnerMismatch) snapshot.clear()
         val primaryIsMal = MalAuth.primaryTracker(context) == MalAuth.TRACKER_MAL
         val aniListConnected = AniListAuth.isSignedIn(context) &&
             !AniListAuth.isExpired(context)
@@ -970,11 +1095,41 @@ object MalSync {
         var unchecked = 0
         var removedOnMal = 0
         var rateLimited = false
+        var accountChangedMidRun = false
         val localMalIds = mutableSetOf<Int>()
+
+        // Completeness sanity for absence-deletion (shared
+        // threshold with AniList): a large share of baselined
+        // shows suddenly absent is a suspect answer, never a
+        // mass deletion.
+        val baselinedLocal = localEntries.filter {
+            snapshot.containsKey(it.mediaId) &&
+                (idMap[it.mediaId] ?: 0) > 0
+        }
+        val baselinedAbsentCount = baselinedLocal.count {
+            malList[idMap[it.mediaId]] == null
+        }
+        val absenceSane = absenceDeletionSane(
+            baselinedLocal.size, baselinedAbsentCount
+        )
+        if (primaryIsMal && baselinedAbsentCount > 0 && !absenceSane) {
+            Diagnostics.record(
+                db, "MyAnimeList", "mal", "Sync",
+                "MyAnimeList's list looked incomplete — nothing was removed here",
+                "$baselinedAbsentCount of ${baselinedLocal.size} baselined shows were absent from the pulled list; absence was not applied"
+            )
+        }
 
         // One push, honouring the rate-limit stop: after a
         // 429 nothing else is pushed this run.
         suspend fun tryPush(malId: Int, local: LibraryEntry): Boolean {
+            if (runAccountUserId != null &&
+                MalAuth.userId(context) != runAccountUserId
+            ) {
+                accountChangedMidRun = true
+                failed++
+                return false
+            }
             if (rateLimited) {
                 failed++
                 return false
@@ -1006,6 +1161,15 @@ object MalSync {
         }
 
         for (local in localEntries) {
+            // Generation race: the row changed (or was
+            // deleted) after the pre-network snapshot —
+            // during the fetch. Leave it entirely to the
+            // next pull: never push its stale state, never
+            // overwrite it, never absence-delete it.
+            val liveRow = db.library().get(local.mediaId)
+            if (liveRow == null || liveRow.updatedAt != local.updatedAt) {
+                continue
+            }
             val malId = idMap[local.mediaId]?.takeIf { it > 0 }
             if (malId == null) {
                 // Distinguish "AniList says no MAL listing"
@@ -1037,10 +1201,18 @@ object MalSync {
                     // pull above already proved it absent, so
                     // creation cannot overwrite another
                     // device's entry.
+                    if (local.mediaId in untrustedSnapshotIds) {
+                        // Baseline belonged to another account:
+                        // neither delete locally nor re-create
+                        // on this account from that evidence.
+                        removedOnMal++
+                        continue
+                    }
                     val hasBaseline = snapshot.containsKey(local.mediaId)
                     if (hasBaseline && primaryIsMal) {
                         val current = db.library().get(local.mediaId)
-                        if (malList.isNotEmpty() && current != null &&
+                        if (malList.isNotEmpty() && absenceSane &&
+                            current != null &&
                             current.updatedAt == local.updatedAt
                         ) {
                             LibraryStore(db).delete(local.mediaId)
@@ -1144,6 +1316,24 @@ object MalSync {
 
         var malOnlyUnmatched = 0
         var importLookupFailed = false
+        if (accountChangedMidRun ||
+            (runAccountUserId != null &&
+                MalAuth.userId(context) != runAccountUserId)
+        ) {
+            // The account changed under this run: do not
+            // import the old account's list, and do not save
+            // this run's id map / snapshot into the new
+            // account's store.
+            val line =
+                "The MyAnimeList account changed during sync — sending stopped"
+            Diagnostics.record(
+                db, "MyAnimeList", "mal", "Sync", line,
+                "Account changed during reconcile; import and snapshot save aborted"
+            )
+            MalAuth.recordSync(context, line, MalAuth.lastSyncAt(context))
+            _uiState.value = SyncUiState.Done(line)
+            return line
+        }
         if (full) {
             // Import shows that are only on MAL (never the
             // reverse-delete: absence here deletes nothing).
@@ -1197,6 +1387,10 @@ object MalSync {
                             0L
                         }
                     )
+                    // Generation race: a row created locally
+                    // during the lookup is the viewer's, not
+                    // an import target — never overwrite it.
+                    if (db.library().get(media.id) != null) continue
                     LibraryStore(db).upsert(entry)
                     snapshot[media.id] = stateOf(entry.status, entry.watchedEpisode)
                     added++
@@ -1209,6 +1403,12 @@ object MalSync {
 
         saveIdMap(context, idMap)
         saveSnapshot(context, snapshot)
+        // The snapshot now on disk was built under this
+        // account; bind it so a later account change is
+        // recognised even if it bypasses saveSession.
+        if (runAccountUserId != null) {
+            MalAuth.recordBaselineAccount(context, runAccountUserId)
+        }
 
         // lookupFailed too (final re-check fix 1.21.0):
         // GraphQL errors with partial data can resolve every

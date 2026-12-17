@@ -221,7 +221,7 @@ fun ScheduleScreen(
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Try again", fontSize = 16.sp) }
                 }
             }
@@ -499,7 +499,16 @@ private fun TvScheduleContent(
                         .clip(chipShape)
                         .background(if (selected) accent.copy(alpha = 0.18f) else TvColors.Surface2)
                         .border(du(2f), if (selected) accent else TvColors.Surface2, chipShape)
-                        .tvFloatFocus(1.0f)
+                        // Selected = accent tint/border/text:
+                        // the focus ring must not be accent too.
+                        .tvFloatFocus(
+                            1.0f,
+                            ringColor = if (selected) {
+                                TvColors.FocusRing
+                            } else {
+                                accent
+                            }
+                        )
                         .then(if (!mine) Modifier.focusGate(chipGate) else Modifier)
                         .onFocusChanged { state ->
                             if (!mine && state.isFocused) focusReporter?.invoke(chipGate)
@@ -542,7 +551,7 @@ private fun TvScheduleContent(
                         modifier = Modifier
                             .clip(RoundedCornerShape(du(20f)))
                             .background(accent)
-                            .tvFloatFocus(1.0f)
+                            .tvFloatFocus(1.0f, ringColor = AccentStore.onColor)
                             .clickable { onRetry() }
                             .padding(horizontal = du(20f), vertical = du(10f)),
                         contentAlignment = Alignment.Center
@@ -630,7 +639,14 @@ private fun TvScheduleContent(
                             modifier = Modifier
                                 .clip(chipShape)
                                 .background(if (selected) accent else TvColors.Surface2)
-                                .tvFloatFocus(1.0f)
+                                .tvFloatFocus(
+                                    1.0f,
+                                    ringColor = if (selected) {
+                                        AccentStore.onColor
+                                    } else {
+                                        accent
+                                    }
+                                )
                                 .clickable { selectedDate = date }
                                 .padding(horizontal = du(20f), vertical = du(10f)),
                             contentAlignment = Alignment.Center
@@ -711,7 +727,13 @@ private fun TvScheduleCard(
         Box(
             modifier = Modifier
                 .size(du(134f), du(190f))
-                .tvFloatFocus(1.06f)
+                // Dynamic glow reaches Schedule cards too
+                // (their AniList colour is already fetched).
+                .tvFloatFocus(
+                    1.06f,
+                    glowColor = com.xanyme.app.ui.theme
+                        .heroAccentColor(media.coverImage?.color)
+                )
                 .clip(RoundedCornerShape(du(10f)))
                 .background(TvColors.Surface2)
                 .clickable { onClick() }

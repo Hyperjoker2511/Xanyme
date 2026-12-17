@@ -1101,7 +1101,7 @@ private fun SourcesScreenBody(
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
                                 .height(40.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text(
                                 "Update all (${updatePkgs.size})",
@@ -1404,7 +1404,7 @@ private fun SourcesScreenBody(
                                         )
                                         .height(38.dp)
                                         .onFocusChanged { state -> if (state.isFocused && isTv) focusReporter?.invoke(refreshGate) }
-                                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                        .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                                 ) {
                                     Text(
                                         tabLabel,
@@ -1812,7 +1812,7 @@ private fun SourcesScreenBody(
                         shape = RoundedCornerShape(28.dp),
                         modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(50.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Cancel", fontSize = 16.sp) }
                     Button(
                         onClick = {
@@ -1826,7 +1826,7 @@ private fun SourcesScreenBody(
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
                             .fillMaxWidth().height(50.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = Color.White)
                     ) { Text("Uninstall", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                 }
             },
@@ -2111,7 +2111,7 @@ fun InstalledSourceRow(
                 modifier = Modifier
                     .padding(end = 8.dp)
                     .height(40.dp)
-                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
             ) {
                 if (updating) {
                     CircularProgressIndicator(

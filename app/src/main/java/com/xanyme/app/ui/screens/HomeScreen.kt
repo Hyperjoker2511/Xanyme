@@ -660,9 +660,13 @@ fun HomeScreen(
         visible
     }
     val wantedKey = wantedRows.sorted().joinToString(",")
+    // Continue Watching loads only while its row shows
+    // (appearance review P1): the hero used to keep the
+    // per-card AniList lookups running for a hidden row —
+    // the TV hero's fallback is the LOCAL derivation in
+    // TvHomeScreen, which needs no network build.
     val cwWanted = com.xanyme.app.ui.theme.AppearanceStore
-        .homeRowVisible("cw") ||
-        com.xanyme.app.ui.theme.AppearanceStore.heroEnabled
+        .homeRowVisible("cw")
     val rowRetryScope = rememberCoroutineScope()
     fun publishDeferred(key: String, items: List<Media>) {
         when (key) {
@@ -863,8 +867,17 @@ fun HomeScreen(
     val progressRows by db.progress().recentFlow().collectAsState(initial = null)
     val libraryRows by db.library().all().collectAsState(initial = null)
     LaunchedEffect(progressRows, libraryRows, reloadKey, cwWanted) {
-        // CW row hidden and hero off: no per-card lookups.
-        if (!cwWanted) return@LaunchedEffect
+        if (!cwWanted) {
+            // Hidden: no per-card lookups, and the settled
+            // flag is cleared so switching the row back on
+            // shows its skeleton and rebuilds — never the
+            // stale cards from before it was hidden (P1).
+            cwLoaded = false
+            continueItems = emptyList()
+            HomeStateCache.cwLoaded = false
+            HomeStateCache.continueItems = emptyList()
+            return@LaunchedEffect
+        }
         val rows = progressRows ?: return@LaunchedEffect
         val library = libraryRows ?: return@LaunchedEffect
         cwTracker = cwTrackerName(context)
@@ -1741,7 +1754,22 @@ private fun TvHomeScreen(
     // so they wait for the main derivation's lookup.
     var localContinueItems by remember { mutableStateOf<List<Pair<Media, CwEntry>>>(emptyList()) }
     var localLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    // The local derivation feeds the CW row's first frame
+    // and the hero fallback — with both off it does not
+    // load at all, and a toggle flip re-runs it (P1).
+    val localCwRowVisible =
+        com.xanyme.app.ui.theme.AppearanceStore.homeRowVisible("cw")
+    val localCwWanted = localCwRowVisible ||
+        com.xanyme.app.ui.theme.AppearanceStore.heroEnabled
+    // Keyed on the row toggle too: hero-on kept the local
+    // list alive while the row was hidden, and switching
+    // the row back on must re-derive it, not paint stale.
+    LaunchedEffect(localCwWanted, localCwRowVisible) {
+        if (!localCwWanted) {
+            localContinueItems = emptyList()
+            localLoaded = true
+            return@LaunchedEffect
+        }
         val recent = try {
             db.progress().recent()
         } catch (e: CancellationException) {
@@ -1771,6 +1799,16 @@ private fun TvHomeScreen(
             }
         }
         localLoaded = true
+    }
+    // Once the main derivation settles it is the fresher
+    // truth (sync pull / watch recorded this session):
+    // the local fallback follows it instead of going stale
+    // behind it for the hero fallback.
+    LaunchedEffect(continueItems, cwLoaded) {
+        if (cwLoaded) {
+            localContinueItems = continueItems
+            localLoaded = true
+        }
     }
     val localHero = localContinueItems.firstOrNull()?.first
     val hasLocalContent = localHero != null || localContinueItems.isNotEmpty()
@@ -3653,7 +3691,23 @@ private fun TvHeroButton(
                     Modifier.border(1.dp, TvColors.Text.copy(alpha = 0.28f), shape)
                 }
             )
-            .tvBoxFocus(shape, focusedScale = 1.14f)
+            // Primary fill is the (dynamic) accent: its
+            // focus border is the on-accent ink, never the
+            // fill's own colour (appearance review P1).
+            .tvBoxFocus(
+                shape,
+                focusedBorder = if (primary) {
+                    onAccentColor
+                } else {
+                    AccentStore.current.color
+                },
+                focusedFill = if (primary) {
+                    Color.Transparent
+                } else {
+                    TvColors.FocusRing.copy(alpha = 0.08f)
+                },
+                focusedScale = 1.14f
+            )
             .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
             .focusLink(
                 upTarget = upTarget,

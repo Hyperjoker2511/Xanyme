@@ -3106,7 +3106,7 @@ private fun PlayerErrorView(
                                     Modifier
                                 }
                             )
-                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Retry") }
                 }
                 if (onOpenSources != null && sourceRelated) {
@@ -3119,7 +3119,7 @@ private fun PlayerErrorView(
                         ),
                         modifier = Modifier
                             .tvClaimFocusUntilDelivered(isTvLocal)
-                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Go to Sources", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                 }
                 if (onOpenDiagnostics != null) {
@@ -7502,7 +7502,7 @@ private fun PlayerCore(
                             ),
                             modifier = Modifier
                                 .tvClaimFocusUntilDelivered(isTv)
-                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                     }
                     Spacer(modifier = Modifier.padding(8.dp))
@@ -7745,7 +7745,7 @@ private fun PlayerCore(
                             // player shows; a lost single-shot
                             // race left the remote nowhere.
                             .then(if (isTv) Modifier.tvClaimFocusUntilDelivered(true) else Modifier)
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text("Resume from ${fmt(saved.positionMs)}", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                     }
@@ -8887,7 +8887,7 @@ private fun PlayerCore(
                         .height(52.dp)
                         .onFocusChanged { skipPillFocused = it.isFocused || it.hasFocus }
                         .tvInitialFocusIf(isTv)
-                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                 ) {
                     Text(
                         iv.label,
@@ -9027,7 +9027,7 @@ private fun PlayerCore(
                                 up = FocusRequester.Cancel
                                 down = FocusRequester.Cancel
                             }
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "Play now",

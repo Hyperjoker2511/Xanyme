@@ -428,7 +428,13 @@ fun LibraryScreen(
             Button(
                 onClick = { onBrowse() },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                modifier = if (isTv) Modifier.focusGate(browseGate) else Modifier
+                // Primary fill: on-primary focus ring, and a
+                // ring at all — this button had none on TV.
+                modifier = (if (isTv) Modifier.focusGate(browseGate) else Modifier)
+                    .tvFocus(
+                        isTv, RoundedCornerShape(24.dp),
+                        ringColor = MaterialTheme.colorScheme.onPrimary
+                    )
             ) { Text("Browse anime") }
             Spacer(modifier = Modifier.height(12.dp))
             // The schedule door stands even with an empty
@@ -1129,7 +1135,15 @@ private fun TvLibraryContent(
                     modifier = Modifier
                         .clip(chipShape)
                         .background(if (selected) accent else TvColors.Surface2)
-                        .tvFloatFocus(1.0f)
+                        // Selected fill is the accent: on-accent ring.
+                        .tvFloatFocus(
+                            1.0f,
+                            ringColor = if (selected) {
+                                AccentStore.onColor
+                            } else {
+                                accent
+                            }
+                        )
                         .then(if (index == 0) Modifier.focusGate(firstChipGate) else Modifier)
                         .onFocusChanged { state ->
                             if (index == 0 && state.isFocused) {

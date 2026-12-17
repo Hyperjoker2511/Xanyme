@@ -188,7 +188,7 @@ fun PairingSearchDialog(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.height(52.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                        modifier = Modifier.height(52.dp).tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Search", fontWeight = FontWeight.Bold) }
                 }
                 Box(

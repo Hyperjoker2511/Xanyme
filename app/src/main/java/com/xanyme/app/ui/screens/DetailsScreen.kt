@@ -3,7 +3,6 @@ package com.xanyme.app.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -61,8 +60,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -1142,6 +1143,14 @@ fun DetailsScreen(
         // (220 ms) switches. Centre/click applies at once.
         val tvTabDebounceJob =
             remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+        // Quick-Down tab select (reviewer P1): the tab
+        // focus currently holds, and the pending
+        // move-into-body job after a Down that applied a
+        // debounced tab immediately (see handleTabDown).
+        val tvTabFocusedIndex = remember { intArrayOf(-1) }
+        val tvTabDownJob =
+            remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+        val tvFocusManager = LocalFocusManager.current
         val tvBodyFocused = remember { booleanArrayOf(false) }
         val tvDensity = androidx.compose.ui.platform.LocalDensity.current
         val tvPlayGate = remember { FocusGate() }
@@ -1225,6 +1234,38 @@ fun DetailsScreen(
                 applyTab(i)
             }
         }
+        // Down from a tab whose select is still debounced
+        // (reviewer P1: quick Down must select): the old
+        // road let Down move into the OLD tab's body and
+        // the tab row's focus-loss cancelled the pending
+        // switch, so the tab the viewer landed on never
+        // selected. Now Down applies the tab at once,
+        // consumes the press, and moves focus Down into
+        // the NEW body once it has composed — guarded by
+        // the tab still holding focus, so a faster
+        // Up/Left/Right in between is never overridden.
+        // Down from the already-selected tab is untouched
+        // (returns false, ordinary focus search).
+        fun handleTabDown(i: Int): Boolean {
+            if (i == tab) return false
+            selectTab(i, immediate = true)
+            tvTabDownJob[0]?.cancel()
+            tvTabDownJob[0] = scope.launch {
+                // Two frames for the new body to compose
+                // and lay out under the tab row.
+                val framed = runCatching {
+                    androidx.compose.runtime.withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
+                }.isSuccess
+                if (!framed) kotlinx.coroutines.delay(80)
+                if (tvTabFocusedIndex[0] == i) {
+                    runCatching {
+                        tvFocusManager.moveFocus(FocusDirection.Down)
+                    }
+                }
+            }
+            return true
+        }
         // The pick write path (the same one the phone Sources
         // tab performs): the in-memory choice and the stored
         // per-anime pick move together.
@@ -1243,13 +1284,24 @@ fun DetailsScreen(
         LaunchedEffect(Unit) {
             if (!tvFocusClaimed) {
                 tvFocusClaimed = true
-                tvPlayGate.claim()
+                // Bounded: a Play gate that never attaches
+                // must not claim minutes later under a
+                // viewer who has already driven elsewhere.
+                tvPlayGate.claim(2_000L)
             } else {
                 kotlinx.coroutines.delay(60)
-                if (tvPlayGate.isAttached) {
-                    tvPlayGate.claim(1_000L)
-                } else {
-                    tvListHostGate.claim(1_000L)
+                // Return claim, no steal (reviewer P1): if
+                // the framework already restored focus
+                // somewhere in the list (the episode row
+                // the viewer left), that place stands —
+                // the old unconditional claim yanked it to
+                // Play / the first visible control.
+                if (!tvListHostGate.isFocused) {
+                    if (tvPlayGate.isAttached) {
+                        tvPlayGate.claim(1_000L)
+                    } else {
+                        tvListHostGate.claim(1_000L)
+                    }
                 }
             }
         }
@@ -1296,7 +1348,7 @@ fun DetailsScreen(
                 // (item 1; header/tabs are item 0) into view
                 // so the picker card composes, then claim it.
                 runCatching { tvListState.scrollToItem(1) }
-                tvPickerGate.claim()
+                tvPickerGate.claim(1_500L)
             }
         }
         // Download pressed: the Episodes tab is showing in
@@ -1306,8 +1358,10 @@ fun DetailsScreen(
             if (tvSelectFocusTick > 0) {
                 runCatching { tvListState.scrollToItem(1) }
                 // The first row's own attach signal, not a
-                // two-frame hope.
-                tvFirstRowGate.claim()
+                // two-frame hope. Bounded so an empty
+                // episode list cannot claim a row that
+                // appears long after the viewer moved on.
+                tvFirstRowGate.claim(1_500L)
             }
         }
         // Jump-to-episode scroll in the ONE list: header/
@@ -1412,38 +1466,18 @@ fun DetailsScreen(
                     .focusGroup()
                     .trackFocusGate(tvListHostGate)
             ) {
-                // Tab switch fade (spring, alpha only — no
-                // translation: header/tabs under focus must
-                // never move; single tree, no focus disposal).
-                // Reduced motion snaps.
-                val tvBodyIn = remember(tab) {
-                    Animatable(
-                        if (com.xanyme.app.ui.tv.TvMotion.reduced ||
-                            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
-                        ) 1f else 0f
-                    )
-                }
-                LaunchedEffect(tab) {
-                    if (tvBodyIn.value < 1f) {
-                        tvBodyIn.animateTo(
-                            1f,
-                            spring(dampingRatio = 0.85f, stiffness = 420f)
-                        )
-                    }
-                }
+                // No whole-list alpha on tab switch
+                // (reviewer P1, perf): the fade read its
+                // Animatable in composition, so every
+                // animation frame recomposed the entire
+                // LazyColumn, and the graphicsLayer forced
+                // an offscreen pass over the whole list —
+                // header/tabs included — on the 2 GB box.
+                // Tab switch is instant; the tab pill's own
+                // colour spring carries the motion.
                 LazyColumn(
                     state = tvListState,
                     modifier = Modifier.fillMaxSize()
-                        .then(
-                            if (tvBodyIn.value < 1f) {
-                                Modifier.graphicsLayer {
-                                    alpha = (0.35f + 0.65f * tvBodyIn.value)
-                                        .coerceIn(0f, 1f)
-                                }
-                            } else {
-                                Modifier
-                            }
-                        )
                         .onFocusChanged { state ->
                             tvBodyFocused[0] = state.hasFocus
                         },
@@ -1771,7 +1805,19 @@ fun DetailsScreen(
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
                                     )
-                                    .tvBoxFocus(RoundedCornerShape(percent = 50))
+                                    .tvBoxFocus(
+                                        RoundedCornerShape(percent = 50),
+                                        focusedBorder = if (selectMode) {
+                                            AccentStore.onColor
+                                        } else {
+                                            AccentStore.current.color
+                                        },
+                                        focusedFill = if (selectMode) {
+                                            Color.Transparent
+                                        } else {
+                                            TvColors.FocusRing.copy(alpha = 0.08f)
+                                        }
+                                    )
                                     .clickable {
                                         when {
                                             selectMode -> exitSelectMode()
@@ -1851,7 +1897,7 @@ fun DetailsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(du(8f))
                         ) {
-                            TvDetailsTab("Overview", tab == 0, Modifier.weight(1f), onImmediateSelect = { selectTab(0, immediate = true) }) { selectTab(0) }
+                            TvDetailsTab("Overview", tab == 0, Modifier.weight(1f), onImmediateSelect = { selectTab(0, immediate = true) }, onDownKey = { handleTabDown(0) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 0 else if (tvTabFocusedIndex[0] == 0) tvTabFocusedIndex[0] = -1 }) { selectTab(0) }
                             TvDetailsTab(
                                 if (anchoredEps.isNotEmpty()) {
                                     "Episodes ${anchoredEps.size}"
@@ -1859,14 +1905,14 @@ fun DetailsScreen(
                                     "Episodes"
                                 },
                                 tab == 1, Modifier.weight(1f),
-                                onImmediateSelect = { selectTab(1, immediate = true) }
+                                onImmediateSelect = { selectTab(1, immediate = true) }, onDownKey = { handleTabDown(1) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 1 else if (tvTabFocusedIndex[0] == 1) tvTabFocusedIndex[0] = -1 }
                             ) { selectTab(1) }
-                            TvDetailsTab("Sources", tab == 2, Modifier.weight(1f), onImmediateSelect = { selectTab(2, immediate = true) }) { selectTab(2) }
+                            TvDetailsTab("Sources", tab == 2, Modifier.weight(1f), onImmediateSelect = { selectTab(2, immediate = true) }, onDownKey = { handleTabDown(2) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 2 else if (tvTabFocusedIndex[0] == 2) tvTabFocusedIndex[0] = -1 }) { selectTab(2) }
                             if (hasRelated) {
-                                TvDetailsTab("Related", tab == 3, Modifier.weight(1f), onImmediateSelect = { selectTab(3, immediate = true) }) { selectTab(3) }
+                                TvDetailsTab("Related", tab == 3, Modifier.weight(1f), onImmediateSelect = { selectTab(3, immediate = true) }, onDownKey = { handleTabDown(3) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 3 else if (tvTabFocusedIndex[0] == 3) tvTabFocusedIndex[0] = -1 }) { selectTab(3) }
                             }
                             if (recommendationList.isNotEmpty()) {
-                                TvDetailsTab("Recommendations", tab == 4, Modifier.weight(1f), onImmediateSelect = { selectTab(4, immediate = true) }) { selectTab(4) }
+                                TvDetailsTab("Recommendations", tab == 4, Modifier.weight(1f), onImmediateSelect = { selectTab(4, immediate = true) }, onDownKey = { handleTabDown(4) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 4 else if (tvTabFocusedIndex[0] == 4) tvTabFocusedIndex[0] = -1 }) { selectTab(4) }
                             }
                         }
                         Box(
@@ -2692,7 +2738,12 @@ fun DetailsScreen(
                                             .aspectRatio(2f / 3f)
                                             .clip(RoundedCornerShape(du(8f)))
                                             .background(TvColors.Surface2)
-                                            .tvFloatFocus()
+                                            .tvFloatFocus(
+                                                glowColor = com.xanyme.app
+                                                    .ui.theme.heroAccentColor(
+                                                        node.coverImage?.color
+                                                    )
+                                            )
                                             .clickable { onOpenDetails(node.id) }
                                     ) {
                                         AsyncImage(
@@ -2763,7 +2814,12 @@ fun DetailsScreen(
                                     Box(
                                         modifier = Modifier.widthIn(max = du(92f)).fillMaxWidth().aspectRatio(2f / 3f)
                                             .clip(RoundedCornerShape(du(12f))).background(TvColors.Surface2)
-                                            .tvFloatFocus().clickable { onOpenDetails(rec.id) }
+                                            .tvFloatFocus(
+                                                glowColor = com.xanyme.app
+                                                    .ui.theme.heroAccentColor(
+                                                        rec.coverImage?.color
+                                                    )
+                                            ).clickable { onOpenDetails(rec.id) }
                                     ) {
                                         if (!rec.coverUrl().isNullOrBlank()) {
                                             AsyncImage(
@@ -2870,7 +2926,19 @@ fun DetailsScreen(
                                     .background(
                                         if (canDownload) AccentStore.current.color else TvColors.Text.copy(alpha = 0.15f)
                                     )
-                                    .tvBoxFocus(RoundedCornerShape(percent = 50))
+                                    .tvBoxFocus(
+                                        RoundedCornerShape(percent = 50),
+                                        focusedBorder = if (canDownload) {
+                                            AccentStore.onColor
+                                        } else {
+                                            AccentStore.current.color
+                                        },
+                                        focusedFill = if (canDownload) {
+                                            Color.Transparent
+                                        } else {
+                                            TvColors.FocusRing.copy(alpha = 0.08f)
+                                        }
+                                    )
                                     .then(
                                         if (canDownload) {
                                             Modifier.clickable {
@@ -3240,7 +3308,6 @@ fun DetailsScreen(
         // Actions
         item {
             val nextEp = (watchedEp + 1).coerceAtLeast(1)
-            var playFocused by remember { mutableStateOf(false) }
             // Re-check fix (1.21.0): Library + Trailer are
             // built once here so the phone face can put them
             // in a Row with weight(1f) each — truly sharing
@@ -3304,24 +3371,12 @@ fun DetailsScreen(
                         .then(if (!isTv) Modifier.fillMaxWidth() else Modifier)
                         .height(56.dp)
                         .then(if (isTv) Modifier.focusGate(detailsPlayGate) else Modifier)
-                        .onFocusChanged { playFocused = it.isFocused || it.hasFocus }
-                        .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
-                        // The focused primary's ring must NOT be
-                        // the fill's own colour (investigation #3):
-                        // tvFocus rings in the primary colour, and on a
-                        // primary-filled button that ring is the
-                        // same colour as the pill it surrounds —
-                        // the app's most important button had the
-                        // weakest focus cue it gives (a 5% scale
-                        // alone). A white ring drawn over it reads
-                        // against the violet fill AND the dark page.
-                        .then(
-                            if (isTv && playFocused) {
-                                Modifier.border(3.dp, Color.White, RoundedCornerShape(28.dp))
-                            } else {
-                                Modifier
-                            }
-                        )
+                        // The focused primary's ring is its
+                        // on-primary ink, never the fill's own
+                        // colour (investigation #3; the old
+                        // white overlay ring vanished on the
+                        // default white accent).
+                        .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
                 ) {
                     // Resume-aware label (owner ruling, 1.1.8): a
                     // saved position on the episode this button
@@ -4310,7 +4365,7 @@ fun DetailsScreen(
                             .fillMaxWidth()
                             .height(52.dp)
                             .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text("Play episode $n", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
@@ -5933,9 +5988,17 @@ private fun TvDetailsTab(
     // debounced by the caller (sweeping the row must not
     // rebuild the body under every tab crossed).
     onImmediateSelect: (() -> Unit)? = null,
+    // Down while this tab's select is still debounced:
+    // the caller applies the tab at once and moves focus
+    // into the new body; true consumes the press. Down
+    // from the selected tab returns false (ordinary
+    // focus search into the body).
+    onDownKey: () -> Boolean = { false },
+    onFocusedChanged: (Boolean) -> Unit = {},
     onSelect: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    var consumedDown by remember { mutableStateOf(false) }
     val bg by animateColorAsState(
         targetValue = when {
             focused -> AccentStore.current.color
@@ -5963,7 +6026,22 @@ private fun TvDetailsTab(
             .tvPillFocus()
             .onFocusChanged { state ->
                 focused = state.isFocused
+                onFocusedChanged(state.isFocused)
                 if (state.isFocused) onSelect()
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.DirectionDown) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        consumedDown = onDownKey()
+                        consumedDown
+                    } else {
+                        val was = consumedDown
+                        consumedDown = false
+                        was
+                    }
+                } else {
+                    false
+                }
             }
             .clickable { (onImmediateSelect ?: onSelect)() }
             .padding(horizontal = du(16f), vertical = du(10f)),
@@ -6298,7 +6376,17 @@ private fun TvSourceCard(
                 if (selected) AccentStore.current.color else TvColors.Text.copy(alpha = 0.10f),
                 RoundedCornerShape(du(16f))
             )
-            .tvBoxFocus(RoundedCornerShape(du(16f)))
+            // Selected already wears the accent border:
+            // focus rings on-surface so the two states
+            // never read as one.
+            .tvBoxFocus(
+                RoundedCornerShape(du(16f)),
+                focusedBorder = if (selected) {
+                    TvColors.FocusRing
+                } else {
+                    AccentStore.current.color
+                }
+            )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(du(10f)),
         verticalArrangement = Arrangement.SpaceBetween

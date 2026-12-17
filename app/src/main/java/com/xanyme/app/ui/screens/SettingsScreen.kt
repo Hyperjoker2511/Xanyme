@@ -963,7 +963,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             // wall of preset chips instead).
             SettingRow(
                 "Accent colour",
-                "Buttons, focus rings and progress — TV pill focus keeps a contrasting ring",
+                "Buttons, focus rings and progress — accent-filled controls keep a contrasting ring",
                 AccentStore.current.name,
                 isTv = isTv,
                 trailingButton = "Change"
@@ -1106,7 +1106,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("card glow shadow accent") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Card glow",
-                "Coloured glow — every card on phone, the focused card on TV",
+                "Coloured glow on poster cards — every poster on phone, the focused one on TV",
                 AppearanceStore.cardGlow,
                 isTv = isTv
             ) { AppearanceStore.setCardGlow(context, it) }
@@ -1114,7 +1114,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("dynamic poster colour color accent hero") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Dynamic poster colour",
-                "Hero Play button and card glow take the poster's own colour, when known",
+                "Hero Play and poster glow use the poster's colour where known; other cards keep your accent",
                 AppearanceStore.dynamicPosterColor,
                 isTv = isTv
             ) { AppearanceStore.setDynamicPosterColor(context, it) }
@@ -1565,7 +1565,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = Color(0xFF0B0B10))
                     ) {
                         Text("Use this margin", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1836,7 +1836,7 @@ private fun AccountCard(
                         Button(
                             onClick = onOpenSignIn,
                             shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text("Sign in", maxLines = 1, softWrap = false)
                         }
@@ -1852,7 +1852,7 @@ private fun AccountCard(
                         Button(
                             onClick = onOpenSignIn,
                             shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
+                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text("Sign in again", maxLines = 1, softWrap = false)
                         }
@@ -3551,7 +3551,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Palette,
                                         title = "Accent colour",
-                                        subtitle = "Buttons, focus rings and progress — TV pill focus keeps a contrasting ring",
+                                        subtitle = "Buttons, focus rings and progress — accent-filled controls keep a contrasting ring",
                                         value = AccentStore.current.name,
                                         modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
                                     if (state.isFocused) focusReporter?.invoke(pageGate)
@@ -3727,14 +3727,14 @@ private fun TvSettingsHub(
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Tune,
                                         title = "Card glow",
-                                        subtitle = "Coloured glow — every card on phone, the focused card on TV",
+                                        subtitle = "Coloured glow on poster cards — every poster on phone, the focused one on TV",
                                         checked = AppearanceStore.cardGlow
                                     ) { AppearanceStore.setCardGlow(context, it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Palette,
                                         title = "Dynamic poster colour",
-                                        subtitle = "Hero Play button and card glow take the poster's own colour, when known",
+                                        subtitle = "Hero Play and poster glow use the poster's colour where known; other cards keep your accent",
                                         checked = AppearanceStore.dynamicPosterColor
                                     ) { AppearanceStore.setDynamicPosterColor(context, it) }
                                     TvSettingDivider()

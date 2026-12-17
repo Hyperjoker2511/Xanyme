@@ -82,6 +82,11 @@ object MalAuth {
     private const val KEY_PENDING_STATE = "pending_state"
     private const val KEY_ID_MAP = "anilist_to_mal_ids"
     private const val KEY_PUSHED_SNAPSHOT = "pushed_snapshot"
+    // Hash of the account the pushed snapshot belongs to
+    // (baselineOwnerHash). Survives signOut like AniList's:
+    // a snapshot that somehow outlives a session must never
+    // be read as the next account's baseline.
+    private const val KEY_BASELINE_OWNER = "baseline_owner_hash"
 
     private const val KEY_ALIAS = "xanyme_mal_auth_key"
     private const val GCM_IV_BYTES = 12
@@ -219,7 +224,12 @@ object MalAuth {
         userId: Int,
         username: String
     ) {
+        // Account identity is the user id, never the username.
+        val previousUserId = userId(context)
         val previousUsername = username(context)
+        val accountChanged = (previousUserId != null && previousUserId != userId) ||
+            (previousUserId == null && previousUsername != null &&
+                previousUsername != username)
         val edit = prefs(context).edit()
             .putString(KEY_ACCESS_CIPHER, encrypt(accessToken))
             .putInt(KEY_USER_ID, userId)
@@ -242,7 +252,13 @@ object MalAuth {
             // previous account's, never inherit it.
             edit.remove(KEY_REFRESH_CIPHER)
         }
-        if (previousUsername != null && previousUsername != username) {
+        if (accountChanged) {
+            // Baselines cleared, library never touched. The
+            // baseline-owner hash stays naming the old
+            // account until the engine rebuilds a snapshot
+            // under the new one, so a snapshot that survives
+            // by any other road is still recognised as
+            // another account's.
             edit.remove(KEY_ID_MAP)
                 .remove(KEY_PUSHED_SNAPSHOT)
                 .remove(KEY_LAST_SYNC_AT)
@@ -323,11 +339,35 @@ object MalAuth {
         prefs(context).edit().putBoolean(KEY_SIGN_IN_EXPIRED, true).apply()
     }
 
-    /** Wipe the whole store: tokens, identity, pending attempt
+    /** Wipe the session: tokens, identity, pending attempt
      *  and sync bookkeeping all go. The local library and the
-     *  primary-tracker choice are not this store. */
+     *  primary-tracker choice are not this store. The one
+     *  survivor is the baseline-owner hash (a hash, not an
+     *  identity), so a snapshot surviving by any other road
+     *  stays bound to the account that built it. */
     fun signOut(context: Context) {
-        prefs(context).edit().clear().apply()
+        val owner = baselineOwnerHash(context)
+        val edit = prefs(context).edit().clear()
+        if (owner != null) edit.putString(KEY_BASELINE_OWNER, owner)
+        edit.apply()
+    }
+
+    // ---- Baseline account binding (AniListAuth's twin) ----
+
+    fun baselineOwnerHash(context: Context): String? =
+        prefs(context).getString(KEY_BASELINE_OWNER, null)
+
+    /** True only when the stored snapshot is proven to belong
+     *  to [userId]. */
+    fun baselinesBelongTo(context: Context, userId: Int): Boolean =
+        userId > 0 && baselineOwnerHash(context) ==
+            baselineOwnerHash("mal", userId)
+
+    fun recordBaselineAccount(context: Context, userId: Int) {
+        if (userId <= 0) return
+        prefs(context).edit()
+            .putString(KEY_BASELINE_OWNER, baselineOwnerHash("mal", userId))
+            .apply()
     }
 
     // ---- Last-sync compartment (non-secret) ----

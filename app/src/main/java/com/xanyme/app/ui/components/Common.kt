@@ -223,7 +223,7 @@ fun PosterActionsDialog(
                         shape = RoundedCornerShape(28.dp),
                         modifier = (if (isTv && playFocus) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("▶  $playLabel", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                 }
                 if (onToggleLibrary != null && libraryLabel != null) {
@@ -232,7 +232,7 @@ fun PosterActionsDialog(
                         shape = RoundedCornerShape(28.dp),
                         modifier = (if (isTv && libraryFocus) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text(libraryLabel, fontSize = 18.sp) }
                 }
                 if (onDetails != null) {
@@ -241,7 +241,7 @@ fun PosterActionsDialog(
                         shape = RoundedCornerShape(28.dp),
                         modifier = (if (isTv && detailsFocus) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text(detailsLabel, fontSize = 18.sp) }
                 }
                 if (onRemoveFromContinueWatching != null) {
@@ -250,7 +250,7 @@ fun PosterActionsDialog(
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Remove from Continue Watching", fontSize = 18.sp) }
                 }
             }
@@ -280,6 +280,11 @@ fun Modifier.tvFocus(
     isTv: Boolean,
     shape: Shape = RoundedCornerShape(16.dp),
     focusedScale: Float = 1.06f,
+    // Accent-on-accent (appearance review P1): primary/
+    // accent-filled buttons pass their on-accent ink, so
+    // the ring contrasts with the fill. Null = the picked
+    // accent ring, as shipped for every other caller.
+    ringColor: androidx.compose.ui.graphics.Color? = null,
 ): Modifier {
     if (!isTv) return this
     var focused by remember { mutableStateOf(false) }
@@ -307,17 +312,17 @@ fun Modifier.tvFocus(
     // the shipped white ring is unchanged until a colour is
     // picked; Light darkens pale accents via AccentStore,
     // so the ring stays visible there too. Accent-filled
-    // controls keep a contrasting inner edge from their own
-    // content/on-accent text; pill/row focus keep the
-    // on-surface ring where fill itself is the accent.
-    val ringColor = MaterialTheme.colorScheme.primary
+    // controls pass their on-accent ink as [ringColor] —
+    // an accent ring on an accent fill is no focus cue at
+    // all (appearance review P1).
+    val ring = ringColor ?: MaterialTheme.colorScheme.primary
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .graphicsLayer {
             scaleX = scale.value
             scaleY = scale.value
         }
-        .border(3.dp, ringColor.copy(alpha = ringAlpha.value), shape)
+        .border(3.dp, ring.copy(alpha = ringAlpha.value), shape)
 }
 
 /**
@@ -1343,7 +1348,12 @@ fun Modifier.tvRestoreFocusKey(key: String): Modifier {
     LaunchedEffect(key) {
         if (TvFocusMemory.lastFocusKey == key) {
             TvFocusMemory.lastFocusKey = null
-            gate.claim()
+            // Bounded return claim (reviewer P1, no
+            // steal): the 10 s default let a poster that
+            // only composed long after the return (viewer
+            // scrolled back to it themselves) yank focus
+            // from wherever they had driven to.
+            gate.claim(1_500L)
         }
     }
     return this.focusGate(gate)
@@ -1486,7 +1496,8 @@ fun Modifier.tvRestoreFocus(id: Int): Modifier {
     LaunchedEffect(id) {
         if (TvFocusMemory.lastDetailsId == id) {
             TvFocusMemory.lastDetailsId = null
-            gate.claim()
+            // Bounded return claim (see tvRestoreFocusKey).
+            gate.claim(1_500L)
         }
     }
     return this.focusGate(gate)

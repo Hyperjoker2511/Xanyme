@@ -445,7 +445,7 @@ fun InstalledSourcesScreen(
                         modifier = Modifier
                             .padding(top = 16.dp)
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Install a source", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
                 }
             }
@@ -671,7 +671,7 @@ fun InstalledSourcesScreen(
                         shape = RoundedCornerShape(28.dp),
                         modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Cancel", fontSize = 18.sp) }
                     Button(
                         onClick = {
@@ -689,7 +689,7 @@ fun InstalledSourcesScreen(
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = Color.White)
                     ) { Text("Uninstall", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
                 }
             },

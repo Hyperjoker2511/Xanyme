@@ -3,6 +3,7 @@ package com.xanyme.app.ui.tv
 import com.xanyme.app.ui.theme.AccentStore
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -269,10 +270,17 @@ fun TvRail(
     Box(
         modifier = modifier
             .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                // Reduce animations (system or Appearance
+                // toggle, via TvMotion.reduced): cut to the
+                // new width, no spring (review P1).
+                animationSpec = if (TvMotion.reduced) {
+                    snap()
+                } else {
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                }
             )
             .shadow(du(18f), barShape)
             // Frosted/liquid glass (1.18.1, owner ruling
@@ -448,7 +456,13 @@ private fun RailItem(
                 // random rail item ("suddenly goes to nav").
                 // The moment any item is focused the rail is
                 // open and every item is focusable for the
-                // Up/Down walk. Under an overlay, none are.
+                // Up/Down walk; it stays open through the
+                // whole walk (focus loss of one item never
+                // closes it — fast Up/Down outran the
+                // close/reopen recomposition and stuck) and
+                // closes when the page gains focus, a claim
+                // delivers, or an overlay opens. Under an
+                // overlay, none are focusable.
                 canFocus = !overlayOpen &&
                     (selected || focused || railOpen)
                 if (upRequester != null) up = upRequester
@@ -489,10 +503,17 @@ private fun RailItem(
                 indication = null
             ) { onClick() }
             .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                // Reduce animations (system or Appearance
+                // toggle, via TvMotion.reduced): cut to the
+                // new width, no spring (review P1).
+                animationSpec = if (TvMotion.reduced) {
+                    snap()
+                } else {
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                }
             )
             .background(pillFill, pillShape)
             // Focus ring (1.22.12): white frame ring on the

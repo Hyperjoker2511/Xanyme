@@ -535,7 +535,7 @@ fun SourceDetailsScreen(
                         shape = RoundedCornerShape(28.dp),
                         modifier = buttonModifier
                             .height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f, ringColor = AccentStore.onColor)
                             .focusGate(playGate)
                     ) {
                         Text(
@@ -800,7 +800,7 @@ fun SourceDetailsScreen(
                             .fillMaxWidth()
                             .height(52.dp)
                             .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = AccentStore.onColor)
                     ) {
                         Text("Play episode $n", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }

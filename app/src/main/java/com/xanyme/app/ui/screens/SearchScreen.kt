@@ -976,7 +976,11 @@ private fun TvSearchChip(
             .height(du(24f))
             .clip(chipShape)
             .background(if (selected) accent else TvColors.Surface2)
-            .tvFloatFocus(1.0f)
+            // Selected fill is the accent: ring in on-accent.
+            .tvFloatFocus(
+                1.0f,
+                ringColor = if (selected) AccentStore.onColor else accent
+            )
             .clickable { onClick() }
             .padding(horizontal = du(10f)),
         contentAlignment = Alignment.Center

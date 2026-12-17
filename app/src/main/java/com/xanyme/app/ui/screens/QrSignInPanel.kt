@@ -497,7 +497,7 @@ fun QrSignInPanel(
                     onClick = { finishConfirm() },
                     modifier = Modifier.height(52.dp)
                         .tvInitialFocusIf(isTv)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                 ) {
                     Text(
                         if (pending is QrConfirm.Backup) "Yes, copy" else "Yes, sign in",
@@ -529,7 +529,7 @@ fun QrSignInPanel(
                     // focused button the remote could not
                     // scroll this panel at all.
                     .tvInitialFocusIf(isTv && confirm == null)
-                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
             ) { Text("Done", fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(8.dp))

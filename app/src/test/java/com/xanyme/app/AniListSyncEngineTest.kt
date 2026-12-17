@@ -123,6 +123,9 @@ class AniListSyncEngineTest {
         AniListAuth.keyProvider = SoftwareAniListKeyProvider()
         AniListAuth.signOut(context)
         AniListAuth.saveSession(context, fixtureJwt(2_000_000_000L), 777, "SyncUser")
+        // Fixture baselines are established same-account
+        // baselines unless a test says otherwise.
+        AniListAuth.recordBaselineAccount(context, 777)
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries().build()
         fake = FakeAniList()
@@ -454,6 +457,119 @@ class AniListSyncEngineTest {
         assertNotNull(db.library().get(13))
         assertEquals(1, fake.saves().size)
         assertFalse(db.anilistSync().get(13)!!.dirty)
+    }
+
+    @Test
+    fun accountChange_baselinesStripped_libraryKept_noOldEntryIdSent() = runBlocking {
+        // Baselines built under account 777; a different
+        // account signs in without sign-out (expired re-login /
+        // QR). Its list omits the baselined show: absence must
+        // NOT clear the library, and the pending change must
+        // push as a new entry, never with 777's entry id.
+        db.library().upsert(localEntry(13, "WATCHING", ep = 2))
+        db.anilistSync().upsert(
+            AniListSyncState(13, anilistEntryId = 913, remoteStatus = "CURRENT",
+                remoteUpdatedAt = 1000L, lastSyncedAt = 1L, dirty = true)
+        )
+        AniListAuth.saveSession(context, fixtureJwt(2_000_000_000L), 888, "OtherUser")
+        serveCollection(collectionBody(listOf(entryJson(99, "CURRENT"))))
+        AniListSync.syncNow(context, full = true)
+
+        assertNotNull("library kept across account change", db.library().get(13))
+        assertTrue("no save carries the old account's entry id", fake.saves().none {
+            it.getJSONObject("variables").optInt("id") == 913
+        })
+        val state = db.anilistSync().get(13)
+        assertTrue(
+            "baseline rebuilt under the new account or cleared",
+            state == null || state.anilistEntryId != 913
+        )
+    }
+
+    @Test
+    fun unknownBaselineOwner_absenceNeverDeletes() = runBlocking {
+        // Legacy baselines whose owner was never recorded are
+        // unproven: absence does not delete, baselines strip.
+        AniListAuth.clearBaselineOwner(context)
+        db.library().upsert(localEntry(13, "WATCHING", ep = 2))
+        db.anilistSync().upsert(
+            AniListSyncState(13, anilistEntryId = 913, remoteStatus = "CURRENT",
+                remoteUpdatedAt = 1000L, lastSyncedAt = 1L, dirty = false)
+        )
+        serveCollection(collectionBody(listOf(entryJson(99, "CURRENT"))))
+        AniListSync.syncNow(context, full = true)
+
+        assertNotNull(db.library().get(13))
+        assertNull(db.anilistSync().get(13)?.anilistEntryId)
+        assertNull(db.anilistSync().get(13)?.remoteStatus)
+    }
+
+    @Test
+    fun massAbsence_sanityThreshold_blocksDeletion() = runBlocking {
+        // 20 baselined shows suddenly absent from a non-empty
+        // list is a suspect (truncated / wrong) answer, never
+        // a mass deletion.
+        for (id in 1..20) {
+            db.library().upsert(localEntry(id, "WATCHING", ep = 2))
+            db.anilistSync().upsert(
+                AniListSyncState(id, anilistEntryId = 9000 + id,
+                    remoteStatus = "CURRENT", remoteUpdatedAt = 1000L,
+                    lastSyncedAt = 1L, dirty = false)
+            )
+        }
+        serveCollection(collectionBody(listOf(entryJson(99, "CURRENT"))))
+        AniListSync.syncNow(context, full = true)
+
+        for (id in 1..20) {
+            assertNotNull("show $id kept", db.library().get(id))
+        }
+    }
+
+    @Test
+    fun changedDuringPull_absenceSparesTheRow() = runBlocking {
+        // Generation snapshot predates the network: a row the
+        // viewer changes while the collection is in flight is
+        // spared by absence-deletion.
+        db.library().upsert(localEntry(13, "WATCHING", ep = 2))
+        db.anilistSync().upsert(
+            AniListSyncState(13, anilistEntryId = 913, remoteStatus = "CURRENT",
+                remoteUpdatedAt = 1000L, lastSyncedAt = 1L, dirty = false)
+        )
+        val collection = collectionBody(listOf(entryJson(99, "CURRENT")))
+        fake.handler = { req ->
+            if (req.optString("query").contains("MediaListCollection")) {
+                runBlocking {
+                    db.library().upsert(
+                        localEntry(13, "WATCHING", ep = 7)
+                            .copy(updatedAt = 1_800_000_000_000L)
+                    )
+                }
+                FakeResp(200, collection)
+            } else {
+                FakeResp(200, saveOkBody(req))
+            }
+        }
+        AniListSync.syncNow(context, full = true)
+
+        assertEquals(7, db.library().get(13)?.watchedEpisode)
+    }
+
+    @Test
+    fun malformedEntry_disablesAbsenceDeletion() = runBlocking {
+        // An entry AniList sent without a readable media id
+        // must never read as a removed entry.
+        db.library().upsert(localEntry(13, "WATCHING", ep = 2))
+        db.anilistSync().upsert(
+            AniListSyncState(13, anilistEntryId = 913, remoteStatus = "CURRENT",
+                remoteUpdatedAt = 1000L, lastSyncedAt = 1L, dirty = false)
+        )
+        serveCollection(collectionBody(listOf(
+            entryJson(99, "CURRENT"),
+            JSONObject().put("id", 1).put("status", "CURRENT")
+        )))
+        AniListSync.syncNow(context, full = true)
+
+        assertNotNull(db.library().get(13))
     }
 
     // ---------- Complete-pull-only ----------

@@ -17,8 +17,17 @@ import android.content.Context
  * pretend they did.
  *
  * Finished shows leave the row: COMPLETED (and every other
- * non-watching status) is out, and so is a watching show
- * whose watched count reached its known total.
+ * non-watching status) is out — a leftover local position
+ * never resurrects a COMPLETED / PLANNING / ON_HOLD /
+ * DROPPED library row — and so is a watching show whose
+ * watched count reached its known total. A WATCHING /
+ * REPEATING show with zero watched episodes has nothing to
+ * continue yet: it earns a card only from an exact local
+ * position on episode 1, never an invented "Up next E1"
+ * (an imported watching list would otherwise flood the row).
+ * Exact resume is the NEXT episode only: a stale position
+ * from a previous watch cycle (the old final episode of a
+ * REPEATING show) must not hijack the rewatch resume.
  */
 enum class CwKind {
     /** Unfinished saved position on this device. */
@@ -58,38 +67,63 @@ fun deriveContinueWatching(
 ): List<CwEntry> {
     val progressByMedia = progressRows.groupBy { it.mediaId }
     val out = ArrayList<CwEntry>()
-    val covered = HashSet<Int>()
+    // Every library row is covered, whatever its status: the
+    // progress-only road below is only for shows with NO
+    // library row. A COMPLETED / PLANNING row with a leftover
+    // local position must not resurrect through that road.
+    val covered = library.mapTo(HashSet()) { it.mediaId }
 
     for (entry in library) {
         if (entry.status != "WATCHING" && entry.status != "REPEATING") continue
-        covered += entry.mediaId
-        val rows = progressByMedia[entry.mediaId].orEmpty()
-        // Newest local position for this show, if any.
-        val newest = rows.maxByOrNull { it.updatedAt }
+        val rowsByEpisode = progressByMedia[entry.mediaId]
+            .orEmpty().associateBy { it.episode }
         var watched = entry.watchedEpisode.coerceAtLeast(0)
         var exact: WatchProgress? = null
-        if (newest != null && newest.episode > watched) {
-            val fraction = if (newest.durationMs > 0) {
-                newest.positionMs.toDouble() / newest.durationMs.toDouble()
+        // Walk the next-episode chain only: a finished local
+        // position on watched+1 (library write not landed yet)
+        // advances the count, and an unfinished one is the
+        // exact resume. Positions on any other episode — a
+        // previous cycle's final episode on a REPEATING show,
+        // an episode skipped ahead of the tracker — never
+        // become the card.
+        while (true) {
+            val next = rowsByEpisode[watched + 1] ?: break
+            if (next.positionMs <= 0) break
+            val fraction = if (next.durationMs > 0) {
+                next.positionMs.toDouble() / next.durationMs.toDouble()
             } else {
                 0.0
             }
-            if (newest.positionMs > 0 && fraction >= CW_FINISHED_FRACTION) {
-                // Finished here but the library write has not
-                // landed yet: the next episode is the card.
-                watched = newest.episode
-            } else if (newest.positionMs > 0) {
-                exact = newest
+            if (fraction >= CW_FINISHED_FRACTION) {
+                watched++
+            } else {
+                exact = next
+                break
             }
         }
         val total = entry.totalEpisodes
         if (exact == null && total != null && total > 0 && watched >= total) {
             continue // finished: leaves Continue Watching
         }
+        // Nothing watched yet and no exact position: there is
+        // nothing to CONTINUE. Without this, every imported
+        // watching-at-0 show floods the row with "Up next E1".
+        if (exact == null && watched == 0) continue
         val episode = exact?.episode ?: (watched + 1)
         if (total != null && total > 0 && episode > total) continue
-        val key = "${entry.mediaId}:$watched:${exact?.episode ?: 0}"
-        if (key in dismissed) continue
+        // An exact card's dismissal is keyed by the exact
+        // position too: dismissing a resume at 10 minutes
+        // must not keep hiding it after the viewer watches
+        // on to 20. The legacy key (no position) is still
+        // honoured so dismissals made before this key shape
+        // do not all resurrect on upgrade.
+        val key = if (exact != null) {
+            "${entry.mediaId}:$watched:${exact.episode}:${exact.positionMs}"
+        } else {
+            "${entry.mediaId}:$watched:0"
+        }
+        val legacyKey = "${entry.mediaId}:$watched:${exact?.episode ?: 0}"
+        if (key in dismissed || legacyKey in dismissed) continue
         out += CwEntry(
             mediaId = entry.mediaId,
             episode = episode,
@@ -116,8 +150,11 @@ fun deriveContinueWatching(
             0.0
         }
         if (fraction >= CW_FINISHED_FRACTION) continue
-        val key = "$mediaId:0:${newest.episode}"
-        if (key in dismissed) continue
+        // Exact dismissal includes the position (see above);
+        // the legacy position-less key is still honoured.
+        val key = "$mediaId:0:${newest.episode}:${newest.positionMs}"
+        val legacyKey = "$mediaId:0:${newest.episode}"
+        if (key in dismissed || legacyKey in dismissed) continue
         out += CwEntry(
             mediaId = mediaId,
             episode = newest.episode,
@@ -137,8 +174,9 @@ fun deriveContinueWatching(
  * derived card has no local progress to delete, and removing
  * it must not change the synced status — so the dismissal is
  * this device's alone, keyed by the watched count it was made
- * at. When progress advances, the key changes and the show
- * earns its card back.
+ * at (and, for an exact resume, the exact position). When
+ * progress advances, the key changes and the show earns its
+ * card back.
  */
 object CwDismissals {
     private const val STORE = "cw_dismissals"

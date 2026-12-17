@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -146,6 +147,14 @@ object AniListAuth {
     private const val KEY_LAST_PULL_AT = "last_pull_at"
     private const val KEY_LAST_PUSH_AT = "last_push_at"
     private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"
+    // Hash of the account the DB sync baselines belong to
+    // (see baselineOwnerHash). Deliberately survives signOut:
+    // the baselines themselves survive sign-out in the
+    // database, so their owner binding must too, or a
+    // different account signing in next would inherit them
+    // and absence-deletion would clear the library against
+    // the wrong account's list.
+    private const val KEY_BASELINE_OWNER = "baseline_owner_hash"
 
     private const val GCM_IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
@@ -165,16 +174,28 @@ object AniListAuth {
      *  (unknown — the 401 backstop governs), never a crash. */
     fun saveSession(context: Context, token: String, userId: Int, username: String) {
         val cipherText = encrypt(token)
+        // Account identity is the user id, never the username
+        // (a rename is the same account; the id cannot move).
+        val previousUserId = userId(context)
         val previousUsername = username(context)
+        val accountChanged = (previousUserId != null && previousUserId != userId) ||
+            (previousUserId == null && previousUsername != null &&
+                previousUsername != username)
         val edit = prefs(context).edit()
             .putString(KEY_TOKEN_CIPHER, cipherText)
             .putInt(KEY_USER_ID, userId)
             .putString(KEY_USERNAME, username)
             .putLong(KEY_EXPIRES_AT, decodeJwtExpiresAtMs(token))
-        if (previousUsername != null && previousUsername != username) {
+        if (accountChanged) {
             // A different account must not inherit the old
             // account's pull/push clocks (its list was never
             // pulled here) — the first sync pulls in full.
+            // The baseline-owner hash is NOT touched here: it
+            // still names the old account, so the sync engine
+            // sees the mismatch and strips the old baselines
+            // (entry ids / remote status) before they can be
+            // used against the new account. Library rows are
+            // never cleared on an account change.
             edit.remove(KEY_LAST_PULL_AT)
                 .remove(KEY_LAST_PUSH_AT)
                 .remove(KEY_LAST_SYNC_AT)
@@ -231,11 +252,48 @@ object AniListAuth {
         prefs(context).edit().putLong(KEY_EXPIRES_AT, 1L).apply()
     }
 
-    /** Wipe the whole store: token ciphertext, identity, expiry
+    /** Wipe the session: token ciphertext, identity, expiry
      *  and the last-sync compartment all go. The local library
-     *  is not this store and is never touched here. */
+     *  is not this store and is never touched here. The one
+     *  survivor is the baseline-owner hash: the DB baselines
+     *  outlive sign-out, and their account binding must too
+     *  (it is a hash, not an identity). */
     fun signOut(context: Context) {
-        prefs(context).edit().clear().apply()
+        val owner = baselineOwnerHash(context)
+        val edit = prefs(context).edit().clear()
+        if (owner != null) edit.putString(KEY_BASELINE_OWNER, owner)
+        edit.apply()
+    }
+
+    // ---- Baseline account binding ----
+
+    /** Hash of the account the stored sync baselines were
+     *  built against, or null when never recorded (legacy
+     *  baselines of unproven ownership). */
+    fun baselineOwnerHash(context: Context): String? =
+        prefs(context).getString(KEY_BASELINE_OWNER, null)
+
+    /** True only when the stored baselines are proven to
+     *  belong to [userId]. Absence-deletion and baseline
+     *  entry-id use require this. */
+    fun baselinesBelongTo(context: Context, userId: Int): Boolean =
+        userId > 0 && baselineOwnerHash(context) ==
+            baselineOwnerHash("anilist", userId)
+
+    /** Record that baselines from now on belong to [userId]
+     *  (the engine calls this after stripping unproven /
+     *  other-account baselines, or when none exist). */
+    fun recordBaselineAccount(context: Context, userId: Int) {
+        if (userId <= 0) return
+        prefs(context).edit()
+            .putString(KEY_BASELINE_OWNER, baselineOwnerHash("anilist", userId))
+            .apply()
+    }
+
+    /** Forget the binding (tests simulating legacy baselines
+     *  whose owner was never recorded). */
+    internal fun clearBaselineOwner(context: Context) {
+        prefs(context).edit().remove(KEY_BASELINE_OWNER).apply()
     }
 
     // ---- Last-sync compartment (non-secret) ----
@@ -298,6 +356,18 @@ object AniListAuth {
         return String(cipher.doFinal(body), Charsets.UTF_8)
     }
 }
+
+/**
+ * Account binding for sync baselines: a salted hash of the
+ * tracker account id the baselines were built against. A
+ * hash, not the id itself, because the binding deliberately
+ * survives sign-out (the baselines in the database do too)
+ * and sign-out must not leave an identity behind. Pure.
+ */
+internal fun baselineOwnerHash(tracker: String, userId: Int): String =
+    MessageDigest.getInstance("SHA-256")
+        .digest("xanyme-baseline:$tracker:$userId".toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
 
 /**
  * Decode the expiry of a JWT from its own `exp` claim (epoch

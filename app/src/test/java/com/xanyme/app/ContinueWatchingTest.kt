@@ -114,6 +114,105 @@ class ContinueWatchingTest {
     }
 
     @Test
+    fun nonWatchingLibraryRow_progressNeverResurrects() {
+        // A leftover local position must not resurrect a
+        // COMPLETED / PLANNING / ON_HOLD / DROPPED row through
+        // the progress-only road.
+        val out = deriveContinueWatching(
+            listOf(
+                entry(1, status = "COMPLETED", watched = 12),
+                entry(2, status = "PLANNING", watched = 0),
+                entry(3, status = "ON_HOLD", watched = 4),
+                entry(4, status = "DROPPED", watched = 4)
+            ),
+            listOf(
+                progress(1, episode = 12, positionMs = 60_000L),
+                progress(2, episode = 1, positionMs = 60_000L),
+                progress(3, episode = 5, positionMs = 60_000L),
+                progress(4, episode = 5, positionMs = 60_000L)
+            )
+        )
+        assertTrue(out.isEmpty())
+    }
+
+    @Test
+    fun watchingZero_neverFloodsUpNext_exactOnly() {
+        val flood = (1..20).map { entry(it, watched = 0) }
+        assertTrue(deriveContinueWatching(flood, emptyList()).isEmpty())
+        assertTrue(
+            deriveContinueWatching(
+                listOf(entry(1, status = "REPEATING", watched = 0)),
+                emptyList()
+            ).isEmpty()
+        )
+        // Actually started episode 1 here: exact resume earns
+        // the card even at watched 0.
+        val exact = deriveContinueWatching(
+            listOf(entry(1, watched = 0)),
+            listOf(progress(1, episode = 1, positionMs = 60_000L))
+        )
+        assertEquals(1, exact.size)
+        assertEquals(CwKind.EXACT_LOCAL, exact[0].kind)
+        assertEquals(1, exact[0].episode)
+    }
+
+    @Test
+    fun rewatchResume_staleCyclePositionNeverHijacks() {
+        // REPEATING at 3: the old cycle's final-episode
+        // position is stale; the rewatch resumes at E4, exact
+        // when E4 has a position here.
+        val exact = deriveContinueWatching(
+            listOf(entry(1, status = "REPEATING", watched = 3)),
+            listOf(
+                progress(1, episode = 12, positionMs = 60_000L, updatedAt = 9_000L),
+                progress(1, episode = 4, positionMs = 120_000L, updatedAt = 2_000L)
+            )
+        )
+        assertEquals(CwKind.EXACT_LOCAL, exact[0].kind)
+        assertEquals(4, exact[0].episode)
+
+        val upNext = deriveContinueWatching(
+            listOf(entry(1, status = "REPEATING", watched = 3)),
+            listOf(progress(1, episode = 12, positionMs = 1_400_000L))
+        )
+        assertEquals(CwKind.UP_NEXT, upNext[0].kind)
+        assertEquals(4, upNext[0].episode)
+    }
+
+    @Test
+    fun exactDismissal_positionAdvanceEarnsCardBack() {
+        val first = deriveContinueWatching(
+            listOf(entry(1)),
+            listOf(progress(1, episode = 6, positionMs = 600_000L))
+        )
+        val key = first[0].dismissKey
+        assertTrue(
+            deriveContinueWatching(
+                listOf(entry(1)),
+                listOf(progress(1, episode = 6, positionMs = 600_000L)),
+                setOf(key)
+            ).isEmpty()
+        )
+        // Watched on within the same episode: new exact
+        // position, card returns.
+        val advanced = deriveContinueWatching(
+            listOf(entry(1)),
+            listOf(progress(1, episode = 6, positionMs = 900_000L)),
+            setOf(key)
+        )
+        assertEquals(1, advanced.size)
+        assertEquals(CwKind.EXACT_LOCAL, advanced[0].kind)
+        // A legacy position-less dismissal is still honoured.
+        assertTrue(
+            deriveContinueWatching(
+                listOf(entry(1)),
+                listOf(progress(1, episode = 6, positionMs = 600_000L)),
+                setOf("1:5:6")
+            ).isEmpty()
+        )
+    }
+
+    @Test
     fun primaryWarning_namesAccountsAndSignedOutPrimary() {
         assertTrue(
             primaryTrackerWarning(
