@@ -49,6 +49,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,9 +70,7 @@ import androidx.navigation.navArgument
 import com.xanyme.app.data.AppDatabase
 import kotlinx.coroutines.flow.firstOrNull
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.navigation.NavBackStackEntry
@@ -535,6 +535,45 @@ fun XanymeApp(db: AppDatabase) {
     // the 2 GB tier stays light). Frosted-tier phones
     // (low devices) get a short plain fade instead.
     val springy = !com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+    // Phone fade-through touch block (reviewer P2): during
+    // the sequenced fade the ENTERING page is composed at
+    // alpha 0 (90 ms delay + fade) yet fully tappable, and
+    // the exiting page stays tappable while it fades — a
+    // tap in that window hit invisible controls. Block
+    // content touches for exactly the transition length
+    // after each route change (the visible floating nav
+    // sits outside this box and stays tappable). TV has no
+    // transition and never blocks. The first composition
+    // is not a transition and never blocks.
+    var phoneTransitionBlock by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    val phoneSeenEntry = androidx.compose.runtime.remember {
+        arrayOf<String?>(null)
+    }
+    androidx.compose.runtime.LaunchedEffect(
+        isTv, springy, backStack?.id
+    ) {
+        val entryId = backStack?.id
+        if (isTv || entryId == null) {
+            phoneTransitionBlock = false
+            return@LaunchedEffect
+        }
+        if (phoneSeenEntry[0] == null) {
+            phoneSeenEntry[0] = entryId
+            return@LaunchedEffect
+        }
+        if (phoneSeenEntry[0] == entryId) {
+            return@LaunchedEffect
+        }
+        phoneSeenEntry[0] = entryId
+        phoneTransitionBlock = true
+        try {
+            kotlinx.coroutines.delay(if (springy) 310L else 150L)
+        } finally {
+            phoneTransitionBlock = false
+        }
+    }
     // Ghosting fix (owner proof, phone + TV): ExitTransition.None
     // does NOT remove the old destination at once. NavHost is an
     // AnimatedContent: while the enter animation runs, the exiting
@@ -545,9 +584,12 @@ fun XanymeApp(db: AppDatabase) {
     // page fades out in 90 ms FIRST, the new page's fade starts
     // only after that (delay = exit length) over the opaque root
     // background, while its spring rise/slide runs underneath the
-    // fade. No frame ever shows two readable pages. Reduced
-    // motion keeps the same sequencing at 60/90 ms with no
-    // slide/spring. TV stays Enter/Exit None (1.17.10 dual-tree
+    // fade. No frame ever shows two readable pages. NO slide/
+    // rise at all (owner ghosting proof): a translating page
+    // printed its text over the page beneath during scroll-
+    // heavy screens (Manage/Details) — fade-through only.
+    // Reduced motion keeps the same sequencing at 60/90 ms.
+    // TV stays Enter/Exit None (1.17.10 dual-tree
     // focus rule); its single-tree wrapper below is opaque and
     // overshoot-free, so TV cannot ghost either.
     val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
@@ -558,11 +600,7 @@ fun XanymeApp(db: AppDatabase) {
                         durationMillis = 220, delayMillis = 90,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
-                ) + androidx.compose.animation.slideInVertically(
-                    androidx.compose.animation.core.spring(
-                        dampingRatio = 0.9f, stiffness = 380f
-                    )
-                ) { it / 24 }
+                )
             } else {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
@@ -590,11 +628,7 @@ fun XanymeApp(db: AppDatabase) {
                         durationMillis = 220, delayMillis = 90,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
-                ) + androidx.compose.animation.slideInHorizontally(
-                    androidx.compose.animation.core.spring(
-                        dampingRatio = 0.9f, stiffness = 420f
-                    )
-                ) { it / 8 }
+                )
             } else {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
@@ -622,11 +656,7 @@ fun XanymeApp(db: AppDatabase) {
                         durationMillis = 220, delayMillis = 90,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
-                ) + androidx.compose.animation.slideInHorizontally(
-                    androidx.compose.animation.core.spring(
-                        dampingRatio = 0.9f, stiffness = 420f
-                    )
-                ) { -it / 8 }
+                )
             } else {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
@@ -801,48 +831,13 @@ fun XanymeApp(db: AppDatabase) {
                     }
                 }
             ) {
-            // 1.22.18 smooth transitions, ghosting-corrected:
-            // TV NavHost specs stay None (1.17.10 dual-tree
-            // focus-trap rule) — ONE tree at a time. The old
-            // wrapper then faded that tree from alpha 0.35 on
-            // an under-damped spring (overshoot past 1: the
-            // whole page bounced through its rest place,
-            // semi-transparent over backdrop art — the TV
-            // ghost/overlap the owner saw). Now the wrapper
-            // is OPAQUE (solid TvColors.Bg under the page, no
-            // alpha at all) and only rises 18px / settles
-            // 0.995->1 on a decelerate tween with no
-            // overshoot: premium arrival, nothing to ghost
-            // through, focus ring fully visible from frame
-            // one. Player excluded; reduced motion snaps.
-            val tvRouteIn = androidx.compose.runtime.remember(currentRoute) {
-                Animatable(
-                    if (!isTv || isPlayer ||
-                        com.xanyme.app.ui.tv.TvMotion.reduced ||
-                        com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
-                    ) 1f else 0f
-                )
-            }
-            androidx.compose.runtime.LaunchedEffect(currentRoute) {
-                if (tvRouteIn.value < 1f) {
-                    tvRouteIn.animateTo(
-                        1f,
-                        androidx.compose.animation.core.tween(
-                            durationMillis = 260,
-                            easing = androidx.compose.animation.core
-                                .CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-                        )
-                    )
-                }
-            }
+            // TV wrapper is a plain OPAQUE box (owner ghosting
+            // proof): no scale, no translate, no alpha — the
+            // old 0.995->1 / 18px rise moved the whole page
+            // under the viewer's eye on every route change and
+            // read as overlap on text-heavy screens. One tree,
+            // at rest, from frame one; focus ring unmoved.
             Box(
-                // Deferred layer read (1.22.21 nav round):
-                // tvRouteIn is read inside graphicsLayer,
-                // never in composition — the old shape
-                // recomposed the whole incoming page on
-                // every transition frame, churning the
-                // very tree the entry claim was landing
-                // focus in. At rest v=1 is the identity.
                 modifier = Modifier.fillMaxSize()
                     .then(
                         if (isTv) {
@@ -853,16 +848,6 @@ fun XanymeApp(db: AppDatabase) {
                             Modifier
                         }
                     )
-                    .graphicsLayer {
-                        // No alpha: the page is opaque from
-                        // the first frame (ghosting fix).
-                        // v is clamped so no spec can ever
-                        // overshoot the rest place.
-                        val v = tvRouteIn.value.coerceIn(0f, 1f)
-                        translationY = (1f - v) * 18f
-                        scaleX = 0.995f + 0.005f * v
-                        scaleY = 0.995f + 0.005f * v
-                    }
             ) {
             NavHost(navController = navController, startDestination = "home") {
                 composable(
@@ -1258,6 +1243,29 @@ fun XanymeApp(db: AppDatabase) {
                         }
                     )
                 }
+            }
+            if (!isTv && phoneTransitionBlock) {
+                // Invisible scrim over the NavHost only:
+                // consumes every pointer change (tap, drag,
+                // scroll) while either page is fading, so
+                // nothing invisible is interactive. Removed
+                // the moment the enter fade completes.
+                Box(
+                    modifier = Modifier.fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(
+                                        androidx.compose.ui.input
+                                            .pointer.PointerEventPass
+                                            .Initial
+                                    ).changes.forEach {
+                                        it.consume()
+                                    }
+                                }
+                            }
+                        }
+                )
             }
             } // 1.22.18 TV route-enter Box
             }

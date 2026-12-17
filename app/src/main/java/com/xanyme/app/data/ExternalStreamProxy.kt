@@ -106,7 +106,8 @@ object ExternalStreamProxy {
      * Does this link need the proxy to have any chance in
      * another player? Yes when the direct handoff would
      * lose something the stream needs:
-     *  - ANY source header (Referer/UA/Origin are refused
+     *  - any SOURCE header beyond the app's own UA
+     *    (Referer/custom UA/Origin are refused
      *    by hosters without them, and only MX reads the
      *    headers extra — VLC/mpv/Just Player do not), or
      *  - the format is declared only in the query
@@ -117,8 +118,24 @@ object ExternalStreamProxy {
      * A clean `.mp4`/`.m3u8`/… path with no headers goes
      * direct, exactly as before.
      */
+    // The app's own User-Agent, added to every link by the
+    // player whether the source asked for it or not. It is
+    // NOT a source header: counting it made needsProxy true
+    // for every stream, so clean DASH/HLS that VLC plays
+    // directly was forced through the proxy (and DASH
+    // segment templates died against loopback).
+    private const val APP_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
+
     fun needsProxy(link: VideoLink): Boolean {
-        if (link.headers.any { it.key.isNotBlank() && it.value.isNotBlank() }) {
+        // Only headers the SOURCE actually needs beyond the
+        // app UA: a different UA, Referer, Origin, Cookie…
+        val sourceHeaders = link.headers.filter { (name, value) ->
+            name.isNotBlank() && value.isNotBlank() &&
+                !(name.equals("User-Agent", ignoreCase = true) &&
+                    value.trim() == APP_USER_AGENT)
+        }
+        if (sourceHeaders.isNotEmpty()) {
             return true
         }
         val path = link.url.substringBefore('?')
@@ -506,11 +523,35 @@ object ExternalStreamProxy {
         originalHost: String?,
         credentialHosts: MutableSet<String>,
         range: String? = null,
-        headOnly: Boolean = false
+        headOnly: Boolean = false,
+        // Total-call bound (reviewer P1, timeout honesty):
+        // execute() blocks its thread and coroutine
+        // cancellation cannot interrupt it; connect/read
+        // timeouts bound only IDLE gaps, so a slow-drip
+        // upstream could hold the call forever. A positive
+        // [callTimeoutMs] is the real total bound, body
+        // read included. 0 = no total bound, ONLY for
+        // streaming segment fetches whose body legitimately
+        // outlives any fixed cap; head/preflight fetches
+        // are bounded by default below.
+        callTimeoutMs: Long = 0L
     ): OkResponse? {
+        val effectiveCallTimeoutMs = when {
+            callTimeoutMs > 0L -> callTimeoutMs
+            headOnly -> 30_000L
+            else -> 0L
+        }
         val noFollow = client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
+            .apply {
+                if (effectiveCallTimeoutMs > 0L) {
+                    callTimeout(
+                        effectiveCallTimeoutMs,
+                        java.util.concurrent.TimeUnit.MILLISECONDS
+                    )
+                }
+            }
             // No inherited cookie jar: the shared client's
             // jar would silently attach stored cookies to
             // playlist-named hosts. The link's explicit
@@ -705,7 +746,16 @@ object ExternalStreamProxy {
                     } else {
                         session.headers["range"]
                     },
-                    headOnly = headOnly
+                    headOnly = headOnly,
+                    // Playlists are small documents: bound the
+                    // whole call. Segments stream: idle
+                    // read timeout only, no total cap that
+                    // would kill a slow-but-progressing body.
+                    callTimeoutMs = if (isPlaylistUrl(target)) {
+                        45_000L
+                    } else {
+                        0L
+                    }
                 ) ?: return text(
                     Response.Status.FORBIDDEN, "blocked target"
                 )

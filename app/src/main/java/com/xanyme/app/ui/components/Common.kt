@@ -541,7 +541,55 @@ fun PosterActionsButton(
  * A miss is harmless — the title placeholder below shows.
  */
 fun posterPlaceholderCacheKey(url: String?): String? =
-    url?.takeIf { it.isNotBlank() }?.let { "$it@320x480" }
+    url?.takeIf { it.isNotBlank() }?.let { raw ->
+        // Right-sized candidate (reviewer P2): rows decode
+        // the MEDIUM AniList variant into 240x360, so the
+        // old raw-large "@320x480" key pointed at an entry
+        // no small row ever wrote and the placeholder
+        // silently missed. The canonical small decode is
+        // the 240 bucket, keyed on its right-sized URL —
+        // exactly the key prefetch/PosterCard write there.
+        val sized = com.xanyme.app.data
+            .rightSizeAniListCoverUrl(raw, 240) ?: raw
+        "$sized@240x360"
+    }
+
+/**
+ * The placeholder key that ACTUALLY hits: try every bucket
+ * decode a row may have cached for this cover (240 medium,
+ * 320 / 460 large — [posterDecodeBucket]), on the
+ * right-sized URL variant each bucket requests, and return
+ * the first present in Coil's memory cache. Null when none
+ * is cached (the title placeholder shows, as before).
+ * [excludeKey] is the request's own final key — a slot
+ * never placeholders itself.
+ */
+fun resolvePosterPlaceholderKey(
+    context: android.content.Context,
+    url: String?,
+    excludeKey: String? = null
+): String? {
+    val raw = url?.takeIf { it.isNotBlank() } ?: return null
+    // Normalise to the large variant first so a medium
+    // candidate (already right-sized by the caller) still
+    // derives every bucket's URL correctly.
+    val large = raw.replace("/cover/medium/", "/cover/large/")
+    val cache = runCatching {
+        Coil.imageLoader(context).memoryCache
+    }.getOrNull() ?: return null
+    for ((w, h) in listOf(240 to 360, 320 to 480, 460 to 690)) {
+        val sized = com.xanyme.app.data
+            .rightSizeAniListCoverUrl(large, w) ?: large
+        val key = "$sized@${w}x$h"
+        if (key != excludeKey &&
+            runCatching { cache.get(key) != null }
+                .getOrDefault(false)
+        ) {
+            return key
+        }
+    }
+    return null
+}
 
 /**
  * Poster decode buckets (1.22.15): the decode request is
@@ -599,10 +647,19 @@ fun prefetchPosterArt(
         // process-wide, a bounded total in flight, and a
         // bounded done-set so tab returns do not re-warm
         // what the memory cache already holds.
+        // Re-warm (reviewer P2): "done" used to suppress
+        // prefetch for the process lifetime, but the memory
+        // cache evicts under pressure — returning to a row
+        // then painted cold despite the gate claiming it
+        // warm. Done only counts while the entry is still
+        // actually in the memory cache.
+        val stillCached = runCatching {
+            loader.memoryCache?.get(key) != null
+        }.getOrDefault(false)
         val admitted = synchronized(PosterPrefetchGate) {
             when {
                 key in PosterPrefetchGate.inFlight -> false
-                key in PosterPrefetchGate.done -> false
+                key in PosterPrefetchGate.done && stillCached -> false
                 PosterPrefetchGate.inFlight.size >=
                     PosterPrefetchGate.MAX_IN_FLIGHT -> false
                 else -> {
@@ -741,7 +798,12 @@ fun ArtImageWithFallback(
                 .precision(Precision.INEXACT)
                 .memoryCacheKey(key)
                 .apply {
-                    val ph = placeholderCacheKey
+                    // Prefer a bucket decode that is really
+                    // cached (right-sized variant per bucket)
+                    // over the caller's canonical hint.
+                    val ph = resolvePosterPlaceholderKey(
+                        context, u, key
+                    ) ?: placeholderCacheKey
                     if (ph != null && ph != key) {
                         placeholderMemoryCacheKey(ph)
                     }
@@ -946,7 +1008,10 @@ fun PosterCard(
                     }
                 )
                 .clip(cardShape)
-                .background(SurfaceFill)
+                // Opaque card block (ghosting fix): the old
+                // translucent SurfaceFill let the page/art
+                // beneath print through while rows scrolled.
+                .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
         ) {
             val density = LocalDensity.current
             // 1.22.15 (row 123): cover -> banner -> title
@@ -981,7 +1046,12 @@ fun PosterCard(
                         ?.copy(alpha = 0.35f)
                         ?: MaterialTheme.colorScheme.surfaceVariant,
                 placeholderText =
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    MaterialTheme.colorScheme.onSurfaceVariant,
+                // A decode another row already cached paints
+                // instantly as placeholder; the bucket decode
+                // replaces it (never the resting picture).
+                placeholderCacheKey =
+                    posterPlaceholderCacheKey(media.coverUrl())
             )
             if (!isTv && badge == null && AppearanceStore.cardScore) {
                 media.scoreText()?.let { sc ->

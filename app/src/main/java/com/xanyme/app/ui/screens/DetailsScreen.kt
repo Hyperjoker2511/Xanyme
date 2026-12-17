@@ -2,7 +2,6 @@ package com.xanyme.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -108,7 +107,9 @@ import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SyncUiState
 import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
+import com.xanyme.app.ui.components.ArtImageWithFallback
 import com.xanyme.app.ui.components.ErrorView
+import com.xanyme.app.ui.components.posterPlaceholderCacheKey
 import com.xanyme.app.ui.components.cleanSynopsisText
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
@@ -188,14 +189,33 @@ private fun DetailsPoster(
         }
         if (url != null) {
             val idx = attempt
-            AsyncImage(
-                model = coil.request.ImageRequest.Builder(
-                    androidx.compose.ui.platform.LocalContext.current
-                ).data(url)
+            val posterContext =
+                androidx.compose.ui.platform.LocalContext.current
+            // INEXACT + placeholderMemoryCacheKey (poster-speed
+            // fix): a smaller decode already cached by a card
+            // row paints instantly as placeholder while this
+            // slot's decode lands; EXACT upscale-decode past
+            // the source was the slow/blank poster.
+            val posterRequest = remember(url, widthPx, heightPx) {
+                val key = "$url@${widthPx}x$heightPx"
+                coil.request.ImageRequest.Builder(posterContext)
+                    .data(url)
                     .size(widthPx, heightPx)
-                    .precision(coil.size.Precision.EXACT)
-                    .memoryCacheKey("$url@${widthPx}x$heightPx")
-                    .crossfade(false).build(),
+                    .precision(coil.size.Precision.INEXACT)
+                    .memoryCacheKey(key)
+                    .apply {
+                        val ph = com.xanyme.app.ui.components
+                            .resolvePosterPlaceholderKey(
+                                posterContext, url, key
+                            ) ?: posterPlaceholderCacheKey(url)
+                        if (ph != null && ph != key) {
+                            placeholderMemoryCacheKey(ph)
+                        }
+                    }
+                    .crossfade(false).build()
+            }
+            AsyncImage(
+                model = posterRequest,
                 contentDescription = media.titleText(),
                 contentScale = if (url == media.bannerImage &&
                     url != media.coverUrl()) {
@@ -2164,11 +2184,14 @@ fun DetailsScreen(
                                     modifier = Modifier.padding(top = du(6f)),
                                     horizontalArrangement = Arrangement.spacedBy(du(6f))
                                 ) {
-                                    items(m.genres) { g ->
+                                    itemsIndexed(
+                                        m.genres,
+                                        key = { i, g -> "tv-genre-$i-$g" }
+                                    ) { _, g ->
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(du(24f)))
-                                                .background(TvColors.Text.copy(alpha = 0.10f))
+                                                .background(TvColors.Surface2)
                                                 .tvBoxFocus(RoundedCornerShape(du(24f)))
                                                 .clickable { onBrowseGenre(g) }
                                                 .padding(horizontal = du(12f), vertical = du(5f))
@@ -2203,11 +2226,16 @@ fun DetailsScreen(
                                     modifier = Modifier.padding(top = du(6f)),
                                     horizontalArrangement = Arrangement.spacedBy(du(6f))
                                 ) {
-                                    items(visibleTags) { tag ->
+                                    itemsIndexed(
+                                        visibleTags,
+                                        key = { i, t ->
+                                            "tv-tag-$i-${t.name}"
+                                        }
+                                    ) { _, tag ->
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(du(24f)))
-                                                .background(TvColors.Text.copy(alpha = 0.10f))
+                                                .background(TvColors.Surface2)
                                                 .padding(horizontal = du(12f), vertical = du(5f))
                                         ) {
                                             Text(
@@ -2243,6 +2271,10 @@ fun DetailsScreen(
                         Box(
                             modifier = Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(du(10f)))
+                                // Opaque chunk (ghosting fix):
+                                // scrolling synopsis text never
+                                // prints over the page beneath.
+                                .background(TvColors.Bg)
                                 .tvBoxFocus(
                                     RoundedCornerShape(du(10f)),
                                     focusedScale = 1f
@@ -2897,7 +2929,7 @@ fun DetailsScreen(
                 }
                 // ---- Related ----
                 if (tab == 3 && hasRelated) {
-                    itemsIndexed(related.chunked(6), key = { i, row -> "relrow-${row.first().second.id}-$i" }) { _, rowEntries ->
+                    itemsIndexed(related.chunked(6), key = { i, row -> "relrow-$i-${row.first().second.id}" }) { _, rowEntries ->
                         Row(horizontalArrangement = Arrangement.spacedBy(du(10f))) {
                             for ((edge, node) in rowEntries) {
                                 Column(
@@ -2937,15 +2969,24 @@ fun DetailsScreen(
                                             .background(TvColors.Surface2)
                                             .clickable { onOpenDetails(node.id) }
                                     ) {
-                                        AsyncImage(
-                                            model = coil.request.ImageRequest.Builder(tvContext)
-                                                .data(node.coverUrl()).size(240, 360)
-                                                .precision(coil.size.Precision.EXACT)
-                                                .memoryCacheKey("${node.coverUrl()}@240x360")
-                                                .crossfade(false).build(),
-                                            contentDescription = node.titleText(),
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
+                                        ArtImageWithFallback(
+                                            urls = listOf(
+                                                node.coverUrl(),
+                                                node.bannerImage
+                                            ),
+                                            title = node.titleText(),
+                                            decodeWidthPx = 240,
+                                            decodeHeightPx = 360,
+                                            modifier = Modifier.fillMaxSize(),
+                                            placeholderBackground =
+                                                TvColors.Surface2,
+                                            placeholderText =
+                                                TvColors.Secondary,
+                                            placeholderCacheKey =
+                                                posterPlaceholderCacheKey(
+                                                    node.coverUrl()
+                                                ),
+                                            placeholderFontSize = su(10f)
                                         )
                                         (if (com.xanyme.app.ui.theme.AppearanceStore.cardScore) {
                                             node.scoreText()
@@ -2998,7 +3039,7 @@ fun DetailsScreen(
                     }
                 }
                 if (tab == 4 && recommendationList.isNotEmpty()) {
-                    itemsIndexed(recommendationList.chunked(6), key = { i, row -> "recrow-${row.first().id}-$i" }) { _, rowRecs ->
+                    itemsIndexed(recommendationList.chunked(6), key = { i, row -> "recrow-$i-${row.first().id}" }) { _, rowRecs ->
                         Row(horizontalArrangement = Arrangement.spacedBy(du(10f))) {
                             for (rec in rowRecs) {
                                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -3014,18 +3055,25 @@ fun DetailsScreen(
                                             .background(TvColors.Surface2)
                                             .clickable { onOpenDetails(rec.id) }
                                     ) {
-                                        if (!rec.coverUrl().isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = coil.request.ImageRequest.Builder(tvContext)
-                                                    .data(rec.coverUrl()).size(240, 360)
-                                                    .precision(coil.size.Precision.EXACT)
-                                                    .memoryCacheKey("${rec.coverUrl()}@240x360")
-                                                    .crossfade(false).build(),
-                                                contentDescription = rec.titleText(),
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
+                                        ArtImageWithFallback(
+                                            urls = listOf(
+                                                rec.coverUrl(),
+                                                rec.bannerImage
+                                            ),
+                                            title = rec.titleText(),
+                                            decodeWidthPx = 240,
+                                            decodeHeightPx = 360,
+                                            modifier = Modifier.fillMaxSize(),
+                                            placeholderBackground =
+                                                TvColors.Surface2,
+                                            placeholderText =
+                                                TvColors.Secondary,
+                                            placeholderCacheKey =
+                                                posterPlaceholderCacheKey(
+                                                    rec.coverUrl()
+                                                ),
+                                            placeholderFontSize = su(10f)
+                                        )
                                     }
                                     Text(rec.titleText(), color = TvColors.Text, fontSize = su(10f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = du(4f)))
                                 }
@@ -3719,7 +3767,10 @@ fun DetailsScreen(
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(m.genres, key = { it }) { g ->
+                    itemsIndexed(
+                        m.genres,
+                        key = { i, g -> "genre-$i-$g" }
+                    ) { _, g ->
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -3742,7 +3793,10 @@ fun DetailsScreen(
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(visibleTags, key = { it.name.orEmpty() }) { tag ->
+                    itemsIndexed(
+                        visibleTags,
+                        key = { i, t -> "tag-$i-${t.name}" }
+                    ) { _, tag ->
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -3803,7 +3857,7 @@ fun DetailsScreen(
             item(key = "phone-rec-header-${m.id}") {
                 DetailsSectionTitle("Recommendations", isTv, modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp))
             }
-            items(recommendationList.chunked(3), key = { row -> "phonerec-" + row.joinToString("-") { it.id.toString() } }) { rowRecs ->
+            itemsIndexed(recommendationList.chunked(3), key = { i, row -> "phonerec-$i-" + row.joinToString("-") { it.id.toString() } }) { _, rowRecs ->
                 // Glow room (1.22.21 P2), as Related above.
                 val recGlow =
                     com.xanyme.app.ui.theme.AppearanceStore.cardGlow
@@ -3929,7 +3983,7 @@ fun DetailsScreen(
                     }
                 }
             }
-            itemsIndexed(displayMatches, key = { _, it -> "phone-match-${it.source.id}" }) { _, match ->
+            itemsIndexed(displayMatches, key = { i, it -> "phone-match-$i-${it.source.id}" }) { _, match ->
                 val isSelected = pickChoice == match.source.id.toString()
                 // Card = a Column (1.2.0 sweep): the pick area is
                 // its own clickable Row and the pairing buttons
@@ -4371,8 +4425,8 @@ fun DetailsScreen(
             // hairline between rows.
             itemsIndexed(
                 activeChunk,
-                key = { _, aep ->
-                    "phone-ep-${m.id}-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                key = { i, aep ->
+                    "phone-ep-${m.id}-$i-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
                 }
             ) { rowIdx, aep ->
                 Column(
@@ -4574,7 +4628,7 @@ fun DetailsScreen(
                         if (relatedGlow) 18.dp else 14.dp
                     )
                 ) {
-                    itemsIndexed(related, key = { _, it -> "phone-rel-${it.second.id}-${it.first.relationType}" }) { _, (edge, node) ->
+                    itemsIndexed(related, key = { i, it -> "phone-rel-$i-${it.second.id}-${it.first.relationType}" }) { _, (edge, node) ->
                         Column {
                             com.xanyme.app.ui.components.PosterCard(
                                 media = node,
@@ -5634,16 +5688,14 @@ internal fun EpisodeThumbnailPlaceholder(
 ) {
     if (!coverUrl.isNullOrBlank()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            AsyncImage(
-                model = coil.request.ImageRequest.Builder(
-                    androidx.compose.ui.platform.LocalContext.current
-                ).data(coverUrl).size(300, 168)
-                    .precision(coil.size.Precision.EXACT)
-                    .memoryCacheKey("$coverUrl@300x168")
-                    .crossfade(false).build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+            ArtImageWithFallback(
+                urls = listOf(coverUrl),
+                title = "",
+                decodeWidthPx = 300,
+                decodeHeightPx = 168,
+                modifier = Modifier.fillMaxSize(),
+                placeholderBackground = SurfaceVariantDark,
+                placeholderText = TextSecondary
             )
             Box(
                 modifier = Modifier
@@ -5707,6 +5759,7 @@ internal fun DetailsEpisodeRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
+                .background(SurfaceDark)
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                 .onFocusChanged { rowFocused = it.isFocused || it.hasFocus }
                 .clickable { onUnavailable(epNum) }
@@ -5723,20 +5776,15 @@ internal fun DetailsEpisodeRow(
                 contentAlignment = Alignment.Center
             ) {
                 if (!aep.thumbnail.isNullOrBlank()) {
-                    AsyncImage(
-                        // Sized request (investigation #3, lag): a bare URL
-                        // here decoded the thumbnail full-size (AniList
-                        // stills run 640px+) into a 150x84dp slot, per row,
-                        // during D-pad scroll. 2x the slot is plenty.
-                        model = coil.request.ImageRequest.Builder(
-                            androidx.compose.ui.platform.LocalContext.current
-                        ).data(aep.thumbnail).size(300, 168)
-                            .precision(coil.size.Precision.EXACT)
-                            .memoryCacheKey("${aep.thumbnail}@300x168")
-                            .crossfade(false).build(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                    ArtImageWithFallback(
+                        urls = listOf(aep.thumbnail, coverUrl),
+                        title = "EP $epNum",
+                        decodeWidthPx = 300,
+                        decodeHeightPx = 168,
+                        modifier = Modifier.fillMaxSize(),
+                        placeholderBackground = SurfaceVariantDark,
+                        placeholderText = TextSecondary,
+                        placeholderFontSize = 13.sp
                     )
                 } else {
                     EpisodeThumbnailPlaceholder(epNum, coverUrl, isTv)
@@ -5820,6 +5868,7 @@ internal fun DetailsEpisodeRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
+            .background(SurfaceDark)
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -5869,19 +5918,15 @@ internal fun DetailsEpisodeRow(
             contentAlignment = Alignment.Center
         ) {
             if (!thumb.isNullOrBlank()) {
-                AsyncImage(
-                    // Sized request (investigation #3, lag): see the
-                    // unavailable-row twin above — full-size decodes
-                    // per row were the episodes pane's scroll cost.
-                    model = coil.request.ImageRequest.Builder(
-                        androidx.compose.ui.platform.LocalContext.current
-                    ).data(thumb).size(300, 168)
-                        .precision(coil.size.Precision.EXACT)
-                        .memoryCacheKey("$thumb@300x168")
-                        .crossfade(false).build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                ArtImageWithFallback(
+                    urls = listOf(thumb, coverUrl),
+                    title = "EP $epNum",
+                    decodeWidthPx = 300,
+                    decodeHeightPx = 168,
+                    modifier = Modifier.fillMaxSize(),
+                    placeholderBackground = SurfaceVariantDark,
+                    placeholderText = TextSecondary,
+                    placeholderFontSize = 13.sp
                 )
             } else {
                 EpisodeThumbnailPlaceholder(epNum, coverUrl, isTv)
@@ -6072,10 +6117,8 @@ internal fun DetailsEpisodeRow(
  * Episode synopsis (1.18.3, owner: cut at two lines with
  * no way to read the rest). Phone: two lines + a plain
  * "More" tap that opens the full text in place ("Less"
- * folds it). TV: two lines at rest, a bigger four-line
- * preview while the row holds focus (owner item 5) — a
- * nested tap target inside the row's content stop would
- * be a focus trap there, so focus itself expands it.
+ * folds it). TV: a fixed three-line reserved block —
+ * focus never resizes it (ghosting fix).
  */
 @Composable
 internal fun EpisodeSynopsis(
@@ -6085,28 +6128,22 @@ internal fun EpisodeSynopsis(
 ) {
     var expanded by remember(text) { mutableStateOf(false) }
     val longEnough = text.length > 90
-    // No animateContentSize on phone: it animated the
-    // lazy item's size over the rows below (overlap).
-    // Phone expand/fold is instant; TV focus expansion
-    // keeps its shipped spring.
-    Column(
-        modifier = if (isTv) {
-            Modifier.animateContentSize(
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
-            )
-        } else {
-            Modifier
-        }
-    ) {
+    // Ghosting fix: NO animateContentSize and NO font/maxLines
+    // change on TV focus — the row growing under the D-pad
+    // printed its text over the rows below. TV synopsis is a
+    // fixed 3-line reserved block at one font size, focused
+    // or not; phone expand/fold stays instant (More/Less).
+    Column {
         Text(
             text,
             color = TextSecondary,
-            fontSize = if (isTv && focused) 15.5.sp else 14.sp,
+            fontSize = 14.sp,
             maxLines = when {
                 !isTv && expanded -> Int.MAX_VALUE
-                isTv && focused -> 4
+                isTv -> 3
                 else -> 2
             },
+            minLines = if (isTv) 3 else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .padding(top = 3.dp)
@@ -6933,13 +6970,11 @@ internal fun TvDetailsEpRow(
             modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(du(16f)))
-                .background(
-                    when {
-                        locked -> TvColors.Text.copy(alpha = 0.04f)
-                        selectMode && checked -> TvColors.Text.copy(alpha = 0.20f)
-                        else -> TvColors.Text.copy(alpha = 0.07f)
-                    }
-                )
+                // Opaque row fill (ghosting fix): translucent
+                // white over the page printed scrolling text
+                // through. Checked keeps its border; locked
+                // keeps its Downloaded words, no alpha wash.
+                .background(TvColors.Surface)
                 .then(
                     if (selectMode && checked && !locked) {
                         Modifier.border(2.dp, TvColors.FocusRing, RoundedCornerShape(du(16f)))
@@ -6947,7 +6982,6 @@ internal fun TvDetailsEpRow(
                         Modifier
                     }
                 )
-                .then(if (locked) Modifier.alpha(0.6f) else Modifier)
                 .tvRowFocus(true, RoundedCornerShape(du(16f)))
                 .focusGate(rowGate)
                 .then(
@@ -7029,16 +7063,15 @@ internal fun TvDetailsEpRow(
                 contentAlignment = Alignment.Center
             ) {
                 if (!aep.thumbnail.isNullOrBlank()) {
-                    AsyncImage(
-                        model = coil.request.ImageRequest.Builder(
-                            androidx.compose.ui.platform.LocalContext.current
-                        ).data(aep.thumbnail).size(208, 117)
-                            .precision(coil.size.Precision.EXACT)
-                            .memoryCacheKey("${aep.thumbnail}@208x117")
-                            .crossfade(false).build(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                    ArtImageWithFallback(
+                        urls = listOf(aep.thumbnail, coverUrl),
+                        title = "EP $epNum",
+                        decodeWidthPx = 300,
+                        decodeHeightPx = 168,
+                        modifier = Modifier.fillMaxSize(),
+                        placeholderBackground = TvColors.Surface2,
+                        placeholderText = TvColors.Secondary,
+                        placeholderFontSize = su(11f)
                     )
                 } else {
                     EpisodeThumbnailPlaceholder(epNum, coverUrl, true)

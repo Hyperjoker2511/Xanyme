@@ -9,6 +9,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,7 +95,12 @@ object SourceSelfTest {
      * ever returns, its verdict is discarded by the generation
      * guard below instead of overwriting the timeout verdict.
      */
-    internal const val CHECK_TIMEOUT_MS = 60_000L
+    // Budget (reviewer P1): the videos leg owes a
+    // proven-slow hoster its 45 s floor (extendedBudget
+    // below) on top of search + episodes + the playable
+    // leg — a 60 s check cut exactly the slow-but-working
+    // sources it exists to judge fairly.
+    internal const val CHECK_TIMEOUT_MS = 180_000L
     private val checkScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val runGenerations =
         java.util.concurrent.ConcurrentHashMap<Long, Long>()
@@ -243,13 +250,13 @@ object SourceSelfTest {
         val deferred = checkScope.async {
             runLegs(source, db, generation, previous, manual)
         }
+        val checkBudgetMs =
+            if (manual) CHECK_TIMEOUT_MS + 70_000L else CHECK_TIMEOUT_MS
         val result = try {
             // A manual leg may wait out a server-stated 429
             // wait (cap 60 s) before its one retry; the check
             // timeout must not cut that honest wait short.
-            withTimeoutOrNull(
-                if (manual) CHECK_TIMEOUT_MS + 70_000L else CHECK_TIMEOUT_MS
-            ) { deferred.await() }
+            withTimeoutOrNull(checkBudgetMs) { deferred.await() }
         } catch (e: CancellationException) {
             deferred.cancel()
             // Invalidate this run BEFORE restoring the status:
@@ -275,7 +282,9 @@ object SourceSelfTest {
         // generation-guarded if they ever land.
         deferred.cancel()
         val timeoutNote =
-            "The check timed out after ${CHECK_TIMEOUT_MS / 1000} seconds — " +
+            // The ACTUAL budget that fired (manual runs get
+            // the 429-wait extension), named honestly.
+            "The check timed out after ${checkBudgetMs / 1000} seconds — " +
                 "the source didn't finish answering"
         val timeoutResult = SourceTestResult(
             sourceId = source.id,
@@ -404,15 +413,25 @@ object SourceSelfTest {
             Leg(false, plainReason(t), t.fullReason())
         }
 
-        // Leg 3 — video links for the first episode.
-        var firstVideo: Video? = null
+        // Leg 3 — video links for the first real episode
+        // (number >= 1: a 0-numbered special/prologue must not
+        // be the episode the whole verdict rides on).
+        var probeVideos: List<Video> = emptyList()
         val videosLeg = try {
-            val ep = probeEpisodes.firstOrNull()
+            val ep = probeEpisodes.firstOrNull {
+                it.episode_number >= 1f
+            } ?: probeEpisodes.firstOrNull()
             if (ep == null) {
                 Leg(false, "No episode to open — the episodes leg found nothing")
             } else {
-                val videos = ExtensionBridge.videos(source, ep, manual)
-                firstVideo = videos.firstOrNull()
+                // Extended budget: background gate treatment,
+                // manual-sized hoster floors — a proven-slow
+                // server (~35 s) is judged on its answer,
+                // not on a wave share (reviewer P1).
+                val videos = ExtensionBridge.videos(
+                    source, ep, manual, extendedBudget = true
+                )
+                probeVideos = videos
                 if (videos.isEmpty()) {
                     Leg(false, "No video links came back")
                 } else {
@@ -425,18 +444,20 @@ object SourceSelfTest {
             Leg(false, plainReason(t), t.fullReason())
         }
 
-        // Leg 4 — the playable-link check: ask the first link's
-        // server for its first bytes, with the headers the source
-        // supplied for it. A video/playlist answers with media
-        // bytes; a gated or broken link answers with a web page
-        // (HTML) or an error — which is exactly the 1.1.8 failure
-        // family, caught here before the viewer ever presses Play.
+        // Leg 4 — the playable-link check. The old road checked
+        // ONLY the first link: a source whose first server was
+        // a dead Hindi Dub (while its English Hard sub played
+        // fine) earned a failed verdict for the whole source.
+        // Now up to 8 candidates, deduped by type+server+
+        // language so each distinct door gets a chance, are
+        // checked 3 at a time with an 8 s budget each; ANY
+        // playable link passes, and the note names what was
+        // tried either way.
         val playableLeg = try {
-            val video = firstVideo
-            if (video == null) {
+            if (probeVideos.isEmpty()) {
                 Leg(false, "No link to check — the video-links leg found nothing")
             } else {
-                checkPlayable(source, video)
+                checkPlayableCandidates(source, probeVideos)
             }
         } catch (e: CancellationException) {
             throw e
@@ -447,7 +468,9 @@ object SourceSelfTest {
         // The probe's local-proxy lease (if the source proxied
         // its links) ends with the check that used it — the
         // self-test must not leave a server running per source.
-        firstVideo?.let { LocalProxyServers.releaseForVideos(listOf(it)) }
+        if (probeVideos.isNotEmpty()) {
+            LocalProxyServers.releaseForVideos(probeVideos)
+        }
 
         val result = SourceTestResult(
             sourceId = source.id,
@@ -565,7 +588,7 @@ object SourceSelfTest {
                 headers["User-Agent"] = DEFAULT_UA
             }
             val client = NetworkHelper.get().client.newBuilder()
-                .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
             val req = Request.Builder()
                 .url(url)
@@ -579,6 +602,19 @@ object SourceSelfTest {
                     !res.isSuccessful && res.code != 206 ->
                         Leg(false, "The link answered with an error (HTTP ${res.code})")
                     else -> {
+                        val contentType = res.header("Content-Type")
+                            .orEmpty().lowercase()
+                        if ("json" in contentType) {
+                            // A JSON answer is an error/status
+                            // document, never media — it used
+                            // to pass as "video data" because
+                            // only HTML was refused (reviewer P1).
+                            return@use Leg(
+                                false,
+                                "The link answered with an error " +
+                                    "message instead of a video"
+                            )
+                        }
                         // Manual bounded read — readNBytes needs
                         // API 33 and the box runs Android 11.
                         val stream = res.body?.byteStream()
@@ -596,6 +632,8 @@ object SourceSelfTest {
                             Leg(false, "The link answered with nothing")
                         } else if (looksLikeHtml(bytes)) {
                             Leg(false, "The link answered with a web page instead of a video")
+                        } else if (looksLikeJsonError(bytes)) {
+                            Leg(false, "The link answered with an error message instead of a video")
                         } else {
                             Leg(true, "The play link answered with video data")
                         }
@@ -603,6 +641,227 @@ object SourceSelfTest {
                 }
             }
         }
+
+    /** One candidate's identity for dedupe + the note:
+     *  "Hindi Dub · VidStream" — type, language and server as
+     *  the source itself named them in the video title and
+     *  its track languages. Nothing is invented: unnamed
+     *  parts simply do not appear. */
+    private data class Candidate(
+        val video: Video,
+        val type: String,
+        val server: String,
+        val language: String
+    ) {
+        val label: String
+            get() = listOf(language, type, server)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+                .ifBlank { video.videoTitle.ifBlank { "Unnamed server" } }
+        val dedupeKey: String
+            get() {
+                val base = listOf(type, server, language)
+                    .joinToString("|").lowercase()
+                // Unnamed candidates must not collapse into
+                // ONE (reviewer P1): with no type/server/
+                // language stated, the host + title are the
+                // identity — different hosts are different
+                // doors and each earns a check.
+                return if (server.isBlank() && type.isBlank() &&
+                    language.isBlank()
+                ) {
+                    val host = Regex(
+                        "^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)"
+                    ).find(video.videoUrl.trim())
+                        ?.groupValues?.get(1)?.lowercase() ?: ""
+                    base + "|" + host + "|" +
+                        video.videoTitle.lowercase().trim()
+                } else {
+                    base
+                }
+            }
+    }
+
+    private val KNOWN_LANGUAGES = listOf(
+        "Hindi", "English", "Telugu", "Tamil", "Malayalam",
+        "Kannada", "Bengali", "Marathi", "Punjabi", "Urdu",
+        "Gujarati", "Japanese", "Korean", "Chinese", "Spanish",
+        "Portuguese", "French", "German", "Italian", "Russian",
+        "Arabic", "Indonesian", "Thai", "Vietnamese", "Filipino"
+    )
+
+    private fun candidateOf(video: Video): Candidate {
+        val title = video.videoTitle
+        val lower = title.lowercase()
+        val type = when {
+            Regex("""\b(h-?sub|hard\s?-?sub)""").containsMatchIn(lower) ->
+                "Hard sub"
+            Regex("""\bdub(bed)?\b""").containsMatchIn(lower) -> "Dub"
+            Regex("""\b(soft\s?-?sub|sub(bed|s)?)\b""")
+                .containsMatchIn(lower) -> "Soft sub"
+            video.subtitleTracks.isNotEmpty() -> "Soft sub"
+            video.audioTracks.isNotEmpty() -> "Dub"
+            else -> ""
+        }
+        val trackLangs = (video.audioTracks + video.subtitleTracks)
+            .map { it.lang }
+        // Language by POSITION in the title (reviewer P1):
+        // English-first titles read English — list order
+        // (Hindi first) used to win regardless of position.
+        val language = KNOWN_LANGUAGES.mapNotNull { lang ->
+            val at = Regex("""\b${lang.lowercase()}\b""")
+                .find(lower)?.range?.first
+            when {
+                at != null -> lang to at
+                trackLangs.any {
+                    it.equals(lang, ignoreCase = true) ||
+                        it.startsWith(lang, ignoreCase = true)
+                } -> lang to Int.MAX_VALUE
+                else -> null
+            }
+        }.minByOrNull { it.second }?.first ?: ""
+        var server = title
+            .replace(
+                Regex(
+                    """\b(h-?sub|hard\s?-?sub(bed)?|soft\s?-?sub|multi\s?-?sub|sub(bed)?|subs|dub(bed)?)\b""",
+                    RegexOption.IGNORE_CASE
+                ), " "
+            )
+            .replace(Regex("""\b\d{3,4}\s?p\b""", RegexOption.IGNORE_CASE), " ")
+        for (lang in KNOWN_LANGUAGES) {
+            server = server.replace(
+                Regex("""\b$lang\b""", RegexOption.IGNORE_CASE), " "
+            )
+        }
+        server = server
+            .replace(Regex("""[\[\](){}|/\\:;,_]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (server.equals("auto", ignoreCase = true)) server = ""
+        return Candidate(video, type, server, language)
+    }
+
+    /** Deduped candidates, diversity first (reviewer P1):
+     *  one of each type+language before seconds, then one
+     *  of each type, then the rest — a Hindi Dub and an
+     *  English Dub are different doors, and the cap must
+     *  not spend every slot on one kind. Capped at 8. */
+    private fun playableCandidates(videos: List<Video>): List<Candidate> {
+        val deduped = videos.map { candidateOf(it) }
+            .distinctBy { it.dedupeKey }
+        val firstOfKind = deduped.distinctBy {
+            it.type.lowercase() to it.language.lowercase()
+        }
+        val firstOfType = deduped
+            .filter { it !in firstOfKind }
+            .distinctBy { it.type }
+        val rest = deduped.filter {
+            it !in firstOfKind && it !in firstOfType
+        }
+        return (firstOfKind + firstOfType + rest).take(8)
+    }
+
+    private suspend fun checkPlayableCandidates(
+        source: AnimeCatalogueSource,
+        videos: List<Video>
+    ): Leg {
+        val candidates = playableCandidates(videos)
+        val semaphore = Semaphore(3)
+        // First playable link passes at once (the rest are
+        // cancelled): waiting for all 8 could push the whole
+        // check past its 60 s verdict budget. Total playable
+        // budget 24 s; each candidate 8 s.
+        val results = mutableListOf<Pair<Candidate, Leg>>()
+        kotlinx.coroutines.supervisorScope {
+            val channel =
+                kotlinx.coroutines.channels.Channel<Pair<Candidate, Leg>>(
+                    kotlinx.coroutines.channels.Channel.UNLIMITED
+                )
+            val jobs = candidates.map { candidate ->
+                async {
+                    semaphore.withPermit {
+                        val leg = try {
+                            withTimeoutOrNull(9_000L) {
+                                checkPlayable(source, candidate.video)
+                            } ?: Leg(
+                                false,
+                                "The link took too long to answer"
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            Leg(false, plainReason(t), t.fullReason())
+                        }
+                        channel.trySend(candidate to leg)
+                    }
+                }
+            }
+            val deadline = System.currentTimeMillis() + 24_000L
+            while (results.size < candidates.size &&
+                results.none { it.second.ok }
+            ) {
+                val wait = deadline - System.currentTimeMillis()
+                if (wait <= 0) break
+                val next = withTimeoutOrNull(wait) {
+                    channel.receive()
+                } ?: break
+                results += next
+            }
+            jobs.forEach { it.cancel() }
+        }
+        if (results.isEmpty()) {
+            return Leg(
+                false,
+                "No play link answered in time — tried " +
+                    candidates.joinToString(", ") { it.label }
+            )
+        }
+        val tried = results.joinToString(", ") { it.first.label }
+        val winner = results.firstOrNull { it.second.ok }
+        return if (winner != null) {
+            Leg(
+                true,
+                "The play link answered (${winner.first.label})" +
+                    if (results.size > 1) {
+                        " — tried ${results.size}: $tried"
+                    } else {
+                        ""
+                    }
+            )
+        } else {
+            Leg(
+                false,
+                "No play link answered — tried ${results.size}: " +
+                    results.joinToString(", ") {
+                        "${it.first.label} (${it.second.note})"
+                    },
+                results.joinToString("\n") {
+                    "${it.first.label}: " +
+                        it.second.detail.ifBlank { it.second.note }
+                }
+            )
+        }
+    }
+
+    /** JSON error detection on the first bytes (reviewer
+     *  P1): a '{'/'[' body naming error/message/status/code
+     *  (or success:false) is an API refusal, not media.
+     *  Playlists start '#', containers with their magic —
+     *  neither is JSON. */
+    private fun looksLikeJsonError(bytes: ByteArray): Boolean {
+        val text = String(
+            bytes, Charsets.UTF_8
+        ).trimStart('\uFEFF', ' ', '\t', '\n', '\r')
+        if (!text.startsWith("{") && !text.startsWith("[")) {
+            return false
+        }
+        val lower = text.lowercase()
+        return listOf(
+            "\"error\"", "\"message\"", "\"status\"",
+            "\"code\"", "\"success\":false",
+            "\"success\" : false"
+        ).any { it in lower }
+    }
 
     /** HTML detection on the first bytes: after whitespace/BOM, a
      *  '<' means a web page (a landing/challenge/gate), whatever

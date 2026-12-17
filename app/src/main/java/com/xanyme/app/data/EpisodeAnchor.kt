@@ -109,13 +109,84 @@ fun buildStreamEpisodeMap(
  * selected source's own list is used exactly as it stands — the
  * anchor only exists when AniList has one to give.
  */
+/**
+ * Season a source episode states, or null when it states
+ * none: "S2E3" / "Season 2 Episode 3" / "2x03" in the name,
+ * else the same shapes in the URL. Multi-season sources
+ * number each season from 1 again, so the number alone is
+ * NOT an episode's identity there.
+ */
+internal fun episodeSeasonOf(ep: SEpisode): Int? {
+    val patterns = listOf(
+        Regex("""\bs(\d{1,2})\s*e\d{1,4}\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bseason\s*(\d{1,2})\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(\d{1,2})x\d{1,3}\b""")
+    )
+    for (text in listOf(ep.name, ep.url)) {
+        for (pattern in patterns) {
+            pattern.find(text)?.groupValues?.get(1)?.toIntOrNull()
+                ?.takeIf { it in 1..99 }?.let { return it }
+        }
+    }
+    return null
+}
+
+/** Title with its season/episode numbering stripped, for
+ *  telling same-number episodes of different seasons apart
+ *  when neither states a season. */
+private fun episodeTitleKey(ep: SEpisode): String = ep.name.lowercase()
+    .replace(Regex("""\bs\d{1,2}\s*e\d{1,4}\b"""), " ")
+    .replace(Regex("""\bseason\s*\d{1,2}\b"""), " ")
+    .replace(Regex("""\b(episode|ep)\s*\d+(\.\d+)?\b"""), " ")
+    .replace(Regex("[^a-z0-9]+"), " ")
+    .trim()
+
+/**
+ * One row per EPISODE, season-aware (reviewer P1): sources
+ * routinely list the same episode twice (multi-server rows,
+ * a re-upload beside the original) and those duplicates
+ * collapse — but a multi-season source numbering every
+ * season from 1 must not lose seasons 2+ to a number-only
+ * dedupe. Identity is number + season when a season is
+ * stated; with no season stated, number + stripped title
+ * (same title = the duplicate rows, different titles at
+ * one number = different seasons' episodes, both kept);
+ * a blank title falls back to the URL so unnamed rows at
+ * one number collapse only when they are the same link.
+ * First appearance wins the position; a later copy only
+ * replaces it when it carries a preview thumbnail the kept
+ * row lacks (the same fill-missing rule as
+ * [buildStreamEpisodeMap]).
+ */
+private fun dedupeEpisodes(sourceEps: List<SEpisode>): List<SEpisode> {
+    val byIdentity = linkedMapOf<String, SEpisode>()
+    for (ep in sourceEps) {
+        val season = episodeSeasonOf(ep)
+        val titleKey = episodeTitleKey(ep)
+        val key = when {
+            season != null -> "s$season#${ep.episode_number}"
+            titleKey.isNotBlank() -> "t$titleKey#${ep.episode_number}"
+            else -> "u${ep.url}#${ep.episode_number}"
+        }
+        val kept = byIdentity[key]
+        if (kept == null ||
+            (kept.preview_url.isNullOrBlank() &&
+                !ep.preview_url.isNullOrBlank())
+        ) {
+            byIdentity[key] = ep
+        }
+    }
+    return byIdentity.values.toList()
+}
+
 fun anchorEpisodes(
     anilistCount: Int?,
     streamEps: Map<Int, StreamingEpisode>,
     sourceEps: List<SEpisode>
 ): List<AnchoredEpisode> {
+    val deduped = dedupeEpisodes(sourceEps)
     if (anilistCount == null || anilistCount <= 0) {
-        return sourceEps.map { ep ->
+        return deduped.map { ep ->
             val n = ep.episode_number.toInt()
             AnchoredEpisode(
                 number = n,
@@ -128,24 +199,35 @@ fun anchorEpisodes(
     }
     // Whole-number source episodes match AniList's numbering;
     // fractional ones (7.5-style specials) can never be "episode N"
-    // on AniList's list, so they ride as extras.
-    val whole = sourceEps.filter { it.episode_number % 1f == 0f }
-    val byNumber = whole.associateBy { it.episode_number.toInt() }
+    // on AniList's list, so they ride as extras. When several
+    // seasons carry the same number, the main row takes the
+    // unstated/first season (AniList's own numbering is the
+    // first season's for a per-season source) and every other
+    // season's copy rides as an extra — visible, never vanished.
+    val whole = deduped.filter { it.episode_number % 1f == 0f }
+    val byNumber = whole.groupBy { it.episode_number.toInt() }
+    val mainPick = byNumber.mapValues { (_, eps) ->
+        eps.minWithOrNull(
+            compareBy<SEpisode> { episodeSeasonOf(it) ?: 1 }
+                .thenBy { deduped.indexOf(it) }
+        )
+    }
     val main = (1..anilistCount).map { n ->
         AnchoredEpisode(
             number = n,
             anilistTitle = streamEps[n]?.title,
-            thumbnail = streamEps[n]?.thumbnail ?: byNumber[n]?.preview_url,
-            sourceEpisode = byNumber[n],
+            thumbnail = streamEps[n]?.thumbnail ?: mainPick[n]?.preview_url,
+            sourceEpisode = mainPick[n],
             isExtra = false
         )
     }
-    val extras = sourceEps
-        .filter { ep ->
-            val n = ep.episode_number
-            n % 1f != 0f || n.toInt() !in 1..anilistCount
-        }
-        .sortedBy { it.episode_number }
+    val chosen = mainPick.values.filterNotNull().toSet()
+    val extras = deduped
+        .filter { ep -> ep !in chosen }
+        .sortedWith(
+            compareBy<SEpisode> { episodeSeasonOf(it) ?: 1 }
+                .thenBy { it.episode_number }
+        )
         .map { ep ->
             AnchoredEpisode(
                 number = ep.episode_number.toInt(),

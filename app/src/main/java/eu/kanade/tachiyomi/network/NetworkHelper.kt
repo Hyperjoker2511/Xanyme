@@ -15,10 +15,178 @@ import java.util.concurrent.TimeUnit
 /** DNS modes for the DNS-over-HTTPS setting (Settings → Connection). */
 const val DNS_MODE_CLOUDFLARE = "cloudflare"
 const val DNS_MODE_GOOGLE = "google"
+const val DNS_MODE_ADGUARD = "adguard"
+const val DNS_MODE_QUAD9 = "quad9"
+const val DNS_MODE_NEXTDNS = "nextdns"
 const val DNS_MODE_OFF = "off"
 const val DNS_MODE_CUSTOM = "custom"
 const val PREF_DNS_CUSTOM_URL = "dns_custom_url"
 const val PREF_DNS_MODE = "dns_mode"
+
+/**
+ * Turn whatever the viewer typed/pasted for a custom DNS into
+ * a real DNS-over-HTTPS URL, or null when it cannot be one.
+ * Nobody should have to know the https://…/dns-query shape:
+ * the well-known plain names convert to their preset
+ * endpoints ("one.one.one.one", "dns.adguard.com",
+ * "dns.quad9.net", "8.8.8.8"…), a NextDNS address carrying
+ * its config id converts to that config's endpoint, and any
+ * other bare host (optionally with a path) becomes
+ * https://host/path ("/dns-query" when no path was given).
+ * A bare "dns.nextdns.io" has no config id in it, so it
+ * honestly returns null — the Settings dialog asks for the
+ * id instead of inventing one.
+ */
+fun normalizeDnsInput(raw: String?): String? {
+    val input = raw?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    if (input.contains(' ') || input.contains('\t')) return null
+    // Fragment is never sent to a server; drop it. The query
+    // is KEPT (reviewer P2): some DoH endpoints carry a
+    // token/config in it, and silently dropping it — or a
+    // non-default port — produced a different endpoint than
+    // the viewer pasted.
+    val noFragment = input.substringBefore('#')
+    val schemeEnd = noFragment.indexOf("://")
+    val noScheme = if (schemeEnd >= 0) {
+        val scheme = noFragment.substring(0, schemeEnd)
+        if (!scheme.equals("https", true) &&
+            !scheme.equals("http", true)
+        ) {
+            return null
+        }
+        noFragment.substring(schemeEnd + 3)
+    } else {
+        noFragment
+    }
+    val authorityEnd = noScheme.indexOfFirst { it == '/' || it == '?' }
+        .let { if (it < 0) noScheme.length else it }
+    // Userinfo (a possible secret) never survives into the
+    // stored endpoint, as before.
+    val authority = noScheme.substring(0, authorityEnd)
+        .substringAfterLast('@')
+    val rest = noScheme.substring(authorityEnd)
+    val path = rest.substringBefore('?').trim('/')
+    val query = rest.substringAfter('?', "")
+        .takeIf { it.isNotEmpty() }
+    // Host + optional port, bracketed IPv6 included.
+    val host: String
+    val port: Int?
+    if (authority.startsWith("[")) {
+        val close = authority.indexOf(']')
+        if (close < 0) return null
+        host = authority.substring(0, close + 1).lowercase()
+        val tail = authority.substring(close + 1)
+        port = when {
+            tail.isEmpty() -> null
+            tail.startsWith(":") ->
+                tail.substring(1).toIntOrNull() ?: return null
+            else -> return null
+        }
+    } else {
+        val colon = authority.lastIndexOf(':')
+        if (colon >= 0) {
+            host = authority.substring(0, colon)
+                .lowercase().trimEnd('.')
+            port = authority.substring(colon + 1)
+                .toIntOrNull() ?: return null
+        } else {
+            host = authority.lowercase().trimEnd('.')
+            port = null
+        }
+    }
+    if (port != null && port !in 1..65535) return null
+    if (host.isEmpty() ||
+        (!host.contains('.') && !host.startsWith("[") &&
+            host !in setOf(
+                "adguard", "quad9", "nextdns", "cloudflare", "google"
+            ))
+    ) {
+        return null
+    }
+    // Assemble https://host[:port]/path[?query]; the default
+    // 443 is dropped, every other port is preserved.
+    fun endpoint(
+        endpointHost: String,
+        defaultPath: String,
+        pathOverride: String? = null
+    ): String {
+        val usePath = pathOverride ?: path.ifEmpty { defaultPath }
+        val portPart = if (port != null && port != 443) {
+            ":$port"
+        } else {
+            ""
+        }
+        val queryPart = if (query != null) "?$query" else ""
+        return "https://$endpointHost$portPart/$usePath$queryPart"
+    }
+    return when (host) {
+        "one.one.one.one", "1.1.1.1", "1.0.0.1",
+        "cloudflare-dns.com", "cloudflare" ->
+            endpoint("cloudflare-dns.com", "dns-query")
+        "dns.google", "8.8.8.8", "8.8.4.4", "google" ->
+            endpoint("dns.google", "dns-query")
+        "dns.adguard.com", "dns.adguard-dns.com",
+        "94.140.14.14", "94.140.15.15", "adguard" ->
+            endpoint("dns.adguard-dns.com", "dns-query")
+        "dns.quad9.net", "9.9.9.9", "149.112.112.112",
+        "quad9" ->
+            endpoint("dns.quad9.net", "dns-query")
+        "dns.nextdns.io", "nextdns.io", "nextdns" -> {
+            // The first path segment IS the config id; without
+            // one there is no endpoint to build (never fake it).
+            val id = path.substringBefore('/').lowercase()
+            if (id.matches(Regex("[a-z0-9]{4,32}"))) {
+                // Any extra path/query/port the viewer gave
+                // is preserved past the id (id lowercased,
+                // as NextDNS issues it).
+                val restPath = path.substringAfter('/', "")
+                endpoint(
+                    "dns.nextdns.io", id,
+                    pathOverride = if (restPath.isEmpty()) {
+                        id
+                    } else {
+                        "$id/$restPath"
+                    }
+                )
+            } else {
+                null
+            }
+        }
+        else -> {
+            // A host must look like one: dot-separated labels
+            // of letters/digits/hyphens, or a bracketed IPv6.
+            val ipv6 = host.startsWith("[") && host.endsWith("]") &&
+                host.contains(':')
+            if (!ipv6 && !host.matches(
+                    Regex("[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
+                )
+            ) {
+                null
+            } else {
+                endpoint(host, "dns-query")
+            }
+        }
+    }
+}
+
+/** The NextDNS config id inside a stored custom URL, or ""
+ *  when the stored value is not a NextDNS endpoint — the
+ *  dialog prefills from this and never shows a made-up id.
+ *  Port/query past the id do not hide it. */
+fun nextDnsIdOf(url: String?): String {
+    val normalized = normalizeDnsInput(url) ?: return ""
+    val prefix = "https://dns.nextdns.io"
+    if (!normalized.startsWith(prefix)) return ""
+    val tail = normalized.removePrefix(prefix)
+    val pathPart = when {
+        tail.startsWith("/") -> tail.substring(1)
+        tail.startsWith(":") ->
+            tail.substringAfter('/', "")
+        else -> return ""
+    }
+    return pathPart.substringBefore('/').substringBefore('?')
+}
 
 /**
  * A [Dns] whose delegate can be swapped at runtime. Every client in
@@ -68,7 +236,9 @@ class SwappableDns(private val provider: (String) -> Dns) : Dns {
 class FallbackDns(private val primary: Dns) : Dns {
     override fun lookup(hostname: String): List<InetAddress> =
         try {
-            primary.lookup(hostname)
+            primary.lookup(hostname).ifEmpty {
+                Dns.SYSTEM.lookup(hostname)
+            }
         } catch (e: Exception) {
             Dns.SYSTEM.lookup(hostname)
         }
@@ -110,38 +280,90 @@ class NetworkHelper(context: Context) {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private fun dohFor(mode: String): Dns = when (mode) {
-        DNS_MODE_GOOGLE -> DnsOverHttps.Builder()
+    /** One DoH resolver, always behind [FallbackDns]
+     *  (reviewer P2): a preset whose endpoint/bootstrap IPs
+     *  are unreachable on this network used to break ALL
+     *  networking with no way back except changing the
+     *  setting blind; now every mode degrades to system DNS
+     *  per-lookup, exactly as Custom already did. */
+    private fun doh(
+        url: String,
+        bootstrap: List<InetAddress> = emptyList()
+    ): Dns = FallbackDns(
+        DnsOverHttps.Builder()
             .client(bootstrapClient)
-            .url("https://dns.google/dns-query".toHttpUrl())
-            .bootstrapDnsHosts(
-                InetAddress.getByName("8.8.8.8"),
-                InetAddress.getByName("8.8.4.4")
-            )
+            .url(url.toHttpUrl())
+            .apply {
+                if (bootstrap.isNotEmpty()) {
+                    bootstrapDnsHosts(bootstrap)
+                }
+            }
             .build()
-        DNS_MODE_CUSTOM -> {
-            val url = customDnsUrl.trim()
+    )
+
+    private fun ips(vararg addresses: String): List<InetAddress> =
+        addresses.map { InetAddress.getByName(it) }
+
+    /** Bootstrap pins for a custom endpoint's host, where
+     *  they are knowable (reviewer P2): the well-known
+     *  providers' anycast IPs, NextDNS's, or the host
+     *  itself when it IS an IP literal. An arbitrary custom
+     *  hostname has no knowable pin — it bootstraps through
+     *  system DNS once, and FallbackDns covers failure. */
+    private fun bootstrapFor(host: String): List<InetAddress> =
+        when (host.lowercase()) {
+            "cloudflare-dns.com", "one.one.one.one" ->
+                ips("1.1.1.1", "1.0.0.1")
+            "dns.google" -> ips("8.8.8.8", "8.8.4.4")
+            "dns.adguard-dns.com", "dns.adguard.com" ->
+                ips("94.140.14.14", "94.140.15.15")
+            "dns.quad9.net" ->
+                ips("9.9.9.9", "149.112.112.112")
+            "dns.nextdns.io" ->
+                ips("45.90.28.0", "45.90.30.0")
+            else -> {
+                val literal = host.trim('[', ']')
+                val isIpLiteral = literal.all {
+                    it.isDigit() || it == '.'
+                } && literal.contains('.') || literal.contains(':')
+                if (isIpLiteral) {
+                    runCatching { ips(literal) }
+                        .getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+            }
+        }
+
+    private fun dohFor(mode: String): Dns = when (mode) {
+        DNS_MODE_GOOGLE -> doh(
+            "https://dns.google/dns-query",
+            ips("8.8.8.8", "8.8.4.4")
+        )
+        DNS_MODE_ADGUARD -> doh(
+            "https://dns.adguard-dns.com/dns-query",
+            ips("94.140.14.14", "94.140.15.15")
+        )
+        DNS_MODE_QUAD9 -> doh(
+            "https://dns.quad9.net/dns-query",
+            ips("9.9.9.9", "149.112.112.112")
+        )
+        DNS_MODE_CUSTOM, DNS_MODE_NEXTDNS -> {
+            // Stored values from before normalizeDnsInput (or
+            // a plain name typed by hand) convert on read too.
+            val url = normalizeDnsInput(customDnsUrl) ?: customDnsUrl.trim()
             val parsed = runCatching { url.toHttpUrl() }.getOrNull()
             if (parsed == null || parsed.scheme != "https") {
                 Dns.SYSTEM
             } else {
-                FallbackDns(
-                    DnsOverHttps.Builder()
-                        .client(bootstrapClient)
-                        .url(parsed)
-                        .build()
-                )
+                doh(url, bootstrapFor(parsed.host))
             }
         }
         DNS_MODE_OFF -> Dns.SYSTEM
-        else -> DnsOverHttps.Builder()
-            .client(bootstrapClient)
-            .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
-            .bootstrapDnsHosts(
-                InetAddress.getByName("1.1.1.1"),
-                InetAddress.getByName("1.0.0.1")
-            )
-            .build()
+        else -> doh(
+            "https://cloudflare-dns.com/dns-query",
+            ips("1.1.1.1", "1.0.0.1")
+        )
     }
 
     /** The shared resolver — app-side clients (repo index, extension
@@ -205,11 +427,16 @@ class NetworkHelper(context: Context) {
      *  resolves through [dns], on its next lookup. */
     /** Persist + apply the owner's own DoH URL (1.18.2). */
     fun setCustomDnsUrl(url: String) {
+        // Plain names ("dns.adguard.com", "one.one.one.one")
+        // are stored as the real endpoint they mean.
+        val stored = normalizeDnsInput(url) ?: url.trim()
         @Suppress("DEPRECATION")
         val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
-        prefs.edit().putString(PREF_DNS_CUSTOM_URL, url.trim()).apply()
-        customDnsUrl = url.trim()
-        if (dns.mode == DNS_MODE_CUSTOM) dns.setMode(DNS_MODE_CUSTOM)
+        prefs.edit().putString(PREF_DNS_CUSTOM_URL, stored).apply()
+        customDnsUrl = stored
+        if (dns.mode == DNS_MODE_CUSTOM || dns.mode == DNS_MODE_NEXTDNS) {
+            dns.setMode(dns.mode)
+        }
     }
 
     fun setDnsMode(mode: String) {

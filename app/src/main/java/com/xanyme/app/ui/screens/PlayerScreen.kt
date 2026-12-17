@@ -172,6 +172,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import coil.size.Precision
@@ -198,7 +200,10 @@ sealed interface ResolveOutcome {
         // Hosters that failed while others answered (1.22.9,
         // row 84) — named in the player note + Diagnostics,
         // never silently dropped.
-        val dropped: List<ExtensionBridge.DroppedHoster> = emptyList()
+        val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
+        // The episode's source URL: identity for matching
+        // late hoster arrivals to THIS episode's Quality.
+        val episodeUrl: String = ""
     ) : ResolveOutcome
 
     data class Failure(val stage: String, val reason: String, val detail: String = reason) : ResolveOutcome
@@ -226,10 +231,31 @@ sealed interface SourceSwitchOutcome {
     data class Success(
         val videos: List<VideoLink>,
         val sourceName: String,
-        val dropped: List<ExtensionBridge.DroppedHoster> = emptyList()
+        val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
+        // The source that ACTUALLY served (exclusive manual
+        // picks make this the picked source; Auto names its
+        // winner instead of mislabelling the pick).
+        val sourceId: Long = 0L,
+        val episodeUrl: String = "",
+        // Side effects (persist pick, active key, nav carry)
+        // run ONLY when PlayerCore applies this result as
+        // the current generation — a superseded loader must
+        // never persist its pick over the viewer's newer one.
+        val commit: (() -> Unit)? = null
     ) : SourceSwitchOutcome
     data class Failure(val plainReason: String) : SourceSwitchOutcome
 }
+
+/** One session-road resolve on another source: links plus
+ *  the navigation request to carry if PlayerCore applies it. */
+private data class SessionResolve(
+    val videos: List<VideoLink>,
+    val sourceName: String,
+    val sourceId: Long,
+    val dropped: List<ExtensionBridge.DroppedHoster>,
+    val request: com.xanyme.app.data.PlaybackRequest?,
+    val episodeUrl: String = ""
+)
 
 /** What a player loader hands the core (1.22.9): the ranked
  *  link list, any hosters that dropped while resolving it
@@ -240,7 +266,11 @@ data class LoadedLinks(
     val videos: List<VideoLink>,
     val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
     val sourceName: String? = null,
-    val sourceId: Long = 0L
+    val sourceId: Long = 0L,
+    val episodeUrl: String = "",
+    // Caller side effects, applied by PlayerCore only when
+    // this load is still the current generation.
+    val commit: (() -> Unit)? = null
 )
 
 private const val DEFAULT_UA =
@@ -783,11 +813,10 @@ internal fun rankLinkIndices(
                 100_000 - (res ?: 720)
             if (preferredSubtitleLang.isNotBlank()) {
                 global += when {
-                    link.subtitleUrls.any {
-                        languageMatches(
-                            preferredSubtitleLang, it.first
-                        )
-                    } -> 0
+                    linkStatesLanguage(
+                        link, type, preferredSubtitleLang,
+                        forAudio = false
+                    ) -> 0
                     type == "hard" -> 4_000
                     link.subtitleUrls.isEmpty() -> 7_000
                     else -> 10_000
@@ -795,11 +824,10 @@ internal fun rankLinkIndices(
             }
             if (preferredAudioLang.isNotBlank()) {
                 global += when {
-                    link.audioUrls.any {
-                        languageMatches(
-                            preferredAudioLang, it.first
-                        )
-                    } -> 0
+                    linkStatesLanguage(
+                        link, type, preferredAudioLang,
+                        forAudio = true
+                    ) -> 0
                     link.audioUrls.isEmpty() -> 800
                     else -> 2_000
                 }
@@ -821,13 +849,22 @@ internal fun rankLinkIndices(
         // stated file; an unstated embedded rendition may
         // still carry it, so unstated beats stated-other).
         if (intent.subtitleMode != "off" &&
-            intent.subtitleMode != "hard" &&
             intent.subtitleLang.isNotBlank()
         ) {
+            // Hard intent carries its language now (a Hindi
+            // hard-sub pick): title-stated language ranks
+            // inside hard; an unstated hard server may still
+            // be it, a stated-other one is not. Off asks for
+            // nothing and is never penalised (protect Off).
             total += when {
-                link.subtitleUrls.any {
-                    languageMatches(intent.subtitleLang, it.first)
-                } -> 0
+                linkStatesLanguage(
+                    link, type, intent.subtitleLang,
+                    forAudio = false
+                ) -> 0
+                intent.subtitleMode == "hard" &&
+                    type == "hard" &&
+                    titleLanguageOf(link) == null -> 2_000
+                intent.subtitleMode == "hard" -> 6_000
                 type == "hard" -> 4_000
                 link.subtitleUrls.isEmpty() -> 7_000
                 else -> 10_000
@@ -871,9 +908,15 @@ internal fun rankLinkIndices(
             intent.audioLang != "orig"
         ) {
             total += when {
-                link.audioUrls.any {
-                    languageMatches(intent.audioLang, it.first)
-                } -> 0
+                linkStatesLanguage(
+                    link, type, intent.audioLang,
+                    forAudio = true
+                ) -> 0
+                // A Dub row whose title states another
+                // language is a stated mismatch, not an
+                // unstated maybe.
+                type == "dub" &&
+                    titleLanguageOf(link) != null -> 2_500
                 link.audioUrls.isEmpty() -> 800
                 else -> 2_000
             }
@@ -951,19 +994,22 @@ internal fun playbackIntentDivergenceNote(
     val resDiff = intent.resolution != null &&
         videoLinkResolution(chosen) != intent.resolution
     val subDiff = intent.subtitleMode != "off" &&
-        intent.subtitleMode != "hard" &&
         intent.subtitleLang.isNotBlank() &&
-        chosenType != "hard" &&
-        chosen.subtitleUrls.isNotEmpty() &&
-        chosen.subtitleUrls.none {
-            languageMatches(intent.subtitleLang, it.first)
-        }
+        !linkStatesLanguage(
+            chosen, chosenType, intent.subtitleLang,
+            forAudio = false
+        ) &&
+        (chosen.subtitleUrls.isNotEmpty() ||
+            titleLanguageOf(chosen) != null)
     val audioDiff = intent.audioLang.isNotBlank() &&
         intent.audioLang != "orig" &&
-        chosen.audioUrls.isNotEmpty() &&
-        chosen.audioUrls.none {
-            languageMatches(intent.audioLang, it.first)
-        }
+        !linkStatesLanguage(
+            chosen, chosenType, intent.audioLang,
+            forAudio = true
+        ) &&
+        (chosen.audioUrls.isNotEmpty() ||
+            (chosenType == "dub" &&
+                titleLanguageOf(chosen) != null))
     if (!typeDiff && !serverDiff && !resDiff &&
         !subDiff && !audioDiff
     ) {
@@ -1235,6 +1281,17 @@ internal fun videoLinkServerName(
         .replace(Regex("""\s+"""), " ")
         .trim()
     if (server.equals("auto", ignoreCase = true)) server = ""
+    // The title's language belongs to the Quality group
+    // header ("Dub · Hindi"), not the server name — strip
+    // it when a real server name remains ("VidStream Hindi"
+    // → "VidStream"; a server named only "Hindi" keeps it).
+    val titleLang = titleLanguageOf(link)
+    if (titleLang != null) {
+        val stripped = server.replace(
+            Regex("\b" + titleLang + "\b", RegexOption.IGNORE_CASE), " "
+        ).replace(Regex("\s+"), " ").trim()
+        if (stripped.isNotBlank()) server = stripped
+    }
     return server
 }
 
@@ -1274,6 +1331,7 @@ internal fun videoLinkLabel(
     // Every standalone label names its type — or plainly
     // that the source didn't state one (1.22.11, row 98).
     parts += subTypeLabel(effectiveType)
+    titleLanguageOf(link)?.let { parts += it }
     val server = videoLinkServerName(link, effectiveType)
     if (server.isNotEmpty()) parts += server
     videoLinkResolution(link)?.let { parts += "${it}p" }
@@ -1332,6 +1390,12 @@ internal fun qualityRowIndices(
         val res = videoLinkResolution(link)?.toString() ?: "auto"
         val key = listOf(
             type, server, res,
+            // Title-stated language (reviewer P1): "Hindi
+            // Dub · VidStream" and "English Dub · VidStream"
+            // strip to the same server name — without this
+            // they collapsed into one Quality row and one
+            // language was unreachable by hand.
+            titleLanguageOf(link)?.lowercase() ?: "",
             langSet(link.subtitleUrls),
             langSet(link.audioUrls),
             hostOf(link.url)
@@ -1377,16 +1441,32 @@ internal fun videoLinkDetail(
         .distinctBy { it.lowercase() }
     // Stated files plus (current row only) observed
     // embedded languages — neither hides the other.
+    val titleLang = titleLanguageOf(link)
     val subLangs = langs(
-        link.subtitleUrls.map { it.first } + embeddedSubtitleLangs
+        link.subtitleUrls.map { it.first } + embeddedSubtitleLangs +
+            if (effectiveType == "soft" || effectiveType == "hard") {
+                listOfNotNull(titleLang)
+            } else {
+                emptyList()
+            }
     )
     val audioLangs = langs(
-        link.audioUrls.map { it.first } + embeddedAudioLangs
+        link.audioUrls.map { it.first } + embeddedAudioLangs +
+            if (effectiveType == "dub") {
+                listOfNotNull(titleLang)
+            } else {
+                emptyList()
+            }
     )
     val parts = mutableListOf<String>()
     when {
         effectiveType == "hard" ->
-            parts += "Subtitles: built into video"
+            parts += "Subtitles: built into video" +
+                if (subLangs.isNotEmpty()) {
+                    " (${subLangs.joinToString(", ")})"
+                } else {
+                    ""
+                }
         subLangs.isNotEmpty() -> {
             // Honest evidence wording: proved by cues, dead
             // at last check, observed in this stream, or
@@ -1599,14 +1679,18 @@ internal fun failoverNote(
     toType: String = effectiveSubType(to)
 ): String {
     val verb = if (stall) "stopped loading" else "wouldn't play"
+    // Server + language named on both sides ("Dub · Hindi ·
+    // VidStream wouldn't play — trying Dub · English · …"):
+    // type alone hid WHICH dub died and which replaced it.
     val toPart = if (fromType.isNotEmpty() &&
-        fromType == toType
+        fromType == toType &&
+        titleLanguageOf(from) == titleLanguageOf(to)
     ) {
-        "another ${linkNoteName(to, toType)} server"
+        "another ${videoLinkLabel(to, toType)} server"
     } else {
-        linkNoteName(to, toType)
+        videoLinkLabel(to, toType)
     }
-    return "${linkNoteName(from, fromType)} $verb — trying $toPart"
+    return "${videoLinkLabel(from, fromType)} $verb — trying $toPart"
 }
 
 /** Dropped-hoster note (1.22.9, row 84): "Soft sub server
@@ -1620,21 +1704,22 @@ internal fun droppedHosterNote(
     playingType: String = effectiveSubType(playing)
 ): String? {
     if (dropped.isEmpty()) return null
-    val pick = dropped.firstOrNull {
-        val t = parseSubType(it.hosterName, false)
-        t.isNotEmpty() && t != playingType
-    } ?: dropped.first()
-    val type = parseSubType(pick.hosterName, false)
+    // Name EVERY dropped server, not just the first: the
+    // aggregate is the news ("Hindi Dub and Soft sub didn't
+    // answer — playing Hard sub"), and hiding the rest is
+    // how a missing Dub stayed unexplained.
+    val names = dropped.map { it.hosterName.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
     val who = when {
-        type.isNotEmpty() && type == playingType ->
-            "Another ${subTypeLabel(type)} server"
-        type.isNotEmpty() -> "${subTypeLabel(type)} server"
-        pick.hosterName.isNotBlank() ->
-            "\"${pick.hosterName.trim()}\" server"
-        else -> "One server"
+        names.isEmpty() -> "One server"
+        names.size == 1 -> "\"${names[0]}\" server"
+        else -> "Servers " + names.joinToString(", ") {
+            "\"$it\""
+        }
     }
     return "$who didn't answer — playing " +
-        linkNoteName(playing, playingType)
+        videoLinkLabel(playing, playingType)
 }
 
 /** Speed chip ladder (1.22.9): the settings panel's own
@@ -1653,6 +1738,31 @@ internal fun speedChipLabel(speed: Float): String =
  *  the settings panel's Screen fit row). */
 internal fun fitChipLabel(resizePref: Int): String =
     listOf("Fit", "Fill", "Stretch").getOrElse(resizePref) { "Fit" }
+
+/**
+ * The source switcher's INSTANT option list: Auto + every
+ * enabled source, available immediately. The matcher pass
+ * then updates each row's note/availability as it answers —
+ * the Source door must never wait for awaitAll over every
+ * source's title match before it can even open (a slow
+ * source hid the door for the whole loading screen).
+ */
+internal fun instantSourceOptions(): List<PlayerSourceOption> =
+    listOf(
+        PlayerSourceOption(
+            key = "auto",
+            name = "Auto",
+            note = "Uses the first source that has this anime",
+            available = true
+        )
+    ) + LoadedExtensions.enabled().map { source ->
+        PlayerSourceOption(
+            key = source.id.toString(),
+            name = source.name,
+            note = "Checking if it has this anime…",
+            available = true
+        )
+    }
 
 /**
  * Staged resolver for the AniList road. Tries the preferred source
@@ -1684,7 +1794,12 @@ object VideoResolver {
         // Preferred server sub-type (1.22.9): the viewer's
         // Settings choice orders the link list, both faces;
         // hard-sub first is the default.
-        preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE
+        preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE,
+        // Exclusive = a manual Source pick: ONLY that source
+        // may serve. The old road fell through to other
+        // sources and then persisted/labelled the pick as if
+        // the picked source had played.
+        exclusive: Boolean = false
     ): ResolveOutcome = withContext(Dispatchers.IO) {
         val media = AniListApi.mediaById(mediaId)
             ?: return@withContext ResolveOutcome.Failure(
@@ -1707,10 +1822,44 @@ object VideoResolver {
             )
         }
         val ordered = if (preferredSourceId != null) {
-            val preferred = all.filter {
-                it.id.toString() == preferredSourceId || it.name.equals(preferredSourceId, ignoreCase = true)
+            // Exclusive name match (reviewer P2): a numeric
+            // pick matches by ID only — a different source
+            // merely NAMED like the id must never serve an
+            // exclusive pick; a legacy name pick matches by
+            // name only when exactly one source carries it
+            // (two same-named sources: guessing serves the
+            // wrong one silently).
+            val preferred = if (
+                preferredSourceId.toLongOrNull() != null
+            ) {
+                all.filter { it.id.toString() == preferredSourceId }
+            } else {
+                val byName = all.filter {
+                    it.name.equals(preferredSourceId, ignoreCase = true)
+                }
+                if (exclusive && byName.size != 1) {
+                    return@withContext ResolveOutcome.Failure(
+                        "Finding the show",
+                        if (byName.isEmpty()) {
+                            "That source is not available right now."
+                        } else {
+                            "More than one source has that name — pick it again from the Source list."
+                        }
+                    )
+                }
+                byName
             }
-            preferred + all.filter { it !in preferred }
+            if (exclusive) {
+                if (preferred.isEmpty()) {
+                    return@withContext ResolveOutcome.Failure(
+                        "Finding the show",
+                        "That source is not available right now."
+                    )
+                }
+                preferred
+            } else {
+                preferred + all.filter { it !in preferred }
+            }
         } else {
             all
         }
@@ -1727,7 +1876,11 @@ object VideoResolver {
                 // behind it forever.
                 // Manual attempts may wait out a server 429
                 // wait (cap 60 s) + one retry; don't cut it.
-                val attemptTimeout = if (manual) 110_000L else 45_000L
+                // Covers the bridge's extended deadline +
+                // extension (115 s + 30 s) so the resolver
+                // never cuts a proven-slow hoster the
+                // bridge is still honestly waiting on.
+                val attemptTimeout = if (manual) 160_000L else 45_000L
                 val match = when (val out = withTimeoutOrNull(attemptTimeout) {
                     com.xanyme.app.data.TitleMatcher.match(source, media, db, manual = manual)
                 } ?: throw java.util.concurrent.TimeoutException()) {
@@ -1743,7 +1896,10 @@ object VideoResolver {
                     ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
                 val videos = withTimeoutOrNull(attemptTimeout) {
-                    ExtensionBridge.videos(source, ep, manual)
+                    ExtensionBridge.videos(
+                        source, ep, manual,
+                        preferredType = preferredSubType
+                    )
                 } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
                 // Dropped hosters (1.22.9, row 84): a hoster
@@ -1780,7 +1936,8 @@ object VideoResolver {
                     throw StageException(stage, "No usable video links came back")
                 }
                 return@withContext ResolveOutcome.Success(
-                    links, source.name, source.id, dropped
+                    links, source.name, source.id, dropped,
+                    episodeUrl = ep.url
                 )
             } catch (e: StageException) {
                 // No generation guard here: VideoResolver is
@@ -2505,6 +2662,61 @@ internal fun displayLanguageName(lang: String): String {
     return if (!name.isNullOrBlank() && !name.equals(trimmed, ignoreCase = true)) name else trimmed
 }
 
+/** Languages a server title may name outright ("Hindi Dub",
+ *  "English Sub"). Token-matched, so a server called
+ *  "Hindian" never reads as Hindi. */
+internal val TITLE_LANGUAGES = listOf(
+    "Hindi", "English", "Telugu", "Tamil", "Malayalam",
+    "Kannada", "Bengali", "Marathi", "Punjabi", "Urdu",
+    "Gujarati", "Japanese", "Korean", "Chinese", "Spanish",
+    "Portuguese", "French", "German", "Italian", "Russian",
+    "Arabic", "Indonesian", "Thai", "Vietnamese", "Filipino",
+    "Turkish", "Polish", "Dutch", "Swedish", "Danish",
+    "Norwegian", "Finnish", "Czech", "Hungarian", "Romanian",
+    "Ukrainian", "Greek", "Hebrew", "Persian", "Malay",
+    "Burmese", "Khmer", "Sinhala", "Nepali", "Pashto", "Swahili"
+)
+
+/**
+ * The language a server TITLE itself states ("Hindi Dub ·
+ * VidStream" → Hindi), or null when it names none. This is
+ * the missing leg Quality grouping/intent/ranking never
+ * read: Hindi Dub and English Dub collapsed into one "Dub"
+ * section, and a manual Hindi pick recorded no language, so
+ * the next episode could start on the English dub server.
+ */
+internal fun titleLanguageOf(link: VideoLink): String? {
+    // By POSITION (reviewer P1): the first language the
+    // title names wins — list order (Hindi first) used to
+    // read "English Hindi Dub" as Hindi.
+    val tokens = link.quality.lowercase()
+        .split(Regex("[^a-z]+")).filter { it.isNotEmpty() }
+    return tokens.firstNotNullOfOrNull { token ->
+        TITLE_LANGUAGES.firstOrNull { it.lowercase() == token }
+    }
+}
+
+/** Does this link state [lang] — in its subtitle/audio
+ *  files, or in its title for the matching type (Dub title
+ *  language is audio; Hard/Soft title language is subs)? */
+internal fun linkStatesLanguage(
+    link: VideoLink,
+    type: String,
+    lang: String,
+    forAudio: Boolean
+): Boolean {
+    if (lang.isBlank()) return false
+    val files = if (forAudio) link.audioUrls else link.subtitleUrls
+    if (files.any { languageMatches(lang, it.first) }) return true
+    val titleLang = titleLanguageOf(link) ?: return false
+    if (!titleLang.equals(lang, ignoreCase = true)) return false
+    return if (forAudio) {
+        type == "dub" || type.isEmpty()
+    } else {
+        type == "hard" || type == "soft" || type.isEmpty()
+    }
+}
+
 /**
  * The canonical English name of a language a SOURCE named —
  * by code ("hi", "hin", "en-US"), by name ("Hindi") or inside a
@@ -2523,6 +2735,7 @@ internal fun canonicalLanguageName(raw: String?): String? {
     }
     val base = t.substringBefore('(').trim()
     val tokens = base.split(Regex("[^a-z]+")).filter { it.isNotEmpty() }
+    // First named language by position, not table order.
     for (token in tokens) {
         when (token) {
             "english" -> return "English"
@@ -2530,6 +2743,11 @@ internal fun canonicalLanguageName(raw: String?): String? {
             "telugu" -> return "Telugu"
             "tamil" -> return "Tamil"
             "japanese" -> return "Japanese"
+            else -> {
+                TITLE_LANGUAGES.firstOrNull {
+                    it.lowercase() == token
+                }?.let { return it }
+            }
         }
     }
     val primary = base.substringBefore('-').substringBefore('_').substringBefore(' ')
@@ -3095,7 +3313,7 @@ fun PlayerScreen(
     // (Auto + the sources that HAVE this anime) and the active
     // key. The key starts at the route's source, else the saved
     // pick, else "auto" — the same precedence the loader uses.
-    var sourceOptions by remember { mutableStateOf<List<PlayerSourceOption>>(emptyList()) }
+    var sourceOptions by remember { mutableStateOf(instantSourceOptions()) }
     var activeKey by remember { mutableStateOf<String?>(sourceId) }
     LaunchedEffect(mediaId) {
         val m = AniListApi.mediaById(mediaId)
@@ -3111,42 +3329,46 @@ fun PlayerScreen(
             activeKey = savedPick ?: "auto"
         }
     }
-    // The switcher's option list: a Details-style matching pass
-    // (TitleMatcher per loaded source, mirroring
-    // DetailsScreen.runMatching's outcome mapping, simplified —
-    // only a Found becomes an option), computed once per anime.
+    // The switcher's notes refine as the matcher answers,
+    // one source at a time — the list itself is instant
+    // (instantSourceOptions), never awaitAll-gated.
     LaunchedEffect(mediaId) {
         val m = AniListApi.mediaById(mediaId) ?: return@LaunchedEffect
-        val built = mutableListOf(
-            PlayerSourceOption(
-                key = "auto",
-                name = "Auto",
-                note = "Uses the first source that has this anime",
-                available = true
-            )
-        )
-        // Round 1: options match in parallel, each hard-bounded
-        // — one slow source no longer delays the whole list.
-        built += coroutineScope {
+        coroutineScope {
             LoadedExtensions.enabled().map { source ->
                 async {
                     val out = withTimeoutOrNull(45_000L) {
                         com.xanyme.app.data.TitleMatcher.match(source, m, db)
                     }
-                    if (out is com.xanyme.app.data.TitleMatcher.Outcome.Found) {
-                        PlayerSourceOption(
-                            key = source.id.toString(),
-                            name = source.name,
-                            note = "Has this anime · ${out.episodes.size} episodes",
-                            available = true
-                        )
-                    } else {
-                        null
+                    val updated = when (out) {
+                        is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
+                            PlayerSourceOption(
+                                key = source.id.toString(),
+                                name = source.name,
+                                note = "Has this anime · ${out.episodes.size} episodes",
+                                available = true
+                            )
+                        is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
+                            PlayerSourceOption(
+                                key = source.id.toString(),
+                                name = source.name,
+                                note = "Doesn't list this anime",
+                                available = false
+                            )
+                        else ->
+                            PlayerSourceOption(
+                                key = source.id.toString(),
+                                name = source.name,
+                                note = "Couldn't check — tap to try",
+                                available = true
+                            )
+                    }
+                    sourceOptions = sourceOptions.map {
+                        if (it.key == updated.key) updated else it
                     }
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll()
         }
-        sourceOptions = built
     }
     val isAutoPick = sourceId == null && (savedPick == null || savedPick == "auto")
     PlayerCore(
@@ -3167,14 +3389,15 @@ fun PlayerScreen(
                 mediaId, episode, preferred, db,
                 preferredSubType = PlaybackSettings.preferredSubType(context)
             )) {
-                is ResolveOutcome.Success -> {
-                    triedSourceIds = triedSourceIds + out.sourceId
-                    currentSourceName = out.sourceName
-                    LoadedLinks(
-                        out.videos, out.dropped,
-                        out.sourceName, out.sourceId
-                    )
-                }
+                is ResolveOutcome.Success -> LoadedLinks(
+                    out.videos, out.dropped,
+                    out.sourceName, out.sourceId,
+                    episodeUrl = out.episodeUrl,
+                    commit = {
+                        triedSourceIds = triedSourceIds + out.sourceId
+                        currentSourceName = out.sourceName
+                    }
+                )
                 is ResolveOutcome.Failure -> throw StageException(out.stage, out.reason, out.detail)
             }
         },
@@ -3185,15 +3408,16 @@ fun PlayerScreen(
                 mediaId, episode, null, db, exclude = triedSourceIds,
                 preferredSubType = PlaybackSettings.preferredSubType(context)
             )) {
-                is ResolveOutcome.Success -> {
-                    triedSourceIds = triedSourceIds + out.sourceId
-                    currentSourceName = out.sourceName
-                    activeKey = out.sourceId.toString()
-                    LoadedLinks(
-                        out.videos, out.dropped,
-                        out.sourceName, out.sourceId
-                    )
-                }
+                is ResolveOutcome.Success -> LoadedLinks(
+                    out.videos, out.dropped,
+                    out.sourceName, out.sourceId,
+                    episodeUrl = out.episodeUrl,
+                    commit = {
+                        triedSourceIds = triedSourceIds + out.sourceId
+                        currentSourceName = out.sourceName
+                        activeKey = out.sourceId.toString()
+                    }
+                )
                 is ResolveOutcome.Failure -> null
             }
         },
@@ -3230,18 +3454,26 @@ fun PlayerScreen(
         switchLoader = { key ->
             when (val out = VideoResolver.resolveDetailed(
                 mediaId, episode, key.takeUnless { it == "auto" }, db,
-                preferredSubType = PlaybackSettings.preferredSubType(context)
+                preferredSubType = PlaybackSettings.preferredSubType(context),
+                // Manual pick is EXCLUSIVE: only the picked
+                // source may serve, or the switch fails
+                // plainly and playback stays where it was.
+                exclusive = key != "auto"
             )) {
-                is ResolveOutcome.Success -> {
-                    runCatching {
-                        db.source().setPick(AnimeSourcePick(mediaId, key))
+                is ResolveOutcome.Success -> SourceSwitchOutcome.Success(
+                    out.videos, out.sourceName, out.dropped,
+                    sourceId = out.sourceId,
+                    episodeUrl = out.episodeUrl,
+                    commit = {
+                        runCatching {
+                            db.source().setPick(AnimeSourcePick(mediaId, key))
+                        }
+                        savedPick = key
+                        activeKey = key
+                        triedSourceIds = triedSourceIds + out.sourceId
+                        currentSourceName = out.sourceName
                     }
-                    savedPick = key
-                    activeKey = key
-                    triedSourceIds = triedSourceIds + out.sourceId
-                    currentSourceName = out.sourceName
-                    SourceSwitchOutcome.Success(out.videos, out.sourceName, out.dropped)
-                }
+                )
                 is ResolveOutcome.Failure -> SourceSwitchOutcome.Failure(out.reason)
             }
         },
@@ -3260,7 +3492,8 @@ fun PlayerScreen(
                 )) {
                     is ResolveOutcome.Success -> LoadedLinks(
                         out.videos, out.dropped,
-                        out.sourceName, out.sourceId
+                        out.sourceName, out.sourceId,
+                        episodeUrl = out.episodeUrl
                     )
                     is ResolveOutcome.Failure -> LoadedLinks(emptyList())
                 }
@@ -3392,95 +3625,251 @@ fun SessionPlayerScreen(
     // 1.17.11: the switch loader re-points the navigation
     // token at the new source; see [activeReq] above.)
     val sessionMediaId = req.mediaId ?: pairingMediaId
-    var sessionSourceOptions by remember { mutableStateOf<List<PlayerSourceOption>>(emptyList()) }
-    var sessionActiveKey by remember { mutableStateOf<String?>(null) }
+    // Instant options on the session road too — the Source
+    // door exists from the first frame, matcher notes refine
+    // behind it, and with no AniList identity the switcher
+    // still works by title search (below).
+    var sessionSourceOptions by remember {
+        mutableStateOf(instantSourceOptions())
+    }
+    var sessionActiveKey by remember {
+        mutableStateOf<String?>(req.source.id.toString())
+    }
+    var sessionTriedIds by remember {
+        mutableStateOf(setOf(req.source.id))
+    }
     LaunchedEffect(sessionMediaId) {
         val mid = sessionMediaId ?: return@LaunchedEffect
-        if (sessionActiveKey == null) {
-            sessionActiveKey = runCatching { db.source().pick(mid)?.sourceId }.getOrNull()
-                ?: req.source.id.toString()
-        }
+        runCatching { db.source().pick(mid)?.sourceId }.getOrNull()
+            ?.let { sessionActiveKey = it }
         val m = AniListApi.mediaById(mid) ?: return@LaunchedEffect
-        val built = mutableListOf(
-            PlayerSourceOption(
-                key = "auto",
-                name = "Auto",
-                note = "Uses the first source that has this anime",
-                available = true
-            )
-        )
-        // Round 1: options match in parallel, each hard-bounded
-        // — one slow source no longer delays the whole list.
-        built += coroutineScope {
+        coroutineScope {
             LoadedExtensions.enabled().map { source ->
                 async {
                     val out = withTimeoutOrNull(45_000L) {
                         com.xanyme.app.data.TitleMatcher.match(source, m, db)
                     }
-                    if (out is com.xanyme.app.data.TitleMatcher.Outcome.Found) {
-                        PlayerSourceOption(
-                            key = source.id.toString(),
-                            name = source.name,
-                            note = "Has this anime · ${out.episodes.size} episodes",
-                            available = true
-                        )
-                    } else {
-                        null
+                    val updated = when (out) {
+                        is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
+                            PlayerSourceOption(
+                                key = source.id.toString(),
+                                name = source.name,
+                                note = "Has this anime · ${out.episodes.size} episodes",
+                                available = true
+                            )
+                        is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
+                            PlayerSourceOption(
+                                key = source.id.toString(),
+                                name = source.name,
+                                note = "Doesn't list this anime",
+                                available = false
+                            )
+                        else ->
+                            PlayerSourceOption(
+                                key = source.id.toString(),
+                                name = source.name,
+                                note = "Couldn't check — tap to try",
+                                available = true
+                            )
+                    }
+                    sessionSourceOptions = sessionSourceOptions.map {
+                        if (it.key == updated.key) updated else it
                     }
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll()
         }
-        sessionSourceOptions = built
     }
-    val sessionSwitchLoader: (suspend (String) -> SourceSwitchOutcome)? =
-        sessionMediaId?.let { mid ->
-            val loader: suspend (String) -> SourceSwitchOutcome = { key ->
-                when (val out = VideoResolver.resolveDetailed(
-                    mid, episodeNumber, key.takeUnless { it == "auto" }, db,
-                    preferredSubType = PlaybackSettings.preferredSubType(context)
-                )) {
-                    is ResolveOutcome.Success -> {
-                        runCatching {
-                            db.source().setPick(AnimeSourcePick(mid, key))
-                        }
-                        sessionActiveKey = key
-                        // Carry (1.17.11, audit D11): match
-                        // the serving source's own entry for
-                        // this anime and re-point the
-                        // navigation token at it, so Next /
-                        // Prev / episode picks from here on
-                        // resolve on the NEW source. A failed
-                        // match leaves the token untouched -
-                        // no worse than the old seam.
-                        val pickedSource = LoadedExtensions.byId(out.sourceId)
-                        val carried = pickedSource?.let { src ->
-                            AniListApi.mediaById(mid)?.let { m ->
-                                com.xanyme.app.data.TitleMatcher
-                                    .match(src, m, db)
-                            }
-                        }
-                        if (carried is com.xanyme.app.data.TitleMatcher
-                                .Outcome.Found
-                        ) {
-                            val newReq = com.xanyme.app.data.PlaybackRequest(
-                                source = pickedSource,
-                                anime = carried.anime,
-                                episodes = carried.episodes,
-                                mediaId = mid,
-                                title = req.title,
-                                coverUrl = req.coverUrl
-                            )
-                            navToken = com.xanyme.app.data.PlaybackStore
-                                .put(newReq)
-                            activeReq = newReq
-                        }
-                        SourceSwitchOutcome.Success(out.videos, out.sourceName, out.dropped)
-                    }
-                    is ResolveOutcome.Failure -> SourceSwitchOutcome.Failure(out.reason)
+
+    // Title-search road for a session with no AniList
+    // identity: search the other source by this show's
+    // title, take the closest title match, find the same
+    // episode number, resolve its videos. Manual picks are
+    // exclusive (only the picked source); Auto/failover walk
+    // the enabled sources in order, excluding tried ones.
+    suspend fun resolveByTitle(
+        source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+    ): SessionResolve? {
+        val results = try {
+            ExtensionBridge.search(source, req.title, manual = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return null
+        }
+        fun norm(v: String): String = v.lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ").trim()
+        val wanted = norm(req.title)
+        val anime = results.minByOrNull { candidate ->
+            val got = norm(candidate.title)
+            when {
+                got == wanted -> 0
+                got.contains(wanted) || wanted.contains(got) -> 1
+                else -> 2 + wanted.split(" ")
+                    .count { it.isNotBlank() && it !in got.split(" ") }
+            }
+        } ?: return null
+        // No shared title words at all: not this show.
+        val wantedWords = wanted.split(" ").filter { it.length > 2 }
+        if (wantedWords.isNotEmpty() &&
+            wantedWords.none { it in norm(anime.title).split(" ") }
+        ) {
+            return null
+        }
+        val episodes = try {
+            ExtensionBridge.episodes(source, anime, manual = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return null
+        }
+        val epObj = episodes.firstOrNull {
+            it.episode_number.toInt() == episodeNumber &&
+                it.episode_number % 1f == 0f
+        } ?: return null
+        val videos = try {
+            ExtensionBridge.videos(
+                source, epObj, manual = true,
+                preferredType =
+                    PlaybackSettings.preferredSubType(context)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return null
+        }
+        val dropped = ExtensionBridge.takeDropped(source, epObj)
+        val links = videos.toLinks(
+            (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
+            PlaybackSettings.preferredSubType(context)
+        )
+        if (links.isEmpty()) {
+            LocalProxyServers.releaseForVideos(videos)
+            return null
+        }
+        return SessionResolve(
+            videos = links,
+            sourceName = source.name,
+            sourceId = source.id,
+            dropped = dropped,
+            episodeUrl = epObj.url,
+            request = com.xanyme.app.data.PlaybackRequest(
+                source = source,
+                anime = anime,
+                episodes = episodes,
+                mediaId = sessionMediaId,
+                title = req.title,
+                coverUrl = req.coverUrl
+            )
+        )
+    }
+
+    suspend fun resolveSession(
+        key: String?,
+        exclude: Set<Long>
+    ): SessionResolve? {
+        val mid = sessionMediaId
+        if (mid != null) {
+            val out = VideoResolver.resolveDetailed(
+                mid, episodeNumber,
+                key?.takeUnless { it == "auto" }, db,
+                exclude = exclude,
+                preferredSubType =
+                    PlaybackSettings.preferredSubType(context),
+                exclusive = key != null && key != "auto"
+            )
+            if (out !is ResolveOutcome.Success) return null
+            // Carry: match the serving source's own entry so
+            // Next/Prev/prefetch re-point at it on commit.
+            val pickedSource = LoadedExtensions.byId(out.sourceId)
+            val carried = pickedSource?.let { src ->
+                AniListApi.mediaById(mid)?.let { m ->
+                    com.xanyme.app.data.TitleMatcher.match(src, m, db)
                 }
             }
-            loader
+            val request = if (
+                carried is com.xanyme.app.data.TitleMatcher.Outcome.Found &&
+                pickedSource != null
+            ) {
+                com.xanyme.app.data.PlaybackRequest(
+                    source = pickedSource,
+                    anime = carried.anime,
+                    episodes = carried.episodes,
+                    mediaId = mid,
+                    title = req.title,
+                    coverUrl = req.coverUrl
+                )
+            } else {
+                null
+            }
+            return SessionResolve(
+                out.videos, out.sourceName, out.sourceId,
+                out.dropped, request,
+                episodeUrl = out.episodeUrl
+            )
         }
+        val candidates = LoadedExtensions.enabled()
+            .filter { it.id !in exclude }
+            .filter {
+                key == null || key == "auto" ||
+                    it.id.toString() == key
+            }
+        for (candidate in candidates) {
+            resolveByTitle(candidate)?.let { return it }
+        }
+        return null
+    }
+
+    fun commitSessionResolve(
+        resolved: SessionResolve,
+        pickKey: String?
+    ) {
+        sessionTriedIds = sessionTriedIds + resolved.sourceId
+        if (pickKey != null) {
+            sessionActiveKey = pickKey
+            sessionMediaId?.let { mid ->
+                runCatching {
+                    db.source().setPick(AnimeSourcePick(mid, pickKey))
+                }
+            }
+        } else {
+            sessionActiveKey = resolved.sourceId.toString()
+        }
+        resolved.request?.let { newReq ->
+            navToken = com.xanyme.app.data.PlaybackStore.put(newReq)
+            activeReq = newReq
+        }
+    }
+
+    val sessionSwitchLoader: suspend (String) -> SourceSwitchOutcome =
+        { key ->
+            val resolved = resolveSession(key, emptySet())
+            if (resolved == null) {
+                SourceSwitchOutcome.Failure(
+                    "That source couldn't play this episode."
+                )
+            } else {
+                SourceSwitchOutcome.Success(
+                    resolved.videos, resolved.sourceName,
+                    resolved.dropped,
+                    sourceId = resolved.sourceId,
+                    episodeUrl = resolved.episodeUrl,
+                    commit = { commitSessionResolve(resolved, key) }
+                )
+            }
+        }
+    // Session failover (was absent: a dead session source
+    // ended on the error view even with other sources
+    // installed). Excludes every source already tried.
+    val sessionNextSourceLoader: suspend () -> LoadedLinks? = {
+        val resolved = resolveSession(null, sessionTriedIds)
+        resolved?.let {
+            LoadedLinks(
+                it.videos, it.dropped, it.sourceName, it.sourceId,
+                episodeUrl = it.episodeUrl,
+                commit = { commitSessionResolve(it, null) }
+            )
+        }
+    }
     PlayerCore(
         episodeLabel = "Episode $episodeNumber",
         title = req.title,
@@ -3488,7 +3877,11 @@ fun SessionPlayerScreen(
         loader = {
             val stage = "Loading videos from ${req.source.name}"
             val videos = try {
-                ExtensionBridge.videos(req.source, ep)
+                ExtensionBridge.videos(
+                    req.source, ep,
+                    preferredType =
+                        PlaybackSettings.preferredSubType(context)
+                )
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 // Plain words on screen (1.1.9); the full cause
@@ -3502,24 +3895,29 @@ fun SessionPlayerScreen(
             // Dropped hosters (1.22.9, row 84): named in
             // Diagnostics here, in the player note by the core.
             val dropped = ExtensionBridge.takeDropped(req.source, ep)
-            if (dropped.isNotEmpty()) {
-                com.xanyme.app.data.Diagnostics.record(
-                    db, req.source.name, req.source.id.toString(),
-                    "Loading videos",
-                    "Server didn't answer: " + dropped.joinToString {
-                        it.hosterName.ifBlank { "(unnamed server)" }
-                    },
-                    dropped.joinToString("\n\n") {
-                        "${it.hosterName}\n${it.detail}"
-                    }
-                )
-            }
             val links = videos.toLinks(
                 (req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
                 PlaybackSettings.preferredSubType(context)
             )
             if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
-            LoadedLinks(links, dropped, req.source.name, req.source.id)
+            LoadedLinks(
+                links, dropped, req.source.name, req.source.id,
+                episodeUrl = ep.url,
+                commit = {
+                    if (dropped.isNotEmpty()) {
+                        com.xanyme.app.data.Diagnostics.record(
+                            db, req.source.name, req.source.id.toString(),
+                            "Loading videos",
+                            "Server didn't answer: " + dropped.joinToString {
+                                it.hosterName.ifBlank { "(unnamed server)" }
+                            },
+                            dropped.joinToString("\n\n") {
+                                "${it.hosterName}\n${it.detail}"
+                            }
+                        )
+                    }
+                }
+            )
         },
         mediaId = req.mediaId ?: pairingMediaId,
         episodeNumber = episodeNumber,
@@ -3534,6 +3932,7 @@ fun SessionPlayerScreen(
         sourceOptions = sessionSourceOptions,
         activeSourceKey = sessionActiveKey,
         switchLoader = sessionSwitchLoader,
+        nextSourceLoader = sessionNextSourceLoader,
         // Prefetch (1.15.0, C-B8): the next episode resolves
         // through the extension bridge, parameterised by the
         // EPISODE OBJECT, on the navigation source (the
@@ -3564,7 +3963,8 @@ fun SessionPlayerScreen(
                             (navSource as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
                             PlaybackSettings.preferredSubType(context)
                         ),
-                        dropped, navSource.name, navSource.id
+                        dropped, navSource.name, navSource.id,
+                        episodeUrl = nObj.url
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -4203,6 +4603,13 @@ private fun PlayerCore(
     // tried, so each attempt moves forward and the well runs dry
     // exactly when no source is left.
     var activeSourceName by remember { mutableStateOf(sourceName) }
+    // The serving source/episode identity of the CURRENT
+    // link set (reviewer P1): late hoster arrivals merge
+    // into Quality only when both match — a download or
+    // another episode's background answer never lands in
+    // this episode's list.
+    var servingSourceId by remember { mutableStateOf(0L) }
+    var servingEpisodeUrl by remember { mutableStateOf("") }
     // Remembered quality types (1.22.11, row 98): types
     // the embedded tracks proved at play time, per
     // source+server, so a later episode's unmarked rows
@@ -4304,6 +4711,10 @@ private fun PlayerCore(
     // alone kept buffering/decoding behind VLC — the lag),
     // so a return/blocked road must re-prepare the link.
     var externalPreparing by remember { mutableStateOf(false) }
+    // Prepare token: a source switch (or a newer handoff)
+    // invalidates an in-flight external prepare, so a stale
+    // launch can never fire for a link no longer playing.
+    var externalPrepareToken by remember { mutableStateOf(0) }
     var externalStoppedInternal by remember { mutableStateOf(false) }
     // Buffered-ahead position for the seek bar's middle segment
     // (1.15.0, C-B8): the ticker keeps it beside positionMs.
@@ -4335,6 +4746,23 @@ private fun PlayerCore(
     // Success replaces it.
     var sourcesOpen by remember { mutableStateOf(false) }
     var sourceSwitching by remember { mutableStateOf(false) }
+    // The switch TARGET's name, so the spinner/bar say
+    // "Switching to AnimeX…" instead of a bare "Switching…".
+    var switchingTargetName by remember { mutableStateOf<String?>(null) }
+    // The resolve job currently owning the screen; a newer
+    // pick cancels it outright instead of letting it burn
+    // the source's limit behind the generation guard.
+    var resolveJob by remember { mutableStateOf<Job?>(null) }
+    var resolveJobKind by remember { mutableStateOf("") }
+    // A stream error that landed while a switch was
+    // resolving: held, then walked if the switch fails —
+    // never allowed to fight the switch mid-flight.
+    var deferredStreamError by remember { mutableStateOf<String?>(null) }
+    // Dropped hosters of the CURRENT link set, named in the
+    // Quality header (not only in a fading note).
+    var currentDroppedHosters by remember {
+        mutableStateOf<List<ExtensionBridge.DroppedHoster>>(emptyList())
+    }
     // Source generation token (row 193): EVERY resolve road
     // — Stage 2 first load, automatic cross-source failover,
     // manual Source pick — captures ++generation when it
@@ -4355,6 +4783,7 @@ private fun PlayerCore(
     fun finishResolve(generation: Int) {
         if (currentResolveGeneration == generation) {
             currentResolveGeneration = 0
+            switchingTargetName = null
         }
     }
     // A superseded road landing late: drop its result (the
@@ -4443,6 +4872,106 @@ private fun PlayerCore(
             }
         } else if (activeSourceKeyState == null) {
             activeSourceKeyState = activeSourceKey
+        }
+    }
+
+    // Live Quality merge (reviewer P1): hosters that were
+    // still resolving at first success — lazy servers
+    // above all, an all-lazy Dub included — are fetched
+    // behind playback by the bridge and published here.
+    // Matching arrivals append to the link set (current
+    // index untouched, so playback never jumps), which
+    // puts them in Quality AND on the failover ladder
+    // without a re-resolve. Replayed arrivals from before
+    // this screen opened are refused by time; duplicates
+    // by URL+title+track signature.
+    val playerOpenedAtMs = remember { System.currentTimeMillis() }
+    LaunchedEffect(Unit) {
+        var lastSeq = 0L
+        ExtensionBridge.lateArrivals.collect { arrival ->
+            if (arrival.seq <= lastSeq) return@collect
+            lastSeq = arrival.seq
+            if (arrival.atMs < playerOpenedAtMs - 1_000L) {
+                return@collect
+            }
+            // Arrival a breath before Stage 2 applies the
+            // link set: wait briefly for the serving
+            // identity instead of dropping it live (the
+            // parked copy still merges on a re-resolve).
+            var waits = 0
+            while ((loading || videos.isEmpty()) && waits < 5) {
+                kotlinx.coroutines.delay(2_000L)
+                waits++
+            }
+            if (localMode || videos.isEmpty() || loading) {
+                return@collect
+            }
+            if (servingSourceId == 0L ||
+                arrival.sourceId != servingSourceId
+            ) {
+                return@collect
+            }
+            if (servingEpisodeUrl.isNotBlank() &&
+                arrival.episodeUrl != servingEpisodeUrl
+            ) {
+                return@collect
+            }
+            if (arrival.videos.isNotEmpty()) {
+                val baseUrl = (LoadedExtensions.byId(arrival.sourceId)
+                    as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)
+                    ?.baseUrl
+                val incoming = arrival.videos.toLinks(
+                    baseUrl,
+                    PlaybackSettings.preferredSubType(context)
+                )
+                fun linkKey(link: VideoLink): String =
+                    link.url + "|" + link.quality + "|sub:" +
+                        link.subtitleUrls.map {
+                            it.first.lowercase() + "=" + it.second
+                        }.sorted().joinToString(",") + "|aud:" +
+                        link.audioUrls.map {
+                            it.first.lowercase() + "=" + it.second
+                        }.sorted().joinToString(",")
+                val known = videos.map { linkKey(it) }.toSet()
+                val fresh = incoming.filter { linkKey(it) !in known }
+                if (fresh.isNotEmpty()) {
+                    val hadTypes = videos.map {
+                        effectiveSubType(it)
+                    }.toSet()
+                    val hadLangs = videos.mapNotNull {
+                        titleLanguageOf(it)
+                    }.toSet()
+                    videos = videos + fresh
+                    // This hoster answered: it is no longer
+                    // a dropped server in the Quality header.
+                    currentDroppedHosters =
+                        currentDroppedHosters.filter {
+                            !it.hosterName.equals(
+                                arrival.hosterName, ignoreCase = true
+                            )
+                        }
+                    val newKind = fresh.any {
+                        effectiveSubType(it) !in hadTypes ||
+                            (titleLanguageOf(it) != null &&
+                                titleLanguageOf(it) !in hadLangs)
+                    }
+                    if (newKind) {
+                        playerNote = "More servers just loaded " +
+                            "(${arrival.hosterName.ifBlank { "another server" }})" +
+                            " — open Quality to see them"
+                    }
+                }
+            }
+            if (arrival.dropped.isNotEmpty() &&
+                arrival.videos.isEmpty()
+            ) {
+                val knownNames = currentDroppedHosters
+                    .map { it.hosterName.lowercase() }.toSet()
+                currentDroppedHosters = currentDroppedHosters +
+                    arrival.dropped.filter {
+                        it.hosterName.lowercase() !in knownNames
+                    }
+            }
         }
     }
     // FILLER badge for the TV top scrim (spec §3.7): the verified
@@ -4713,7 +5242,11 @@ private fun PlayerCore(
             audioPick >= 0 -> link.audioUrls
                 .getOrNull(audioPick)?.first ?: ""
             type == "soft" || type == "hard" -> "orig"
-            type == "dub" -> memoryLang
+            // The picked row's own title language wins:
+            // picking "Hindi Dub" IS picking Hindi, even
+            // when memory/preference say English.
+            type == "dub" -> titleLanguageOf(link)
+                ?: memoryLang
                 ?: prefAudioLang.takeIf { it.isNotBlank() }
                 ?: selectedAudioLang
                     ?.takeIf { audioTrackIsDub(it) } ?: ""
@@ -4728,9 +5261,10 @@ private fun PlayerCore(
                 ) ?: subPref.removePrefix("track:")
                     .substringBefore("|")
                 )
-            type == "hard" -> "hard" to ""
+            type == "hard" -> "hard" to (titleLanguageOf(link) ?: "")
             else -> "auto" to (
                 selectedSubLang
+                    ?: titleLanguageOf(link)
                     ?: playbackIntent?.subtitleLang
                         ?.takeIf { it.isNotBlank() }
                     ?: prefSubLang.ifBlank { "English" }
@@ -5604,8 +6138,12 @@ private fun PlayerCore(
         // a manual pick made while it resolves supersedes it.
         val generation = ++sourceGeneration
         currentResolveGeneration = generation
+        // Cancel a superseded failover/switch job (never the
+        // Stage-2 load that may be calling us from its catch).
+        if (resolveJobKind != "load") resolveJob?.cancel()
+        resolveJobKind = "failover"
         loading = true
-        scope.launch {
+        resolveJob = scope.launch {
             val next = try {
                 loaderFn()
             } catch (e: CancellationException) {
@@ -5628,6 +6166,10 @@ private fun PlayerCore(
                 settleSupersededResolve()
             } else if (next != null && next.videos.isNotEmpty()) {
                 finishResolve(generation)
+                // Commit AFTER prepare succeeds (below), not
+                // on resolve success alone (reviewer P2).
+                currentDroppedHosters = next.dropped
+                deferredStreamError = null
                 val from = activeSourceName
                 val nextName = next.sourceName ?: "the next source"
                 // Failover ranks by the show's manual intent
@@ -5655,6 +6197,8 @@ private fun PlayerCore(
                     ?.elementAtOrNull(audioPick)
                 val replacedLinks = videos
                 videos = ranked
+                servingSourceId = next.sourceId
+                servingEpisodeUrl = next.episodeUrl
                 currentIndex = 0
                 triedLinkIndices = emptySet()
                 softwareRetryUsed = false
@@ -5674,6 +6218,7 @@ private fun PlayerCore(
                     playerChoice != ExternalPlayer.MODE_INTERNAL &&
                         !externalDecisionMade
                 prepare(ranked[0], positionMs, !holdForExternal)
+                next.commit?.invoke()
                 // The failed source's proxy claim ends once the
                 // new source is prepared (never before — the old
                 // stream is what is on screen until then).
@@ -5709,6 +6254,13 @@ private fun PlayerCore(
      * per stall; re-arms when progress resumes.
      */
     fun handleStall() {
+        // A stall of the OLD stream while a switch/load is
+        // resolving must not walk the ladder against the
+        // incoming source; re-arm and let the switch land.
+        if (sourceSwitching || loading) {
+            stallFired = false
+            return
+        }
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
                 db, activeSourceName ?: "Unknown source", "",
@@ -5749,6 +6301,38 @@ private fun PlayerCore(
             }
             else -> {
                 streamError = "The video stopped loading, and there is nothing else to try."
+                showSourceOffer = false
+            }
+        }
+    }
+
+    /** Walk a stream error that was deferred during a
+     *  switch, once the switch has failed and the old
+     *  (dead) stream is what remains: next link, then next
+     *  source, then the error view. */
+    fun walkDeferredStreamError() {
+        val chain = deferredStreamError ?: return
+        deferredStreamError = null
+        val nextIdx = nextFailoverIndex()
+        when {
+            nextIdx != null && videos.isNotEmpty() -> {
+                val fromLink = videos[currentIndex]
+                val prevDubLang = fromLink.audioUrls
+                    .map { it.first }.elementAtOrNull(audioPick)
+                currentIndex = nextIdx
+                mergeFallbackUsed = false
+                applyServerAudioIntent(videos[currentIndex], prevDubLang)
+                playerNote = failoverNote(
+                    fromLink, videos[currentIndex],
+                    fromType = effectiveTypeForLink(fromLink),
+                    toType = effectiveTypeForLink(videos[currentIndex])
+                )
+                prepare(videos[currentIndex], positionMs, true)
+            }
+            nextSourceLoader != null -> tryNextSource()
+            else -> {
+                streamError =
+                    com.xanyme.app.data.plainStreamHeadline(chain)
                 showSourceOffer = false
             }
         }
@@ -5805,6 +6389,10 @@ private fun PlayerCore(
             // the old code stranded the spinner forever).
             sourceGeneration++
             currentResolveGeneration = 0
+            resolveJob?.cancel()
+            resolveJob = null
+            resolveJobKind = ""
+            switchingTargetName = null
             sourceSwitching = false
             controlsVisible = true
             if (videos.isEmpty() && !localMode) {
@@ -5829,9 +6417,22 @@ private fun PlayerCore(
             startAtMs ?: 0L
         )
         sourceSwitching = true
+        switchingTargetName = sourceOptions
+            .firstOrNull { it.key == key }?.name
+            ?: if (key == "auto") "Auto" else key
+        playerNote = "Switching to $switchingTargetName…"
+        // The old link's external handoff, if preparing, is
+        // stale the moment the viewer picks another source.
+        externalPrepareToken++
+        externalPreparing = false
+        // Cancel the superseded resolve outright (first load,
+        // failover or an earlier pick) — generation guard is
+        // the backstop, not the mechanism.
+        resolveJob?.cancel()
+        resolveJobKind = "switch"
         currentResolveGeneration = generation
         controlsVisible = true
-        scope.launch {
+        resolveJob = scope.launch {
             val outcome = try {
                 loaderFn(key)
             } catch (e: CancellationException) {
@@ -5873,6 +6474,7 @@ private fun PlayerCore(
                             playerNote = "No playable videos " +
                                 "came back from that source. " +
                                 "Still playing the old source."
+                            walkDeferredStreamError()
                         }
                     } else {
                         // Keep the place the viewer is at NOW (the
@@ -5897,9 +6499,25 @@ private fun PlayerCore(
                         val ranked = rankedLinks(
                             outcome.videos, outcome.sourceName
                         )
+                        // Commit after prepare succeeds
+                        // (below): a pick whose prepare
+                        // throws must not persist as if it
+                        // had played (reviewer P2).
+                        currentDroppedHosters = outcome.dropped
+                        deferredStreamError = null
                         activeSourceName = outcome.sourceName
-                        activeSourceKeyState = key
+                        // Label = serving source: Auto names
+                        // its winner; an exclusive pick is
+                        // itself (sourceId proves it).
+                        activeSourceKeyState = if (key == "auto") {
+                            key
+                        } else {
+                            outcome.sourceId.takeIf { it != 0L }
+                                ?.toString() ?: key
+                        }
                         videos = ranked
+                        servingSourceId = outcome.sourceId
+                        servingEpisodeUrl = outcome.episodeUrl
                         currentIndex = 0
                         triedLinkIndices = emptySet()
                         softwareRetryUsed = false
@@ -5949,6 +6567,7 @@ private fun PlayerCore(
                                 ExternalPlayer.MODE_INTERNAL &&
                                 !externalDecisionMade
                         prepare(ranked[0], resumeMs, !holdForExternal)
+                        outcome.commit?.invoke()
                         if (holdForExternal) {
                             externalDecisionMade = true
                             if (playerChoice ==
@@ -5982,6 +6601,7 @@ private fun PlayerCore(
                     } else {
                         playerNote = outcome.plainReason +
                             " Still playing the old source."
+                        walkDeferredStreamError()
                     }
                 }
             }
@@ -7388,6 +8008,7 @@ private fun PlayerCore(
             playerNote = "Preparing for the other player…"
         }
         externalPreparing = true
+        val prepareToken = ++externalPrepareToken
         scope.launch {
             val launch = try {
                 if (localMode) {
@@ -7405,13 +8026,22 @@ private fun PlayerCore(
                     )
                 }
             } catch (e: CancellationException) {
-                externalPreparing = false
+                if (prepareToken == externalPrepareToken) {
+                    externalPreparing = false
+                }
                 throw e
             } catch (t: Throwable) {
                 ExternalPlayer.Launch.Blocked(
                     "This episode can't be opened in another " +
                         "player. It will play here in Xanyme."
                 )
+            }
+            if (prepareToken != externalPrepareToken) {
+                // Superseded (source switch / newer handoff)
+                // while preparing: never launch the stale
+                // link, and stop any proxy started for it.
+                ExternalPlayer.stopStreamProxy(context)
+                return@launch
             }
             externalPreparing = false
             when (launch) {
@@ -8077,6 +8707,14 @@ private fun PlayerCore(
                 // reporting path now, without raw text on screen.)
                 val chain = "${error.errorCodeName}\n${error.fullReason()}"
                 android.util.Log.e("XanymePlayer", "Playback error: $chain")
+                if (sourceSwitching) {
+                    // The OLD stream died while the viewer's
+                    // pick resolves: hold the error; the
+                    // switch's success discards it, its
+                    // failure walks it (walkDeferredStreamError).
+                    deferredStreamError = chain
+                    return
+                }
                 val failedLink = videos.getOrNull(currentIndex)
                 val containerUnsupported =
                     error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
@@ -8320,6 +8958,8 @@ private fun PlayerCore(
         // dropped instead of overwriting the pick.
         val generation = ++sourceGeneration
         currentResolveGeneration = generation
+        resolveJob = coroutineContext[Job]
+        resolveJobKind = "load"
         // A (re)load supersedes any switch flag a dropped
         // pick left behind; this road owns the spinner now.
         sourceSwitching = false
@@ -8354,10 +8994,14 @@ private fun PlayerCore(
                 settleSupersededResolve()
                 return@LaunchedEffect
             }
+            // Commit after prepare succeeds (below).
+            currentDroppedHosters = loaded.dropped
             val vids = rankedLinks(loaded.videos, loaded.sourceName)
             if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
             val replacedLinks = videos
             videos = vids
+            servingSourceId = loaded.sourceId
+            servingEpisodeUrl = loaded.episodeUrl
             currentIndex = 0
             triedLinkIndices = emptySet()
             // Credit the source that actually served these
@@ -8400,6 +9044,7 @@ private fun PlayerCore(
                 playerChoice != ExternalPlayer.MODE_INTERNAL &&
                     !externalDecisionMade
             prepare(vids[0], 0L, !holdForExternal)
+            loaded.commit?.invoke()
             // A retry replaced the link set: the old set's
             // proxy claim ends (first load replaces nothing).
             LocalProxyServers.releaseForLinks(replacedLinks)
@@ -9436,6 +10081,10 @@ private fun PlayerCore(
         // pill) even inside an intro/outro.
         anchorParked = !controlsVisible && !skipAutoWindow && !screenLocked && !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible &&
+            // Buffering: the Back/Source door bar owns TV
+            // focus (see claimDoor) — the anchor parking
+            // here fought it and stranded the doors.
+            !buffering &&
             resumePrompt == null && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
         // anchor's click IS the pause gesture — the TV chrome
@@ -9870,17 +10519,36 @@ private fun PlayerCore(
         // affordance over the STILL-PLAYING picture — the switch
         // never tears the current stream down while it resolves.
         if (sourceSwitching && !loading) {
-            if (isTv) {
-                CircularProgressIndicator(
-                    color = AccentStore.current.color,
-                    strokeWidth = du(3f),
-                    modifier = Modifier.align(Alignment.Center).size(du(48f))
-                )
-            } else {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                if (isTv) {
+                    CircularProgressIndicator(
+                        color = AccentStore.current.color,
+                        strokeWidth = du(3f),
+                        modifier = Modifier.size(du(48f))
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                switchingTargetName?.let { target ->
+                    Text(
+                        "Switching to $target…",
+                        color = Color.White,
+                        fontSize = if (isTv) su(16f) else 15.sp,
+                        modifier = Modifier
+                            .padding(top = 12.dp)
+                            .clip(
+                                androidx.compose.foundation.shape
+                                    .RoundedCornerShape(16.dp)
+                            )
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
 
@@ -10124,20 +10792,28 @@ private fun PlayerCore(
                         sourceLabel = if (switchLoader != null &&
                             sourceOptions.isNotEmpty()
                         ) {
-                            val activeName =
-                                if (activeSourceKeyState != null &&
-                                    activeSourceKeyState != "auto"
-                                ) {
-                                    sourceOptions.firstOrNull {
-                                        it.key == activeSourceKeyState
-                                    }?.name
-                                } else {
-                                    null
+                            // Auto names its WINNER (reviewer
+                            // P2): "Source: Auto · AnimeX",
+                            // never a bare "Source" that hides
+                            // who is actually serving.
+                            when {
+                                activeSourceKeyState == "auto" ->
+                                    if (activeSourceName.isNullOrBlank()) {
+                                        "Source: Auto"
+                                    } else {
+                                        "Source: Auto · $activeSourceName"
+                                    }
+                                else -> {
+                                    val activeName =
+                                        sourceOptions.firstOrNull {
+                                            it.key == activeSourceKeyState
+                                        }?.name ?: activeSourceName
+                                    if (activeName.isNullOrBlank()) {
+                                        "Source"
+                                    } else {
+                                        "Source: $activeName"
+                                    }
                                 }
-                            if (activeName.isNullOrBlank()) {
-                                "Source"
-                            } else {
-                                "Source: $activeName"
                             }
                         } else {
                             null
@@ -10703,11 +11379,16 @@ private fun PlayerCore(
                                 ?: effectiveSubType(videos[idx])
                         )
                     },
+                    // Group = type + title language, so
+                    // Hindi Dub and English Dub are separate
+                    // sections with counts, never one mixed
+                    // "Dub" list.
                     qualityGroups = qualityRowIdx.map { idx ->
-                        subTypeLabel(
-                            qualityTypes.getOrNull(idx)
-                                ?: effectiveSubType(videos[idx])
-                        )
+                        val rowType = qualityTypes.getOrNull(idx)
+                            ?: effectiveSubType(videos[idx])
+                        subTypeLabel(rowType) +
+                            (titleLanguageOf(videos[idx])
+                                ?.let { " · $it" } ?: "")
                     },
                     qualityServers = qualityRowIdx.map { idx ->
                         videoLinkServerName(
@@ -10771,6 +11452,14 @@ private fun PlayerCore(
                         val intent = playbackIntent
                         val isIntentRow = intent != null &&
                             intent.type == rowType &&
+                            (intent.audioLang.isBlank() ||
+                                intent.audioLang == "orig" ||
+                                rowType != "dub" ||
+                                linkStatesLanguage(
+                                    videos[idx], rowType,
+                                    intent.audioLang,
+                                    forAudio = true
+                                )) &&
                             intent.server.equals(
                                 videoLinkServerName(
                                     videos[idx], rowType
@@ -10793,6 +11482,16 @@ private fun PlayerCore(
                         ?: PlaybackSettings.preferredSubType(context),
                     qualityPreferredServer =
                         playbackIntent?.server ?: "",
+                    qualityDroppedNote =
+                        currentDroppedHosters
+                            .map { it.hosterName.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { names ->
+                                "Servers that didn't answer: " +
+                                    names.joinToString(", ")
+                            },
                     currentQuality = qualityRowIdx
                         .indexOf(currentIndex).coerceAtLeast(0),
                     onQuality = { idx ->
@@ -10902,7 +11601,14 @@ private fun PlayerCore(
                     },
                     onDismiss = { closePanelToControls() },
                     exiting = !settingsOpen,
-                    sourceName = activeSourceName,
+                    sourceName = if (
+                        activeSourceKeyState == "auto" &&
+                        !activeSourceName.isNullOrBlank()
+                    ) {
+                        "Auto · $activeSourceName"
+                    } else {
+                        activeSourceName
+                    },
                     canSwitchSource = switchLoader != null && sourceOptions.size > 1,
                     onSwitchSource = {
                         settingsOpen = false
@@ -11015,7 +11721,7 @@ private fun PlayerCore(
         // while the chrome itself is up its own doors serve
         // and this bar stands down (no double top bar, no
         // focus fight with the seek claim).
-        if ((loading || sourceSwitching) && !chromeWanted &&
+        if ((loading || sourceSwitching || buffering) && !chromeWanted &&
             streamError == null && resumePrompt == null &&
             !externalAskOpen && !externalReturnAskOpen &&
             externalMessage == null && !screenLocked && !inPip
@@ -11023,15 +11729,31 @@ private fun PlayerCore(
             val canPickSource = switchLoader != null &&
                 sourceOptions.isNotEmpty()
             val sourceDoorLabel = when {
-                sourceSwitching -> "Switching source…"
+                sourceSwitching -> switchingTargetName
+                    ?.let { "Switching to $it…" }
+                    ?: "Switching source…"
+                activeSourceKeyState == "auto" ->
+                    if (activeSourceName.isNullOrBlank()) {
+                        "Source: Auto"
+                    } else {
+                        "Source: Auto · $activeSourceName"
+                    }
                 activeSourceName.isNullOrBlank() -> "Source"
                 else -> "Source: $activeSourceName"
             }
-            // Claim TV focus only while the viewer is
-            // interacting (controls up / panel just closed);
-            // an auto-hide mid-switch must not steal focus
-            // from hidden-controls seeking.
-            val claimDoor = isTv && controlsVisible &&
+            // Claim TV focus while the viewer is interacting
+            // (controls up / panel just closed) OR while
+            // BUFFERING with controls hidden (reviewer P2):
+            // the door bar is shown then, but focus stayed
+            // parked on the anchor, so the visible Back/
+            // Source doors were unreachable by D-pad and
+            // Left/Right seeked behind them. A buffering
+            // stall is exactly when the viewer reaches for
+            // Source. Loading/switching keep the old rule
+            // (no steal from hidden-controls seeking when
+            // the picture is actually playing).
+            val claimDoor = isTv &&
+                (controlsVisible || buffering) &&
                 !sourcesOpen && !settingsOpen && !episodesOpen
             Row(
                 modifier = Modifier
@@ -11663,6 +12385,9 @@ private fun PlayerSettingsPanel(
     qualityPreferredType: String = "hard",
     // The show's saved manual server leads its section.
     qualityPreferredServer: String = "",
+    // Dropped hosters of the current set, named at the
+    // Quality header — aggregate, never just the first.
+    qualityDroppedNote: String? = null,
     currentQuality: Int,
     onQuality: (Int) -> Unit,
     audioOptions: List<TrackOption>,
@@ -11922,6 +12647,11 @@ private fun PlayerSettingsPanel(
                             }
                         }
                         if (expanded == "quality") {
+                            qualityDroppedNote?.let { note ->
+                                item(key = "q:dropped") {
+                                    PlayerSettingsNote(note, isTv)
+                                }
+                            }
                             if (qualities.size <= 1) {
                                 item {
                                     PlayerSettingsNote(
@@ -11969,10 +12699,13 @@ private fun PlayerSettingsPanel(
                             // switch-back on phone and TV.
                             fun groupRank(pos: Int): Int =
                                 subTypeRank(
-                                    when (qualityGroups.getOrNull(pos)) {
-                                        "Hard sub" -> "hard"
-                                        "Soft sub" -> "soft"
-                                        "Dub" -> "dub"
+                                    when {
+                                        qualityGroups.getOrNull(pos)
+                                            ?.startsWith("Hard sub") == true -> "hard"
+                                        qualityGroups.getOrNull(pos)
+                                            ?.startsWith("Soft sub") == true -> "soft"
+                                        qualityGroups.getOrNull(pos)
+                                            ?.startsWith("Dub") == true -> "dub"
                                         else -> ""
                                     },
                                     qualityPreferredType
@@ -12021,10 +12754,10 @@ private fun PlayerSettingsPanel(
                                             qualityGroups.distinct()
                                                 .sortedBy { group ->
                                                     subTypeRank(
-                                                        when (group) {
-                                                            "Hard sub" -> "hard"
-                                                            "Soft sub" -> "soft"
-                                                            "Dub" -> "dub"
+                                                        when {
+                                                            group.startsWith("Hard sub") -> "hard"
+                                                            group.startsWith("Soft sub") -> "soft"
+                                                            group.startsWith("Dub") -> "dub"
                                                             else -> ""
                                                         },
                                                         qualityPreferredType

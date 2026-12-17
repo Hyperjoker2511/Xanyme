@@ -15,12 +15,22 @@ import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.util.system.ChildFirstPathClassLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1098,11 +1108,20 @@ object ExtensionBridge {
     private suspend fun <T> bounded(
         manual: Boolean,
         manualMs: Long = 60_000L,
+        backgroundMs: Long = 45_000L,
         block: suspend () -> T
-    ): T = withTimeoutOrNull(if (manual) manualMs else 45_000L) {
+    ): T = withTimeoutOrNull(if (manual) manualMs else backgroundMs) {
         block()
     } ?: throw java.util.concurrent.TimeoutException(
-        "source stage timed out"
+        // Honesty (reviewer P1): this bound ends the WAIT.
+        // A blocking execute() inside the extension cannot
+        // be interrupted by coroutine cancellation — it may
+        // still be running on its IO thread, and its late
+        // result is discarded (or parked, on the manual
+        // hoster road), never applied as if on time.
+        "source stage timed out (a blocking call inside " +
+            "the source may still be running; its result " +
+            "will be discarded)"
     )
 
     /** Search a loaded source by title. Returns the matching shows. */
@@ -1255,40 +1274,248 @@ object ExtensionBridge {
         droppedByKey.remove(droppedKey(source, episode)).orEmpty()
 
     /**
-     * Resolve an episode to playable videos. Walks hosters -> videos,
-     * resolves each video, and returns them best-first (by resolution).
-     * Failures are not swallowed: if no video could be produced at all
-     * and at least one attempt failed, the first failure is thrown so
-     * the caller can show its real reason. A PARTIAL failure (some
-     * hosters answered, one did not) is recorded for [takeDropped]
-     * instead of vanishing (1.22.9, row 84).
+     * Every hoster failed: ONE error naming ALL of them with
+     * each one's plain reason (the old road threw only the
+     * first failure, so a Hindi-Dub hoster dying behind a
+     * hard-sub timeout was invisible). Causes ride as
+     * suppressed for Diagnostics' full chain.
+     */
+    class AllHostersFailedException(
+        message: String,
+        causes: List<Throwable>
+    ) : Exception(message, causes.firstOrNull()) {
+        init {
+            causes.drop(1).forEach { addSuppressed(it) }
+        }
+    }
+
+    // Background fill for manual Play's early exit: hosters
+    // still resolving when the first success started playback
+    // finish here and park their videos in [lateByKey]; the
+    // next resolve of the same episode (retry, switch back,
+    // Quality re-open road) merges them instead of refetching,
+    // and [lateArrivals] lets the playing screen merge them
+    // into Quality LIVE (reviewer P1: lazy hosters — an
+    // all-lazy Dub included — were unreachable by hand after
+    // a manual Play early-exited past them).
+    private val fillScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Parked answers live 5 minutes (reviewer P1): a signed
+     *  URL parked indefinitely is a dead link waiting to be
+     *  merged as if fresh. */
+    private const val LATE_TTL_MS = 5 * 60_000L
+
+    private class Parked(
+        val videos: List<Video>,
+        val dropped: List<DroppedHoster>,
+        val atMs: Long
+    )
+
+    private val lateByKey = ConcurrentHashMap<String, Parked>()
+
+    /** Dedupe keys of videos a resolve already RETURNED, per
+     *  source+episode (reviewer P1): a hoster answering just
+     *  as the early exit fired must not park a copy of what
+     *  the viewer already has. Same 5-minute life. */
+    private val returnedByKey =
+        ConcurrentHashMap<String, Pair<Set<String>, Long>>()
+
+    /** One hoster's late answer, for the playing screen's
+     *  live Quality merge. [seq] is monotone so a collector
+     *  can tell a replayed arrival from a new one. */
+    data class LateArrival(
+        val seq: Long,
+        val sourceId: Long,
+        val sourceName: String,
+        val episodeUrl: String,
+        val hosterName: String,
+        val videos: List<Video>,
+        val dropped: List<DroppedHoster> = emptyList(),
+        val atMs: Long
+    )
+
+    private val lateSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val _lateArrivals = MutableSharedFlow<LateArrival>(
+        replay = 16, extraBufferCapacity = 16
+    )
+    val lateArrivals: SharedFlow<LateArrival> =
+        _lateArrivals.asSharedFlow()
+
+    /** Bridge dedupe identity (reviewer P1): URL + title is
+     *  not enough — the same stream carrying Hindi subs and
+     *  the same stream carrying none (or a different dub
+     *  audio file) are different choices, so the subtitle/
+     *  audio track signature rides in the key. */
+    internal fun videoDedupeKey(video: Video): String {
+        fun tracks(list: List<eu.kanade.tachiyomi.animesource.model.Track>) =
+            list.map { "${it.lang.lowercase()}=${it.url}" }
+                .sorted().joinToString(",")
+        return video.videoUrl + "|" + video.videoTitle +
+            "|sub:" + tracks(video.subtitleTracks) +
+            "|aud:" + tracks(video.audioTracks)
+    }
+
+    private fun pruneLate(now: Long = System.currentTimeMillis()) {
+        lateByKey.entries.removeIf { now - it.value.atMs > LATE_TTL_MS }
+        returnedByKey.entries.removeIf { now - it.value.second > LATE_TTL_MS }
+        if (lateByKey.size > 32) {
+            // Oldest out first, never a wholesale clear that
+            // drops the answer just parked for this episode.
+            lateByKey.entries.sortedBy { it.value.atMs }
+                .take(lateByKey.size - 32)
+                .forEach { lateByKey.remove(it.key) }
+        }
+    }
+
+    private fun parkLate(
+        key: String,
+        source: AnimeCatalogueSource,
+        episode: SEpisode,
+        outcome: HosterOutcome
+    ) {
+        val now = System.currentTimeMillis()
+        pruneLate(now)
+        val returned = returnedByKey[key]
+            ?.takeIf { now - it.second <= LATE_TTL_MS }?.first
+            .orEmpty()
+        // Local-proxy placeholder URLs are rewritten BEFORE
+        // parking/publishing, exactly as the resolve road
+        // does — a late link merged live must play, not
+        // carry a placeholder into the player.
+        val fresh = outcome.videos
+            .filter { videoDedupeKey(it) !in returned }
+            .let { candidates ->
+                if (candidates.isEmpty()) candidates else
+                    LocalProxyServers.startAndRewrite(
+                        createServer = {
+                            (source as? AnimeHttpSource)
+                                ?.createHttpServer()
+                        },
+                        videos = candidates
+                    )
+            }
+            .filter { videoDedupeKey(it) !in returned }
+        if (fresh.isNotEmpty() || outcome.dropped.isNotEmpty()) {
+            lateByKey.merge(
+                key, Parked(fresh, outcome.dropped, now)
+            ) { old, add ->
+                Parked(
+                    (old.videos + add.videos)
+                        .distinctBy { videoDedupeKey(it) },
+                    (old.dropped + add.dropped).distinctBy {
+                        it.hosterName + "|" + it.detail
+                    },
+                    add.atMs
+                )
+            }
+        }
+        if (fresh.isNotEmpty() || outcome.dropped.isNotEmpty()) {
+            _lateArrivals.tryEmit(
+                LateArrival(
+                    seq = lateSeq.incrementAndGet(),
+                    sourceId = source.id,
+                    sourceName = source.name,
+                    episodeUrl = episode.url,
+                    hosterName = outcome.hosterName,
+                    videos = fresh,
+                    dropped = outcome.dropped,
+                    atMs = now
+                )
+            )
+        }
+    }
+
+    /**
+     * Resolve an episode to playable videos.
+     *
+     * Hosters are fetched CONCURRENTLY (cap 4) under a shared
+     * deadline with a per-hoster budget share — the old road
+     * walked them one by one at up to 40 s each inside a 100 s
+     * bound that discarded everything already answered when
+     * it fired. Now:
+     *  - `lazy` hosters are honoured for the START: a manual
+     *    Play never waits on one while a non-lazy hoster can
+     *    answer — but once playback can start, the lazy set
+     *    IS fetched in the background (reviewer P1: honouring
+     *    lazy by never asking made a lazy-only Dub
+     *    unreachable by hand). Answers park (5-minute TTL)
+     *    and ride [lateArrivals] into Quality live; the
+     *    failover ladder then holds them too.
+     *  - Manual Play returns on the FIRST success plus a
+     *    diversity grace (below); the rest finish in the
+     *    background and park/publish the same way.
+     *  - The deadline returns a PARTIAL list, never discards
+     *    answered hosters; unfinished/failed hosters are
+     *    named in [takeDropped].
+     *  - No videos at all throws [AllHostersFailedException]
+     *    naming every hoster and its plain reason.
+     *  - A video whose resolveVideo fails/times out/answers
+     *    nothing usable is dropped and its hoster named —
+     *    never handed to the player as a dead link.
      */
     suspend fun videos(
         source: AnimeCatalogueSource,
         episode: SEpisode,
-        manual: Boolean = true
+        manual: Boolean = true,
+        // Extended budget without manual gate treatment:
+        // the self-test (background, yields) still owes a
+        // proven-slow hoster its full floor before judging.
+        extendedBudget: Boolean = manual,
+        // What the viewer prefers, when the caller knows
+        // (Settings sub-type / intent language): the
+        // early-exit grace waits for it, within its cap.
+        preferredType: String? = null,
+        preferredLanguage: String? = null
     ): List<Video> =
         // Manual by default (the viewer's Play tap goes
         // straight through); prefetch, the self-test and
         // downloads pass manual = false and yield.
-        bounded(manual, manualMs = 100_000L) {
+        bounded(
+            manual,
+            manualMs = 155_000L,
+            backgroundMs = if (extendedBudget) 155_000L else 45_000L
+        ) {
         SourceRateGate.run(source, manual) {
             val result = withContext(Dispatchers.IO) {
-                videosOnIo(source, episode, manual)
+                videosOnIo(
+                    source, episode, manual, extendedBudget,
+                    preferredType, preferredLanguage
+                )
             }
+            val key = droppedKey(source, episode)
+            // Merge anything an earlier early-exit parked —
+            // only inside its 5-minute life.
+            pruneLate()
+            val parked = lateByKey.remove(key)
+                ?.takeIf {
+                    System.currentTimeMillis() - it.atMs <= LATE_TTL_MS
+                }
+            val late = parked?.videos.orEmpty()
+            val lateDropped = parked?.dropped.orEmpty()
+            val allVideos = (result.videos + late)
+                .distinctBy { videoDedupeKey(it) }
+                .sortedWith(
+                    compareByDescending<Video> { it.preferred }
+                        .thenByDescending { it.resolution ?: 0 }
+                )
+            val allDropped = (result.dropped + lateDropped)
+                .distinctBy { it.hosterName + "|" + it.detail }
             // Record BEFORE any throw, so the all-failed path's
             // caller can still name every hoster that died.
-            if (result.dropped.isNotEmpty()) {
+            if (allDropped.isNotEmpty()) {
                 // Cap: callers that never consume (downloads,
                 // self-test) must not grow this without bound.
                 if (droppedByKey.size > 32) droppedByKey.clear()
-                droppedByKey[droppedKey(source, episode)] =
-                    result.dropped
+                droppedByKey[key] = allDropped
             } else {
-                droppedByKey.remove(droppedKey(source, episode))
+                droppedByKey.remove(key)
             }
-            if (result.videos.isEmpty()) {
-                result.firstError?.let { throw it }
+            if (allVideos.isEmpty()) {
+                result.failure?.let { throw it }
+                throw IllegalStateException(
+                    "This source gave no playable videos for this episode"
+                )
             }
             // Local proxy (HttpServer contract): a source that
             // emitted PLACEHOLDER_URL video/subtitle/audio URLs
@@ -1302,103 +1529,570 @@ object ExtensionBridge {
             // URL (player dispose / source switch / prefetch
             // overwrite; downloads keep theirs — see
             // LocalProxyServers).
-            LocalProxyServers.startAndRewrite(
+            val rewritten = LocalProxyServers.startAndRewrite(
                 createServer = {
                     (source as? AnimeHttpSource)?.createHttpServer()
                 },
-                videos = result.videos
+                videos = allVideos
             )
+            // What this resolve handed out: a hoster landing
+            // a breath later must not park/publish a copy of
+            // it as if it were new (reviewer P1).
+            returnedByKey[key] =
+                rewritten.map { videoDedupeKey(it) }.toSet() to
+                    System.currentTimeMillis()
+            rewritten
         }
         }
 
     private class VideosResult(
         val videos: List<Video>,
         val dropped: List<DroppedHoster>,
-        val firstError: Throwable?
+        val failure: Throwable?
     )
+
+    private class HosterOutcome(
+        val hosterName: String,
+        val videos: List<Video>,
+        val dropped: List<DroppedHoster>,
+        val errors: List<Throwable>
+    )
+
+    /** Crude type/language read of one video for the
+     *  early-exit diversity grace — the player's own parse
+     *  stays the display truth; this only decides whether
+     *  the grace has collected a real choice yet. */
+    private fun graceTypeOf(video: Video): String {
+        val title = video.videoTitle.lowercase()
+        return when {
+            Regex("""\b(h-?sub|hard\s?-?sub)""").containsMatchIn(title) ->
+                "hard"
+            Regex("""\bdub(bed)?\b""").containsMatchIn(title) -> "dub"
+            Regex("""\b(soft\s?-?sub|sub(bed|s)?)\b""")
+                .containsMatchIn(title) -> "soft"
+            video.subtitleTracks.isNotEmpty() -> "soft"
+            video.audioTracks.isNotEmpty() -> "dub"
+            else -> ""
+        }
+    }
+
+    private val GRACE_LANGUAGES = listOf(
+        "hindi", "english", "telugu", "tamil", "malayalam",
+        "kannada", "bengali", "marathi", "punjabi", "urdu",
+        "japanese", "korean", "chinese", "spanish", "arabic"
+    )
+
+    private fun graceLanguagesOf(video: Video): Set<String> {
+        val tokens = video.videoTitle.lowercase()
+            .split(Regex("[^a-z]+")).toSet()
+        val fromTitle = GRACE_LANGUAGES.filter { it in tokens }
+        val fromTracks = (video.subtitleTracks + video.audioTracks)
+            .map { it.lang.lowercase().substringBefore('-')
+                .substringBefore(' ').trim() }
+            .filter { it.isNotBlank() && it != "und" }
+        return (fromTitle + fromTracks).toSet()
+    }
 
     private suspend fun videosOnIo(
         source: AnimeCatalogueSource,
         episode: SEpisode,
-        manual: Boolean
+        manual: Boolean,
+        extendedBudget: Boolean = manual,
+        preferredType: String? = null,
+        preferredLanguage: String? = null
     ): VideosResult {
-        val hosters = source.getHosterList(episode)
-        val out = mutableListOf<Video>()
-        val dropped = mutableListOf<DroppedHoster>()
-        var firstError: Throwable? = null
+        val startedAt = System.currentTimeMillis()
+        val extended = manual || extendedBudget
+        // Deadline (reviewer P1): a proven-slow hoster
+        // (AnimeNest Server 3 answering at ~35 s) must fit
+        // INSIDE the stage — hoster list + a 45 s hoster
+        // floor + resolve — not be cut by a share of a
+        // 90 s deadline divided over waves.
+        var deadlineMs = if (extended) 115_000L else 40_000L
+        var deadlineExtended = false
+        fun remainingMs(): Long =
+            deadlineMs - (System.currentTimeMillis() - startedAt)
+        val hosters = try {
+            withTimeoutOrNull(
+                minOf(if (extended) 30_000L else 20_000L, remainingMs())
+                    .coerceAtLeast(1_000L)
+            ) {
+                source.getHosterList(episode)
+            } ?: throw java.util.concurrent.TimeoutException(
+                "server list timed out (a blocking call " +
+                    "inside the source may still be running)"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return VideosResult(emptyList(), emptyList(), t)
+        }
         if (hosters.isEmpty()) {
-            // Plain, named failure instead of an empty list
-            // the caller can only call "no videos" (row 184).
-            firstError = IllegalStateException(
-                "This source gave no servers for this episode"
+            return VideosResult(
+                emptyList(), emptyList(),
+                IllegalStateException(
+                    "This source gave no servers for this episode"
+                )
             )
         }
-        for (hoster in hosters) {
-            // A hoster that already carries its videos (the
-            // NO_HOSTER_LIST shape old-style sources produce) is
-            // used directly — asking the source to fetch that
-            // hoster again is what threw the scheme exception on
-            // 123Anime (its hosterUrl is empty by design). The
-            // host's getVideoList now honours the carried list
-            // too; the bridge checks first so the contract holds
-            // whatever a source's own getVideoList does.
-            val carried = hoster.videoList?.takeIf { it.isNotEmpty() }
-            val vids = carried ?: try {
-                if (hoster.hosterName ==
-                    eu.kanade.tachiyomi.animesource.model.Hoster.NO_HOSTER_LIST
-                ) {
-                    // Empty AniSource/old-style hoster (row
-                    // 184): this shape means the videos were
-                    // supposed to ride in the object; there is
-                    // no URL to fetch and calling getVideoList
-                    // only throws scheme/unsupported noise.
-                    throw IllegalStateException(
-                        "This source gave no servers for this episode"
-                    )
-                }
-                // Per-hoster bound: one hung server must not
-                // eat the whole stage while later servers
-                // never get asked (row 184).
-                withTimeoutOrNull(if (manual) 40_000L else 25_000L) {
-                    source.getVideoList(hoster)
-                } ?: throw java.util.concurrent.TimeoutException(
-                    "server ${hoster.hosterName} timed out"
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (firstError == null) firstError = e
-                // 1.22.9 (row 84): name the dropped hoster
-                // instead of silently losing its servers.
-                dropped += DroppedHoster(
-                    hosterName = hoster.hosterName,
-                    detail = e.stackTraceToString()
-                )
-                emptyList()
-            }
-            for (v in vids) {
-                val resolved: Video = if (source is AnimeHttpSource) {
-                    try {
-                        withTimeoutOrNull(20_000L) {
-                            source.resolveVideo(v)
-                        } ?: v
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        if (firstError == null) firstError = e
-                        v
-                    }
-                } else {
-                    v
-                }
-                out += resolved
+        // Non-lazy first, preferred-carrying hosters ahead of
+        // plain ones inside each class; source order otherwise.
+        fun hosterRank(h: eu.kanade.tachiyomi.animesource.model.Hoster): Int =
+            (if (h.lazy) 2 else 0) +
+                (if (h.videoList?.any { it.preferred } == true) 0 else 1)
+        val ordered = hosters.sortedBy { hosterRank(it) }
+        val nonLazy = ordered.filter { !it.lazy }
+        val lazy = ordered.filter { it.lazy }
+        val cap = 4
+        val waves = maxOf(1, (ordered.size + cap - 1) / cap)
+        val shareMs = deadlineMs / waves
+        /** Per-hoster budget (reviewer P1): on a manual /
+         *  extended road the first wave and any
+         *  preferred-carrying hoster get a 45 s FLOOR —
+         *  proven-slow hosters answer at ~35 s and a wave
+         *  share starved them; other hosters floor at 30 s.
+         *  Plain background keeps the old share clamp. */
+        fun budgetFor(
+            hoster: eu.kanade.tachiyomi.animesource.model.Hoster
+        ): Long {
+            if (!extended) return shareMs.coerceIn(8_000L, 25_000L)
+            val firstOrPreferred =
+                ordered.indexOf(hoster) < cap ||
+                    hoster.videoList?.any { it.preferred } == true
+            return if (firstOrPreferred) {
+                shareMs.coerceIn(45_000L, 60_000L)
+            } else {
+                shareMs.coerceIn(30_000L, 45_000L)
             }
         }
-        return VideosResult(
-            videos = out.sortedByDescending { it.resolution ?: 0 },
-            dropped = dropped,
-            firstError = firstError
-        )
+        fun isFirstOrPreferred(
+            hoster: eu.kanade.tachiyomi.animesource.model.Hoster
+        ): Boolean = ordered.indexOf(hoster) < cap ||
+            hoster.videoList?.any { it.preferred } == true
+
+        val key = droppedKey(source, episode)
+        val earlyReturned = java.util.concurrent.atomic.AtomicBoolean(false)
+        val outcomes = mutableListOf<HosterOutcome>()
+        val unfinished = mutableListOf<String>()
+
+        suspend fun safeFetch(
+            hoster: eu.kanade.tachiyomi.animesource.model.Hoster,
+            semaphore: Semaphore
+        ): HosterOutcome = try {
+            semaphore.withPermit {
+                fetchHoster(source, hoster, budgetFor(hoster))
+            }
+        } catch (e: CancellationException) {
+            if (!manual &&
+                !kotlinx.coroutines.currentCoroutineContext()
+                    .isActive
+            ) {
+                throw e
+            }
+            val err = java.util.concurrent.TimeoutException(
+                "server ${hoster.hosterName} timed out " +
+                    "(budget exceeded; a blocking call inside " +
+                    "the source may still be running and its " +
+                    "result will be discarded or parked)"
+            )
+            HosterOutcome(
+                hoster.hosterName, emptyList(),
+                listOf(
+                    DroppedHoster(
+                        hoster.hosterName, err.stackTraceToString()
+                    )
+                ),
+                listOf(err)
+            )
+        } catch (t: Throwable) {
+            HosterOutcome(
+                hoster.hosterName, emptyList(),
+                listOf(
+                    DroppedHoster(
+                        hoster.hosterName, t.stackTraceToString()
+                    )
+                ),
+                listOf(t)
+            )
+        }
+
+        /** Lazy hosters after a manual success (reviewer
+         *  P1): fetched in the background at low concurrency,
+         *  parked + published for the live Quality merge —
+         *  never waited on, never silently unasked. */
+        fun fetchLazyInBackground(
+            phase: List<eu.kanade.tachiyomi.animesource.model.Hoster>
+        ) {
+            if (phase.isEmpty()) return
+            val semaphore = Semaphore(2)
+            for (hoster in phase) {
+                fillScope.launch {
+                    val outcome = safeFetch(hoster, semaphore)
+                    parkLate(key, source, episode, outcome)
+                }
+            }
+        }
+
+        suspend fun runPhase(
+            phase: List<eu.kanade.tachiyomi.animesource.model.Hoster>,
+            earlyExit: Boolean
+        ) {
+            if (phase.isEmpty()) return
+            val channel = Channel<Pair<Int, HosterOutcome>>(Channel.UNLIMITED)
+            val semaphore = Semaphore(cap)
+            val bgScope = CoroutineScope(
+                kotlinx.coroutines.currentCoroutineContext()
+            )
+            // Shared with the jobs: an outcome the phase
+            // RECEIVED (and the resolve will return) is
+            // never parked as if it were late (reviewer P1).
+            val answeredIndices: MutableSet<Int> =
+                ConcurrentHashMap.newKeySet()
+            val jobs = phase.mapIndexed { index, hoster ->
+                val job: kotlinx.coroutines.Job = if (manual) {
+                    // Manual jobs live in fillScope so an early
+                    // exit (or a superseding pick) never cancels
+                    // hosters mid-flight; they park late instead.
+                    fillScope.launch {
+                        val outcome = safeFetch(hoster, semaphore)
+                        channel.trySend(index to outcome)
+                        if (index !in answeredIndices) {
+                            if (earlyReturned.get()) {
+                                parkLate(key, source, episode, outcome)
+                            } else {
+                                // Answered just as the early exit
+                                // fired: park only if the return
+                                // lands without receiving it.
+                                fillScope.launch {
+                                    delay(3_000L)
+                                    if (earlyReturned.get() &&
+                                        index !in answeredIndices
+                                    ) {
+                                        parkLate(
+                                            key, source, episode, outcome
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Background: children of this call's context,
+                    // cancelled at the deadline — partial beats
+                    // hanging, and a cancelled caller cancels them.
+                    bgScope.launch {
+                        channel.trySend(
+                            index to safeFetch(hoster, semaphore)
+                        )
+                    }
+                }
+                Triple(index, hoster, job)
+            }
+            var received = 0
+            var firstSuccessAt = 0L
+            // Diversity grace (reviewer P1): first success +
+            // 2.5 s when a real choice is already in (two
+            // types, two languages, or the preferred
+            // type/language present); longer — capped —
+            // while only one kind has answered, longest when
+            // a still-running hoster's own name hints it
+            // carries the preferred type/language. Playback
+            // is never held past the cap for diversity.
+            fun graceDeadlineMs(): Long {
+                val videosSoFar = outcomes.flatMap { it.videos }
+                val types = videosSoFar.map { graceTypeOf(it) }
+                    .filter { it.isNotBlank() }.toSet()
+                val langs = videosSoFar
+                    .flatMap { graceLanguagesOf(it) }.toSet()
+                val wantType = preferredType?.lowercase()
+                    ?.takeIf { it.isNotBlank() }
+                val wantLang = preferredLanguage?.lowercase()
+                    ?.takeIf { it.isNotBlank() }
+                val preferredIn = (wantType == null ||
+                    wantType in types) &&
+                    (wantLang == null || wantLang in langs)
+                val diverse = types.size >= 2 || langs.size >= 2 ||
+                    (preferredIn && (wantType != null ||
+                        wantLang != null))
+                if (diverse) return firstSuccessAt + 2_500L
+                val hinted = jobs.any { (index, hoster, job) ->
+                    index !in answeredIndices && job.isActive &&
+                        ((wantType != null &&
+                            hoster.hosterName.contains(
+                                wantType, ignoreCase = true
+                            )) ||
+                            (wantLang != null &&
+                                hoster.hosterName.contains(
+                                    wantLang, ignoreCase = true
+                                )))
+                }
+                return firstSuccessAt + if (hinted) 10_000L else 6_000L
+            }
+            while (received < phase.size) {
+                if (remainingMs() <= 0 && extended &&
+                    !deadlineExtended &&
+                    outcomes.none { it.videos.isNotEmpty() } &&
+                    jobs.any { (index, hoster, job) ->
+                        index !in answeredIndices && job.isActive &&
+                            isFirstOrPreferred(hoster)
+                    }
+                ) {
+                    // Deadline extension (reviewer P1): no
+                    // success yet and a first/preferred hoster
+                    // is still inside its floor — give the
+                    // stage one extension instead of failing
+                    // the episode on a proven-slow server.
+                    deadlineMs += 30_000L
+                    deadlineExtended = true
+                }
+                val waitMs = when {
+                    remainingMs() <= 0 -> 0L
+                    earlyExit && firstSuccessAt > 0L ->
+                        minOf(
+                            remainingMs(),
+                            graceDeadlineMs() -
+                                System.currentTimeMillis()
+                        )
+                    else -> remainingMs()
+                }
+                if (waitMs <= 0) break
+                val receivedPair = withTimeoutOrNull(waitMs) {
+                    channel.receive()
+                } ?: break
+                received++
+                answeredIndices += receivedPair.first
+                val outcome = receivedPair.second
+                outcomes += outcome
+                if (outcome.videos.isNotEmpty() &&
+                    firstSuccessAt == 0L
+                ) {
+                    firstSuccessAt = System.currentTimeMillis()
+                    if (earlyExit && received == phase.size) break
+                }
+            }
+            if (received < phase.size) {
+                // Name every hoster not in this answer. Manual
+                // ones keep resolving in the background (their
+                // videos park/publish); background ones are
+                // cancelled at the deadline.
+                for ((index, hoster, job) in jobs) {
+                    if (index !in answeredIndices && job.isActive) {
+                        unfinished += hoster.hosterName
+                        if (!manual) job.cancel()
+                    }
+                }
+            }
+        }
+
+        try {
+        runPhase(nonLazy, earlyExit = manual)
+        val haveVideos = outcomes.any { it.videos.isNotEmpty() }
+        if (!haveVideos || !manual) {
+            // Lazy hosters: when non-lazy gave nothing
+            // (manual — an all-lazy source's Dub lives here),
+            // or always to complete the list (background),
+            // within whatever budget remains.
+            if (remainingMs() > 1_000L) {
+                runPhase(lazy, earlyExit = manual)
+            } else if (manual) {
+                // No budget left to wait, but a manual road
+                // still asks in the background rather than
+                // leaving lazy servers unreachable.
+                fetchLazyInBackground(lazy)
+            } else {
+                unfinished += lazy.map { it.hosterName }
+            }
+        } else {
+            // Manual success: playback starts now, and the
+            // lazy set is fetched behind it (reviewer P1).
+            // Not a drop, not named as one — answers merge
+            // into Quality live via [lateArrivals], failures
+            // park/publish as dropped the same way.
+            fetchLazyInBackground(lazy)
+        }
+        } finally {
+            // Even on cancellation, manual hosters still in
+            // flight park their answer for the next resolve
+            // instead of vanishing.
+            earlyReturned.set(true)
+        }
+
+        val videos = outcomes.flatMap { it.videos }
+        val dropped = outcomes.flatMap { it.dropped }.toMutableList()
+        val errors = outcomes.flatMap { it.errors }.toMutableList()
+        for (name in unfinished.distinct()) {
+            dropped += DroppedHoster(
+                hosterName = name,
+                detail = when {
+                    manual ->
+                        "Still resolving in the background when playback started"
+                    else ->
+                        "Did not answer within the time budget " +
+                            "(a blocking call inside the source " +
+                            "may still be running; its result " +
+                            "will be discarded)"
+                }
+            )
+        }
+        val failure = if (videos.isEmpty()) {
+            val named = outcomes.joinToString("; ") { outcome ->
+                val why = outcome.errors.firstOrNull()
+                    ?.let { plainReason(it) }
+                    ?: "no playable videos"
+                "${outcome.hosterName.ifBlank { "(unnamed server)" }}: $why"
+            }
+            val unasked = unfinished.distinct()
+                .filter { name -> outcomes.none { it.hosterName == name } }
+                .joinToString("; ") {
+                    "${it.ifBlank { "(unnamed server)" }}: did not answer in time"
+                }
+            val all = listOf(named, unasked)
+                .filter { it.isNotBlank() }.joinToString("; ")
+            if (errors.isEmpty() && all.isBlank()) {
+                IllegalStateException(
+                    "This source gave no playable videos for this episode"
+                )
+            } else {
+                AllHostersFailedException(
+                    "No server answered — $all",
+                    errors.ifEmpty {
+                        listOf(
+                            java.util.concurrent.TimeoutException(
+                                "servers timed out"
+                            )
+                        )
+                    }
+                )
+            }
+        } else {
+            null
+        }
+        return VideosResult(videos, dropped, failure)
+    }
+
+    /** One hoster: fetch (or use carried) videos, resolve each
+     *  under a share of the hoster budget, drop what fails. */
+    private suspend fun fetchHoster(
+        source: AnimeCatalogueSource,
+        hoster: eu.kanade.tachiyomi.animesource.model.Hoster,
+        budgetMs: Long
+    ): HosterOutcome {
+        val startedAt = System.currentTimeMillis()
+        fun remainingMs(): Long =
+            budgetMs - (System.currentTimeMillis() - startedAt)
+        val carried = hoster.videoList?.takeIf { it.isNotEmpty() }
+        val vids = carried ?: try {
+            if (hoster.hosterName ==
+                eu.kanade.tachiyomi.animesource.model.Hoster.NO_HOSTER_LIST
+            ) {
+                throw IllegalStateException(
+                    "This source gave no servers for this episode"
+                )
+            }
+            withTimeoutOrNull(remainingMs().coerceAtLeast(1_000L)) {
+                source.getVideoList(hoster)
+            } ?: throw java.util.concurrent.TimeoutException(
+                "server ${hoster.hosterName} timed out " +
+                    "(a blocking call inside the source may " +
+                    "still be running)"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return HosterOutcome(
+                hoster.hosterName, emptyList(),
+                listOf(
+                    DroppedHoster(hoster.hosterName, t.stackTraceToString())
+                ),
+                listOf(t)
+            )
+        }
+        if (vids.isEmpty()) {
+            val err = IllegalStateException(
+                "Server ${hoster.hosterName} gave no videos"
+            )
+            return HosterOutcome(
+                hoster.hosterName, emptyList(),
+                listOf(
+                    DroppedHoster(hoster.hosterName, err.stackTraceToString())
+                ),
+                listOf(err)
+            )
+        }
+        val out = mutableListOf<Video>()
+        val resolveFailures = mutableListOf<String>()
+        val errors = mutableListOf<Throwable>()
+        for (v in vids) {
+            if (source !is AnimeHttpSource) {
+                if (v.videoUrl.isNotBlank()) out += v
+                continue
+            }
+            // Resolve share: what is left of this hoster's
+            // budget, at most 15 s per video. A proven-slow
+            // hoster that spent its floor FETCHING still
+            // gets one resolve grace for its first video —
+            // answering at 35 s then dying unresolved is
+            // the same failure as never answering.
+            val share = if (remainingMs() < 10_000L &&
+                out.isEmpty() && resolveFailures.isEmpty()
+            ) {
+                15_000L
+            } else {
+                minOf(15_000L, remainingMs())
+            }
+            var resolveThrew = false
+            val resolved: Video? = try {
+                if (share <= 0L) {
+                    throw java.util.concurrent.TimeoutException(
+                        "resolving ${v.videoTitle} ran out of its time share"
+                    )
+                }
+                withTimeoutOrNull(share) { source.resolveVideo(v) }
+                    ?: throw java.util.concurrent.TimeoutException(
+                        "resolving ${v.videoTitle} timed out"
+                    )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                resolveThrew = true
+                errors += t
+                resolveFailures +=
+                    "${v.videoTitle.ifBlank { "(untitled video)" }}: ${t.stackTraceToString()}"
+                null
+            }
+            when {
+                resolved == null && !resolveThrew -> {
+                    // resolveVideo answered null: the source
+                    // itself says this video is not playable.
+                    val err = IllegalStateException(
+                        "Server ${hoster.hosterName} could not resolve ${v.videoTitle}"
+                    )
+                    errors += err
+                    resolveFailures +=
+                        "${v.videoTitle.ifBlank { "(untitled video)" }}: resolveVideo returned nothing"
+                }
+                resolved != null && resolved.videoUrl.isBlank() -> {
+                    val err = IllegalStateException(
+                        "Server ${hoster.hosterName} resolved ${v.videoTitle} to no address"
+                    )
+                    errors += err
+                    resolveFailures +=
+                        "${v.videoTitle.ifBlank { "(untitled video)" }}: resolved to a blank address"
+                }
+                resolved != null -> out += resolved
+            }
+        }
+        val dropped = if (resolveFailures.isEmpty()) {
+            emptyList()
+        } else {
+            listOf(
+                DroppedHoster(
+                    hoster.hosterName,
+                    resolveFailures.joinToString("\n\n")
+                )
+            )
+        }
+        return HosterOutcome(hoster.hosterName, out, dropped, errors)
     }
 
 }

@@ -226,7 +226,7 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "subtitles by default",
     "subtitle language",
     "connection dns",
-    "dns connection https cloudflare google custom",
+    "dns connection https cloudflare google adguard quad9 nextdns custom",
     "screen poster size",
     "poster size screen",
     "theme accent colour color",
@@ -291,6 +291,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         )
     }
     var dnsDialogOpen by remember { mutableStateOf(false) }
+    // Which editor the dialog is: Custom (any plain name or
+    // DoH address) or NextDNS (the viewer's own config id).
+    var dnsDialogMode by remember {
+        mutableStateOf(eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM)
+    }
     val context = LocalContext.current
     // Preferred track languages (1.3.0, C5): REAL settings — the
     // player reads these same keys (PlayerPrefs) when an episode
@@ -475,7 +480,10 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             primaryTracker = primaryTracker,
             onOpenDiagnostics = onOpenDiagnostics,
             onDnsModeChange = { mode ->
-                if (mode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM) {
+                if (mode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM ||
+                    mode == eu.kanade.tachiyomi.network.DNS_MODE_NEXTDNS
+                ) {
+                    dnsDialogMode = mode
                     dnsDialogOpen = true
                 } else {
                     dnsMode = mode
@@ -926,15 +934,23 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 )
             }
         }
-        if (settingsMatches("connection dns https cloudflare google custom") && sectionVisible("sources")) item { SettingGroup("Sources & network") }
-        if (settingsMatches("dns connection https cloudflare google custom") && sectionVisible("sources")) item {
+        if (settingsMatches("connection dns https cloudflare google adguard quad9 nextdns custom") && sectionVisible("sources")) item { SettingGroup("Sources & network") }
+        if (settingsMatches("dns connection https cloudflare google adguard quad9 nextdns custom") && sectionVisible("sources")) item {
             SettingChoiceRow(
                 "DNS-over-HTTPS",
                 if (
-                    dnsMode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM &&
+                    (dnsMode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM ||
+                        dnsMode == eu.kanade.tachiyomi.network.DNS_MODE_NEXTDNS) &&
                     dnsCustomUrl.isNotBlank()
                 ) {
-                    "Your own DNS: $dnsCustomUrl — tap Custom to change it"
+                    // Query masked: a custom endpoint can
+                    // carry a token there, and this line
+                    // sits on screen / in screenshots
+                    // (reviewer P2). Stored value untouched.
+                    "Your own DNS: " +
+                        dnsCustomUrl.substringBefore('?') +
+                        (if ('?' in dnsCustomUrl) "?…" else "") +
+                        " — tap Custom or NextDNS to change it"
                 } else {
                     "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites. Default uses your network's DNS; Cloudflare is Xanyme's shipped choice."
                 },
@@ -942,6 +958,9 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     eu.kanade.tachiyomi.network.DNS_MODE_OFF to "Default",
                     eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE to "Cloudflare",
                     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE to "Google",
+                    eu.kanade.tachiyomi.network.DNS_MODE_ADGUARD to "AdGuard",
+                    eu.kanade.tachiyomi.network.DNS_MODE_QUAD9 to "Quad9",
+                    eu.kanade.tachiyomi.network.DNS_MODE_NEXTDNS to "NextDNS",
                     eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM to "Custom"
                 ),
                 selected = dnsMode
@@ -951,7 +970,10 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 // Google's next step was the Custom dialog,
                 // and cancelling it looped back to Google,
                 // so Default/Off could not be reached).
-                if (mode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM) {
+                if (mode == eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM ||
+                    mode == eu.kanade.tachiyomi.network.DNS_MODE_NEXTDNS
+                ) {
+                    dnsDialogMode = mode
                     dnsDialogOpen = true
                 } else {
                     dnsMode = mode
@@ -1354,36 +1376,97 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     }
     }
     if (dnsDialogOpen) {
-        // Custom DNS editor (1.18.2): own DoH URL, both
-        // faces. Plain words: must start https://; if it
-        // can't be reached the app falls back to system
-        // DNS instead of breaking (FallbackDns).
-        var draft by remember { mutableStateOf(dnsCustomUrl) }
-        val valid = draft.trim().startsWith("https://") && draft.trim().length > 12
+        // Custom / NextDNS editor, both faces. Plain names
+        // convert (dns.adguard.com, one.one.one.one,
+        // dns.quad9.net — normalizeDnsInput); NextDNS asks
+        // for the viewer's OWN config id, prefilled only
+        // when a NextDNS endpoint is already stored — never
+        // a made-up id. Unreachable DNS falls back to
+        // system DNS instead of breaking (FallbackDns).
+        val nextDns = dnsDialogMode ==
+            eu.kanade.tachiyomi.network.DNS_MODE_NEXTDNS
+        var draft by remember(dnsDialogMode) {
+            mutableStateOf(
+                if (nextDns) {
+                    eu.kanade.tachiyomi.network
+                        .nextDnsIdOf(dnsCustomUrl)
+                } else {
+                    dnsCustomUrl
+                }
+            )
+        }
+        val normalized = if (nextDns) {
+            val id = draft.trim().lowercase()
+            if (id.matches(Regex("[a-z0-9]{4,32}"))) {
+                "https://dns.nextdns.io/$id"
+            } else {
+                eu.kanade.tachiyomi.network
+                    .normalizeDnsInput(draft)
+                    ?.takeIf {
+                        eu.kanade.tachiyomi.network
+                            .nextDnsIdOf(it).isNotEmpty()
+                    }
+            }
+        } else {
+            eu.kanade.tachiyomi.network.normalizeDnsInput(draft)
+        }
+        val valid = normalized != null
         AlertDialog(
             onDismissRequest = { dnsDialogOpen = false },
-            title = { Text("Your own DNS") },
+            title = {
+                Text(if (nextDns) "NextDNS" else "Your own DNS")
+            },
             text = {
                 Column {
                     Text(
-                        "Paste a DNS-over-HTTPS address, like https://dns.example.com/dns-query. " +
-                            "If it can't be reached, the app falls back to system DNS — nothing breaks. " +
-                            "Pick Default, Cloudflare or Google any time to leave it.",
+                        if (nextDns) {
+                            Type your NextDNS config id from your NextDNS setup page. " +
+                                "If it can't be reached, the app falls back to system DNS — nothing breaks."
+                        } else {
+                            "Type a DNS name like dns.adguard.com, one.one.one.one or dns.quad9.net, " +
+                                "or paste a DNS-over-HTTPS address. " +
+                                "If it can't be reached, the app falls back to system DNS — nothing breaks. " +
+                                "Pick a preset any time to leave it."
+                        },
                         fontSize = 14.sp
                     )
                     androidx.compose.material3.OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
                         singleLine = true,
-                        label = { Text("DNS-over-HTTPS URL") },
+                        label = {
+                            Text(
+                                if (nextDns) {
+                                    "NextDNS config id"
+                                } else {
+                                    "DNS name or address"
+                                }
+                            )
+                        },
                         modifier = Modifier
                             .tvInitialFocusIf(isTv)
                             .fillMaxWidth().padding(top = 14.dp)
                     )
                     if (draft.isNotBlank() && !valid) {
                         Text(
-                            "That doesn't look like an https:// DNS address yet.",
+                            if (nextDns) {
+                                "That doesn't look like a NextDNS id yet."
+                            } else {
+                                "That doesn't look like a DNS name or address yet."
+                            },
                             color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    } else if (valid && normalized != draft.trim()) {
+                        Text(
+                            "Will use " +
+                                normalized.substringBefore('?') +
+                                if ('?' in normalized) {
+                                    "?…"
+                                } else {
+                                    ""
+                                },
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 8.dp)
                         )
@@ -1394,13 +1477,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 Button(
                     enabled = valid,
                     onClick = {
-                        dnsCustomUrl = draft.trim()
+                        val chosen = normalized ?: return@Button
+                        dnsCustomUrl = chosen
                         runCatching {
                             val helper = eu.kanade.tachiyomi.network.NetworkHelper.get()
-                            helper.setCustomDnsUrl(draft.trim())
-                            helper.setDnsMode(eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM)
+                            helper.setCustomDnsUrl(chosen)
+                            helper.setDnsMode(dnsDialogMode)
                         }
-                        dnsMode = eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM
+                        dnsMode = dnsDialogMode
                         dnsDialogOpen = false
                     }
                 ) { Text("Use this DNS") }
@@ -3864,6 +3948,9 @@ private fun TvSettingsHub(
                                                 options = listOf(
                                                     eu.kanade.tachiyomi.network.DNS_MODE_CLOUDFLARE to "Cloudflare",
                                                     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE to "Google",
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_ADGUARD to "AdGuard",
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_QUAD9 to "Quad9",
+                                                    eu.kanade.tachiyomi.network.DNS_MODE_NEXTDNS to "NextDNS (your id)",
                                                     eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM to "Custom (your own)",
                                                     eu.kanade.tachiyomi.network.DNS_MODE_OFF to "Default (system)"
                                                 ),
@@ -4039,6 +4126,9 @@ private fun TvSettingsHub(
 /** The DNS mode's plain label (the phone list's wording). */
 private fun tvDnsLabel(dnsMode: String): String = when (dnsMode) {
     eu.kanade.tachiyomi.network.DNS_MODE_GOOGLE -> "Google"
+    eu.kanade.tachiyomi.network.DNS_MODE_ADGUARD -> "AdGuard"
+    eu.kanade.tachiyomi.network.DNS_MODE_QUAD9 -> "Quad9"
+    eu.kanade.tachiyomi.network.DNS_MODE_NEXTDNS -> "NextDNS"
     eu.kanade.tachiyomi.network.DNS_MODE_CUSTOM -> "Custom"
     eu.kanade.tachiyomi.network.DNS_MODE_OFF -> "Default (system)"
     else -> "Cloudflare"
