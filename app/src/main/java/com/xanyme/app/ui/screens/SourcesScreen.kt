@@ -1349,6 +1349,18 @@ private fun SourcesScreenBody(
                             }
                         }
                     },
+                    onUnlock = loadedSource
+                        ?.takeIf {
+                            com.xanyme.app.data.SourceWebUnlock
+                                .unlockUrlFor(it) != null
+                        }
+                        ?.let { ls ->
+                            {
+                                com.xanyme.app.data.SourceWebUnlock
+                                    .request(ls)
+                                Unit
+                            }
+                        },
                     onToggleEnabled = { en ->
                         scope.launch { db.source().upsert(src.copy(enabled = en)) }
                     },
@@ -2083,6 +2095,9 @@ fun InstalledSourceRow(
     onOpen: (() -> Unit)?,
     onUpdate: () -> Unit,
     onTest: () -> Unit,
+    // WebView unlock door (Cloudflare/gateway): null when
+    // the source is not loaded or has no web address.
+    onUnlock: (() -> Unit)? = null,
     onToggleEnabled: (Boolean) -> Unit,
     onUninstall: () -> Unit
 ) {
@@ -2279,6 +2294,23 @@ fun InstalledSourceRow(
                 .height(38.dp)
                 .tvFocus(isTv, RoundedCornerShape(24.dp))
         ) { Text(if (testing) "Testing…" else "Test again", maxLines = 1, softWrap = false) }
+        // Unlock site: opens the source's own page in-app
+        // so a Cloudflare/gateway check can be passed once;
+        // the cookies are then reused by the source itself
+        // (SourceWebUnlock). Visible on the row, not buried
+        // in a menu — a blocked source is exactly when the
+        // viewer comes looking here.
+        if (onUnlock != null) {
+            OutlinedButton(
+                onClick = onUnlock,
+                enabled = loaded,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .height(38.dp)
+                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+            ) { Text("Unlock site", maxLines = 1, softWrap = false) }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Switch(
                 checked = enabled,

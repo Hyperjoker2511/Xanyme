@@ -37,7 +37,7 @@ import okhttp3.Response
  */
 abstract class AniSource : AniSourceBase() {
 
-    final override val client: OkHttpClient by lazy { network.client }
+    final override val client: OkHttpClient by lazy { network.sourceClient }
 
     internal override fun servesStreams(): Boolean = false
 

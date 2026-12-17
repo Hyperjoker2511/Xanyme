@@ -553,7 +553,11 @@ fun HomeScreen(
     loadUpcoming: suspend () -> List<Media>? = { AniListApi.upcomingDetailed(1, 12) },
     loadRecommendations: suspend () -> List<Media>? = { AniListApi.recommendationsDetailed(12) },
     loadGenre: suspend (String) -> List<Media>? = { g -> AniListApi.byGenreDetailed(g, 1, 12) },
-    loadMediaById: suspend (Int) -> Media? = { id -> AniListApi.mediaById(id) }
+    loadMediaById: suspend (Int) -> Media? = { id -> AniListApi.mediaById(id) },
+    // Batched CW enrichment (row 184). Nullable so existing
+    // tests injecting only loadMediaById keep their seam;
+    // production (MainActivity) passes AniListApi.mediaByIds.
+    loadMediaByIds: (suspend (List<Int>) -> Map<Int, Media>)? = null
 ) {
     // TV-class hardening: MainActivity decides isTv from the UI mode
     // alone, and some TV boxes (the Jio box is the primary target)
@@ -915,31 +919,70 @@ fun HomeScreen(
             progressRows = rows,
             dismissed = CwDismissals.load(context)
         )
-        val built = ArrayList<Pair<Media, CwEntry>>(picks.size)
-        for (pick in picks) {
-            val cached = cwMediaCache[pick.mediaId]
-            if (cached != null) {
-                built += cached to pick
-                continue
-            }
-            val fetched = try {
-                withTimeoutOrNull(CW_LOOKUP_TIMEOUT_MS) { loadMediaById(pick.mediaId) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
-            }
-            val media = fetched ?: pick.libraryEntry?.let { entry ->
+        fun localMedia(pick: CwEntry): Media? =
+            cwMediaCache[pick.mediaId] ?: pick.libraryEntry?.let { entry ->
                 Media(
                     id = entry.mediaId,
                     title = MediaTitle(english = entry.title),
                     coverImage = CoverImage(large = entry.coverUrl)
                 )
             }
-            if (media != null) {
-                cwMediaCache[pick.mediaId] = media
-                built += media to pick
+        // LOCAL-FIRST (row 184, CW slow): publish every card
+        // the local tables can already name RIGHT NOW, before
+        // any network lookup. Before this, the row waited on
+        // one sequential DETAILS fetch per card (5 s cap each)
+        // and TV/phone both showed skeleton/empty while the
+        // library already held title+cover for the cards.
+        // Progress-only picks have no local title; they join
+        // after enrichment below, never block the rest.
+        val localBuilt = picks.mapNotNull { pick ->
+            localMedia(pick)?.let { it to pick }
+        }
+        if (localBuilt.isNotEmpty() || picks.isEmpty()) {
+            continueItems = localBuilt
+            HomeStateCache.continueItems = localBuilt
+        }
+        // Enrich only the uncached ids, in ONE batched query
+        // when production wired it; the single-id seam (tests)
+        // still runs, but in parallel, never sequentially.
+        val missing = picks.map { it.mediaId }
+            .filter { it !in cwMediaCache }.distinct()
+        if (missing.isNotEmpty()) {
+            val fetched: Map<Int, Media> = try {
+                withTimeoutOrNull(CW_LOOKUP_TIMEOUT_MS) {
+                    val batch = loadMediaByIds
+                    if (batch != null) {
+                        batch(missing)
+                    } else {
+                        kotlinx.coroutines.coroutineScope {
+                            missing.map { id ->
+                                kotlinx.coroutines.async {
+                                    id to try {
+                                        loadMediaById(id)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        null
+                                    }
+                                }
+                            }.map { it.await() }
+                                .mapNotNull { (id, m) -> m?.let { id to it } }
+                                .toMap()
+                        }
+                    }
+                } ?: emptyMap()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyMap()
             }
+            // Only real fetched media enters the cache: a
+            // local fallback card must not poison it and
+            // block enrichment on the next emission.
+            cwMediaCache.putAll(fetched)
+        }
+        val built = picks.mapNotNull { pick ->
+            localMedia(pick)?.let { it to pick }
         }
         continueItems = built
         cwLoaded = true
@@ -1514,7 +1557,10 @@ internal object TvHomeSpec {
  *  lookups (1.17.6): the CW load runs its lookups one at a
  *  time, so the deadline is what bounds the whole row's
  *  settle time — at most ten lookups, each cut at this. */
-private const val CW_LOOKUP_TIMEOUT_MS = 5_000L
+// Whole-batch enrichment cap (row 184): local cards are
+// already published, so this only bounds how long the
+// richer art / progress-only cards may take to join.
+private const val CW_LOOKUP_TIMEOUT_MS = 8_000L
 
 internal object HomeLoads {
     const val KEY_UPCOMING = "upcoming"

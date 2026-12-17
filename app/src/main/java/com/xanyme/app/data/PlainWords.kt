@@ -44,6 +44,20 @@ fun plainReason(t: Throwable): String {
                 return "The secure connection to the site failed"
             name.contains("ConnectException") ->
                 return "Couldn't connect to the site"
+            // Row 184 plain errors: an AniSource whose
+            // fetchVideoList was never implemented, a dropped
+            // socket, a truncated answer — none of these may
+            // reach the viewer as a raw class name or a bare
+            // "Something went wrong".
+            name.contains("UnsupportedOperation") ||
+                name.contains("NotImplemented") ->
+                return "This source doesn't support playing this episode"
+            name.contains("SocketException") ||
+                name.contains("EOFException") ||
+                name.contains("InterruptedIOException") ->
+                return "The connection to the site broke"
+            name.contains("UnknownService") ->
+                return "The site sent an answer the app couldn't use"
             // A JSON parse failure (kotlinx): the site answered in a
             // shape the source's parser couldn't read — most often
             // an HTML page (a Cloudflare "Just a moment" challenge:
@@ -81,10 +95,10 @@ fun plainReason(t: Throwable): String {
         ) {
             return if (http != null) {
                 "The site put up a Cloudflare check (HTTP $http) — " +
-                    "the app can't pass it yet"
+                    "tap Unlock site on this source to pass it once"
             } else {
                 "The site put up a Cloudflare check — " +
-                    "the app can't pass it yet"
+                    "tap Unlock site on this source to pass it once"
             }
         }
         if (http != null) {

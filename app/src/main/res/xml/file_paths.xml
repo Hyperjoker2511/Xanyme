@@ -12,4 +12,9 @@
 -->
 <paths>
     <files-path name="downloads" path="downloads/" />
+    <!-- Row 184: subtitle files downloaded for an external
+         player (VLC cannot fetch remote subtitle URLs) live
+         in cacheDir/external-subs and are granted one exact
+         file at a time, same per-intent rule as downloads. -->
+    <cache-path name="external_subs" path="external-subs/" />
 </paths>

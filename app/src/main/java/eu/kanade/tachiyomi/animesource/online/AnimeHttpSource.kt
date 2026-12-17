@@ -43,7 +43,7 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     val headers: Headers by lazy { headersBuilder().build() }
 
-    open val client: OkHttpClient by lazy { network.client }
+    open val client: OkHttpClient by lazy { network.sourceClient }
 
     protected fun generateId(name: String, lang: String, versionId: Int): Long {
         val key = "${name.lowercase()}/$lang/$versionId"
@@ -186,7 +186,16 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
         return Request.Builder().url(httpUrlOrRaw(hoster.hosterUrl)).headers(headers).build()
     }
 
-    protected open fun videoListParse(response: Response, hoster: Hoster): List<Video> = emptyList()
+    protected open fun videoListParse(response: Response, hoster: Hoster): List<Video> =
+        // Parsed dispatch (row 184): a ParsedAnimeHttpSource
+        // overrides the SINGLE-response form below, never
+        // this hoster form. Defaulting this to emptyList()
+        // meant such a source fetched the hoster page, threw
+        // the response away, and returned no videos — every
+        // episode "No playable videos came back". Delegating
+        // here is the upstream shape: sources overriding
+        // this form still win, Parsed sources now parse.
+        videoListParse(response)
 
     /**
      * The single-response video list parse from the upstream API
@@ -213,7 +222,14 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     protected open fun List<Video>.sortVideos(): List<Video> = this
 
     @Deprecated("Use resolveVideo instead")
-    open suspend fun getVideoUrl(video: Video): String = video.videoUrl
+    open suspend fun getVideoUrl(video: Video): String {
+        if (video.videoUrl.isNotBlank()) return video.videoUrl
+        // Same Parsed dispatch: a source that leaves
+        // videoUrl blank and implements videoUrlParse
+        // expects the fetch+parse road, not "" back.
+        return client.newCall(videoUrlRequest(video))
+            .awaitSuccess().use { videoUrlParse(it) }
+    }
 
     @Deprecated("Use resolveVideo instead")
     protected open fun videoUrlRequest(video: Video): Request {

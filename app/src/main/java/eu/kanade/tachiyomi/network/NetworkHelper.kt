@@ -78,7 +78,14 @@ class NetworkHelper(context: Context) {
 
     private val appContext: Context = context.applicationContext
 
-    private val cookieJar = AndroidCookieJar(appContext)
+    /**
+     * The one cookie jar every extension client shares.
+     * Public so the WebView unlock (SourceWebUnlock) can
+     * import cookies earned solving a site's check and seed
+     * the unlock page with cookies already held — solve
+     * once in the WebView, reuse in extension HTTP.
+     */
+    val cookieJar = AndroidCookieJar(appContext)
 
     private val userAgentInterceptor = Interceptor { chain ->
         val request = chain.request()
@@ -159,10 +166,30 @@ class NetworkHelper(context: Context) {
     /**
      * Client for sources that ask for the Cloudflare variant. It shares
      * the cookie jar and cache with [client] (built from it), so session
-     * and clearance cookies carry over — but no WebView challenge solver
-     * is included, so a site that actively challenges will still fail.
+     * and clearance cookies carry over. The WebView unlock
+     * (SourceWebUnlock + WebUnlockPanel) is the solver: the viewer
+     * passes a site's check once in-app and the captured cookies land
+     * in this same jar, so both clients reuse them on every host of
+     * the site until the site expires them.
      */
-    val cloudflareClient: OkHttpClient = client.newBuilder().build()
+    /**
+     * Client for SOURCE calls (row 184, endless loading):
+     * same DNS/cookies/cache as [client], plus a hard
+     * callTimeout so one hung source request actually dies
+     * instead of holding its stage forever. The shared
+     * [client] deliberately has NO callTimeout — it carries
+     * playback and downloads, where a long call is the
+     * video itself. 45 s is generous for a catalogue/video
+     * page; the bridge's stage timeouts sit above it.
+     */
+    val sourceClient: OkHttpClient = client.newBuilder()
+        .callTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    // Source road too: same callTimeout bound as sourceClient.
+    val cloudflareClient: OkHttpClient = client.newBuilder()
+        .callTimeout(45, TimeUnit.SECONDS)
+        .build()
 
     init {
         @Suppress("DEPRECATION")

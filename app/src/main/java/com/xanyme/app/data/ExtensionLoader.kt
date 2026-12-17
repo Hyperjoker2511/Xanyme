@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -595,11 +596,12 @@ class SourceRateLimitedException(
 )
 
 /** 1.22.4: the site answered with a Cloudflare check, not a
- *  rate limit. Named plainly; passing it needs the WebView
- *  solver, which is a separate hard patch (not half-built). */
+ *  rate limit. Named plainly, with the door that passes it:
+ *  the WebView unlock (SourceWebUnlock) — solve once on the
+ *  site's own page, cookies reused by extension HTTP. */
 class SourceCloudflareChallengeException(code: Int) : Exception(
     "The site put up a Cloudflare check (HTTP $code) — " +
-        "the app can't pass it yet"
+        "tap Unlock site on this source to pass it once"
 )
 
 /**
@@ -927,16 +929,41 @@ object SourceRateGate {
 
 object ExtensionBridge {
 
+    /**
+     * Stage bound (row 184, source endless loading): every
+     * bridge call — the one choke point search/browse/
+     * details/episodes/videos all pass — is hard-bounded,
+     * so a source that hangs in its own code (own client,
+     * parse loop, sequential calls) fails with a plain
+     * timeout instead of spinning forever. Manual gets
+     * longer (a real 429 wait may ride inside); the
+     * source client's callTimeout kills the actual HTTP
+     * call underneath. Timeout surfaces as
+     * TimeoutException -> "The site took too long to
+     * answer" (PlainWords).
+     */
+    private suspend fun <T> bounded(
+        manual: Boolean,
+        manualMs: Long = 60_000L,
+        block: suspend () -> T
+    ): T = withTimeoutOrNull(if (manual) manualMs else 45_000L) {
+        block()
+    } ?: throw java.util.concurrent.TimeoutException(
+        "source stage timed out"
+    )
+
     /** Search a loaded source by title. Returns the matching shows. */
     suspend fun search(
         source: AnimeCatalogueSource,
         query: String,
         manual: Boolean = false
     ): List<SAnime> =
-        SourceRateGate.run(source, manual) {
-            withContext(Dispatchers.IO) {
-                val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
-                page.animes
+        bounded(manual) {
+            SourceRateGate.run(source, manual) {
+                withContext(Dispatchers.IO) {
+                    val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
+                    page.animes
+                }
             }
         }
 
@@ -947,8 +974,10 @@ object ExtensionBridge {
         source: AnimeCatalogueSource,
         manual: Boolean = false
     ): List<SAnime> =
-        SourceRateGate.run(source, manual) {
-            withContext(Dispatchers.IO) { source.getPopularAnime(1).animes }
+        bounded(manual) {
+            SourceRateGate.run(source, manual) {
+                withContext(Dispatchers.IO) { source.getPopularAnime(1).animes }
+            }
         }
 
     /** First page of a source's Latest catalogue (same fallback). */
@@ -956,8 +985,10 @@ object ExtensionBridge {
         source: AnimeCatalogueSource,
         manual: Boolean = false
     ): List<SAnime> =
-        SourceRateGate.run(source, manual) {
-            withContext(Dispatchers.IO) { source.getLatestUpdates(1).animes }
+        bounded(manual) {
+            SourceRateGate.run(source, manual) {
+                withContext(Dispatchers.IO) { source.getLatestUpdates(1).animes }
+            }
         }
 
     /**
@@ -978,13 +1009,15 @@ object ExtensionBridge {
         query: String?,
         latest: Boolean
     ): AnimesPage =
-        SourceRateGate.run(source, manual = true) {
-            withContext(Dispatchers.IO) {
-                when {
-                    !query.isNullOrBlank() ->
-                        source.getSearchAnime(page, query, source.getFilterList())
-                    latest -> source.getLatestUpdates(page)
-                    else -> source.getPopularAnime(page)
+        bounded(manual = true) {
+            SourceRateGate.run(source, manual = true) {
+                withContext(Dispatchers.IO) {
+                    when {
+                        !query.isNullOrBlank() ->
+                            source.getSearchAnime(page, query, source.getFilterList())
+                        latest -> source.getLatestUpdates(page)
+                        else -> source.getPopularAnime(page)
+                    }
                 }
             }
         }
@@ -997,8 +1030,10 @@ object ExtensionBridge {
         anime: SAnime,
         manual: Boolean = false
     ): List<SEpisode> =
-        SourceRateGate.run(source, manual) {
-            withContext(Dispatchers.IO) { source.getEpisodeList(anime) }
+        bounded(manual) {
+            SourceRateGate.run(source, manual) {
+                withContext(Dispatchers.IO) { source.getEpisodeList(anime) }
+            }
         }
 
     /** Episodes for a show (by its source URL). */
@@ -1014,6 +1049,7 @@ object ExtensionBridge {
         anime: SAnime,
         manual: Boolean = false
     ): SAnime =
+        bounded(manual) {
         SourceRateGate.run(source, manual) {
         withContext(Dispatchers.IO) {
             val detailed = source.getAnimeDetails(anime)
@@ -1024,6 +1060,7 @@ object ExtensionBridge {
             // next step (episodes) would build from an empty url.
             if (detailed.url.isBlank()) detailed.url = anime.url
             detailed
+        }
         }
         }
 
@@ -1081,9 +1118,10 @@ object ExtensionBridge {
         // Manual by default (the viewer's Play tap goes
         // straight through); prefetch, the self-test and
         // downloads pass manual = false and yield.
+        bounded(manual, manualMs = 100_000L) {
         SourceRateGate.run(source, manual) {
             val result = withContext(Dispatchers.IO) {
-                videosOnIo(source, episode)
+                videosOnIo(source, episode, manual)
             }
             // Record BEFORE any throw, so the all-failed path's
             // caller can still name every hoster that died.
@@ -1118,6 +1156,7 @@ object ExtensionBridge {
                 videos = result.videos
             )
         }
+        }
 
     private class VideosResult(
         val videos: List<Video>,
@@ -1127,12 +1166,20 @@ object ExtensionBridge {
 
     private suspend fun videosOnIo(
         source: AnimeCatalogueSource,
-        episode: SEpisode
+        episode: SEpisode,
+        manual: Boolean
     ): VideosResult {
         val hosters = source.getHosterList(episode)
         val out = mutableListOf<Video>()
         val dropped = mutableListOf<DroppedHoster>()
         var firstError: Throwable? = null
+        if (hosters.isEmpty()) {
+            // Plain, named failure instead of an empty list
+            // the caller can only call "no videos" (row 184).
+            firstError = IllegalStateException(
+                "This source gave no servers for this episode"
+            )
+        }
         for (hoster in hosters) {
             // A hoster that already carries its videos (the
             // NO_HOSTER_LIST shape old-style sources produce) is
@@ -1142,8 +1189,28 @@ object ExtensionBridge {
             // host's getVideoList now honours the carried list
             // too; the bridge checks first so the contract holds
             // whatever a source's own getVideoList does.
-            val vids = hoster.videoList ?: try {
-                source.getVideoList(hoster)
+            val carried = hoster.videoList?.takeIf { it.isNotEmpty() }
+            val vids = carried ?: try {
+                if (hoster.hosterName ==
+                    eu.kanade.tachiyomi.animesource.model.Hoster.NO_HOSTER_LIST
+                ) {
+                    // Empty AniSource/old-style hoster (row
+                    // 184): this shape means the videos were
+                    // supposed to ride in the object; there is
+                    // no URL to fetch and calling getVideoList
+                    // only throws scheme/unsupported noise.
+                    throw IllegalStateException(
+                        "This source gave no servers for this episode"
+                    )
+                }
+                // Per-hoster bound: one hung server must not
+                // eat the whole stage while later servers
+                // never get asked (row 184).
+                withTimeoutOrNull(if (manual) 40_000L else 25_000L) {
+                    source.getVideoList(hoster)
+                } ?: throw java.util.concurrent.TimeoutException(
+                    "server ${hoster.hosterName} timed out"
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1159,7 +1226,9 @@ object ExtensionBridge {
             for (v in vids) {
                 val resolved: Video = if (source is AnimeHttpSource) {
                     try {
-                        source.resolveVideo(v) ?: v
+                        withTimeoutOrNull(20_000L) {
+                            source.resolveVideo(v)
+                        } ?: v
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -1178,4 +1247,5 @@ object ExtensionBridge {
             firstError = firstError
         )
     }
+
 }

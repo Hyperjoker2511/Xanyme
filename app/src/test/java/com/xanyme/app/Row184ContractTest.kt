@@ -1,0 +1,93 @@
+package com.xanyme.app
+
+import com.xanyme.app.data.ExternalPlayer
+import com.xanyme.app.data.plainReason
+import com.xanyme.app.ui.tv.TvEnterIntent
+import com.xanyme.app.ui.tv.TvRailAction
+import com.xanyme.app.ui.tv.TvRailKey
+import com.xanyme.app.ui.tv.tvRailAction
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.net.SocketException
+
+/** Row 184: CW local-first/batched, VLC local subtitles,
+ *  source timeouts/plain errors, Parsed dispatch. Pure
+ *  seams only; device paths are owner phone+box proof. */
+class Row184ContractTest {
+
+    @Test fun downloadedSubtitleExtensionFromContent() {
+        // Extension-less URL serving SRT: content wins, or
+        // VLC picks the wrong parser and shows no cues.
+        assertEquals(
+            "srt",
+            ExternalPlayer.subtitleFileExtension(
+                "https://x.example/subs/en",
+                "1\n00:00:01,000 --> 00:00:02,000\nHello"
+            )
+        )
+        assertEquals(
+            "vtt",
+            ExternalPlayer.subtitleFileExtension(
+                "https://x.example/subs/en.srt",
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello"
+            )
+        )
+        assertEquals(
+            "ass",
+            ExternalPlayer.subtitleFileExtension(
+                "https://x.example/subs/en",
+                "[Script Info]\n[Events]\nDialogue: 0,0:00:01.00"
+            )
+        )
+        assertEquals(
+            "srt",
+            ExternalPlayer.subtitleFileExtension(
+                "https://x.example/subs/en.srt?token=1", "unknown"
+            )
+        )
+    }
+
+    @Test fun plainErrorsForEmptyHosterClass() {
+        assertEquals(
+            "This source doesn't support playing this episode",
+            plainReason(UnsupportedOperationException())
+        )
+        assertEquals(
+            "The connection to the site broke",
+            plainReason(SocketException("Connection reset"))
+        )
+        assertEquals(
+            "The site took too long to answer",
+            plainReason(
+                java.util.concurrent.TimeoutException(
+                    "source stage timed out"
+                )
+            )
+        )
+        // Our own named plain sentence passes through.
+        assertEquals(
+            "This source gave no servers for this episode",
+            plainReason(
+                IllegalStateException(
+                    "This source gave no servers for this episode"
+                )
+            )
+        )
+    }
+
+    @Test fun navHomeCentreFreshRightRestore() {
+        val routes = listOf("home", "search", "installed", "library")
+        assertEquals(
+            TvRailAction.EnterPage("home", TvEnterIntent.FRESH_TOP),
+            tvRailAction(routes, "home", 0, TvRailKey.CENTRE)
+        )
+        assertEquals(
+            TvRailAction.EnterPage("home", TvEnterIntent.RESTORE),
+            tvRailAction(routes, "home", 2, TvRailKey.RIGHT)
+        )
+        assertEquals(
+            TvRailAction.Navigate("home", armFreshTop = true),
+            tvRailAction(routes, "library", 0, TvRailKey.CENTRE)
+        )
+    }
+}

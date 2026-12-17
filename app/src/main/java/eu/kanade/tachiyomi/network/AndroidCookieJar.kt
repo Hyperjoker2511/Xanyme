@@ -8,10 +8,21 @@ import okhttp3.HttpUrl
 
 /**
  * Persistent [CookieJar] backed by SharedPreferences ("network_cookies").
- * Cookies are stored per host, serialized with [Cookie.toString] and
- * restored with [Cookie.parse]. Expired cookies are dropped on both
- * save and load; session cookies (no expiry) are persisted the same
- * way and come back as session cookies.
+ * Cookies are stored per cookie DOMAIN, serialized with
+ * [Cookie.toString] and restored with [Cookie.parse]. Expired
+ * cookies are dropped on both save and load; session cookies
+ * (no expiry) are persisted the same way and come back as
+ * session cookies.
+ *
+ * Generic-host rule (WebView unlock): a clearance cookie is
+ * usually set for the parent domain (Domain=.example.com)
+ * while the extension asks www.example.com, api.example.com
+ * or the bare host. Storage is therefore keyed by the
+ * cookie's own domain and a load walks the request host's
+ * parent suffixes, so one solved check is reused on every
+ * host of that site — not only the exact host that set it.
+ * Entries written by older builds (keyed by response host)
+ * are still found: the walk starts at the exact host.
  */
 class AndroidCookieJar(context: Context) : CookieJar {
 
@@ -19,45 +30,103 @@ class AndroidCookieJar(context: Context) : CookieJar {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
         val now = System.currentTimeMillis()
-        val host = url.host
         synchronized(prefs) {
-            val stored = loadStored(host)
-                .filter { it.expiresAt > now }
-                .toMutableList()
-            for (cookie in cookies) {
-                stored.removeAll { it.sameIdentityAs(cookie) }
-                if (cookie.expiresAt > now) {
-                    stored += cookie
+            // Group by the cookie's own domain: a Domain=
+            // parent cookie must be findable from every
+            // subdomain, and a host-only cookie only its host
+            // (Cookie.matches enforces that on load).
+            for ((domain, incoming) in cookies.groupBy { it.domain }) {
+                val stored = loadStored(domain)
+                    .filter { it.expiresAt > now }
+                    .toMutableList()
+                for (cookie in incoming) {
+                    stored.removeAll { it.sameIdentityAs(cookie) }
+                    if (cookie.expiresAt > now) {
+                        stored += cookie
+                    }
                 }
+                persist(domain, stored)
             }
-            persist(host, stored)
         }
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
-        val stored = loadStored(url.host)
-        val alive = stored.filter { it.expiresAt > now }
-        if (alive.size != stored.size) {
-            synchronized(prefs) { persist(url.host, alive) }
+        val byIdentity = LinkedHashMap<String, Cookie>()
+        for (key in domainKeysFor(url.host)) {
+            val stored = loadStored(key)
+            val alive = stored.filter { it.expiresAt > now }
+            if (alive.size != stored.size) {
+                synchronized(prefs) { persist(key, alive) }
+            }
+            for (cookie in alive) {
+                // First key wins: exact host before parents,
+                // so a host-specific cookie shadows a parent
+                // one of the same name/path.
+                byIdentity.putIfAbsent(cookie.identityKey(), cookie)
+            }
         }
-        return alive.filter { it.matches(url) }
+        return byIdentity.values.filter { it.matches(url) }
     }
 
-    private fun loadStored(host: String): List<Cookie> {
-        val raw = prefs.getStringSet(host, emptySet()).orEmpty()
+    /**
+     * Import a WebView `CookieManager` header ("a=b; c=d") for
+     * [url] into this jar, so cookies earned by solving a
+     * site's check in the unlock WebView are reused by every
+     * extension request on the shared client. CookieManager
+     * hands back name=value pairs only — no Domain/Path/
+     * Expires — so imported cookies are scoped to the site's
+     * registrable host (a leading "www." is folded to the
+     * parent, matching how clearance cookies are issued),
+     * path "/", secure on https, and kept for
+     * [IMPORT_TTL_MS]: the viewer solved the check once and
+     * asked the app to remember it. A cookie the site has
+     * since expired server-side is simply re-challenged and
+     * overwritten by the next unlock. Returns how many
+     * cookies were stored.
+     */
+    fun importCookieHeader(url: HttpUrl, header: String?): Int {
+        val pairs = parseCookieHeader(header)
+        if (pairs.isEmpty()) return 0
+        val domain = importDomainFor(url.host)
+        val expiresAt = System.currentTimeMillis() + IMPORT_TTL_MS
+        val cookies = pairs.mapNotNull { (name, value) ->
+            runCatching {
+                Cookie.Builder()
+                    .name(name)
+                    .value(value)
+                    .domain(domain)
+                    .path("/")
+                    .expiresAt(expiresAt)
+                    .apply { if (url.isHttps) secure() }
+                    .build()
+            }.getOrNull()
+        }
+        if (cookies.isEmpty()) return 0
+        saveFromResponse(url, cookies)
+        return cookies.size
+    }
+
+    /** Stored cookies that would ride a request to [url] —
+     *  used to seed the unlock WebView so a site already
+     *  unlocked in the jar opens unlocked there too. */
+    fun cookiesFor(url: HttpUrl): List<Cookie> = loadForRequest(url)
+
+    private fun loadStored(key: String): List<Cookie> {
+        val raw = prefs.getStringSet(key, emptySet()).orEmpty()
         if (raw.isEmpty()) return emptyList()
-        val url = HttpUrl.Builder().scheme("https").host(host).build()
+        val url = HttpUrl.Builder().scheme("https").host(key).build()
         return raw.mapNotNull { entry -> Cookie.parse(url, entry) }
     }
 
-    private fun persist(host: String, cookies: List<Cookie>) {
+    private fun persist(key: String, cookies: List<Cookie>) {
         val editor = prefs.edit()
         if (cookies.isEmpty()) {
-            editor.remove(host)
+            editor.remove(key)
         } else {
-            editor.putStringSet(host, cookies.map { it.toString() }.toSet())
+            editor.putStringSet(key, cookies.map { it.toString() }.toSet())
         }
         editor.apply()
     }
@@ -65,7 +134,73 @@ class AndroidCookieJar(context: Context) : CookieJar {
     private fun Cookie.sameIdentityAs(other: Cookie): Boolean =
         name == other.name && domain == other.domain && path == other.path
 
-    private companion object {
-        const val PREFS_NAME = "network_cookies"
+    private fun Cookie.identityKey(): String = "$name|$domain|$path"
+
+    companion object {
+        private const val PREFS_NAME = "network_cookies"
+
+        /** How long a WebView-captured cookie is remembered. */
+        const val IMPORT_TTL_MS = 30L * 24 * 60 * 60 * 1000
+
+        /**
+         * Storage keys to consult for [host]: the host itself,
+         * then each parent suffix down to two labels
+         * (www.api.example.com → api.example.com →
+         * example.com). Never a bare TLD, never empty.
+         */
+        internal fun domainKeysFor(host: String): List<String> {
+            val clean = host.trim().trim('.').lowercase()
+            if (clean.isEmpty()) return emptyList()
+            val labels = clean.split('.').filter { it.isNotEmpty() }
+            if (labels.size <= 2) return listOf(clean)
+            return (0..labels.size - 2).map { i ->
+                labels.drop(i).joinToString(".")
+            }
+        }
+
+        /**
+         * Domain an imported WebView cookie is scoped to:
+         * the host with a leading "www." folded away, so a
+         * check solved on www.example.com also unlocks
+         * example.com (and the reverse, via domain-cookie
+         * matching). Any other host is kept whole — folding
+         * api.example.com to example.com would widen a
+         * cookie the site may have meant for one host.
+         */
+        internal fun importDomainFor(host: String): String {
+            val clean = host.trim().trim('.').lowercase()
+            return if (clean.startsWith("www.") &&
+                clean.count { it == '.' } >= 2
+            ) {
+                clean.removePrefix("www.")
+            } else {
+                clean
+            }
+        }
+
+        /**
+         * Parse a CookieManager header into name/value pairs.
+         * Values may contain '=' (base64 padding, tokens);
+         * only the first '=' splits. Blank names, attribute
+         * fragments without '=', and duplicates (last wins,
+         * as a browser would send the newest) are handled.
+         */
+        internal fun parseCookieHeader(
+            header: String?
+        ): List<Pair<String, String>> {
+            if (header.isNullOrBlank()) return emptyList()
+            val byName = LinkedHashMap<String, String>()
+            for (part in header.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val name = part.substring(0, eq).trim()
+                val value = part.substring(eq + 1).trim()
+                if (name.isEmpty() || name.any { it.isWhitespace() }) {
+                    continue
+                }
+                byName[name] = value
+            }
+            return byName.entries.map { it.key to it.value }
+        }
     }
 }

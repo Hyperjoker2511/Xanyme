@@ -452,6 +452,15 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
+                    // WebView unlock for blocked sources:
+                    // solve a site's Cloudflare/gateway check
+                    // once, cookies reused by extension HTTP
+                    // (SourceWebUnlock). Root-mounted so any
+                    // screen — Sources row, source browse
+                    // error — can ask for it.
+                    com.xanyme.app.ui.screens.WebUnlockOverlay(
+                        isTv = remember { isTv() }
+                    )
                     // The cold-launch branded moment (1.7.0): an
                     // overlay on the first composition — the app
                     // composes and loads underneath it, and the
@@ -831,6 +840,11 @@ fun XanymeApp(db: AppDatabase) {
                             navController.navigate(
                                 "browse?genre=${android.net.Uri.encode(genre)}"
                             )
+                        },
+                        // Row 184: CW enrichment is one batched
+                        // AniList query, local cards first.
+                        loadMediaByIds = { ids ->
+                            com.xanyme.app.data.AniListApi.mediaByIds(ids)
                         }
                     )
                 }

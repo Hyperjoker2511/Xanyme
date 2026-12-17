@@ -639,6 +639,42 @@ object AniListApi {
         }.getOrNull()
     }
 
+    /**
+     * Batched card media for many ids in ONE query per chunk
+     * of 50 (row 184, CW slow): Continue Watching used to call
+     * [mediaById] — the full DETAILS payload — once per card,
+     * sequentially, before publishing anything, so ten cards
+     * on a slow link held the row (and its skeleton) for tens
+     * of seconds. Cards need only [MEDIA_FIELDS]. A failed
+     * chunk is simply absent from the map: the caller keeps
+     * its local title/cover card, never drops it.
+     */
+    suspend fun mediaByIds(ids: List<Int>): Map<Int, Media> {
+        val wanted = ids.filter { it > 0 }.distinct()
+        if (wanted.isEmpty()) return emptyMap()
+        val out = mutableMapOf<Int, Media>()
+        for (chunk in wanted.chunked(50)) {
+            val q = """query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}ids: [Int]) {
+                Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                    media(id_in: ${'$'}ids, type: ANIME) { $MEDIA_FIELDS }
+                }
+            }"""
+            val res = runCatching {
+                AniListRateGate.shared.acquire()
+                service.query(
+                    GraphQlRequest(
+                        q,
+                        mapOf("page" to 1, "perPage" to 50, "ids" to chunk)
+                    )
+                )
+            }.onFailure { notePublicFailure(it) }.getOrNull()
+            for (m in res?.data?.Page?.media.orEmpty()) {
+                out[m.id] = m
+            }
+        }
+        return out
+    }
+
     // The most neighbours one chain walk will fetch (1.17.11).
     // Season chains are short; the cap only bites on pathological
     // graphs, and a capped walk still returns everything it found.

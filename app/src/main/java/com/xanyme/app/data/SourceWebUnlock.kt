@@ -1,0 +1,266 @@
+package com.xanyme.app.data
+
+import android.webkit.CookieManager
+import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+/**
+ * WebView unlock for blocked sources (the Cloudflare /
+ * gateway solver): solve a site's check ONCE in an in-app
+ * WebView, capture the cookies it earned, and reuse them in
+ * extension HTTP through the shared [NetworkHelper] cookie
+ * jar — the same jar `network.client` and
+ * `network.cloudflareClient` already carry, so no extension
+ * change is needed and any host works, not one named site.
+ *
+ * Shape: a tiny bus like QrPairingBus. Any screen calls
+ * [request]; the overlay mounted at the app root
+ * (WebUnlockPanel) shows the site; on solve/Done the panel
+ * captures cookies for every host the WebView visited (a
+ * gateway may bounce www → bare → a check host and back)
+ * and calls [complete], which screens observing [completed]
+ * use to retry the load that was blocked.
+ *
+ * Why the capture matters: Cloudflare's cf_clearance is
+ * bound to the browser fingerprint + User-Agent + IP that
+ * earned it. The panel therefore runs with the SAME default
+ * User-Agent extension requests carry
+ * ([NetworkHelper.defaultUserAgentProvider]); a source that
+ * overrides its own UA per request may still be challenged
+ * — that is named in the panel's plain words, not hidden.
+ */
+object SourceWebUnlock {
+
+    data class UnlockRequest(
+        val sourceId: Long,
+        val sourceName: String,
+        /** Page the WebView opens — the source's home/base. */
+        val url: String,
+        val host: String
+    )
+
+    /** A finished unlock: which source, how many cookies
+     *  were captured, and a nonce so a second unlock of the
+     *  same source still retriggers observers. */
+    data class UnlockDone(
+        val sourceId: Long,
+        val sourceName: String,
+        val cookieCount: Int,
+        val nonce: Long
+    )
+
+    private val _pending = MutableStateFlow<UnlockRequest?>(null)
+    val pending: StateFlow<UnlockRequest?> = _pending.asStateFlow()
+
+    private val _completed = MutableStateFlow<UnlockDone?>(null)
+    val completed: StateFlow<UnlockDone?> = _completed.asStateFlow()
+
+    private var nonce = 0L
+
+    /** Ask for the unlock overlay for [source]. Returns
+     *  false when the source has no web address to open
+     *  (not an HTTP source, or a blank/garbled base URL) —
+     *  the caller then simply does not offer the door. */
+    fun request(source: AnimeCatalogueSource): Boolean {
+        val url = unlockUrlFor(source) ?: return false
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        _pending.value = UnlockRequest(
+            sourceId = source.id,
+            sourceName = source.name,
+            url = url,
+            host = parsed.host
+        )
+        return true
+    }
+
+    /** Close the overlay without marking an unlock done
+     *  (cookies captured along the way are still kept —
+     *  the panel captures before calling this). */
+    fun dismiss() {
+        _pending.value = null
+    }
+
+    /** The viewer solved the check (or tapped Done):
+     *  record it so blocked screens retry, close overlay. */
+    fun complete(request: UnlockRequest, cookieCount: Int) {
+        nonce++
+        _completed.value = UnlockDone(
+            sourceId = request.sourceId,
+            sourceName = request.sourceName,
+            cookieCount = cookieCount,
+            nonce = nonce
+        )
+        if (_pending.value == request) _pending.value = null
+    }
+
+    /** The page to open for [source]: its home URL when it
+     *  declares one, else its base URL, normalized. Null
+     *  when there is nothing web-shaped to open. */
+    fun unlockUrlFor(source: AnimeCatalogueSource): String? {
+        val http = source as? AnimeHttpSource ?: return null
+        val raw = runCatching { http.getHomeUrl() }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: runCatching { http.baseUrl }.getOrNull()
+        return normalizeUnlockUrl(raw)
+    }
+
+    /**
+     * Normalize a source-declared address into an openable
+     * http(s) URL: schemeless hosts gain https://, anything
+     * that is not http/https with a real host is refused
+     * (a source must not be able to aim the unlock WebView
+     * at file://, intent:// or a bare path).
+     */
+    internal fun normalizeUnlockUrl(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val candidate = when {
+            trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true) ->
+                trimmed
+            // Some other scheme (file:, javascript:, intent:)
+            // is refused, never "fixed" into https.
+            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(trimmed) ->
+                return null
+            else -> "https://$trimmed"
+        }
+        val parsed = candidate.toHttpUrlOrNull() ?: return null
+        if (parsed.host.isBlank() || !parsed.host.contains('.')) {
+            return null
+        }
+        return parsed.toString()
+    }
+
+    /**
+     * Cookie names that mean "the check was passed" when
+     * they appear with a value: Cloudflare clearance and
+     * DDoS-Guard's pair. Other gateways (age gates, login
+     * walls, Sucuri-style) have no universal cookie name —
+     * those finish on the viewer's Done tap, which captures
+     * whatever the site set.
+     */
+    private val CLEARANCE_COOKIES = setOf(
+        "cf_clearance", "__ddg1_", "__ddg2_", "__ddg10_"
+    )
+
+    /** True when [cookieHeader] (CookieManager shape)
+     *  carries a known clearance cookie with a value. */
+    internal fun hasClearance(cookieHeader: String?): Boolean {
+        if (cookieHeader.isNullOrBlank()) return false
+        return cookieHeader.split(';').any { part ->
+            val eq = part.indexOf('=')
+            eq > 0 &&
+                part.substring(0, eq).trim().lowercase() in
+                CLEARANCE_COOKIES &&
+                part.substring(eq + 1).trim().isNotEmpty()
+        }
+    }
+
+    /**
+     * True while the WebView is still showing a check page
+     * rather than the site: Cloudflare's interstitial title
+     * / challenge path, or a generic "checking your
+     * browser" title. Clearance cookies can land a beat
+     * before the redirect off the check page — completing
+     * then would close the overlay mid-bounce and lose the
+     * cookies the landing page sets.
+     */
+    internal fun isChallengePage(url: String?, title: String?): Boolean {
+        val u = url.orEmpty().lowercase()
+        if (u.contains("/cdn-cgi/challenge") ||
+            u.contains("__cf_chl") ||
+            u.contains("/.well-known/ddos-guard")
+        ) {
+            return true
+        }
+        val t = title.orEmpty().trim().lowercase()
+        return t == "just a moment..." ||
+            t.startsWith("just a moment") ||
+            t.contains("checking your browser") ||
+            t.contains("attention required") ||
+            t.contains("verify you are human")
+    }
+
+    /**
+     * Host spellings worth probing for cookies when the
+     * check was solved on [url]: the host itself and its
+     * www/bare twin. CookieManager answers per URL and a
+     * Domain=.example.com cookie is returned for both —
+     * probing both spellings is what makes the capture
+     * generic instead of exact-host lucky.
+     */
+    internal fun hostVariants(url: String): List<String> {
+        val parsed = url.toHttpUrlOrNull() ?: return emptyList()
+        val host = parsed.host
+        val twin = if (host.startsWith("www.")) {
+            host.removePrefix("www.")
+        } else {
+            "www.$host"
+        }
+        return listOf(host, twin).distinct().map { h ->
+            HttpUrl.Builder()
+                .scheme(parsed.scheme)
+                .host(h)
+                .build()
+                .toString()
+        }
+    }
+
+    /**
+     * Capture the WebView's cookies for every URL in [urls]
+     * (plus each one's www/bare twin) into the shared
+     * extension cookie jar. Returns the total stored.
+     * Main-thread friendly: CookieManager reads are cheap
+     * and the jar write is a small SharedPreferences edit.
+     */
+    fun captureCookies(urls: Collection<String>): Int {
+        val jar = runCatching { NetworkHelper.get().cookieJar }
+            .getOrNull() ?: return 0
+        val manager = runCatching { CookieManager.getInstance() }
+            .getOrNull() ?: return 0
+        var stored = 0
+        val probes = LinkedHashSet<String>()
+        for (url in urls) {
+            probes += url
+            probes += hostVariants(url)
+        }
+        for (probe in probes) {
+            val parsed = probe.toHttpUrlOrNull() ?: continue
+            val header = runCatching { manager.getCookie(probe) }
+                .getOrNull()
+            stored += jar.importCookieHeader(parsed, header)
+        }
+        runCatching { manager.flush() }
+        return stored
+    }
+
+    /**
+     * Seed the WebView with cookies the jar already holds
+     * for [url], so re-opening the unlock for a site solved
+     * earlier (or logged into through extension HTTP) does
+     * not start from a blank browser.
+     */
+    fun seedWebViewCookies(url: String) {
+        val parsed = url.toHttpUrlOrNull() ?: return
+        val jar = runCatching { NetworkHelper.get().cookieJar }
+            .getOrNull() ?: return
+        val manager = runCatching { CookieManager.getInstance() }
+            .getOrNull() ?: return
+        for (cookie in jar.cookiesFor(parsed)) {
+            // CookieManager wants a Set-Cookie shaped value;
+            // name=value + Domain/Path is enough for it to
+            // file the cookie where getCookie will find it.
+            val value = "${cookie.name}=${cookie.value}" +
+                "; Domain=${cookie.domain}; Path=${cookie.path}" +
+                if (cookie.secure) "; Secure" else ""
+            runCatching { manager.setCookie(url, value) }
+        }
+        runCatching { manager.flush() }
+    }
+}

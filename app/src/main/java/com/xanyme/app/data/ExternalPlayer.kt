@@ -6,7 +6,12 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * External player support: the viewer's player choice
@@ -83,7 +88,10 @@ object ExternalPlayer {
         data class Ready(
             val intent: Intent,
             /** True when credential headers were held back. */
-            val droppedSensitiveHeaders: Boolean = false
+            val droppedSensitiveHeaders: Boolean = false,
+            /** Subtitle files downloaded + granted locally
+             *  (row 184); 0 = remote URLs / none rode along. */
+            val localSubtitles: Int = 0
         ) : Launch
 
         /** Cannot hand off; [message] is viewer-plain. */
@@ -138,6 +146,162 @@ object ExternalPlayer {
             headers = headers.kept
         )
         return Launch.Ready(intent, headers.droppedSensitive)
+    }
+
+    /**
+     * Stream road with LOCAL subtitles (row 184, VLC): VLC
+     * does not fetch a remote http subtitle from
+     * "subtitles_location" (and could not send the source's
+     * Referer/UA headers if it tried), so soft subs simply
+     * never appeared there. Download each subtitle file
+     * ourselves — with the link's headers, exactly as the
+     * internal player fetches it — into cacheDir/external-subs,
+     * grant those exact files through FileProvider + ClipData,
+     * and hand the other player content URIs it can actually
+     * read. A subtitle that fails to download falls back to
+     * its remote URL (MX/mpv may still fetch it); the video
+     * handoff itself never fails over a subtitle.
+     */
+    suspend fun prepareStreamIntent(
+        context: Context,
+        link: VideoLink,
+        title: String,
+        resumeMs: Long,
+        preferredSubLang: String
+    ): Launch {
+        val url = link.url.trim()
+        if (!url.startsWith("http://", ignoreCase = true) &&
+            !url.startsWith("https://", ignoreCase = true)
+        ) {
+            return Launch.Blocked(
+                "This episode can't be opened in another player."
+            )
+        }
+        val remoteSubs = link.subtitleUrls
+            .filter { (_, subUrl) ->
+                subUrl.startsWith("http://", ignoreCase = true) ||
+                    subUrl.startsWith("https://", ignoreCase = true)
+            }
+            .distinctBy { it.second }
+        val localSubs = if (remoteSubs.isEmpty()) {
+            emptyList()
+        } else {
+            downloadSubtitles(context, remoteSubs, link.headers)
+        }
+        val localByUrl = localSubs.toMap()
+        val subs = remoteSubs.map { (lang, subUrl) ->
+            lang to (localByUrl[subUrl] ?: Uri.parse(subUrl))
+        }
+        val headers = shareableHeaders(link.headers)
+        val intent = baseIntent(
+            data = Uri.parse(url),
+            mime = mimeForName(Uri.parse(url).path ?: url),
+            title = title,
+            resumeMs = resumeMs,
+            subs = subs,
+            enableIndex = preferredSubtitleIndex(
+                subs.map { it.first }, preferredSubLang
+            ),
+            headers = headers.kept
+        )
+        val granted = subs.map { it.second }
+            .filter { it.scheme == "content" }
+        if (granted.isNotEmpty()) {
+            // Name every granted file in ClipData: a chooser
+            // pick otherwise receives only the data URI's
+            // grant and the subtitles silently fail there.
+            val clip = ClipData(
+                title.ifBlank { "Xanyme episode" },
+                arrayOf(mimeForName(Uri.parse(url).path ?: url)),
+                ClipData.Item(Uri.parse(url))
+            )
+            granted.forEach { clip.addItem(ClipData.Item(it)) }
+            intent.clipData = clip
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Launch.Ready(
+            intent, headers.droppedSensitive,
+            localSubtitles = granted.size
+        )
+    }
+
+    /** Download subtitle files to cache; returns
+     *  (remoteUrl -> granted content Uri) for the ones that
+     *  landed. Bounded: 15 s per file, 5 MB cap, old files
+     *  pruned. Headers ride OUR request only — they are
+     *  never written into the intent (see shareableHeaders). */
+    private suspend fun downloadSubtitles(
+        context: Context,
+        subs: List<Pair<String, String>>,
+        headers: Map<String, String>
+    ): List<Pair<String, Uri>> = withContext(Dispatchers.IO) {
+        val dir = File(
+            context.applicationContext.cacheDir, "external-subs"
+        ).apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+        dir.listFiles()?.forEach { f ->
+            if (f.lastModified() < cutoff) runCatching { f.delete() }
+        }
+        val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
+            .client.newBuilder()
+            .cache(null)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build()
+        val out = mutableListOf<Pair<String, Uri>>()
+        for ((index, pair) in subs.withIndex()) {
+            val (lang, subUrl) = pair
+            try {
+                val request = Request.Builder().url(subUrl).apply {
+                    for ((name, value) in headers) {
+                        val n = name.trim()
+                        val v = value.trim()
+                        if (n.isNotEmpty() && v.isNotEmpty() &&
+                            n.all { it.isLetterOrDigit() || it == '-' || it == '_' } &&
+                            v.none { it == '\r' || it == '\n' }
+                        ) {
+                            header(n, v)
+                        }
+                    }
+                }.build()
+                client.newCall(request).execute().use { res ->
+                    if (!res.isSuccessful) return@use
+                    val bytes = res.body?.bytes() ?: return@use
+                    if (bytes.isEmpty() || bytes.size > 5 * 1024 * 1024) {
+                        return@use
+                    }
+                    val head = bytes.take(4096)
+                        .toByteArray().toString(Charsets.UTF_8)
+                    // An HTML/JSON error page is not subtitles;
+                    // handing VLC that file is worse than the
+                    // remote URL fallback.
+                    val trimmed = head.trimStart(
+                        '\uFEFF', ' ', '\t', '\r', '\n'
+                    ).lowercase()
+                    if (trimmed.startsWith("<!doctype html") ||
+                        trimmed.startsWith("<html") ||
+                        trimmed.startsWith("{\"")
+                    ) {
+                        return@use
+                    }
+                    val ext = subtitleFileExtension(subUrl, head)
+                    val safeLang = lang
+                        .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                        .ifBlank { "sub" }
+                    val stamp = Integer.toHexString(subUrl.hashCode())
+                    val file = File(dir, "sub-$index-$safeLang-$stamp.$ext")
+                    file.writeBytes(bytes)
+                    val uri = FileProvider.getUriForFile(
+                        context, AUTHORITY, file
+                    )
+                    out += subUrl to uri
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Best effort per file: remote URL fallback.
+            }
+        }
+        out
     }
 
     /**
@@ -310,6 +474,33 @@ object ExternalPlayer {
     private val SUBTITLE_EXTS = setOf(
         "srt", "vtt", "ass", "ssa", "sub", "ttml", "dfxp"
     )
+
+    /**
+     * Extension for a downloaded subtitle file: the CONTENT
+     * decides first (VLC picks its parser by extension, and
+     * extension-less URLs commonly serve SRT/ASS — the same
+     * stated-no-cues class as row 177), then the URL's own
+     * extension, then WebVTT.
+     */
+    internal fun subtitleFileExtension(url: String, head: String): String {
+        val h = head.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        val lower = h.lowercase()
+        when {
+            lower.startsWith("webvtt") -> return "vtt"
+            lower.contains("[script info]") ||
+                (lower.contains("[events]") && lower.contains("dialogue:")) ->
+                return "ass"
+            lower.startsWith("<?xml") || lower.startsWith("<tt") ->
+                return "ttml"
+            Regex("""\d{1,2}:\d{2}:\d{2},\d{3}\s*-->""")
+                .containsMatchIn(h) -> return "srt"
+            Regex("""(\d{1,2}:)?\d{2}:\d{2}\.\d{3}\s*-->""")
+                .containsMatchIn(h) -> return "vtt"
+        }
+        val path = url.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('.', "").lowercase()
+        return if (ext in SUBTITLE_EXTS) ext else "vtt"
+    }
 
     private fun localFile(url: String): File? {
         val uri = Uri.parse(url.trim())

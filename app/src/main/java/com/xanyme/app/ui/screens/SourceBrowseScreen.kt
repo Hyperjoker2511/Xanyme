@@ -497,6 +497,28 @@ fun SourceBrowseScreen(
     // (Re)load the first page whenever the tab or the search changes.
     LaunchedEffect(tab, activeQuery) { loadPage(1, true) }
 
+    // WebView unlock: when this source's check was just
+    // passed in the overlay, retry the blocked load by
+    // itself — the viewer solved it to see this page, not
+    // to hunt for Retry. The nonce guard keeps an unlock
+    // finished on an earlier visit from re-firing here.
+    val unlockDone by com.xanyme.app.data.SourceWebUnlock
+        .completed.collectAsState()
+    var handledUnlockNonce by remember {
+        mutableStateOf(unlockDone?.nonce ?: 0L)
+    }
+    LaunchedEffect(unlockDone) {
+        val done = unlockDone ?: return@LaunchedEffect
+        if (done.sourceId == source.id &&
+            done.nonce != handledUnlockNonce
+        ) {
+            handledUnlockNonce = done.nonce
+            if (loadError != null || items.isEmpty()) {
+                loadPage(1, true)
+            }
+        }
+    }
+
     // Infinite scroll: load the next page near the end of the grid.
     LaunchedEffect(gridState) {
         snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
@@ -553,7 +575,27 @@ fun SourceBrowseScreen(
                         fontWeight = FontWeight.Medium
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = { scope.launch { loadPage(1, true) } }) { Text("Retry") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { scope.launch { loadPage(1, true) } }) { Text("Retry") }
+                        // A blocked source (Cloudflare check,
+                        // gateway wall) is passed on the
+                        // site's own page, once; the cookies
+                        // are reused here and this page
+                        // retries itself when done.
+                        if (com.xanyme.app.data.SourceWebUnlock
+                                .unlockUrlFor(source) != null
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    com.xanyme.app.data.SourceWebUnlock
+                                        .request(source)
+                                },
+                                modifier = Modifier.tvFocus(
+                                    isTv, RoundedCornerShape(24.dp)
+                                )
+                            ) { Text("Unlock site") }
+                        }
+                    }
                 }
             }
             items.isEmpty() -> {

@@ -4286,6 +4286,13 @@ private fun PlayerCore(
         mutableLongStateOf(0L)
     }
     var externalDroppedHeaders by remember { mutableStateOf(false) }
+    // Row 184: subtitle download for the handoff is in
+    // flight (double-tap must not launch twice), and the
+    // internal player was STOPPED for the handoff (pause
+    // alone kept buffering/decoding behind VLC — the lag),
+    // so a return/blocked road must re-prepare the link.
+    var externalPreparing by remember { mutableStateOf(false) }
+    var externalStoppedInternal by remember { mutableStateOf(false) }
     // Buffered-ahead position for the seek bar's middle segment
     // (1.15.0, C-B8): the ticker keeps it beside positionMs.
     var bufferedMs by remember { mutableLongStateOf(0L) }
@@ -6940,9 +6947,31 @@ private fun PlayerCore(
         // leaving now does not save the old place back over
         // the finish, and Play does not replay mid-episode.
         if (dur > 1_000L) {
-            exoPlayer.seekTo(dur - 1_000L)
-            positionMs = dur - 1_000L
+            parkInternalAt(dur - 1_000L)
+        } else if (externalStoppedInternal) {
+            parkInternalAt(positionMs.coerceAtLeast(0L))
         }
+    }
+
+    /**
+     * Park the internal player paused at [ms] after an
+     * external handoff. The internal player was STOPPED for
+     * the handoff (row 184: pause kept it buffering behind
+     * VLC), and a stopped player ignores seek/play — so the
+     * current link is re-prepared at the place, paused.
+     * Without a stop this is the plain seek it always was.
+     */
+    fun parkInternalAt(ms: Long) {
+        positionMs = ms
+        if (externalStoppedInternal) {
+            externalStoppedInternal = false
+            val link = videos.getOrNull(currentIndex)
+            if (link != null) {
+                prepare(link, ms.coerceAtLeast(0L), play = false)
+                return
+            }
+        }
+        exoPlayer.seekTo(ms)
     }
 
     /**
@@ -6991,8 +7020,7 @@ private fun PlayerCore(
                 } else {
                     pos
                 }
-                exoPlayer.seekTo(parkMs)
-                positionMs = parkMs
+                parkInternalAt(parkMs)
                 scope.launch { persist(pos, dur) }
                 playerNote = if (
                     dur > 0L && pos.toDouble() / dur.toDouble() >= 0.92
@@ -7008,15 +7036,25 @@ private fun PlayerCore(
             returned != null -> {
                 // The other player reported the start (or a
                 // duration only): the saved place stands.
+                // Re-prepare if stopped, at the saved place.
+                if (externalStoppedInternal) {
+                    parkInternalAt(positionMs.coerceAtLeast(0L))
+                }
                 playerNote = "The other player reported the " +
                     "start, so your saved place was kept.$headerNote"
             }
             elapsedMs >= 30_000L -> {
                 // Watched a while, but the other player told
                 // Xanyme nothing — ask, never guess.
+                if (externalStoppedInternal) {
+                    parkInternalAt(positionMs.coerceAtLeast(0L))
+                }
                 externalReturnAskOpen = true
             }
             else -> {
+                if (externalStoppedInternal) {
+                    parkInternalAt(positionMs.coerceAtLeast(0L))
+                }
                 playerNote = "Back in Xanyme — press play to " +
                     "watch here.$headerNote"
             }
@@ -7045,10 +7083,24 @@ private fun PlayerCore(
      * instead of leaving a dead paused screen.
      */
     fun launchExternalPlayer(fromStart: Boolean) {
+        if (externalPreparing) return
         val link = videos.getOrNull(currentIndex)
         val wasPlaying = exoPlayer.playWhenReady
+        val resumeMs = if (fromStart) {
+            maxOf(pendingSeekMs, startAtMs ?: 0L)
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        }
         fun blocked(message: String) {
-            exoPlayer.pause()
+            // Stopped for the handoff: re-prepare paused at
+            // the resume place so "Play in Xanyme" works —
+            // a stopped player ignores play/seek (row 184).
+            if (externalStoppedInternal && link != null) {
+                externalStoppedInternal = false
+                prepare(link, resumeMs, play = false)
+            } else {
+                exoPlayer.pause()
+            }
             settingsOpen = false
             externalMessage = message
             externalMessagePlaysInternal = fromStart || wasPlaying
@@ -7070,11 +7122,6 @@ private fun PlayerCore(
                     "will play here in Xanyme."
             )
             return
-        }
-        val resumeMs = if (fromStart) {
-            maxOf(pendingSeekMs, startAtMs ?: 0L)
-        } else {
-            exoPlayer.currentPosition.coerceAtLeast(0L)
         }
         val displayTitle = if (title.isNotBlank()) {
             "$title — $episodeLabel"
@@ -7100,38 +7147,66 @@ private fun PlayerCore(
                 playbackIntent?.subtitleLang ?: prefSubLang
             else -> prefSubLang
         }
-        val launch = if (localMode) {
-            ExternalPlayer.localIntent(
-                context, externalLink, displayTitle,
-                resumeMs, externalSubLang
-            )
-        } else {
-            ExternalPlayer.streamIntent(
-                externalLink, displayTitle,
-                resumeMs, externalSubLang
-            )
+        // STOP the internal player before anything else
+        // (row 184): pause alone kept it buffering and
+        // holding the decoder behind VLC — the lag while
+        // the other player played. The return/blocked
+        // roads re-prepare the link at the place.
+        positionMs = resumeMs
+        exoPlayer.stop()
+        externalStoppedInternal = true
+        settingsOpen = false
+        controlsVisible = true
+        if (!localMode && externalLink.subtitleUrls.isNotEmpty()) {
+            playerNote =
+                "Preparing subtitles for the other player…"
         }
-        when (launch) {
-            is ExternalPlayer.Launch.Blocked ->
-                blocked(launch.message)
-            is ExternalPlayer.Launch.Ready -> {
-                externalDroppedHeaders =
-                    launch.droppedSensitiveHeaders
-                externalLaunchedAtMs =
-                    android.os.SystemClock.elapsedRealtime()
-                externalAwaitingReturn = true
-                exoPlayer.pause()
-                settingsOpen = false
-                controlsVisible = true
-                try {
-                    externalLauncher.launch(launch.intent)
-                } catch (t: Throwable) {
-                    externalAwaitingReturn = false
-                    blocked(
-                        "No other video player app found on " +
-                            "this device. It will play here " +
-                            "in Xanyme."
+        externalPreparing = true
+        scope.launch {
+            val launch = try {
+                if (localMode) {
+                    ExternalPlayer.localIntent(
+                        context, externalLink, displayTitle,
+                        resumeMs, externalSubLang
                     )
+                } else {
+                    // Downloads + grants the subtitle files
+                    // locally: VLC cannot fetch remote
+                    // subtitle URLs (row 184).
+                    ExternalPlayer.prepareStreamIntent(
+                        context, externalLink, displayTitle,
+                        resumeMs, externalSubLang
+                    )
+                }
+            } catch (e: CancellationException) {
+                externalPreparing = false
+                throw e
+            } catch (t: Throwable) {
+                ExternalPlayer.Launch.Blocked(
+                    "This episode can't be opened in another " +
+                        "player. It will play here in Xanyme."
+                )
+            }
+            externalPreparing = false
+            when (launch) {
+                is ExternalPlayer.Launch.Blocked ->
+                    blocked(launch.message)
+                is ExternalPlayer.Launch.Ready -> {
+                    externalDroppedHeaders =
+                        launch.droppedSensitiveHeaders
+                    externalLaunchedAtMs =
+                        android.os.SystemClock.elapsedRealtime()
+                    externalAwaitingReturn = true
+                    try {
+                        externalLauncher.launch(launch.intent)
+                    } catch (t: Throwable) {
+                        externalAwaitingReturn = false
+                        blocked(
+                            "No other video player app found on " +
+                                "this device. It will play here " +
+                                "in Xanyme."
+                        )
+                    }
                 }
             }
         }
