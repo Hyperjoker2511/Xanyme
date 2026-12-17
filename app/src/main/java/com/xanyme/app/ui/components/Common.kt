@@ -1224,8 +1224,8 @@ class FocusGate {
      */
     fun tryRequestFocus(): Boolean {
         if (!isAttached) return false
-        return runCatching { requester.requestFocus() }
-            .getOrDefault(false)
+        runCatching { requester.requestFocus() }
+        return focusedFlow.value
     }
 
     /**
