@@ -258,7 +258,7 @@ object ExternalPlayer {
             }
             val sniffedPlaylist =
                 sniffed == ExternalStreamProxy.SniffKind.HLS
-            if (sniffedPlaylist) mime = "application/x-mpegURL"
+            if (sniffedPlaylist) mime = "application/x-mpegurl"
             val proxyUrl = withContext(Dispatchers.IO) {
                 ExternalStreamProxy.start(link, sniffedPlaylist)
             }
@@ -429,143 +429,235 @@ object ExternalPlayer {
             }
         }
 
+    /** One other player app that can take this episode,
+     *  with the explicit intent that opens exactly it. */
+    data class PlayerChoice(
+        val label: String,
+        val packageName: String,
+        val activityName: String,
+        val intent: Intent
+    )
+
+    /** Well-known players first in the TV picker; every
+     *  other handler still follows, alphabetical. */
+    private val KNOWN_PLAYER_PACKAGES = listOf(
+        "org.videolan.vlc",
+        "com.mxtech.videoplayer.ad",
+        "com.mxtech.videoplayer.pro",
+        "com.mxtech.videoplayer.television",
+        "is.xyz.mpv",
+        "com.brouken.player",
+        "dev.anilbeesetti.nextplayer",
+        "org.xbmc.kodi"
+    )
+
     /**
-     * Row 192 (TV): turn a built handoff intent into one
-     * that will actually OPEN another player on this
-     * device, or null when no player app can take it.
-     *
-     * The old road launched the typed intent blind: on the
-     * TV box no installed player declared that exact
-     * type+scheme pair (application/x-mpegURL over https,
-     * or a content grant), the launch threw
-     * ActivityNotFound, and the viewer got an error dialog
-     * and internal playback — "doesn't open another
-     * player". Package visibility made it undiagnosable
-     * too: with no <queries> declaration, handler lookups
-     * return nothing on Android 11+ even when VLC is
-     * installed (the manifest now declares the video
-     * VIEW queries this reads).
-     *
-     * Ladder: exact type -> video wildcard -> untyped data
-     * (content grants only; untyped http/https would
-     * match browsers). The
-     * first rung with a real handler (never Xanyme itself)
-     * wins. On TV the winner rides an explicit chooser:
-     * a box's silent default is often a built-in player
-     * that cannot take the stream, and the viewer must
-     * SEE the choice (VLC / MX / …) instead of an error.
-     * On phone a set default is honoured; only a
-     * no-default multi-handler case gets the chooser the
-     * system would have shown anyway.
+     * MIME rungs for one handoff, most specific first:
+     * exact type, its known spelling variants (HLS has two
+     * spellings in the wild, Matroska/MP4 likewise — VLC
+     * declares the application/* forms), then video/*,
+     * then untyped for content grants only (untyped
+     * http/https would match browsers).
+     */
+    private fun rungIntents(intent: Intent): List<Intent> {
+        val data = intent.data ?: return emptyList()
+        val exact = intent.type?.lowercase()
+        val types = mutableListOf<String?>()
+        if (exact != null) types += exact
+        when (exact) {
+            "application/x-mpegurl" ->
+                types += "application/vnd.apple.mpegurl"
+            "application/vnd.apple.mpegurl" ->
+                types += "application/x-mpegurl"
+            "video/x-matroska" ->
+                types += "application/x-matroska"
+            "application/x-matroska" ->
+                types += "video/x-matroska"
+            "video/mp4" -> types += "application/mp4"
+            "application/mp4" -> types += "video/mp4"
+        }
+        if (exact != "video/*") types += "video/*"
+        if (data.scheme == "content") types += null
+        return types.distinct().map { type ->
+            Intent(intent).apply {
+                if (type == null) {
+                    setDataAndType(data, null)
+                } else {
+                    setDataAndTypeAndNormalize(data, type)
+                }
+                // A rung is implicit again: drop any component
+                // a previous explicit launch may have set.
+                component = null
+                setPackage(null)
+            }
+        }
+    }
+
+    private fun queryHandlers(
+        context: Context,
+        candidate: Intent
+    ): List<android.content.pm.ResolveInfo> {
+        val pm = context.packageManager
+        val out = mutableListOf<android.content.pm.ResolveInfo>()
+        // MATCH_DEFAULT_ONLY first (the implicit-launch set),
+        // then unflagged: some TV players declare VIEW
+        // without CATEGORY_DEFAULT, so an implicit launch
+        // can never reach them — but an explicit component
+        // launch can, and the TV picker launches explicitly.
+        for (flags in listOf(
+            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
+            0
+        )) {
+            try {
+                @Suppress("DEPRECATION")
+                out += pm.queryIntentActivities(candidate, flags)
+            } catch (t: Throwable) {
+                // One rung failing must not hide the others.
+            }
+        }
+        return out.filter { info ->
+            val pkg = info.activityInfo?.packageName
+            pkg != null && pkg != context.packageName &&
+                pkg != "android" &&
+                info.activityInfo.exported &&
+                info.activityInfo.enabled
+        }
+    }
+
+    /**
+     * Row 192 (TV): every other player that can take this
+     * episode, as explicit choices for Xanyme's own D-pad
+     * picker. The old roads failed the owner on TV twice:
+     * blind implicit launch threw and fell back to internal
+     * with an error, and the system chooser is not a
+     * reliable D-pad surface on TV boxes (resolver absent,
+     * unfocusable, or a silent broken default). Here the
+     * handlers of ALL MIME rungs are unioned — the ladder
+     * no longer stops at the first rung with any handler,
+     * which hid VLC behind a lone built-in/browser handler
+     * for the exact type — one choice per app, keeping the
+     * most specific rung that app matched, launched by
+     * explicit component so no resolver/default is involved.
+     */
+    fun playerChoices(
+        context: Context,
+        intent: Intent
+    ): List<PlayerChoice> {
+        val pm = context.packageManager
+        val byPackage = LinkedHashMap<String, PlayerChoice>()
+        for (rung in rungIntents(intent)) {
+            for (info in queryHandlers(context, rung)) {
+                val pkg = info.activityInfo.packageName
+                if (byPackage.containsKey(pkg)) continue
+                val label = try {
+                    info.loadLabel(pm)?.toString()
+                        ?.takeIf { it.isNotBlank() } ?: pkg
+                } catch (t: Throwable) {
+                    pkg
+                }
+                val explicit = Intent(rung).apply {
+                    setClassName(pkg, info.activityInfo.name)
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                byPackage[pkg] = PlayerChoice(
+                    label, pkg, info.activityInfo.name, explicit
+                )
+            }
+        }
+        return byPackage.values.sortedWith(
+            compareBy<PlayerChoice> { choice ->
+                KNOWN_PLAYER_PACKAGES.indexOf(choice.packageName)
+                    .takeIf { it >= 0 } ?: Int.MAX_VALUE
+            }.thenBy { it.label.lowercase() }
+        )
+    }
+
+    /**
+     * Implicit form for the phone road (a set default is
+     * honoured; no default gets the system chooser) and as
+     * the one retry if an explicit TV launch is refused.
+     * The chooser rides the rung with the MOST handlers, so
+     * a lone exact-type handler cannot hide the real
+     * players that only declare video/*. Null = no handler
+     * on any rung — a real failure, plainly reported.
      */
     fun launchableIntent(
         context: Context,
         intent: Intent,
         isTv: Boolean
     ): Intent? {
-        val pm = context.packageManager
-        fun handlers(candidate: Intent): List<String> = try {
-            @Suppress("DEPRECATION")
-            pm.queryIntentActivities(
-                candidate,
-                android.content.pm.PackageManager
-                    .MATCH_DEFAULT_ONLY
-            ).map { it.activityInfo.packageName }
-                .filter { it != context.packageName }
-                .distinct()
-        } catch (t: Throwable) {
-            emptyList()
-        }
-        val data = intent.data ?: return null
-        val rungs = mutableListOf<Intent>()
-        rungs += Intent(intent)
-        if (intent.type != "video/*") {
-            rungs += Intent(intent).apply {
-                setDataAndType(data, "video/*")
-            }
-        }
-        // Untyped rung ONLY for content grants (reviewer
-        // P1): an untyped http/https VIEW matches every
-        // browser on the device, so the chooser filled
-        // with browsers and a browser default swallowed
-        // the stream. A downloaded file's content URI has
-        // no browser problem, and some players declare
-        // the scheme with no type — keep it there.
-        if (data.scheme == "content") {
-            rungs += Intent(intent).apply {
-                setDataAndType(data, null)
-            }
-        }
+        val rungs = rungIntents(intent)
+        var best: Intent? = null
+        var bestCount = 0
         for (rung in rungs) {
-            val found = handlers(rung)
-            if (found.isEmpty()) continue
-            val noDefault = try {
-                @Suppress("DEPRECATION")
-                val resolved = pm.resolveActivity(
-                    rung,
+            val count = queryHandlers(context, rung)
+                .map { it.activityInfo.packageName }
+                .distinct().size
+            if (count > bestCount) {
+                best = rung
+                bestCount = count
+            }
+        }
+        val winner = best ?: return null
+        val noDefault = try {
+            @Suppress("DEPRECATION")
+            val resolved = context.packageManager
+                .resolveActivity(
+                    winner,
                     android.content.pm.PackageManager
                         .MATCH_DEFAULT_ONLY
                 )?.activityInfo?.packageName
-                resolved == null || resolved == "android" ||
-                    resolved == context.packageName
-            } catch (t: Throwable) {
-                true
-            }
-            return if (isTv || (found.size > 1 && noDefault)) {
-                Intent.createChooser(rung, "Play with").apply {
-                    // Grants must ride the chooser wrapper as
-                    // well as the target, or the picked app
-                    // receives the video without the subtitle
-                    // files' grants.
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    clipData = rung.clipData
-                }
-            } else {
-                rung
-            }
+            resolved == null || resolved == "android" ||
+                resolved == context.packageName
+        } catch (t: Throwable) {
+            true
         }
-        return null
+        return if (isTv || (bestCount > 1 && noDefault)) {
+            Intent.createChooser(winner, "Play with").apply {
+                // Grants must ride the chooser wrapper as
+                // well as the target, or the picked app
+                // receives the video without the subtitle
+                // files' grants.
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = winner.clipData
+            }
+        } else {
+            winner
+        }
     }
 
     /** Any other player app on this device at all? Asked
      *  BEFORE the internal player is stopped, so a device
      *  with no player gets the plain message without a
-     *  teardown/re-prepare cycle. */
+     *  teardown/re-prepare cycle. Probes every scheme/MIME
+     *  shape a handoff can take — the old https+content
+     *  video/* pair false-negatived players that only
+     *  declare HLS types or the file scheme, and the
+     *  viewer got "no player found" with VLC installed. */
     fun hasAnyVideoPlayer(context: Context): Boolean {
-        val pm = context.packageManager
-        val probes = listOf(
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(
-                    Uri.parse("https://127.0.0.1/stream.mp4"),
-                    "video/*"
-                )
-                addCategory(Intent.CATEGORY_DEFAULT)
-            },
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(
-                    Uri.parse(
-                        "content://com.xanyme.app.fileprovider" +
-                            "/downloads/stream.mp4"
-                    ),
-                    "video/*"
-                )
-                addCategory(Intent.CATEGORY_DEFAULT)
-            }
-        )
-        return probes.any { probe ->
-            try {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(
-                    probe,
-                    android.content.pm.PackageManager
-                        .MATCH_DEFAULT_ONLY
-                ).any {
-                    it.activityInfo.packageName !=
-                        context.packageName
+        val probes = mutableListOf<Intent>()
+        for (scheme in listOf("http", "https", "content", "file")) {
+            for (mime in listOf(
+                "video/*",
+                "application/x-mpegurl",
+                "application/vnd.apple.mpegurl",
+                "application/dash+xml",
+                "application/x-matroska",
+                "application/mp4"
+            )) {
+                probes += Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndTypeAndNormalize(
+                        Uri.parse("$scheme://127.0.0.1/stream"),
+                        mime
+                    )
+                    addCategory(Intent.CATEGORY_DEFAULT)
                 }
-            } catch (t: Throwable) {
-                false
             }
+        }
+        return probes.any { probe ->
+            queryHandlers(context, probe).isNotEmpty()
         }
     }
 
@@ -862,14 +954,19 @@ object ExternalPlayer {
      * black cone) — then the path extension.
      */
     internal fun mimeForStream(url: String): String =
-        StreamTyping.explicitMime(url)
-            ?: mimeForName(Uri.parse(url).path ?: url)
+        // Lowercase always: intent-filter MIME matching is
+        // case-sensitive, and Media3's APPLICATION_M3U8
+        // constant carries a capital "URL" — a player whose
+        // filter declares the lowercase form must still match.
+        (StreamTyping.explicitMime(url)
+            ?: mimeForName(Uri.parse(url).path ?: url))
+            .lowercase()
 
     private fun mimeForName(name: String): String {
         val clean = name.substringBefore('?').substringBefore('#')
         return when (clean.substringAfterLast('.', "")
             .lowercase()) {
-            "m3u8" -> "application/x-mpegURL"
+            "m3u8" -> "application/x-mpegurl"
             "mpd" -> "application/dash+xml"
             "mp4", "m4v" -> "video/mp4"
             "mkv" -> "video/x-matroska"
@@ -948,7 +1045,10 @@ object ExternalPlayer {
         headers: List<Pair<String, String>>
     ): Intent {
         return Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(data, mime)
+            // Normalize: lowercases scheme + MIME type so a
+            // capitalised type can never miss a player's
+            // case-sensitive intent filter.
+            setDataAndTypeAndNormalize(data, mime.lowercase())
             addCategory(Intent.CATEGORY_DEFAULT)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (title.isNotBlank()) {

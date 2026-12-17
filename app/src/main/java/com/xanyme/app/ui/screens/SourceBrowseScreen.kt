@@ -231,11 +231,15 @@ fun SourcePosterCard(
             }
         }
         if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
-            Spacer(modifier = Modifier.height(10.dp))
+            val ad = com.xanyme.app.ui.components
+                .rememberPhoneAdaptive()
+            Spacer(modifier = Modifier.height(
+                if (isTv) 10.dp else ad.dp(10f)
+            ))
             Text(
                 text = anime.title,
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = if (isTv) 19.sp else 14.sp,
+                fontSize = if (isTv) 19.sp else ad.sp(14f),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -285,11 +289,21 @@ fun SourceBrowseScreen(
     // destination.
     BackHandler { onBack() }
     val source = remember(sourceId) { LoadedExtensions.byId(sourceId) }
-    val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(LocalContext.current, isTv)
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val navClearance =
+        com.xanyme.app.ui.components.rememberPhoneNavClearance()
+    val sidePad = if (isTv) {
+        com.xanyme.app.ui.components.SafeMargins.margin(LocalContext.current, isTv)
+    } else {
+        ad.gutter
+    }
 
     if (source == null) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
+            modifier = Modifier.fillMaxSize().padding(
+                start = 32.dp, end = 32.dp, top = 32.dp,
+                bottom = if (isTv) 32.dp else navClearance
+            ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -558,13 +572,20 @@ fun SourceBrowseScreen(
 
         when {
             loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier.fillMaxSize()
+                        .padding(bottom = if (isTv) 0.dp else navClearance),
+                    contentAlignment = Alignment.Center
+                ) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
             loadError != null -> {
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    modifier = Modifier.fillMaxSize().padding(
+                        start = 32.dp, end = 32.dp, top = 32.dp,
+                        bottom = if (isTv) 32.dp else navClearance
+                    ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -600,7 +621,10 @@ fun SourceBrowseScreen(
             }
             items.isEmpty() -> {
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    modifier = Modifier.fillMaxSize().padding(
+                        start = 32.dp, end = 32.dp, top = 32.dp,
+                        bottom = if (isTv) 32.dp else navClearance
+                    ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -731,6 +755,7 @@ internal fun SourceBrowseHeader(
     val endMarker =
         if (!hasNext && itemCount > 0 && !loading) "  ·  End of list" else ""
     val searching = searchText.isNotBlank()
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
 
     Column(modifier = Modifier.testTag("source_header")) {
         if (isTv) {
@@ -824,14 +849,14 @@ internal fun SourceBrowseHeader(
         } else {
             // Phone: the shipped stacked shape, verbatim.
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = sidePad, end = sidePad, top = 16.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = sidePad, end = sidePad, top = ad.dp(16f)),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         sourceName,
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 28.sp,
+                        fontSize = ad.sp(28f),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -839,7 +864,7 @@ internal fun SourceBrowseHeader(
                     Text(
                         text = statusText,
                         color = statusColor,
-                        fontSize = 14.sp,
+                        fontSize = ad.sp(14f),
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
@@ -874,8 +899,8 @@ internal fun SourceBrowseHeader(
                 shape = RoundedCornerShape(32.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = sidePad, vertical = 12.dp)
-                    .height(64.dp)
+                    .padding(horizontal = sidePad, vertical = ad.dp(12f))
+                    .height(ad.dp(64f))
                     .then(searchModifier)
             )
 
@@ -885,7 +910,7 @@ internal fun SourceBrowseHeader(
             // felt unselectable by remote (owner, hygiene item 4).
             if (!searching) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = ad.dp(4f)),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     com.xanyme.app.ui.components.TvChip(
@@ -954,6 +979,9 @@ internal fun SourceResultsGrid(
     // SourceBrowseHeader) the viewport is ~396dp and the same
     // rule lands on 6 across × 124dp (art 186, row 256) with
     // the second row half on screen.
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val navClearance =
+        com.xanyme.app.ui.components.rememberPhoneNavClearance()
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier.fillMaxSize()
     ) {
@@ -970,8 +998,12 @@ internal fun SourceResultsGrid(
             )
             Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
         } else {
-            val w = (viewportWDp - sidePad.value.toInt() * 2 - 24) / 3
-            Triple(GridCells.Fixed(3), w.dp, (w * 1.5f).dp)
+            val cols = com.xanyme.app.ui.components
+                .phoneGridColumns(viewportWDp)
+            val spacing = ad.dp(12f).value.toInt()
+            val w = (viewportWDp - sidePad.value.toInt() * 2 -
+                spacing * (cols - 1)) / cols
+            Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
         }
     LazyVerticalGrid(
         columns = gridColumns,
@@ -980,11 +1012,12 @@ internal fun SourceResultsGrid(
         // grid previously padded 16dp all round, which
         // put the outer columns under the TV's crop.
         contentPadding = PaddingValues(
-            start = sidePad, end = sidePad, top = 16.dp,
-            bottom = if (isTv) 16.dp else 104.dp
+            start = sidePad, end = sidePad,
+            top = if (isTv) 16.dp else ad.dp(16f),
+            bottom = if (isTv) 16.dp else navClearance
         ),
-        horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else ad.dp(12f)),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else ad.dp(12f)),
         modifier = Modifier.fillMaxSize().testTag("source_grid")
     ) {
         gridItemsIndexed(items, key = { i, anime -> "srcbrowse-${anime.url}-$i" }) { index, anime ->

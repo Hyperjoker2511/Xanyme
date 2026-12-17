@@ -332,7 +332,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var subLang by remember {
         mutableStateOf(playerPrefs.getString(PlayerPrefs.KEY_SUB_LANG, "") ?: "")
     }
-    val sidePad = SafeMargins.margin(context, isTv)
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val navClearance =
+        com.xanyme.app.ui.components.rememberPhoneNavClearance()
+    val sidePad = if (isTv) {
+        SafeMargins.margin(context, isTv)
+    } else {
+        ad.gutter
+    }
     // Screen edges check (1.2.0, R3): the overlay draws a frame at
     // the candidate margin; the viewer brings it in until the
     // whole frame is visible on THEIR TV, then confirms — the
@@ -610,16 +617,16 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             .fillMaxWidth()
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = 130.dp
+            bottom = navClearance
         ),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(ad.dp(8f))
     ) {
         item {
             // Mobile redesign (1.21.0).
             com.xanyme.app.ui.components.MobileHeader(
                 title = "Settings",
                 subtitle = "Make Xanyme yours",
-                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp)
+                modifier = Modifier.padding(top = ad.dp(20f), bottom = ad.dp(8f))
             )
         }
         // Accounts first (1.18.3, owner: sign-in was "way
@@ -634,6 +641,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 placeholder = { Text("Search settings") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
+                    .heightIn(min = ad.dp(56f))
             )
         }
         if (settingsSearchEmpty) item {
@@ -1754,6 +1762,7 @@ private fun AccentPickerDialog(
     onPick: (AccentPreset) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -1770,7 +1779,11 @@ private fun AccentPickerDialog(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = if (isTv) 420.dp else 360.dp),
+                    .heightIn(
+                        max = if (isTv) 420.dp else minOf(
+                            360.dp, (ad.heightDp * 0.55f).dp
+                        )
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(AccentStore.presets, key = { it.name }) { preset ->
@@ -1859,6 +1872,7 @@ private fun AccountCard(
     onSync: () -> Unit,
     onSignOutRequest: () -> Unit
 ) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val cardShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = cardShape,
@@ -1866,7 +1880,10 @@ private fun AccountCard(
             else com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(modifier = Modifier.padding(
+                horizontal = if (isTv) 16.dp else ad.dp(16f),
+                vertical = if (isTv) 14.dp else ad.dp(14f)
+            )) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -1900,7 +1917,7 @@ private fun AccountCard(
                         if (signedIn) "$trackerName account" else trackerName,
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = if (isTv) 20.sp else 18.sp
+                            fontSize = if (isTv) 20.sp else ad.sp(18f)
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1914,7 +1931,7 @@ private fun AccountCard(
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = if (isTv) 16.sp else 15.sp
+                            fontSize = if (isTv) 16.sp else ad.sp(15f)
                         ),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -2015,13 +2032,18 @@ private fun PrimaryTrackerSegmented(
     primaryTracker: String,
     onPrimaryTrackerChange: (String) -> Unit
 ) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val cardShape = RoundedCornerShape(24.dp)
     Surface(
         shape = cardShape,
         color = com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = ad.dp(16f), vertical = ad.dp(14f)
+            )
+        ) {
             Text(
                 "Primary tracker",
                 color = MaterialTheme.colorScheme.onSurface,
@@ -2293,16 +2315,21 @@ internal fun MalDoor(
 
 @Composable
 private fun SettingGroup(title: String, isTv: Boolean = false) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     // White, not violet (accent discipline, 1.1.9): a group heading
     // is not one of the accent's four jobs. M3 role: titleSmall.
     Text(
         title.uppercase(),
         color = if (isTv) MaterialTheme.colorScheme.onSurfaceVariant
             else com.xanyme.app.ui.components.Pack.Muted,
-        fontSize = 13.sp,
+        fontSize = if (isTv) 13.sp else ad.sp(13f),
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.sp,
-        modifier = Modifier.padding(start = 6.dp, top = 20.dp, bottom = 8.dp)
+        modifier = Modifier.padding(
+            start = 6.dp,
+            top = if (isTv) 20.dp else ad.dp(20f),
+            bottom = if (isTv) 8.dp else ad.dp(8f)
+        )
     )
 }
 
@@ -2328,6 +2355,7 @@ internal fun SettingRow(
     trailingButton: String? = null,
     onClick: () -> Unit
 ) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = rowShape,
@@ -2343,7 +2371,10 @@ internal fun SettingRow(
                 .fillMaxWidth()
                 .tvRowFocus(isTv, rowShape)
                 .clickable { onClick() }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(
+                horizontal = if (isTv) 16.dp else ad.dp(16f),
+                vertical = if (isTv) 14.dp else ad.dp(14f)
+            ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -2351,14 +2382,14 @@ internal fun SettingRow(
                     label,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = if (isTv) 20.sp else 18.sp
+                        fontSize = if (isTv) 20.sp else ad.sp(18f)
                     )
                 )
                 Text(
                     description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = if (isTv) 16.sp else 15.sp
+                        fontSize = if (isTv) 16.sp else ad.sp(15f)
                     )
                 )
             }
@@ -2391,7 +2422,7 @@ internal fun SettingRow(
                     value,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = if (isTv) 16.sp else 15.sp,
+                        fontSize = if (isTv) 16.sp else ad.sp(15f),
                         fontWeight = FontWeight.Medium
                     ),
                     maxLines = 1,
@@ -2420,6 +2451,7 @@ internal fun SettingChoiceRow(
 ) {
     // Pack styling is phone-only, like SettingRow beside it;
     // TV keeps the shipped surface + 12dp shape.
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = rowShape,
@@ -2427,19 +2459,27 @@ internal fun SettingChoiceRow(
             else com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(modifier = Modifier.padding(
+                horizontal = if (isTv) 16.dp else ad.dp(16f),
+                vertical = if (isTv) 14.dp else ad.dp(14f)
+            )) {
             Text(
                 label,
                 color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp)
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = if (isTv) 18.sp else ad.sp(18f)
+                )
             )
             Text(
                 description,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp)
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = if (isTv) 15.sp else ad.sp(15f)
+                )
             )
             FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(top = if (isTv) 12.dp else ad.dp(12f)),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -2496,6 +2536,7 @@ private fun SettingInfoRow(
     value: String,
     isTv: Boolean
 ) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = rowShape,
@@ -2503,7 +2544,10 @@ private fun SettingInfoRow(
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(
+                horizontal = if (isTv) 16.dp else ad.dp(16f),
+                vertical = if (isTv) 14.dp else ad.dp(14f)
+            ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -2511,14 +2555,14 @@ private fun SettingInfoRow(
                     label,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = if (isTv) 20.sp else 18.sp
+                        fontSize = if (isTv) 20.sp else ad.sp(18f)
                     )
                 )
                 Text(
                     description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = if (isTv) 16.sp else 15.sp
+                        fontSize = if (isTv) 16.sp else ad.sp(15f)
                     )
                 )
             }
@@ -2527,7 +2571,7 @@ private fun SettingInfoRow(
                 value,
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = if (isTv) 16.sp else 15.sp,
+                    fontSize = if (isTv) 16.sp else ad.sp(15f),
                     fontWeight = FontWeight.Medium
                 ),
                 maxLines = 1,
@@ -2555,6 +2599,7 @@ internal fun SettingSwitch(
     // row ring IS the cue when an inner control holds focus).
     // 1.6.0: the same card as SettingRow, the Switch coloured
     // purely from colorScheme roles.
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
     Surface(
         shape = rowShape,
@@ -2571,7 +2616,10 @@ internal fun SettingSwitch(
                     if (isTv) Modifier
                     else Modifier.clickable { onChange(!checked) }
                 )
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(
+                horizontal = if (isTv) 16.dp else ad.dp(16f),
+                vertical = if (isTv) 14.dp else ad.dp(14f)
+            ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -2579,14 +2627,14 @@ internal fun SettingSwitch(
                     label,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = if (isTv) 20.sp else 18.sp
+                        fontSize = if (isTv) 20.sp else ad.sp(18f)
                     )
                 )
                 Text(
                     description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = if (isTv) 16.sp else 15.sp
+                        fontSize = if (isTv) 16.sp else ad.sp(15f)
                     )
                 )
             }

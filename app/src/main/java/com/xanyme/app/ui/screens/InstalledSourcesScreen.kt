@@ -146,10 +146,13 @@ fun InstalledSourcesScreen(
     val shellFocus = LocalTvShellFocus.current
     val manageGate = remember { com.xanyme.app.ui.components.FocusGate() }
     val checkGate = remember { com.xanyme.app.ui.components.FocusGate() }
-    val sidePad = if (isTv && shellFocus?.currentRoute == "installed") {
-        0.dp
-    } else {
-        com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val navClearance =
+        com.xanyme.app.ui.components.rememberPhoneNavClearance()
+    val sidePad = when {
+        isTv && shellFocus?.currentRoute == "installed" -> 0.dp
+        isTv -> com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+        else -> ad.gutter
     }
     // Pull-to-refresh (1.22.8, row 79): pulling this list down
     // runs the same catalogue/update check the Manage-sources
@@ -335,7 +338,7 @@ fun InstalledSourcesScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 0.dp else 130.dp
+            bottom = if (isTv) 0.dp else navClearance
         )
     ) {
         item {
@@ -347,7 +350,7 @@ fun InstalledSourcesScreen(
                     Text(
                         "Sources",
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = if (isTv) 24.sp else 26.sp,
+                        fontSize = if (isTv) 24.sp else ad.sp(26f),
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -357,7 +360,7 @@ fun InstalledSourcesScreen(
                         // management screen's number.
                         "${installedCountText(groups.size, rows.size)} — tap one to browse what it carries",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 15.sp,
+                        fontSize = if (isTv) 15.sp else ad.sp(15f),
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
@@ -434,20 +437,23 @@ fun InstalledSourcesScreen(
                     .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.primary)
                     .clickable { onManageSources() }
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(
+                        horizontal = if (isTv) 18.dp else ad.dp(18f),
+                        vertical = if (isTv) 12.dp else ad.dp(12f)
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Manage Sources",
                         color = MaterialTheme.colorScheme.onPrimary,
-                        fontSize = 19.sp,
+                        fontSize = if (isTv) 19.sp else ad.sp(19f),
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         "Browse source lists, install or update sources, add a repo link",
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
-                        fontSize = 14.sp,
+                        fontSize = if (isTv) 14.sp else ad.sp(14f),
                         modifier = Modifier.padding(top = 3.dp)
                     )
                 }
@@ -790,6 +796,7 @@ internal fun InstalledEntryRow(
     // as Manage (Option A).
     isOurSource: Boolean = false
 ) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     // Compact Option A row (~60dp, both faces one Row):
     // health dot merges into the meta line (one reserved
     // line, no height jump), opaque fill (ghosting fix),
@@ -800,11 +807,14 @@ internal fun InstalledEntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 6.dp, bottom = 3.dp)
-            .heightIn(min = 60.dp)
+            .heightIn(min = if (isTv) 60.dp else ad.dp(60f))
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .background(manageCardColor(isOurSource))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(
+                horizontal = if (isTv) 12.dp else ad.dp(12f),
+                vertical = if (isTv) 8.dp else ad.dp(8f)
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -830,7 +840,7 @@ internal fun InstalledEntryRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(if (isTv) 36.dp else ad.dp(36f))
                     .clip(RoundedCornerShape(12.dp))
                     .background(
                         if (isOurSource) {
@@ -845,7 +855,7 @@ internal fun InstalledEntryRow(
                     androidx.compose.foundation.Image(
                         bitmap = iconBitmap,
                         contentDescription = null,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(if (isTv) 34.dp else ad.dp(34f))
                     )
                 } else {
                     Text(
@@ -855,7 +865,7 @@ internal fun InstalledEntryRow(
                         } else {
                             MaterialTheme.colorScheme.onBackground
                         },
-                        fontSize = 17.sp,
+                        fontSize = if (isTv) 17.sp else ad.sp(17f),
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -868,7 +878,7 @@ internal fun InstalledEntryRow(
                     Text(
                         name,
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 15.sp,
+                        fontSize = if (isTv) 15.sp else ad.sp(15f),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text
@@ -907,7 +917,7 @@ internal fun InstalledEntryRow(
                         Text(
                             "● $healthText",
                             color = healthColor,
-                            fontSize = 11.5.sp,
+                            fontSize = ad.sp(11.5f),
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text
@@ -918,7 +928,7 @@ internal fun InstalledEntryRow(
                             "  •  $subLine",
                             color = MaterialTheme.colorScheme
                                 .onSurfaceVariant,
-                            fontSize = 11.5.sp,
+                            fontSize = ad.sp(11.5f),
                             maxLines = 1,
                             overflow = androidx.compose.ui.text
                                 .style.TextOverflow.Ellipsis,
@@ -931,7 +941,7 @@ internal fun InstalledEntryRow(
                 Text(
                     browseLabel,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.5.sp,
+                    fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
@@ -944,10 +954,13 @@ internal fun InstalledEntryRow(
                 onClick = onUninstallRequest,
                 shape = RoundedCornerShape(24.dp),
                 contentPadding = androidx.compose.foundation.layout
-                    .PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+                    .PaddingValues(
+                        horizontal = if (isTv) 11.dp else ad.dp(11f),
+                        vertical = 0.dp
+                    ),
                 modifier = Modifier
                     .padding(start = 8.dp)
-                    .height(34.dp)
+                    .height(if (isTv) 34.dp else ad.dp(34f))
                     .tvFocus(
                         isTv, RoundedCornerShape(24.dp),
                         focusedScale = 1f
@@ -955,7 +968,7 @@ internal fun InstalledEntryRow(
             ) {
                 Text(
                     "Uninstall",
-                    fontSize = 13.sp,
+                    fontSize = if (isTv) 13.sp else ad.sp(13f),
                     maxLines = 1,
                     softWrap = false
                 )
@@ -988,17 +1001,24 @@ internal fun InstalledSectionRow(
     onUninstallRequest: (() -> Unit)?,
     isOurSource: Boolean = false
 ) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     // Compact section row (~48dp): title + merged health
     // line, Browse + compact Uninstall at the end, opaque.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, top = 3.dp, bottom = 3.dp)
-            .heightIn(min = 48.dp)
+            .padding(
+                start = if (isTv) 16.dp else ad.dp(16f),
+                top = 3.dp, bottom = 3.dp
+            )
+            .heightIn(min = if (isTv) 48.dp else ad.dp(48f))
             .tvRowFocus(isTv, RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
             .background(manageCardColor(isOurSource))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(
+                horizontal = if (isTv) 12.dp else ad.dp(12f),
+                vertical = if (isTv) 8.dp else ad.dp(8f)
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
@@ -1018,7 +1038,7 @@ internal fun InstalledSectionRow(
                 Text(
                     title,
                     color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 14.sp,
+                    fontSize = if (isTv) 14.sp else ad.sp(14f),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text
@@ -1032,7 +1052,7 @@ internal fun InstalledSectionRow(
             Text(
                 "● $healthText",
                 color = healthColor,
-                fontSize = 11.5.sp,
+                fontSize = if (isTv) 11.5.sp else ad.sp(11.5f),
                 // TV: reason wraps to 2 lines, readable
                 // beside Browse/Uninstall (reviewer P2).
                 maxLines = if (isTv) 2 else 1,
@@ -1043,7 +1063,7 @@ internal fun InstalledSectionRow(
         Text(
             "Browse ›",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.5.sp,
+            fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
@@ -1054,10 +1074,13 @@ internal fun InstalledSectionRow(
                 onClick = onUninstallRequest,
                 shape = RoundedCornerShape(24.dp),
                 contentPadding = androidx.compose.foundation.layout
-                    .PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+                    .PaddingValues(
+                        horizontal = if (isTv) 11.dp else ad.dp(11f),
+                        vertical = 0.dp
+                    ),
                 modifier = Modifier
                     .padding(start = 8.dp)
-                    .height(34.dp)
+                    .height(if (isTv) 34.dp else ad.dp(34f))
                     .tvFocus(
                         isTv, RoundedCornerShape(24.dp),
                         focusedScale = 1f
@@ -1065,7 +1088,7 @@ internal fun InstalledSectionRow(
             ) {
                 Text(
                     "Uninstall",
-                    fontSize = 13.sp,
+                    fontSize = if (isTv) 13.sp else ad.sp(13f),
                     maxLines = 1,
                     softWrap = false
                 )

@@ -86,6 +86,8 @@ import com.xanyme.app.ui.screens.SettingsScreen
 import com.xanyme.app.ui.screens.SourcesScreen
 import com.xanyme.app.ui.theme.XanymeTheme
 import com.xanyme.app.ui.components.NavGlassTier
+import com.xanyme.app.ui.components.PhoneAdaptiveScope
+import com.xanyme.app.ui.components.rememberPhoneAdaptive
 import com.xanyme.app.ui.components.navGlass
 import com.xanyme.app.ui.components.navGlassTier
 import dev.chrisbanes.haze.hazeSource
@@ -929,6 +931,7 @@ fun XanymeApp(db: AppDatabase) {
                     enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
                     popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
+                    PhoneAdaptiveScope(isTv) {
                     BrowseScreen(
                         isTv = isTv,
                         onBack = { navController.popBackStack() },
@@ -937,6 +940,7 @@ fun XanymeApp(db: AppDatabase) {
                             openDetails(id)
                         }
                     )
+                    }
                 }
                 composable(
                     "search",
@@ -982,6 +986,7 @@ fun XanymeApp(db: AppDatabase) {
                     // History (1.17.9): a tab route on both
                     // faces — the TV rail's new door and the
                     // phone's bottom bar both land here.
+                    PhoneAdaptiveScope(isTv) {
                     com.xanyme.app.ui.screens.HistoryScreen(
                         isTv = isTv,
                         db = db,
@@ -997,6 +1002,7 @@ fun XanymeApp(db: AppDatabase) {
                             }
                         }
                     )
+                    }
                 }
                 composable(
                     "schedule",
@@ -1022,6 +1028,7 @@ fun XanymeApp(db: AppDatabase) {
                     // line, and offline Play through the local
                     // route below. (1.15.0's placeholder page is
                     // deleted with this build.)
+                    PhoneAdaptiveScope(isTv) {
                     DownloadsScreen(
                         isTv = isTv,
                         db = db,
@@ -1037,12 +1044,14 @@ fun XanymeApp(db: AppDatabase) {
                             }
                         }
                     )
+                    }
                 }
                 composable(
                     "installed",
                     enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
                     popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) {
+                    PhoneAdaptiveScope(isTv) {
                     com.xanyme.app.ui.screens.InstalledSourcesScreen(
                         isTv = isTv,
                         db = db,
@@ -1050,6 +1059,7 @@ fun XanymeApp(db: AppDatabase) {
                         onManageSources = { navController.navigate("sources") },
                         onBack = { navController.popBackStack() }
                     )
+                    }
                 }
                 composable(
                     "sources?highlight={highlight}",
@@ -1060,6 +1070,7 @@ fun XanymeApp(db: AppDatabase) {
                     enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
                     popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
+                    PhoneAdaptiveScope(isTv) {
                     SourcesScreen(
                         isTv = isTv,
                         db = db,
@@ -1067,16 +1078,19 @@ fun XanymeApp(db: AppDatabase) {
                         highlightGuidance = entry.arguments?.getBoolean("highlight") ?: false,
                         onBack = { navController.popBackStack() }
                     )
+                    }
                 }
                 composable(
                     "settings",
                     enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
                     popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) {
+                    PhoneAdaptiveScope(isTv) {
                     SettingsScreen(
                         isTv = isTv,
                         onOpenDiagnostics = { navController.navigate("diagnostics") }
                     )
+                    }
                 }
                 composable(
                     "diagnostics",
@@ -1096,6 +1110,7 @@ fun XanymeApp(db: AppDatabase) {
                     popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
                     val sourceId = entry.arguments?.getLong("sourceId") ?: 0L
+                    PhoneAdaptiveScope(isTv) {
                     com.xanyme.app.ui.screens.SourceBrowseScreen(
                         sourceId = sourceId,
                         isTv = isTv,
@@ -1105,6 +1120,7 @@ fun XanymeApp(db: AppDatabase) {
                         onBack = { navController.popBackStack() },
                         onOpenSources = { openSourcesPlain() }
                     )
+                    }
                 }
                 composable(
                     "sdetails/{token}",
@@ -1297,7 +1313,15 @@ fun XanymeApp(db: AppDatabase) {
             // bar; the pill morphs between doors on the spring
             // (animated cell weight), frosted tier a short
             // tween. TV rail unchanged.
-            val barShape = androidx.compose.foundation.shape.RoundedCornerShape(30.dp)
+            val ad = rememberPhoneAdaptive()
+            val barShape = androidx.compose.foundation.shape.RoundedCornerShape(
+                if (ad.compact) 26.dp else 30.dp
+            )
+            // Label font capped like the adaptive screens
+            // (the bar sits outside their scope): a huge
+            // system font must not burst the pill.
+            val navLabelSp = (if (ad.compact) 11f else 12f) *
+                ad.cappedFontScale / ad.fontScale.coerceAtLeast(0.01f)
             // -1 on pushed non-door routes (search/browse/
             // source page): no door falsely selected, every
             // door tappable (re-check H1).
@@ -1308,13 +1332,16 @@ fun XanymeApp(db: AppDatabase) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = ad.navSideMargin)
                     .navigationBarsPadding()
-                    .padding(bottom = 12.dp)
+                    .padding(bottom = ad.navBottomMargin)
                     .shadow(18.dp, barShape)
                     .navGlass(glassTier, hazeState, barShape)
-                    .height(66.dp)
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .height(ad.navHeight)
+                    .padding(
+                        horizontal = if (ad.compact) 5.dp else 6.dp,
+                        vertical = if (ad.compact) 5.dp else 6.dp
+                    )
             ) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -1348,7 +1375,9 @@ fun XanymeApp(db: AppDatabase) {
                             modifier = Modifier
                                 .weight(cellWeight)
                                 .fillMaxSize()
-                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(
+                                    if (ad.compact) 21.dp else 24.dp
+                                ))
                                 .then(
                                     if (selected) {
                                         Modifier.background(
@@ -1378,13 +1407,13 @@ fun XanymeApp(db: AppDatabase) {
                                     com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.78f)
                                 },
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(if (ad.compact) 20.dp else 22.dp)
                                     .androidxScale(iconScale)
                             )
                             if (selected) {
                                 Text(
                                     item.label,
-                                    fontSize = 12.sp,
+                                    fontSize = navLabelSp.sp,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,

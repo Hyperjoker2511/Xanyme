@@ -97,6 +97,8 @@ fun HistoryScreen(
     onBrowse: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val navClearance =
+        com.xanyme.app.ui.components.rememberPhoneNavClearance()
     val history by db.history().all().collectAsState(initial = emptyList())
     val progressRows by db.progress().recentFlow().collectAsState(initial = emptyList())
     // 1.22.2: TvShell already insets tab content inside the
@@ -193,7 +195,7 @@ fun HistoryScreen(
             .fillMaxSize()
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 0.dp else 104.dp
+            bottom = if (isTv) 0.dp else navClearance
         )
     ) {
         item {
@@ -462,6 +464,9 @@ private fun PhoneHistory(
     onRemove: (HistoryEntry) -> Unit,
     onClearAll: () -> Unit
 ) {
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val navClearance =
+        com.xanyme.app.ui.components.rememberPhoneNavClearance()
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("all") }
     var clearOpen by remember { mutableStateOf(false) }
@@ -501,9 +506,9 @@ private fun PhoneHistory(
         modifier = Modifier.fillMaxSize()
             .background(com.xanyme.app.ui.components.Pack.Bg),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = sidePad, end = sidePad, bottom = 130.dp
+            start = ad.gutter, end = ad.gutter, bottom = navClearance
         ),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(ad.dp(10f))
     ) {
         item {
             com.xanyme.app.ui.components.MobileHeader(
@@ -514,13 +519,13 @@ private fun PhoneHistory(
                 right = if (history.isNotEmpty()) {
                     {
                         Box(
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(ad.dp(44f))
                                 .clip(RoundedCornerShape(50))
                                 .background(com.xanyme.app.ui.components.Pack.Card2)
                                 .clickable { clearOpen = true },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("🗑", color = Color.White, fontSize = 17.sp)
+                            Text("🗑", color = Color.White, fontSize = ad.sp(17f))
                         }
                     }
                 } else null
@@ -528,20 +533,20 @@ private fun PhoneHistory(
         }
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().height(48.dp)
+                modifier = Modifier.fillMaxWidth().height(ad.dp(48f))
                     .clip(RoundedCornerShape(50))
                     .background(com.xanyme.app.ui.components.Pack.Card)
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("⌕", color = com.xanyme.app.ui.components.Pack.Muted,
-                    fontSize = 19.sp)
+                    fontSize = ad.sp(19f))
                 androidx.compose.foundation.text.BasicTextField(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(
-                        color = com.xanyme.app.ui.components.Pack.Text, fontSize = 15.sp
+                        color = com.xanyme.app.ui.components.Pack.Text, fontSize = ad.sp(15f)
                     ),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(com.xanyme.app.ui.components.Pack.Text),
                     decorationBox = { inner ->
@@ -549,7 +554,7 @@ private fun PhoneHistory(
                             if (query.isEmpty()) {
                                 Text("Search your history",
                                     color = com.xanyme.app.ui.components.Pack.Muted,
-                                    fontSize = 15.sp)
+                                    fontSize = ad.sp(15f))
                             }
                             inner()
                         }
@@ -558,13 +563,13 @@ private fun PhoneHistory(
                 )
                 if (query.isNotEmpty()) {
                     Text("✕", color = com.xanyme.app.ui.components.Pack.Muted,
-                        fontSize = 16.sp,
+                        fontSize = ad.sp(16f),
                         modifier = Modifier.clickable { query = "" }
                             .padding(6.dp))
                 }
             }
             Row(
-                modifier = Modifier.padding(top = 12.dp),
+                modifier = Modifier.padding(top = ad.dp(12f)),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
@@ -594,8 +599,8 @@ private fun PhoneHistory(
         groups.forEach { (label, entries) ->
             item(key = "day-$label") {
                 Text(label, color = com.xanyme.app.ui.components.Pack.Muted,
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 2.dp))
+                    fontSize = ad.sp(15f), fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = ad.dp(12f), bottom = 2.dp))
             }
             itemsIndexed(entries, key = { i, e ->
                 "hist-$label-$i-${e.mediaId}-${e.episode}-${e.watchedAt}"
@@ -615,11 +620,11 @@ private fun PhoneHistory(
                                 onOpenDetails(entry.mediaId)
                             } else Modifier
                         )
-                        .padding(10.dp),
+                        .padding(ad.dp(10f)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.width(118.dp).height(66.dp)
+                        modifier = Modifier.width(ad.dp(118f)).height(ad.dp(66f))
                             .clip(RoundedCornerShape(com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp))
                             .background(com.xanyme.app.ui.components.Pack.Card2),
                         contentAlignment = Alignment.Center
@@ -641,12 +646,12 @@ private fun PhoneHistory(
                             )
                         }
                         Box(
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(ad.dp(36f))
                                 .clip(RoundedCornerShape(50))
                                 .background(Color.White.copy(alpha = 0.9f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("▶", color = Color.Black, fontSize = 14.sp)
+                            Text("▶", color = Color.Black, fontSize = ad.sp(14f))
                         }
                         if (fraction > 0f) {
                             Box(
@@ -662,13 +667,13 @@ private fun PhoneHistory(
                             }
                         }
                     }
-                    Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
-                        Text(entry.title, color = com.xanyme.app.ui.components.Pack.Text, fontSize = 14.5.sp,
+                    Column(modifier = Modifier.weight(1f).padding(start = ad.dp(12f))) {
+                        Text(entry.title, color = com.xanyme.app.ui.components.Pack.Text, fontSize = ad.sp(14.5f),
                             fontWeight = FontWeight.Bold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                         Text("Episode ${entry.episode}",
                             color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.7f),
-                            fontSize = 12.5.sp, maxLines = 1,
+                            fontSize = ad.sp(12.5f), maxLines = 1,
                             modifier = Modifier.padding(top = 2.dp))
                         Text(
                             when {
@@ -678,15 +683,15 @@ private fun PhoneHistory(
                                 else -> "Watched"
                             } + " · " + fmt.format(Date(entry.watchedAt)),
                             color = com.xanyme.app.ui.components.Pack.Muted,
-                            fontSize = 12.sp, maxLines = 1,
+                            fontSize = ad.sp(12f), maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
                     Text("✕", color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.5f),
-                        fontSize = 17.sp,
+                        fontSize = ad.sp(17f),
                         modifier = Modifier.clickable { onRemove(entry) }
-                            .padding(10.dp))
+                            .padding(ad.dp(10f)))
                 }
             }
         }

@@ -4716,6 +4716,29 @@ private fun PlayerCore(
     // launch can never fire for a link no longer playing.
     var externalPrepareToken by remember { mutableStateOf(0) }
     var externalStoppedInternal by remember { mutableStateOf(false) }
+    // TV player picker (row 192): Xanyme's own D-pad list of
+    // the other players that can take this episode, shown
+    // instead of the system chooser (unreliable/absent as a
+    // D-pad surface on TV boxes). The pending handoff rides
+    // beside it so a pick launches exactly that app, and a
+    // cancel restores internal playback with no error.
+    var externalPickerChoices by remember {
+        mutableStateOf<List<ExternalPlayer.PlayerChoice>?>(null)
+    }
+    var externalPendingProxied by remember { mutableStateOf(false) }
+    var externalPendingDropped by remember { mutableStateOf(false) }
+    var externalPendingResumeMs by remember { mutableLongStateOf(0L) }
+    var externalPendingPlaysInternal by remember {
+        mutableStateOf(false)
+    }
+    var externalPendingImplicit by remember {
+        mutableStateOf<android.content.Intent?>(null)
+    }
+    // Back-chain cancel request for the picker: the back
+    // handler is declared before the picker functions, so
+    // it asks via this tick and an effect beside those
+    // functions performs the restore.
+    var externalPickerCancelTick by remember { mutableStateOf(0) }
     // Buffered-ahead position for the seek bar's middle segment
     // (1.15.0, C-B8): the ticker keeps it beside positionMs.
     var bufferedMs by remember { mutableLongStateOf(0L) }
@@ -5552,6 +5575,10 @@ private fun PlayerCore(
         if (externalMessage != null) {
             externalMessage = null
             controlsVisible = true
+            return
+        }
+        if (externalPickerChoices != null) {
+            externalPickerCancelTick++
             return
         }
         if (nextCardVisible) {
@@ -7899,6 +7926,103 @@ private fun PlayerCore(
     }
 
     /**
+     * A handoff really cannot happen: plain message, proxy
+     * stopped, internal re-prepared paused at the place so
+     * "Play in Xanyme" works. Only real failures land here
+     * (no handler on any rung, launch refused twice, stream
+     * refused its check) — never a picker cancel.
+     */
+    fun externalBlocked(
+        message: String,
+        resumeMs: Long,
+        playsInternal: Boolean
+    ) {
+        ExternalPlayer.stopStreamProxy(context)
+        externalPickerChoices = null
+        externalPendingImplicit = null
+        val link = videos.getOrNull(currentIndex)
+        if (externalStoppedInternal && link != null) {
+            externalStoppedInternal = false
+            prepare(link, resumeMs, play = false)
+        } else {
+            exoPlayer.pause()
+        }
+        settingsOpen = false
+        externalMessage = message
+        externalMessagePlaysInternal = playsInternal
+    }
+
+    /**
+     * Actually open the other player. The proxy guard
+     * starts here — at the real launch, not while the TV
+     * picker is still open. If an explicit TV launch is
+     * refused (app disabled/removed between lookup and
+     * pick), one implicit retry rides before any error:
+     * internal fallback is only after that real failure.
+     */
+    fun performExternalLaunch(
+        intent: android.content.Intent,
+        proxied: Boolean,
+        droppedHeaders: Boolean,
+        resumeMs: Long,
+        playsInternal: Boolean,
+        implicitFallback: android.content.Intent?
+    ) {
+        externalDroppedHeaders = droppedHeaders
+        externalLaunchedAtMs =
+            android.os.SystemClock.elapsedRealtime()
+        externalAwaitingReturn = true
+        if (proxied) {
+            ExternalPlayer.startStreamProxyGuard(context)
+        }
+        try {
+            externalLauncher.launch(intent)
+        } catch (t: Throwable) {
+            val fallback = implicitFallback
+                ?.takeIf { intent.component != null }
+            if (fallback != null) {
+                try {
+                    externalLaunchedAtMs =
+                        android.os.SystemClock.elapsedRealtime()
+                    externalLauncher.launch(fallback)
+                    return
+                } catch (t2: Throwable) {
+                    // Fall through to the plain message.
+                }
+            }
+            externalAwaitingReturn = false
+            externalBlocked(
+                "That player wouldn't open this episode. " +
+                    "It will play here in Xanyme instead.",
+                resumeMs,
+                playsInternal
+            )
+        }
+    }
+
+    /** Picker cancelled: not a failure — no error dialog,
+     *  no auto-play. Proxy stops, internal is re-prepared
+     *  paused at the place, one plain note. */
+    fun cancelExternalPicker() {
+        if (externalPickerChoices == null) return
+        externalPickerChoices = null
+        externalPendingImplicit = null
+        ExternalPlayer.stopStreamProxy(context)
+        val link = videos.getOrNull(currentIndex)
+        if (externalStoppedInternal && link != null) {
+            externalStoppedInternal = false
+            prepare(
+                link,
+                externalPendingResumeMs.coerceAtLeast(0L),
+                play = false
+            )
+        }
+        controlsVisible = true
+        playerNote =
+            "No player picked — press play to watch here."
+    }
+
+    /**
      * Launch the other player for the current link.
      * [fromStart] is the episode-open road (Settings choice
      * external, or "another player" picked in the ask
@@ -7910,7 +8034,9 @@ private fun PlayerCore(
      * instead of leaving a dead paused screen.
      */
     fun launchExternalPlayer(fromStart: Boolean) {
-        if (externalPreparing) return
+        if (externalPreparing || externalPickerChoices != null) {
+            return
+        }
         val link = videos.getOrNull(currentIndex)
         val wasPlaying = exoPlayer.playWhenReady
         val resumeMs = if (fromStart) {
@@ -7918,23 +8044,8 @@ private fun PlayerCore(
         } else {
             exoPlayer.currentPosition.coerceAtLeast(0L)
         }
-        fun blocked(message: String) {
-            // No handoff is happening: a proxy started for
-            // it (row 191) stops now.
-            ExternalPlayer.stopStreamProxy(context)
-            // Stopped for the handoff: re-prepare paused at
-            // the resume place so "Play in Xanyme" works —
-            // a stopped player ignores play/seek (row 184).
-            if (externalStoppedInternal && link != null) {
-                externalStoppedInternal = false
-                prepare(link, resumeMs, play = false)
-            } else {
-                exoPlayer.pause()
-            }
-            settingsOpen = false
-            externalMessage = message
-            externalMessagePlaysInternal = fromStart || wasPlaying
-        }
+        fun blocked(message: String) =
+            externalBlocked(message, resumeMs, fromStart || wasPlaying)
         if (link == null) {
             blocked("This episode can't be opened in another player.")
             return
@@ -8048,51 +8159,77 @@ private fun PlayerCore(
                 is ExternalPlayer.Launch.Blocked ->
                     blocked(launch.message)
                 is ExternalPlayer.Launch.Ready -> {
-                    // Row 192 (TV): resolve a launchable form
-                    // first — exact type, then video/*, then
-                    // untyped; explicit chooser on TV so the
-                    // viewer picks VLC/MX instead of a silent
-                    // broken default or an error dialog.
-                    val launchable = ExternalPlayer
-                        .launchableIntent(context, launch.intent, isTv)
-                    if (launchable == null) {
-                        blocked(
+                    // Row 192 (TV): union every handler of
+                    // every MIME rung. On TV the viewer picks
+                    // from Xanyme's own D-pad picker and the
+                    // pick launches explicitly — no system
+                    // chooser (unreliable D-pad surface on TV
+                    // boxes), no silent broken default, and
+                    // VLC cannot be hidden behind a lone
+                    // exact-type handler. One TV player opens
+                    // directly. Phone keeps its road: set
+                    // default honoured, else system chooser.
+                    val choices = ExternalPlayer
+                        .playerChoices(context, launch.intent)
+                    val playsInternal = fromStart || wasPlaying
+                    when {
+                        choices.isEmpty() -> blocked(
                             "No other video player app on this " +
                                 "device can open this episode. " +
                                 "Install one like VLC or MX " +
                                 "Player, or watch here in Xanyme."
                         )
-                    } else {
-                        externalDroppedHeaders =
-                            launch.droppedSensitiveHeaders
-                        externalLaunchedAtMs =
-                            android.os.SystemClock
-                                .elapsedRealtime()
-                        externalAwaitingReturn = true
-                        // Row 191 guard: a proxied stream
-                        // lives in THIS process, so hold
-                        // foreground importance before the
-                        // other player takes the screen —
-                        // otherwise the 2 GB TV box can
-                        // LMK-kill backgrounded Xanyme
-                        // mid-episode and VLC's stream dies
-                        // with it. Best effort: a refused
-                        // FGS start still launches. Direct
-                        // handoffs need no guard (the other
-                        // player fetches for itself).
-                        if (launch.proxied) {
-                            ExternalPlayer
-                                .startStreamProxyGuard(context)
+                        isTv && choices.size > 1 -> {
+                            externalPendingProxied = launch.proxied
+                            externalPendingDropped =
+                                launch.droppedSensitiveHeaders
+                            externalPendingResumeMs = resumeMs
+                            externalPendingPlaysInternal =
+                                playsInternal
+                            externalPendingImplicit = ExternalPlayer
+                                .launchableIntent(
+                                    context, launch.intent, true
+                                )
+                            playerNote = null
+                            externalPickerChoices = choices
                         }
-                        try {
-                            externalLauncher.launch(launchable)
-                        } catch (t: Throwable) {
-                            externalAwaitingReturn = false
-                            blocked(
-                                "No other video player app " +
-                                    "found on this device. It " +
-                                    "will play here in Xanyme."
-                            )
+                        isTv -> performExternalLaunch(
+                            intent = choices.first().intent,
+                            proxied = launch.proxied,
+                            droppedHeaders =
+                                launch.droppedSensitiveHeaders,
+                            resumeMs = resumeMs,
+                            playsInternal = playsInternal,
+                            implicitFallback = ExternalPlayer
+                                .launchableIntent(
+                                    context, launch.intent, true
+                                )
+                        )
+                        else -> {
+                            val launchable = ExternalPlayer
+                                .launchableIntent(
+                                    context, launch.intent, false
+                                )
+                            if (launchable == null) {
+                                blocked(
+                                    "No other video player app " +
+                                        "on this device can open " +
+                                        "this episode. Install " +
+                                        "one like VLC or MX " +
+                                        "Player, or watch here " +
+                                        "in Xanyme."
+                                )
+                            } else {
+                                performExternalLaunch(
+                                    intent = launchable,
+                                    proxied = launch.proxied,
+                                    droppedHeaders = launch
+                                        .droppedSensitiveHeaders,
+                                    resumeMs = resumeMs,
+                                    playsInternal = playsInternal,
+                                    implicitFallback = null
+                                )
+                            }
                         }
                     }
                 }
@@ -8107,6 +8244,14 @@ private fun PlayerCore(
         if (externalLaunchPending) {
             externalLaunchPending = false
             launchExternalPlayer(fromStart = true)
+        }
+    }
+
+    // Picker cancel asked from the back chain (declared
+    // before the picker functions): perform the restore.
+    LaunchedEffect(externalPickerCancelTick) {
+        if (externalPickerCancelTick > 0) {
+            cancelExternalPicker()
         }
     }
 
@@ -9928,7 +10073,7 @@ private fun PlayerCore(
     // rides the transitions pack's TvPlayerChrome instead
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
-    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalAskOpen && !externalReturnAskOpen && externalMessage == null
+    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalAskOpen && !externalReturnAskOpen && externalMessage == null && externalPickerChoices == null
     // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this
@@ -10712,6 +10857,29 @@ private fun PlayerCore(
                         exoPlayer.play()
                     }
                 }
+            )
+        }
+
+        // TV player picker (row 192): Xanyme's own D-pad
+        // list instead of the system chooser. A pick opens
+        // exactly that player; Back / "Watch in Xanyme"
+        // cancels with no error and no auto-play.
+        externalPickerChoices?.let { choices ->
+            ExternalPlayerPickerDialog(
+                choices = choices,
+                onPick = { choice ->
+                    externalPickerChoices = null
+                    performExternalLaunch(
+                        intent = choice.intent,
+                        proxied = externalPendingProxied,
+                        droppedHeaders = externalPendingDropped,
+                        resumeMs = externalPendingResumeMs,
+                        playsInternal =
+                            externalPendingPlaysInternal,
+                        implicitFallback = externalPendingImplicit
+                    )
+                },
+                onCancel = { cancelExternalPicker() }
             )
         }
 
@@ -11724,7 +11892,8 @@ private fun PlayerCore(
         if ((loading || sourceSwitching || buffering) && !chromeWanted &&
             streamError == null && resumePrompt == null &&
             !externalAskOpen && !externalReturnAskOpen &&
-            externalMessage == null && !screenLocked && !inPip
+            externalMessage == null &&
+            externalPickerChoices == null && !screenLocked && !inPip
         ) {
             val canPickSource = switchLoader != null &&
                 sourceOptions.isNotEmpty()
@@ -12337,6 +12506,107 @@ private fun ExternalPlayerDialog(
             TextButton(onClick = onBack) {
                 Text(
                     "Back",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 16.sp
+                )
+            }
+        }
+    }
+}
+
+/**
+ * TV "Play with" picker (row 192): the other players that
+ * can take this episode, as big D-pad rows — first row
+ * claims focus, Up/Down walks the list, OK opens that
+ * player explicitly, Back cancels. Replaces the system
+ * chooser on TV, whose resolver is absent/unfocusable on
+ * some boxes and whose silent default was the owner's
+ * "doesn't open another player" error.
+ */
+@Composable
+private fun ExternalPlayerPickerDialog(
+    choices: List<ExternalPlayer.PlayerChoice>,
+    onPick: (ExternalPlayer.PlayerChoice) -> Unit,
+    onCancel: () -> Unit
+) {
+    BackHandler { onCancel() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.82f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .padding(32.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+        ) {
+            Text(
+                "Play with",
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = androidx.compose.ui.text.font
+                    .FontWeight.Bold
+            )
+            Text(
+                "Choose the player for this episode.",
+                color = Color(0xFFCCCCCC),
+                fontSize = 16.sp,
+                modifier = Modifier.padding(top = 6.dp, bottom = 20.dp)
+            )
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                choices.forEachIndexed { index, choice ->
+                    if (index > 0) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    OutlinedButton(
+                        onClick = { onPick(choice) },
+                        shape = androidx.compose.foundation.shape
+                            .RoundedCornerShape(28.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .then(
+                                if (index == 0) {
+                                    Modifier
+                                        .tvClaimFocusUntilDelivered(true)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .tvFocus(
+                                true,
+                                androidx.compose.foundation.shape
+                                    .RoundedCornerShape(28.dp),
+                                focusedScale = 1.03f
+                            )
+                    ) {
+                        Text(
+                            choice.label,
+                            fontSize = 18.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            TextButton(
+                onClick = onCancel,
+                modifier = Modifier.tvFocus(
+                    true,
+                    androidx.compose.foundation.shape
+                        .RoundedCornerShape(28.dp),
+                    focusedScale = 1.05f
+                )
+            ) {
+                Text(
+                    "Watch in Xanyme",
                     color = MaterialTheme.colorScheme.primary,
                     fontSize = 16.sp
                 )

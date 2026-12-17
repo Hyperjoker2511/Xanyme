@@ -892,6 +892,11 @@ fun PosterCard(
     // shipped behaviour — the parameter defaults to ON and only
     // Home passes false.
     bringIntoViewOnFocus: Boolean = true,
+    // Any-phone adaptive: Browse/SourceBrowse pass true on a
+    // compact phone so the title/meta block under the art
+    // shrinks with the card. Default false = shipped block
+    // (Home/Details/Library unchanged at every size).
+    compactPhone: Boolean = false,
     // 1.9.0 (Part A1): an externally held FocusRequester for this
     // card, so a caller can move focus to it DIRECTLY (Home's
     // first card of the first row). Null everywhere else.
@@ -1120,16 +1125,26 @@ fun PosterCard(
             }
         }
         if (AppearanceStore.cardTitle) {
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(
+            if (compactPhone && !isTv) 6.dp else 10.dp
+        ))
         Text(
             text = media.titleText(),
             color = MaterialTheme.colorScheme.onBackground,
-            fontSize = if (isTv) 19.sp else 13.sp,
+            fontSize = when {
+                isTv -> 19.sp
+                compactPhone -> 12.sp
+                else -> 13.sp
+            },
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = if (backed) 10.dp else 0.dp)
-                .height(if (isTv) 48.dp else 34.dp)
+                .height(when {
+                    isTv -> 48.dp
+                    compactPhone -> 30.dp
+                    else -> 34.dp
+                })
         )
         }
         val sub = subtitle ?: run {
@@ -1146,14 +1161,23 @@ fun PosterCard(
         // dead space under every card (1.22.7).
         Box(
             modifier = Modifier.height(
-                if (sub.isEmpty()) 0.dp else if (isTv) 22.dp else 16.dp
+                when {
+                    sub.isEmpty() -> 0.dp
+                    isTv -> 22.dp
+                    compactPhone -> 14.dp
+                    else -> 16.dp
+                }
             )
         ) {
         if (sub.isNotEmpty()) {
             Text(
                 text = sub,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = if (isTv) 16.sp else 11.5.sp,
+                fontSize = when {
+                    isTv -> 16.sp
+                    compactPhone -> 11.sp
+                    else -> 11.5.sp
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp).padding(horizontal = if (backed) 10.dp else 0.dp)
@@ -1947,10 +1971,11 @@ fun TvChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val ad = rememberPhoneAdaptive()
     val shape = RoundedCornerShape(26.dp)
     Box(
         modifier = modifier
-            .height(if (isTv) 52.dp else 40.dp)
+            .height(if (isTv) 52.dp else ad.dp(40f))
             .clip(shape)
             .background(
                 if (selected) MaterialTheme.colorScheme.primary
@@ -1958,13 +1983,13 @@ fun TvChip(
             )
             .tvFocus(isTv, shape)
             .clickable { onClick() }
-            .padding(horizontal = if (isTv) 22.dp else 16.dp),
+            .padding(horizontal = if (isTv) 22.dp else ad.dp(16f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
             color = if (selected) MaterialTheme.colorScheme.onPrimary else com.xanyme.app.ui.theme.TextPrimary,
-            fontSize = if (isTv) 16.sp else 14.sp,
+            fontSize = if (isTv) 16.sp else ad.sp(14f),
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
         )
     }

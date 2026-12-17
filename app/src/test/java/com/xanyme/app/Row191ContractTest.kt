@@ -21,8 +21,10 @@ class Row191ContractTest {
 
     @Test fun queryHlsTypesAsPlaylistNotVideo() {
         // The MKissa/ReANIME shape: .m3u8 only in the query.
+        // Lowercase: intent-filter MIME matching is
+        // case-sensitive on the TV box.
         assertEquals(
-            "application/x-mpegURL",
+            "application/x-mpegurl",
             ExternalPlayer.mimeForStream(
                 "https://host.example/watch/abc?t.m3u8"
             )

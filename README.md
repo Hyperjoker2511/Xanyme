@@ -23,10 +23,6 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/details.jpg" alt="Xanyme anime page on TV">
-</p>
-
-<p align="center">
   <img src="docs/screenshots/phone-home.jpg" alt="Xanyme Home on phone" width="360">
 </p>
 
@@ -38,17 +34,22 @@
   More Info right on the artwork
 - Rows for Continue Watching, Upcoming, Popular, Trending,
   recommendations and genres
-- An Anime / Source Catalogue switch pill on the hero
+- Browse and search from Home, with Sources as its own door
 - A History page on the nav bar, alongside Continue Watching
 
 **Anime pages**
 
-- Overview, Episodes and Sources tabs, with your progress, status and
-  score on the page
+- A premium Details page: the full-size poster on the left, title
+  and story on the right, in one normal scroll — the poster
+  scrolls away with the page, it never shrinks or stays pinned
+- Rounded Play, Trailer, Download and status buttons, with your
+  progress, status and score on the page
+- Five tabs — Overview, Episodes, Sources, Related and
+  Recommendations — opened with a tap or the remote's OK button
 - A complete episode list with thumbnails, titles, summaries,
   durations and watched state
-- Related shows covering every season of a series, with a separate
-  Recommendations row beside it
+- Related shows covering every season of a series, with
+  Recommendations in its own tab
 - A trailer button when AniList has one, plus tags and airing
   information
 
@@ -61,6 +62,9 @@
   your chosen source carried into the next episode
 - An episode list inside the player, grouped playback settings, and
   volume remembered between episodes
+- Or watch in another player app you have installed, chosen from
+  a simple list on TV — subtitles and your place are passed over
+  when that player accepts them
 
 **Navigation**
 
@@ -69,7 +73,10 @@
 
 **Sources, downloads and sync**
 
-- Add your own sources, and enable or disable any source
+- The Sources door shows only the sources you have installed;
+  Manage Sources is where you add, update, enable, disable or
+  remove them
+- Add your own sources from repositories you choose
 - Auto source picking with failover and an on-screen note when the
   source changes
 - Download episodes from plain, unprotected streams for offline
@@ -89,5 +96,6 @@
 
 Xanyme is a player and library for sources you choose. AniList
 provides the catalogue information (titles, artwork, episode lists);
-the episodes themselves come from sources you add. Each source can be
-enabled or disabled whenever you like.
+the episodes themselves come from sources you add and install
+yourself. Each installed source can be enabled or disabled whenever
+you like.

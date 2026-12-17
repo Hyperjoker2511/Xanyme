@@ -122,6 +122,16 @@ class ExternalProxyService : Service() {
                 stopSelf()
             }
         }
+        // Race guard: a launch that failed/cancelled at
+        // once stops the proxy and this service, but the
+        // start may be delivered after that stop. Promote
+        // first (a started FGS that never promotes crashes
+        // on Android 12+), then stand down if the proxy it
+        // guards is already gone — never guard nothing.
+        if (!ExternalStreamProxy.isRunning()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 

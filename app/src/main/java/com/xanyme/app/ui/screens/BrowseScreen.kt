@@ -135,7 +135,12 @@ fun BrowseScreen(
     // box) made a row taller than the viewport under the header,
     // so the first row's titles sat on the screen's cut line.
     val context = androidx.compose.ui.platform.LocalContext.current
-    val sidePad = SafeMargins.margin(context, isTv)
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val sidePad = if (isTv) {
+        SafeMargins.margin(context, isTv)
+    } else {
+        ad.gutter
+    }
     // Long-press / Menu-key poster actions target. Browse's only
     // callback is Details, so the dialog offers that one big action.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
@@ -201,6 +206,9 @@ internal fun BrowseBody(
     // the header carries ONE Genre button and ONE Sort button;
     // each opens its full list as a picker panel instead of the
     // permanent chip rows that ate the top half of the screen.
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val navClearance =
+        com.xanyme.app.ui.components.rememberPhoneNavClearance()
     var picker by remember { mutableStateOf<String?>(null) }
     // Return claim (1.22.8): closing the picker lands focus
     // back on the chip that opened it, never stranded.
@@ -229,13 +237,13 @@ internal fun BrowseBody(
             // state also lives here where it is always visible).
             androidx.compose.foundation.layout.Row(
                 modifier = Modifier.fillMaxWidth()
-                    .padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 4.dp),
+                    .padding(start = sidePad, end = sidePad, top = if (isTv) 16.dp else ad.dp(16f), bottom = 4.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
                 Text(
                     text = "Browse",
                     color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = if (isTv) 32.sp else 24.sp,
+                    fontSize = if (isTv) 32.sp else ad.sp(24f),
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.weight(1f))
@@ -243,14 +251,14 @@ internal fun BrowseBody(
                     text = "${items.size} results" +
                         if (!hasNext && items.isNotEmpty()) "  ·  End of list" else "",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 15.sp
+                    fontSize = if (isTv) 15.sp else ad.sp(15f)
                 )
             }
             // Controls row: Genre button + Sort button (+ Clear
             // while any filter is non-default). One row, 52dp —
             // the results own the rest of the screen.
             androidx.compose.foundation.layout.Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = if (isTv) 8.dp else ad.dp(8f)),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -281,7 +289,11 @@ internal fun BrowseBody(
         }
         when {
             loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier.fillMaxSize()
+                        .padding(bottom = if (isTv) 0.dp else navClearance),
+                    contentAlignment = Alignment.Center
+                ) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -290,11 +302,15 @@ internal fun BrowseBody(
             }
             items.isEmpty() -> {
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    modifier = Modifier.fillMaxSize()
+                        .padding(
+                            start = 32.dp, end = 32.dp, top = 32.dp,
+                            bottom = if (isTv) 32.dp else navClearance
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text("No anime match these filters", color = MaterialTheme.colorScheme.onBackground, fontSize = 18.sp)
+                    Text("No anime match these filters", color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 18.sp else ad.sp(18f))
                     Text("Try a different genre or clear the filters", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
                     Spacer(modifier = Modifier.height(16.dp))
                     TextButton(onClick = onClearFilters) { Text("Clear filters", color = MaterialTheme.colorScheme.primary) }
@@ -325,18 +341,26 @@ internal fun BrowseBody(
                         )
                         Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
                     } else {
-                        val w = (viewportWDp - sidePad.value.toInt() * 2 - 24) / 3
-                        Triple(GridCells.Fixed(3), w.dp, (w * 1.5f).dp)
+                        // Any-phone: columns follow width so
+                        // cards never balloon on a wide phone;
+                        // spacing shrinks with the tier.
+                        val cols = com.xanyme.app.ui.components
+                            .phoneGridColumns(viewportWDp)
+                        val spacing = ad.dp(12f).value.toInt()
+                        val w = (viewportWDp - sidePad.value.toInt() * 2 -
+                            spacing * (cols - 1)) / cols
+                        Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
                     }
                 LazyVerticalGrid(
                     columns = gridColumns,
                     state = gridState,
                     contentPadding = PaddingValues(
-                        start = sidePad, end = sidePad, top = 16.dp,
-                        bottom = if (isTv) 16.dp else 104.dp
+                        start = sidePad, end = sidePad,
+                        top = if (isTv) 16.dp else ad.dp(16f),
+                        bottom = if (isTv) 16.dp else navClearance
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else ad.dp(12f)),
+                    verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else ad.dp(12f)),
                     modifier = Modifier.fillMaxSize().testTag("browse_grid")
                 ) {
                     gridItemsIndexed(items, key = { i, it -> "browse-${it.id}-$i" }) { _, m ->
@@ -348,6 +372,7 @@ internal fun BrowseBody(
                             // Portrait card with its title on a solid
                             // block under the art (1.2.0, item 3).
                             backed = isTv,
+                            compactPhone = !isTv && ad.compact,
                             modifier = if (isTv) Modifier.tvRestoreFocus(m.id) else Modifier
                         )
                     }
@@ -420,6 +445,7 @@ private fun BrowsePickerOverlay(
     onDismiss: () -> Unit
 ) {
     androidx.activity.compose.BackHandler(onBack = onDismiss)
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -453,12 +479,12 @@ private fun BrowsePickerOverlay(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null
                 ) {}
-                .padding(24.dp)
+                .padding(if (isTv) 24.dp else ad.dp(24f))
         ) {
             Text(
                 title,
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 22.sp,
+                fontSize = if (isTv) 22.sp else ad.sp(22f),
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 16.dp)
             )
@@ -467,7 +493,13 @@ private fun BrowsePickerOverlay(
                     if (isTv) columns else minOf(columns, 2)
                 ),
                 modifier = Modifier.heightIn(
-                    max = if (isTv) 560.dp else 440.dp
+                    // Phone: never taller than ~62% of the
+                    // screen, so the panel + its footer stay
+                    // clear of the floating nav on a short
+                    // phone (440dp alone overflowed it).
+                    max = if (isTv) 560.dp else minOf(
+                        440.dp, (ad.heightDp * 0.62f).dp
+                    )
                 ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)

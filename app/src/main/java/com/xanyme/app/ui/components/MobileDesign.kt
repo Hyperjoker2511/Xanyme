@@ -94,6 +94,10 @@ object Pack {
             Color(0xFF141419)
         }
     val Gutter = 20.dp
+    // Legacy fixed clearance; adaptive screens use
+    // rememberPhoneNavClearance() (nav + margin + safe
+    // area + gap) so the last item clears the nav on
+    // any phone. Kept for any unmigrated caller.
     val NavClearance = 130.dp
 }
 
@@ -150,29 +154,30 @@ fun MobileHeader(
     modifier: Modifier = Modifier,
     right: @Composable (() -> Unit)? = null
 ) {
+    val ad = rememberPhoneAdaptive()
     MobileSpringIn {
         Row(
             modifier = modifier.fillMaxWidth()
-                .padding(top = 10.dp, bottom = 12.dp),
+                .padding(top = ad.dp(10f), bottom = ad.dp(12f)),
             verticalAlignment = Alignment.Bottom
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    title, color = Pack.Text, fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold, lineHeight = 34.sp,
+                    title, color = Pack.Text, fontSize = ad.sp(30f),
+                    fontWeight = FontWeight.Bold, lineHeight = ad.sp(34f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 val sub = subtitle ?: chip
                 if (sub != null) {
                     Text(
-                        sub, color = Pack.Muted, fontSize = 13.5.sp,
+                        sub, color = Pack.Muted, fontSize = ad.sp(13.5f),
                         modifier = Modifier.padding(top = 2.dp),
                         maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                 }
             }
             if (right != null) {
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(ad.dp(12f)))
                 right()
             }
         }
@@ -189,15 +194,16 @@ fun MobileChip(
     modifier: Modifier = Modifier,
     count: Int? = null
 ) {
+    val ad = rememberPhoneAdaptive()
     val accent = MaterialTheme.colorScheme.primary
     val onAccent = MaterialTheme.colorScheme.onPrimary
     Row(
         modifier = modifier
-            .height(if (count != null) 44.dp else 40.dp)
+            .height(ad.dp(if (count != null) 44f else 40f))
             .clip(RoundedCornerShape(50))
             .background(if (selected) accent else Pack.Card2)
             .packPress(onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = ad.dp(16f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -206,7 +212,7 @@ fun MobileChip(
             // unselected chip sits on Pack.Card2, which is
             // near-white in Light — white words vanished.
             color = if (selected) onAccent else Pack.Text.copy(alpha = 0.9f),
-            fontSize = 14.sp,
+            fontSize = ad.sp(14f),
             fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false
         )
         if (count != null) {
@@ -222,7 +228,7 @@ fun MobileChip(
                 Text(
                     "$count",
                     color = if (selected) onAccent else Pack.Text,
-                    fontSize = 12.sp, fontWeight = FontWeight.Bold
+                    fontSize = ad.sp(12f), fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -235,13 +241,14 @@ fun MobileSecondaryAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val ad = rememberPhoneAdaptive()
     Box(
-        modifier = modifier.height(40.dp).clip(RoundedCornerShape(50))
+        modifier = modifier.height(ad.dp(40f)).clip(RoundedCornerShape(50))
             .background(Pack.Card2).packPress(onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = ad.dp(16f)),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = Pack.Text, fontSize = 13.5.sp,
+        Text(label, color = Pack.Text, fontSize = ad.sp(13.5f),
             fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
     }
 }
@@ -254,12 +261,13 @@ fun MobileSectionTitle(
     action: String? = null,
     onAction: (() -> Unit)? = null
 ) {
+    val ad = rememberPhoneAdaptive()
     Row(
-        modifier = modifier.fillMaxWidth().padding(bottom = 12.dp),
+        modifier = modifier.fillMaxWidth().padding(bottom = ad.dp(12f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text, color = Pack.Text, fontSize = 19.sp,
+            text, color = Pack.Text, fontSize = ad.sp(19f),
             fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
             maxLines = 2, overflow = TextOverflow.Ellipsis
         )
@@ -268,7 +276,7 @@ fun MobileSectionTitle(
                 modifier = Modifier.clip(RoundedCornerShape(50))
                     .packPress(onAction).padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Text(action, color = Pack.Muted, fontSize = 13.sp,
+                Text(action, color = Pack.Muted, fontSize = ad.sp(13f),
                     fontWeight = FontWeight.SemiBold)
             }
         }
@@ -283,16 +291,17 @@ fun MobilePrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
+    val ad = rememberPhoneAdaptive()
     val accent = MaterialTheme.colorScheme.primary
     val onAccent = MaterialTheme.colorScheme.onPrimary
     Box(
-        modifier = modifier.height(52.dp).clip(RoundedCornerShape(50))
+        modifier = modifier.height(ad.dp(52f)).clip(RoundedCornerShape(50))
             .background(if (enabled) accent else accent.copy(alpha = 0.4f))
             .packPress { if (enabled) onClick() }
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = ad.dp(20f)),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = onAccent, fontSize = 15.sp,
+        Text(label, color = onAccent, fontSize = ad.sp(15f),
             fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
             overflow = TextOverflow.Ellipsis)
     }
@@ -307,18 +316,19 @@ fun MobileSoftButton(
     danger: Boolean = false,
     heightDp: Int = 44
 ) {
+    val ad = rememberPhoneAdaptive()
     Box(
-        modifier = modifier.height(heightDp.dp).clip(RoundedCornerShape(50))
+        modifier = modifier.height(ad.dp(heightDp.toFloat())).clip(RoundedCornerShape(50))
             .background(
                 if (danger) Color(0xFFEF4444).copy(alpha = 0.15f) else Pack.Card2
             )
-            .packPress(onClick).padding(horizontal = 16.dp),
+            .packPress(onClick).padding(horizontal = ad.dp(16f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
             color = if (danger) Color(0xFFF87171) else Pack.Text,
-            fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            fontSize = ad.sp(14f), fontWeight = FontWeight.SemiBold,
             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
         )
     }
@@ -332,6 +342,7 @@ fun MobileSegmented(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val ad = rememberPhoneAdaptive()
     Row(
         modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(50))
             .background(Pack.Card).padding(4.dp)
@@ -339,7 +350,7 @@ fun MobileSegmented(
         options.forEachIndexed { i, label ->
             val selected = i == selectedIndex
             Box(
-                modifier = Modifier.weight(1f).height(40.dp)
+                modifier = Modifier.weight(1f).height(ad.dp(40f))
                     .clip(RoundedCornerShape(50))
                     .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
                     .packPress { onSelect(i) }
@@ -349,7 +360,7 @@ fun MobileSegmented(
                 Text(
                     label,
                     color = if (selected) MaterialTheme.colorScheme.onPrimary else Pack.Muted,
-                    fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                    fontSize = ad.sp(13.5f), fontWeight = FontWeight.SemiBold,
                     maxLines = 1, softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -367,24 +378,26 @@ fun MobileEmpty(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
+    val ad = rememberPhoneAdaptive()
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp),
+        modifier = modifier.fillMaxWidth()
+            .padding(horizontal = ad.dp(32f), vertical = ad.dp(48f)),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(80.dp).clip(RoundedCornerShape(28.dp))
+            modifier = Modifier.size(ad.dp(80f)).clip(RoundedCornerShape(28.dp))
                 .background(Pack.Card),
             contentAlignment = Alignment.Center
         ) {
-            Text("X", color = Pack.Muted, fontSize = 28.sp,
+            Text("X", color = Pack.Muted, fontSize = ad.sp(28f),
                 fontWeight = FontWeight.ExtraBold)
         }
-        Text(title, color = Pack.Text, fontSize = 18.sp,
-            fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-        Text(text, color = Pack.Muted, fontSize = 14.sp, lineHeight = 20.sp,
+        Text(title, color = Pack.Text, fontSize = ad.sp(18f),
+            fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = ad.dp(16f)))
+        Text(text, color = Pack.Muted, fontSize = ad.sp(14f), lineHeight = ad.sp(20f),
             modifier = Modifier.padding(top = 6.dp))
         if (actionLabel != null && onAction != null) {
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(ad.dp(20f)))
             MobilePrimaryButton(actionLabel, onAction)
         }
     }

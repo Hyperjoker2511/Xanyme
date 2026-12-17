@@ -417,16 +417,19 @@ private fun DownloadsPhone(
     onBrowseHome: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val navClearance =
+        com.xanyme.app.ui.components.rememberPhoneNavClearance()
     val active = items.filter { it.state != DownloadState.DONE }
     val done = items.filter { it.state == DownloadState.DONE }
     LazyColumn(
         modifier = Modifier.fillMaxSize()
             .background(com.xanyme.app.ui.components.Pack.Bg),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 20.dp, end = 20.dp, bottom = 130.dp
+            start = ad.gutter, end = ad.gutter, bottom = navClearance
         ),
         verticalArrangement = androidx.compose.foundation.layout
-            .Arrangement.spacedBy(12.dp)
+            .Arrangement.spacedBy(ad.dp(12f))
     ) {
         item {
             com.xanyme.app.ui.components.MobileHeader(
@@ -439,27 +442,27 @@ private fun DownloadsPhone(
                 modifier = Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
                     .background(com.xanyme.app.ui.components.Pack.Card)
-                    .padding(16.dp),
+                    .padding(ad.dp(16f)),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(ad.dp(48f))
                         .clip(RoundedCornerShape(16.dp))
                         .background(com.xanyme.app.ui.components.Pack.Card2),
                     contentAlignment = Alignment.Center
                 ) {
                     Text("▤", color = androidx.compose.ui.graphics.Color.White,
-                        fontSize = 22.sp)
+                        fontSize = ad.sp(22f))
                 }
                 Column(modifier = Modifier.padding(start = 14.dp)) {
                     Text(storageLine,
                         color = com.xanyme.app.ui.components.Pack.Text,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold, lineHeight = 20.sp)
+                        fontSize = ad.sp(15f),
+                        fontWeight = FontWeight.Bold, lineHeight = ad.sp(20f))
                     Text(
                         "${done.size} ready offline",
                         color = com.xanyme.app.ui.components.Pack.Muted,
-                        fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp)
+                        fontSize = ad.sp(13f), modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             }
@@ -472,17 +475,17 @@ private fun DownloadsPhone(
                         androidx.compose.ui.graphics.Color(0xFFFBBF24)
                             .copy(alpha = 0.10f)
                     )
-                    .padding(16.dp)
+                    .padding(ad.dp(16f))
             ) {
                 Text("⚠", color = androidx.compose.ui.graphics.Color(0xFFFDE68A),
-                    fontSize = 17.sp)
+                    fontSize = ad.sp(17f))
                 Text(
                     "Xanyme only saves plain, unprotected streams. " +
                         "If a stream is protected, the download is refused " +
                         "and you can still watch it online. Subtitles are " +
                         "saved with each episode.",
                     color = androidx.compose.ui.graphics.Color(0xFFFDE68A),
-                    fontSize = 13.sp, lineHeight = 19.sp,
+                    fontSize = ad.sp(13f), lineHeight = ad.sp(19f),
                     modifier = Modifier.padding(start = 10.dp)
                 )
             }
@@ -502,8 +505,8 @@ private fun DownloadsPhone(
             item {
                 Text("In progress",
                     color = com.xanyme.app.ui.components.Pack.Text,
-                    fontSize = 17.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 8.dp))
+                    fontSize = ad.sp(17f), fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = ad.dp(8f)))
             }
             itemsIndexed(active, key = { _, item -> "active-" + item.id }) { _, item ->
                 DownloadPhoneCard(item, onPlay) {
@@ -519,8 +522,8 @@ private fun DownloadsPhone(
             item {
                 Text("Ready to watch offline",
                     color = com.xanyme.app.ui.components.Pack.Text,
-                    fontSize = 17.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 8.dp))
+                    fontSize = ad.sp(17f), fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = ad.dp(8f)))
             }
             itemsIndexed(done, key = { _, item -> "done-" + item.id }) { _, item ->
                 DownloadPhoneCard(item, onPlay) {
@@ -538,17 +541,18 @@ private fun DownloadPhoneCard(
     onAction: () -> Unit
 ) {
     val context = LocalContext.current
+    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val isDone = item.state == DownloadState.DONE
     Column(
         modifier = Modifier.fillMaxWidth()
             .cardGlowShadow(RoundedCornerShape(24.dp))
             .clip(RoundedCornerShape(24.dp))
             .background(com.xanyme.app.ui.components.Pack.Card)
-            .padding(12.dp)
+            .padding(ad.dp(12f))
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier.width(112.dp).height(63.dp)
+                modifier = Modifier.width(ad.dp(112f)).height(ad.dp(63f))
                     .clip(RoundedCornerShape(14.dp))
                     .background(com.xanyme.app.ui.components.Pack.Card2)
                     .then(
@@ -573,7 +577,7 @@ private fun DownloadPhoneCard(
                 )
                 if (isDone) {
                     Box(
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(ad.dp(36f))
                             .clip(RoundedCornerShape(50))
                             .background(
                                 com.xanyme.app.ui.components.Pack.Text
@@ -583,14 +587,14 @@ private fun DownloadPhoneCard(
                     ) {
                         Text("▶",
                             color = androidx.compose.ui.graphics.Color.Black,
-                            fontSize = 14.sp)
+                            fontSize = ad.sp(14f))
                     }
                 }
             }
-            Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(start = ad.dp(12f))) {
                 Text(item.title,
                     color = com.xanyme.app.ui.components.Pack.Text,
-                    fontSize = 14.5.sp, fontWeight = FontWeight.Bold,
+                    fontSize = ad.sp(14.5f), fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Text(
@@ -598,7 +602,7 @@ private fun DownloadPhoneCard(
                         (item.episodeTitle.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
                     color = com.xanyme.app.ui.components.Pack.Text
                         .copy(alpha = 0.7f),
-                    fontSize = 12.5.sp, maxLines = 1,
+                    fontSize = ad.sp(12.5f), maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp)
                 )
@@ -606,18 +610,18 @@ private fun DownloadPhoneCard(
                     color = if (item.state == DownloadState.FAILED)
                         androidx.compose.ui.graphics.Color(0xFFF87171)
                     else com.xanyme.app.ui.components.Pack.Muted,
-                    fontSize = 12.sp, maxLines = 2,
+                    fontSize = ad.sp(12f), maxLines = 2,
                     modifier = Modifier.padding(top = 4.dp))
                 if (item.subtitlePaths.isNotEmpty()) {
                     Text("Subtitles included",
                         color = androidx.compose.ui.graphics.Color(0xFF7DD3FC),
-                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        fontSize = ad.sp(12f), fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }
         if (!isDone) {
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(ad.dp(12f)))
             DownloadProgressBar(
                 item,
                 com.xanyme.app.ui.components.Pack.Card2,
@@ -625,7 +629,7 @@ private fun DownloadPhoneCard(
             )
         }
         Row(
-            modifier = Modifier.padding(top = 12.dp),
+            modifier = Modifier.padding(top = ad.dp(12f)),
             horizontalArrangement = androidx.compose.foundation.layout
                 .Arrangement.spacedBy(8.dp)
         ) {
