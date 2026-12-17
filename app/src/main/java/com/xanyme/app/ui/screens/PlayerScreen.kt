@@ -5357,8 +5357,16 @@ private fun PlayerCore(
         if (watchedMarked) return
         watchedMarked = true
         val now = System.currentTimeMillis()
-        val status = if (totalEpisodes != null && episodeNumber >= totalEpisodes) "COMPLETED" else "WATCHING"
         val existing = db.library().get(mid)
+        // Preserve REPEATING while episodes remain: marking
+        // an episode watched must not flatten a rewatch to
+        // WATCHING (sync then pushes the flattening to both
+        // trackers). Finishing the last episode completes it.
+        val status = when {
+            totalEpisodes != null && episodeNumber >= totalEpisodes -> "COMPLETED"
+            existing?.status == "REPEATING" -> "REPEATING"
+            else -> "WATCHING"
+        }
         if (existing != null) {
             LibraryStore(db).upsert(
                 existing.copy(

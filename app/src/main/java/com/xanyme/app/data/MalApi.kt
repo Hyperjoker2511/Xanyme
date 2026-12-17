@@ -34,9 +34,13 @@ import org.json.JSONObject
  * (and on AniList) untouched.
  *
  * Safety shape, deliberately simpler than the AniList engine:
- *  - Pull NEVER deletes local data. A show removed on MAL stays
- *    in the local library; it is only re-added to MAL if the
- *    viewer changes it here afterwards.
+ *  - Absence after a COMPLETE pull: when MAL is the primary
+ *    tracker, a baselined show removed on MAL clears locally
+ *    too (tracker-first, generation-guarded, empty-list
+ *    guarded). As the secondary tracker, a removal only
+ *    clears MAL's baseline — the row stays, and is re-added
+ *    to MAL only if the viewer changes it here afterwards.
+ *    A partial pull (any page failed) reconciles nothing.
  *  - Local writes from a pull go through LibraryStore, the one
  *    choke point, so a higher MAL progress also marks the entry
  *    dirty for AniList — both trackers converge on the higher
@@ -428,7 +432,11 @@ object MalApi {
     data class MalListEntry(
         val malId: Int,
         val localStatus: String?,
-        val progress: Int
+        val progress: Int,
+        /** MAL's list_status.updated_at, epoch ms; 0 when MAL
+         *  did not send a parseable stamp. Orders Continue
+         *  Watching by when it was actually watched. */
+        val updatedAtMs: Long = 0L
     )
 
     sealed interface ListResult {
@@ -485,7 +493,10 @@ object MalApi {
                                     listStatus.optBoolean("is_rewatching", false)
                                 )
                             },
-                        progress = listStatus?.optInt("num_episodes_watched", 0) ?: 0
+                        progress = listStatus?.optInt("num_episodes_watched", 0) ?: 0,
+                        updatedAtMs = parseMalUpdatedAt(
+                            listStatus?.optString("updated_at")
+                        )
                     )
                 }
             }
@@ -556,6 +567,15 @@ object MalApi {
             }
         }
     }
+}
+
+/** MAL's ISO-8601 list_status.updated_at -> epoch ms; 0 when
+ *  absent/unparseable (never a crash, never a guessed stamp). */
+internal fun parseMalUpdatedAt(raw: String?): Long {
+    if (raw.isNullOrBlank()) return 0L
+    return runCatching {
+        java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
+    }.getOrDefault(0L)
 }
 
 /**
@@ -644,6 +664,9 @@ object MalSync {
     private val watcherStarted = AtomicBoolean(false)
 
     @Volatile private var followUpFull: Boolean? = null
+    // Burst guard for frequent-pull triggers (foreground +
+    // Home together), AniListSync's twin.
+    @Volatile private var lastPullTriggerMs = 0L
     // A manual Sync now queued behind a running auto sync
     // keeps its manual flag in the follow-up (re-check fix
     // 1.21.0): the follow-up must bypass backoff exactly
@@ -668,8 +691,10 @@ object MalSync {
     @Volatile private var nextAutoAttemptMs = 0L
     @Volatile private var consecutiveFailures = 0
 
-    private const val FULL_PULL_THROTTLE_MS = 6L * 60L * 60L * 1000L
-    private const val LIBRARY_PULL_THROTTLE_MS = 15L * 60L * 1000L
+    // Frequent pull, same freshness window as AniListSync:
+    // foreground / Home / Library / Details pull when the
+    // last complete pull is older than this.
+    private const val PULL_FRESH_MS = SYNC_PULL_FRESH_MS
     private const val WATCH_DEBOUNCE_MS = 10_000L
     private const val PUSH_DEBOUNCE_MS = 5_000L
     private const val PUSH_GAP_MS = 250L
@@ -727,14 +752,14 @@ object MalSync {
     }
 
     /** App start: watcher for the process's life + one sync
-     *  (full pull if the last success is 6 h old, else a
+     *  (full pull if the last complete pull is stale, else a
      *  push-flush). Works MAL-only; no-ops signed out. */
     fun onAppOpen(context: Context) {
         val appContext = context.applicationContext
         if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) return
         startWatcher(appContext)
-        val since = System.currentTimeMillis() - MalAuth.lastSyncAt(appContext)
-        val full = since >= FULL_PULL_THROTTLE_MS
+        val since = System.currentTimeMillis() - MalAuth.lastPullAt(appContext)
+        val full = since >= PULL_FRESH_MS
         if (!autoAllowed()) {
             scheduleDeferredRetry(appContext, full)
             return
@@ -754,16 +779,27 @@ object MalSync {
         startWatcher(appContext)
     }
 
-    /** Library opened: pull if the last successful sync is
-     *  over 15 min old — fresh enough to feel automatic,
-     *  throttled enough to never hammer MAL by tab-hopping.
-     *  Focus-safe: no UI, no focus work, IO scope only. */
-    fun onLibraryOpen(context: Context) {
+    /** Library opened: frequent pull (see [onScreenOpen]). */
+    fun onLibraryOpen(context: Context) = onScreenOpen(context)
+
+    /** Home / Details / foreground: frequent pull. */
+    fun onHomeOpen(context: Context) = onScreenOpen(context)
+    fun onDetailsOpen(context: Context) = onScreenOpen(context)
+    fun onForeground(context: Context) = onScreenOpen(context)
+
+    /** Frequent-pull trigger: full pull when the last
+     *  COMPLETE pull is over [PULL_FRESH_MS] old. Backoff-
+     *  gated (a deferred retry is queued, not dropped);
+     *  focus-safe: no UI, IO scope only. */
+    fun onScreenOpen(context: Context) {
         val appContext = context.applicationContext
         if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) return
         startWatcher(appContext)
-        val since = System.currentTimeMillis() - MalAuth.lastSyncAt(appContext)
-        if (since < LIBRARY_PULL_THROTTLE_MS) return
+        if (_uiState.value is SyncUiState.Running) return
+        val since = System.currentTimeMillis() - MalAuth.lastPullAt(appContext)
+        if (since < PULL_FRESH_MS) return
+        if (System.currentTimeMillis() - lastPullTriggerMs < 20_000L) return
+        lastPullTriggerMs = System.currentTimeMillis()
         if (!autoAllowed()) {
             scheduleDeferredRetry(appContext, full = true)
             return
@@ -896,6 +932,11 @@ object MalSync {
             }
         }
 
+        // fetchMyList is all-pages-or-failure, so reaching
+        // here means the pull is COMPLETE: stamp it before
+        // reconciling, whatever the push side then does.
+        MalAuth.recordPull(context, System.currentTimeMillis())
+
         val allLocal = db.library().all().first()
         val localEntries = allLocal.filter { it.mediaId > 0 }
         // Shows the sync can never touch, counted so the
@@ -941,7 +982,16 @@ object MalSync {
             return when (pushOne(context, malId, local)) {
                 MalApi.PushResult.Ok -> {
                     pushed++
-                    true
+                    // Dirty-generation race: if the viewer
+                    // changed the show while the push was in
+                    // flight, the snapshot must not claim the
+                    // newer state agrees with MAL — leave it
+                    // stale so the next run pushes the change.
+                    val current = db.library().get(local.mediaId)
+                    current != null &&
+                        current.updatedAt == local.updatedAt &&
+                        current.status == local.status &&
+                        current.watchedEpisode == local.watchedEpisode
                 }
                 MalApi.PushResult.RateLimited -> {
                     rateLimited = true
@@ -970,11 +1020,35 @@ object MalSync {
             val localState = stateOf(local.status, local.watchedEpisode)
             when {
                 remote == null -> {
-                    // Not on the MAL list. Add it — unless the
-                    // snapshot says MAL once agreed with exactly
-                    // this state, meaning it was removed on MAL
-                    // since: respect that, keep the local row,
-                    // and only re-add after a local change.
+                    // Not on the MAL list after a complete
+                    // pull. A snapshot baseline means it WAS
+                    // on MAL and was removed there:
+                    //  - MAL primary: tracker-first — clear
+                    //    the local row too (LibraryStore
+                    //    leaves the AniList tombstone, so the
+                    //    removal converges to both), unless
+                    //    the row changed during this pull or
+                    //    the whole list came back empty
+                    //    (suspect answer, never mass-delete).
+                    //  - MAL secondary: respect the removal,
+                    //    keep the row, re-add only after a
+                    //    local change (snapshot unchanged).
+                    // No baseline: auto-create on MAL — the
+                    // pull above already proved it absent, so
+                    // creation cannot overwrite another
+                    // device's entry.
+                    val hasBaseline = snapshot.containsKey(local.mediaId)
+                    if (hasBaseline && primaryIsMal) {
+                        val current = db.library().get(local.mediaId)
+                        if (malList.isNotEmpty() && current != null &&
+                            current.updatedAt == local.updatedAt
+                        ) {
+                            LibraryStore(db).delete(local.mediaId)
+                            snapshot.remove(local.mediaId)
+                        }
+                        removedOnMal++
+                        continue
+                    }
                     if (snapshot[local.mediaId] == localState) {
                         removedOnMal++
                         continue
@@ -990,18 +1064,32 @@ object MalSync {
                     // primary's call: MAL's status only when
                     // MAL is primary (or AniList is absent, so
                     // there is no other authority).
+                    // Generation race: re-read before
+                    // writing; a local change during the pull
+                    // merges by higher progress and keeps its
+                    // own status, never overwritten wholesale.
+                    val current = db.library().get(local.mediaId) ?: local
                     val takeStatus = primaryIsMal || !aniListConnected
-                    val merged = local.copy(
-                        status = if (takeStatus) {
-                            malPullStatus(local.status, remote.localStatus)
+                    val merged = current.copy(
+                        status = if (takeStatus &&
+                            current.updatedAt == local.updatedAt
+                        ) {
+                            malPullStatus(current.status, remote.localStatus)
                         } else {
-                            local.status
+                            current.status
                         },
-                        watchedEpisode = remote.progress
+                        watchedEpisode = maxOf(
+                            current.watchedEpisode, remote.progress
+                        ),
+                        lastWatched = maxOf(
+                            current.lastWatched, remote.updatedAtMs
+                        )
                     )
                     LibraryStore(db).upsert(merged)
-                    snapshot[local.mediaId] =
-                        stateOf(merged.status, merged.watchedEpisode)
+                    if (merged.watchedEpisode == remote.progress) {
+                        snapshot[local.mediaId] =
+                            stateOf(merged.status, merged.watchedEpisode)
+                    }
                     updated++
                 }
                 local.watchedEpisode > remote.progress -> {
@@ -1025,7 +1113,20 @@ object MalSync {
                             alreadyAgree++
                         }
                         primaryIsMal || !aniListConnected -> {
-                            val merged = local.copy(status = remoteStatus)
+                            val current = db.library().get(local.mediaId)
+                            if (current == null ||
+                                current.updatedAt != local.updatedAt
+                            ) {
+                                // Changed during the pull:
+                                // leave it; next pull re-judges.
+                                continue
+                            }
+                            val merged = current.copy(
+                                status = remoteStatus,
+                                lastWatched = maxOf(
+                                    current.lastWatched, remote.updatedAtMs
+                                )
+                            )
                             LibraryStore(db).upsert(merged)
                             snapshot[local.mediaId] =
                                 stateOf(merged.status, merged.watchedEpisode)
@@ -1087,7 +1188,11 @@ object MalSync {
                                 remote.localStatus == "REPEATING") &&
                             remote.progress > 0
                         ) {
-                            System.currentTimeMillis()
+                            // MAL's own updated_at orders CW
+                            // by real watch time; "now" only
+                            // when MAL sent no usable stamp.
+                            remote.updatedAtMs.takeIf { it > 0L }
+                                ?: System.currentTimeMillis()
                         } else {
                             0L
                         }
@@ -1139,6 +1244,9 @@ object MalSync {
                 "rateLimited=$rateLimited lookupFailed=$lookupFailed " +
                 "importLookupFailed=$importLookupFailed primaryIsMal=$primaryIsMal"
         )
+        if (failed == 0) {
+            MalAuth.recordPush(context, System.currentTimeMillis())
+        }
         if (incomplete) {
             // Not a clean success: keep the last-success
             // stamp so the next app-open / library-open pull

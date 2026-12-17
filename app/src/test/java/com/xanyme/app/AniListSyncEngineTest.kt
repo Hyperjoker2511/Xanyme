@@ -251,11 +251,12 @@ class AniListSyncEngineTest {
         serveCollection(collectionBody(statuses.mapIndexed { i, s -> entryJson(i + 1, s) }))
         AniListSync.syncNow(context, full = true)
 
-        val expected = listOf("WATCHING", "PLANNING", "COMPLETED", "ON_HOLD", "DROPPED", "WATCHING")
+        // REPEATING is preserved as its own local status.
+        val expected = listOf("WATCHING", "PLANNING", "COMPLETED", "ON_HOLD", "DROPPED", "REPEATING")
         for ((index, want) in expected.withIndex()) {
             assertEquals("mediaId ${index + 1}", want, db.library().get(index + 1)?.status)
         }
-        // REPEATING is preserved in sync-state, not flattened.
+        // REPEATING is preserved locally and in sync-state.
         assertEquals("REPEATING", db.anilistSync().get(6)?.remoteStatus)
         assertFalse(db.anilistSync().get(6)!!.dirty)
         // Import field semantics: lastWatched = stamp x 1000,
@@ -417,7 +418,31 @@ class AniListSyncEngineTest {
     }
 
     @Test
-    fun remoteAbsent_locallyDirty_repushedAsNewEntry() = runBlocking {
+    fun remoteAbsent_baselineClearsLocally_afterCompletePull() = runBlocking {
+        // Tracker-first: a baselined show removed on AniList
+        // clears locally after a complete (non-empty) pull,
+        // even with a pending local change — it is not
+        // resurrected by re-pushing it as a new entry.
+        db.library().upsert(localEntry(13, "WATCHING", ep = 2))
+        db.anilistSync().upsert(
+            AniListSyncState(13, anilistEntryId = 913, remoteStatus = "CURRENT",
+                remoteUpdatedAt = 1000L, lastSyncedAt = 1L, dirty = true)
+        )
+        serveCollection(collectionBody(listOf(entryJson(99, "CURRENT"))))
+        AniListSync.syncNow(context, full = true)
+
+        assertNull("removed on AniList clears here", db.library().get(13))
+        assertNull(db.anilistSync().get(13))
+        assertTrue("no resurrection save", fake.saves().none {
+            it.getJSONObject("variables").optInt("mediaId") == 13
+        })
+    }
+
+    @Test
+    fun remoteAbsent_emptyList_neverMassDeletes() = runBlocking {
+        // An empty pulled list against existing baselines is
+        // suspect (wrong account / truncated answer): nothing
+        // is cleared, and the dirty entry still pushes.
         db.library().upsert(localEntry(13, "WATCHING", ep = 2))
         db.anilistSync().upsert(
             AniListSyncState(13, anilistEntryId = 913, remoteStatus = "CURRENT",
@@ -428,8 +453,6 @@ class AniListSyncEngineTest {
 
         assertNotNull(db.library().get(13))
         assertEquals(1, fake.saves().size)
-        assertFalse("re-push as new sends no entry id",
-            fake.saves()[0].getJSONObject("variables").has("id"))
         assertFalse(db.anilistSync().get(13)!!.dirty)
     }
 

@@ -62,7 +62,20 @@ object TvMotion {
      * setting takes effect without a restart.
      */
     @Volatile
-    var reduced: Boolean = false
+    var systemReduced: Boolean = false
+
+    /**
+     * Effective reduced motion: the system flag OR the
+     * Appearance "Reduce animations" toggle. The toggle half
+     * is read here, not only in TvShell, because the phone
+     * face never composes the shell — phone hero stage,
+     * dots and focus springs read these specs too, and the
+     * toggle used to reach none of them. Snapshot read, so
+     * a Settings flip recomposes spec consumers live.
+     */
+    val reduced: Boolean
+        get() = systemReduced ||
+            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
 
     // ── Curves (Material 3 "emphasized" family) ──────────────────
     /** Arrivals: fast start, long soft landing. */

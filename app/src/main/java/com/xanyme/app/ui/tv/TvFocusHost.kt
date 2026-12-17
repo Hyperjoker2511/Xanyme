@@ -73,6 +73,16 @@ import kotlinx.coroutines.delay
 /** Which rung of the host's ladder a delivered claim landed on. */
 enum class TvClaimTargetKind { PREFERRED, LAST_FOCUSED, FALLBACK, HOST }
 
+/**
+ * Why focus is entering a page. RESTORE is the stable
+ * rule (Right from the rail, a tab return, recovery):
+ * same row, same item. FRESH_TOP is the owner's OK-on-
+ * Home rule: pressing Centre on the Home door always
+ * lands on the hero / page top, never the deep row the
+ * viewer left — Right is the restore road, OK is fresh.
+ */
+enum class TvEnterIntent { RESTORE, FRESH_TOP }
+
 /** How a page's entry claim ended — always an observation, never an intention. */
 enum class TvClaimOutcomeKind { DELIVERED, TIMEOUT, CANCELLED }
 
@@ -118,10 +128,86 @@ class TvShellFocusCoordinator {
     var entryToken: Int by mutableStateOf(0)
         private set
 
+    /** When [entryToken] was minted (idle-degradation
+     *  witness: recovery only fires for a settled token,
+     *  never while a fresh entry claim is still loading). */
+    var tokenMintedAtMs: Long = SystemClock.uptimeMillis()
+        private set
+
     private var userRailToken: Int = -1
 
     private var activePageHostGate: FocusGate? = null
     private var activePageRoute: String? = null
+
+    /** The route whose host is registered active, if any. */
+    val activeRoute: String? get() = activePageRoute
+
+    // Enter intent (owner: OK Home = hero/top fresh,
+    // Right = restore same row/item). [pendingFreshRoute]
+    // is armed by Centre on a door for ANOTHER page
+    // (no token minted yet — minting while the old page
+    // still shows would re-run ITS claim and steal focus
+    // back off the rail before navigation lands); the
+    // route change consumes it. Same-route Centre and
+    // Right mint immediately through [requestEnter].
+    var entryIntent: TvEnterIntent by mutableStateOf(TvEnterIntent.RESTORE)
+        private set
+    private var entryIntentRoute: String? = null
+    private var pendingFreshRoute: String? = null
+
+    fun intentFor(route: String): TvEnterIntent =
+        if (entryIntentRoute == route) entryIntent else TvEnterIntent.RESTORE
+
+    /** Centre on another page's door that must open fresh (Home). */
+    fun armFreshTop(route: String) {
+        pendingFreshRoute = route
+    }
+
+    /** Mint an entry token for [route] with [intent]. */
+    fun requestEnter(route: String, intent: TvEnterIntent) {
+        entryIntentRoute = route
+        entryIntent = intent
+        pendingFreshRoute = null
+        entryToken++
+        tokenMintedAtMs = SystemClock.uptimeMillis()
+    }
+
+    // Rail open state for canFocus (see TvRail): the rail
+    // is "open" while the viewer drives it. Page focus
+    // gain / a delivered claim closes it, so geometric
+    // search from inside a page can only ever reach the
+    // current door (the Left-exit target, always
+    // focusable — the anti-trap floor), never a random
+    // rail item. Snapshot state: TvRail recomposes on it.
+    var railOpen: Boolean by mutableStateOf(false)
+        private set
+
+    // A same-window overlay over the active page (Home's
+    // poster-actions / trailer): the watchdog must not
+    // steal behind it and the rail must not be a focus
+    // candidate under it. Dialog-window overlays are
+    // already covered by the window-focus guard.
+    var overlayOpen: Boolean by mutableStateOf(false)
+        private set
+    private var overlayRoute: String? = null
+
+    fun noteOverlay(route: String, open: Boolean) {
+        if (open) {
+            overlayRoute = route
+            overlayOpen = true
+        } else if (overlayRoute == route) {
+            overlayRoute = null
+            overlayOpen = false
+        }
+    }
+
+    /** Last D-pad/Centre key anywhere in the shell (event-recovery witness). */
+    var lastKeyAtMs: Long = 0L
+        private set
+
+    fun noteKeyInput() {
+        lastKeyAtMs = SystemClock.uptimeMillis()
+    }
 
     /**
      * The bounds of the rail item that most recently held
@@ -138,14 +224,45 @@ class TvShellFocusCoordinator {
         lastFocusedRailBounds = bounds
     }
 
-    fun onRouteChanged() {
+    fun onRouteChanged(route: String) {
+        entryIntent = if (pendingFreshRoute == route) {
+            TvEnterIntent.FRESH_TOP
+        } else {
+            TvEnterIntent.RESTORE
+        }
+        entryIntentRoute = route
+        pendingFreshRoute = null
         entryToken++
+        tokenMintedAtMs = SystemClock.uptimeMillis()
     }
 
-    /** Re-selecting the showing page's rail item: enter the page. */
+    /** Re-selecting the showing page's rail item: enter the page (restore). */
     fun requestEnterCurrentPage() {
-        entryToken++
+        requestEnter(activePageRoute ?: "home", TvEnterIntent.RESTORE)
     }
+
+    /**
+     * Right from the rail, explicit (never geometry, never
+     * only the focusProperties link): mint a RESTORE entry
+     * token AND try the active host same-frame. The token
+     * is the registration-race guard — if the page host
+     * has not registered yet (mid-transition, the old
+     * page's host already gone), the claim runs when it
+     * registers under this token; if the host enter
+     * Cancelled because every named gate is detached
+     * (Home scrolled deep: hero and first row both out of
+     * composition), the claim ladder scroll-restores the
+     * last row instead of stranding the viewer on the
+     * rail. Right never marks the token user-cancelled.
+     */
+    fun enterActivePageFromRail() {
+        requestEnter(activePageRoute ?: "home", TvEnterIntent.RESTORE)
+        activePageHostGate?.tryRequestFocus()
+    }
+
+    /** Same-frame enter attempt on the active host (Centre re-select). */
+    fun tryEnterActivePage(): Boolean =
+        activePageHostGate?.tryRequestFocus() ?: false
 
     /** A rail item for another page was pressed; the route change mints its own token. */
     fun beginTabNavigation() {
@@ -163,16 +280,58 @@ class TvShellFocusCoordinator {
     fun wasCancelledByUserRailInput(token: Int): Boolean =
         userRailToken == token
 
-    internal fun registerActivePage(route: String, gate: FocusGate) {
+    // Host registration race guard: every registration
+    // takes a generation; only the CURRENT generation
+    // may unregister or report page focus. Overlapping
+    // hosts (NavHost transition keeps the leaving page
+    // composed beside the entering one, same-route hosts
+    // swap on empty/non-empty) can therefore never clear
+    // the live host's registration or witness — the
+    // "sometimes works, sometimes not" class where Right
+    // read a stale/null host and Cancelled forever.
+    private var registrationSeq: Int = 0
+    private var activeRegistrationSeq: Int = 0
+
+    /** Whether the active page's host currently observes focus inside it. */
+    var activePageHasFocus: Boolean = false
+        private set
+
+    internal fun registerActivePage(route: String, gate: FocusGate): Int {
+        val seq = ++registrationSeq
+        activeRegistrationSeq = seq
         activePageRoute = route
         activePageHostGate = gate
+        activePageHasFocus = gate.isFocused
+        // Stale-gate prune (idle/time degradation): a
+        // last-focused gate from a previous visit that is
+        // detached with no live restore can never land —
+        // it only held the ladder in grace/restore waits.
+        // The page's identity memory (Home's row/poster
+        // record) is the cross-visit return path.
+        val last = lastFocusedByRoute[route]
+        if (last != null && !last.isAttached && !last.hasLiveRestore) {
+            lastFocusedByRoute.remove(route)
+        }
+        return seq
     }
 
-    internal fun unregisterActivePage(route: String, gate: FocusGate) {
-        if (activePageHostGate === gate) {
+    internal fun unregisterActivePage(route: String, gate: FocusGate, seq: Int) {
+        if (activeRegistrationSeq == seq && activePageHostGate === gate) {
             activePageHostGate = null
             activePageRoute = null
+            activePageHasFocus = false
         }
+        if (overlayRoute == route) noteOverlay(route, false)
+    }
+
+    internal fun isActiveHost(route: String, gate: FocusGate, seq: Int): Boolean =
+        activeRegistrationSeq == seq && activePageHostGate === gate &&
+            activePageRoute == route
+
+    internal fun notePageFocus(route: String, gate: FocusGate, seq: Int, focused: Boolean) {
+        if (!isActiveHost(route, gate, seq)) return
+        activePageHasFocus = focused
+        if (focused) railOpen = false
     }
 
     /**
@@ -212,6 +371,19 @@ class TvShellFocusCoordinator {
 
     fun noteClaimDelivered(route: String, token: Int) {
         deliveredTokenByRoute[route] = token
+        railOpen = false
+        // A delivered fresh-top entry is spent: later
+        // effect re-runs / recovery for this route restore
+        // the place the viewer is now actually at.
+        if (entryIntentRoute == route &&
+            entryIntent == TvEnterIntent.FRESH_TOP
+        ) {
+            entryIntent = TvEnterIntent.RESTORE
+        }
+    }
+
+    fun clearLastFocused(route: String) {
+        lastFocusedByRoute.remove(route)
     }
 
     fun claimDeliveredFor(route: String, token: Int): Boolean =
@@ -230,23 +402,31 @@ class TvShellFocusCoordinator {
     var railFocusGeneration: Int = 0
         private set
 
-    // 1.22.18: the count alone can stick >0 when a focused
-    // rail node is disposed without its focus-loss callback
-    // (idle / chat return / activity recreate) — then every
-    // recovery claim stood down forever and Home nav read
-    // stuck. The gates' own focused flags are the witness:
-    // a detached gate reports not-focused.
+    // The gates' own focused flags are the ONLY witness
+    // (1.22.18, hardened): a count leaks upward every
+    // time a focused rail node is disposed without its
+    // focus-loss callback (route to Details/player, idle
+    // recreate), and any count-based reading eventually
+    // sticks. A detached gate reports not-focused, so
+    // this can neither stick true nor leak.
     val railFocused: Boolean
-        get() = railFocusCount > 0 &&
-            railGates.values.any { it.isFocused }
+        get() = railGates.values.any { it.isFocused }
 
     fun noteRailFocusChanged(focused: Boolean) {
         if (focused) {
             railFocusCount++
             railFocusGeneration++
+            railOpen = true
         } else {
             railFocusCount = (railFocusCount - 1).coerceAtLeast(0)
+            if (!railFocused) railOpen = false
         }
+    }
+
+    /** Rail disposed (full-screen route): drop leaked counts/open state. */
+    fun noteRailDisposed() {
+        railFocusCount = 0
+        if (!railFocused) railOpen = false
     }
 
     // ── Diagnostics probes (deduped: the same key inside its
@@ -355,6 +535,19 @@ fun TvPageFocusHost(
     // the rail) must not re-run the claim and steal it
     // back from the rail.
     externalFocusHeld: Boolean = false,
+    // FRESH_TOP entry (OK on the Home door): the page-top
+    // target (hero Play / first row / error Retry) and the
+    // scroll-to-top + identity-clear the page runs once
+    // per fresh token. The fresh ladder never touches the
+    // last-focused/restore rungs — OK is fresh, Right is
+    // restore, and the two roads never blur.
+    freshTopTargetGate: FocusGate? = null,
+    onFreshTopEnter: () -> Unit = {},
+    // A same-window overlay over this page (Home's
+    // poster-actions / trailer): claim and watchdog stand
+    // down behind it, and the rail leaves the focus
+    // candidate set while it is up.
+    overlayOpen: Boolean = false,
     onClaimOutcome: (TvClaimOutcome) -> Unit = {},
     content: @Composable (onChildFocused: (FocusGate) -> Unit) -> Unit
 ) {
@@ -372,11 +565,29 @@ fun TvPageFocusHost(
     var hostBounds by remember(route) { mutableStateOf<Rect?>(null) }
     val windowInfo = LocalWindowInfo.current
     val token = coordinator.entryToken
+    val intent = coordinator.intentFor(route)
     val externalFocusHeldNow by rememberUpdatedState(externalFocusHeld)
+    val overlayOpenNow by rememberUpdatedState(overlayOpen)
+    val onFreshTopEnterNow by rememberUpdatedState(onFreshTopEnter)
+    // Registration generation (see coordinator): captured
+    // once, every witness/unregister is generation-guarded.
+    val registrationSeq = remember(route, hostGate) {
+        intArrayOf(0)
+    }
+    // Fresh-top side effect runs once per fresh token,
+    // however often the claim effect restarts on gate
+    // identity churn.
+    val freshInvokedToken = remember(route) { intArrayOf(-1) }
 
     DisposableEffect(route, hostGate) {
-        coordinator.registerActivePage(route, hostGate)
-        onDispose { coordinator.unregisterActivePage(route, hostGate) }
+        registrationSeq[0] = coordinator.registerActivePage(route, hostGate)
+        onDispose {
+            pageHasFocus = false
+            coordinator.unregisterActivePage(route, hostGate, registrationSeq[0])
+        }
+    }
+    LaunchedEffect(route, overlayOpen) {
+        coordinator.noteOverlay(route, overlayOpen)
     }
 
     // Preferred/fallback identity are keys too: a preferred
@@ -385,11 +596,26 @@ fun TvPageFocusHost(
     // token — still user-cancelable via the rail, so it
     // can never steal focus from a viewer already driving.
     LaunchedEffect(
-        route, token, windowInfo.isWindowFocused,
-        preferredTargetGate, fallbackAnchorGate, claimEnabled
+        route, token, intent, windowInfo.isWindowFocused,
+        preferredTargetGate, fallbackAnchorGate, freshTopTargetGate,
+        claimEnabled, overlayOpen
     ) {
         if (!claimEnabled) return@LaunchedEffect
+        if (overlayOpen) return@LaunchedEffect
         if (!windowInfo.isWindowFocused) return@LaunchedEffect
+        // Tab-aware: only the registered active host claims.
+        // A leaving page still composed beside the entering
+        // one stands down instead of fighting for focus.
+        if (!coordinator.isActiveHost(route, hostGate, registrationSeq[0])) {
+            return@LaunchedEffect
+        }
+        val freshTop = intent == TvEnterIntent.FRESH_TOP
+        if (freshTop && freshInvokedToken[0] != token) {
+            freshInvokedToken[0] = token
+            lastFocusedGate.value = null
+            coordinator.clearLastFocused(route)
+            runCatching { onFreshTopEnterNow() }
+        }
         if (coordinator.wasCancelledByUserRailInput(token)) {
             val outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
             coordinator.probeDeduped(
@@ -406,7 +632,11 @@ fun TvPageFocusHost(
         // this page survived) — or on the page's deliberate
         // outside control (Home's pill): no claim runs,
         // nothing to report.
-        if (pageHasFocus || externalFocusHeldNow) return@LaunchedEffect
+        if (pageHasFocus || hostGate.isFocused ||
+            externalFocusHeldNow
+        ) {
+            return@LaunchedEffect
+        }
         // 1.22.15: this token's claim already delivered once
         // and the viewer has since taken the rail (Left from
         // the page's first item): a re-run of this effect
@@ -425,7 +655,16 @@ fun TvPageFocusHost(
         }
 
         hostGate.awaitAttached(500L)
-        val claimStart = SystemClock.uptimeMillis()
+        // Deadlines are capped from the TOKEN's mint, not
+        // this effect run: gate-identity churn (data
+        // republishes, hero rotation) restarting the effect
+        // used to reset the preferred grace every time, so
+        // a stale detached preferred gate could block the
+        // fallback for minutes — "sometimes works,
+        // sometimes not", worse the longer the app sat.
+        // A late-registering host still gets a fair window.
+        val effectStart = SystemClock.uptimeMillis()
+        val claimStart = minOf(effectStart, coordinator.tokenMintedAtMs)
         // Preferred grace: when the page HAS a preferred
         // content target that has not composed yet (Home's
         // hero Play while the first lists load), WAIT for
@@ -439,14 +678,24 @@ fun TvPageFocusHost(
         // arrived. The fallback is only for a page whose
         // preferred target genuinely never appears
         // (error / empty), so it waits out this grace.
-        val preferredGraceDeadline = claimStart + 2_500L
+        val preferredGraceDeadline = maxOf(
+            claimStart + 2_500L, effectStart + 900L
+        )
         // Var, not val (1.22.15): invoking a deep-row
         // restore extends the deadline past its pending
         // window — the old fixed 600 ms (no preferred gate)
         // timed out before a 1.2 s restore could land, and
         // the fallback then stole the return.
-        var deadline = claimStart +
-            if (preferredTargetGate != null) 2_600L else 600L
+        var deadline = maxOf(
+            claimStart + if (preferredTargetGate != null ||
+                freshTopTargetGate != null
+            ) {
+                2_600L
+            } else {
+                600L
+            },
+            effectStart + 600L
+        )
         var triedKind: TvClaimTargetKind? = null
         var triedGate: FocusGate? = null
         var outcome: TvClaimOutcome? = null
@@ -457,21 +706,50 @@ fun TvPageFocusHost(
         // fall through to the always-composed fallback —
         // never Cancel/stay on the rail.
         var restoreInvokedAt = 0L
+        var firstTryAt = 0L
         while (outcome == null) {
             if (coordinator.wasCancelledByUserRailInput(token)) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
                 break
+            }
+            // Overlay opened / another host took over
+            // mid-claim: stand down silently, never steal
+            // behind a sheet or into a leaving page.
+            if (overlayOpenNow ||
+                !coordinator.isActiveHost(route, hostGate, registrationSeq[0])
+            ) {
+                return@LaunchedEffect
             }
             // The viewer took the pill mid-claim: stand down
             // silently, exactly as if focus were in the page.
             if (externalFocusHeldNow && !pageHasFocus) {
                 return@LaunchedEffect
             }
-            if (pageHasFocus) {
+            if (pageHasFocus || hostGate.isFocused) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.DELIVERED, triedKind, triedGate)
                 break
             }
-            val lastGate = lastFocusedGate.value
+            // The viewer took the rail back after this claim
+            // already tried a rung and focus still has not
+            // landed: stand down instead of re-requesting
+            // every frame and yanking focus off the rail
+            // (the idle steal-back). A restore still in
+            // flight is exempt — Right-from-rail waits on it.
+            val restoreInFlight = lastFocusedGate.value.let { lg ->
+                lg != null && !lg.isAttached && lg.hasLiveRestore &&
+                    restoreInvokedAt != 0L &&
+                    SystemClock.uptimeMillis() - restoreInvokedAt < 1_600L
+            }
+            if (!freshTop && coordinator.railFocused &&
+                triedGate != null && firstTryAt != 0L &&
+                SystemClock.uptimeMillis() - firstTryAt > 400L &&
+                !restoreInFlight &&
+                coordinator.claimDeliveredFor(route, token)
+            ) {
+                outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
+                break
+            }
+            val lastGate = if (freshTop) null else lastFocusedGate.value
             // LIVE restore only (1.22.15): a gate whose page
             // was disposed scrolls nothing, so it must not
             // hold the ladder in restore-pending while the
@@ -493,6 +771,21 @@ fun TvPageFocusHost(
             val restorePending = restorable &&
                 SystemClock.uptimeMillis() - restoreInvokedAt < 1_600L
             val rungGate: FocusGate? = when {
+                // FRESH_TOP (OK Home): page-top target only,
+                // waiting out the grace while the scroll-to-
+                // top recomposes it; the fallback (same top
+                // family on Home) only after grace. Never
+                // last-focused, never a deep restore.
+                freshTop && freshTopTargetGate?.isAttached == true ->
+                    freshTopTargetGate
+                freshTop && freshTopTargetGate != null &&
+                    SystemClock.uptimeMillis() < preferredGraceDeadline ->
+                    null
+                freshTop && fallbackAnchorGate?.isAttached == true ->
+                    fallbackAnchorGate
+                freshTop && preferredTargetGate?.isAttached == true ->
+                    preferredTargetGate
+                freshTop -> null
                 // The last place FIRST (1.22.15 — the ladder
                 // used to claim the preferred entry ahead of
                 // an attached last-focused control that had
@@ -531,12 +824,15 @@ fun TvPageFocusHost(
                     else -> TvClaimTargetKind.HOST
                 }
                 triedGate = rungGate
+                if (firstTryAt == 0L) {
+                    firstTryAt = SystemClock.uptimeMillis()
+                }
                 rungGate.tryRequestFocus()
             }
             if (externalFocusHeldNow && !pageHasFocus) {
                 return@LaunchedEffect
             }
-            if (pageHasFocus) {
+            if (pageHasFocus || hostGate.isFocused) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.DELIVERED, triedKind, triedGate)
                 break
             }
@@ -587,48 +883,77 @@ fun TvPageFocusHost(
         onClaimOutcome(settled)
     }
 
-    // 1.22.18 idle / chat-return recovery (owner: Home nav
-    // stuck after idle, returning from chat): the focused
-    // node can die while the app sits idle (hero rotation,
-    // data republish) or the window loses/regains focus
-    // (chat app in front), leaving focus NOWHERE — Left
-    // never reaches the rail because no node holds focus
-    // to move from. The entry ladder only ran on token /
-    // window-focus changes, and its delivered/cancelled
-    // guards then stood it down. Watchdog: once this
-    // token's claim has delivered (or the viewer cancelled
-    // it on the rail), if focus is in neither page nor
-    // rail nor the deliberate outside control for a grace
-    // beat while the window is focused, mint a fresh entry
-    // token — the ladder returns to the last place, and
-    // Left-to-rail works again. Dialogs take window focus,
-    // so the window guard keeps this from stealing behind
-    // a sheet; initial entry (not yet delivered) is left
-    // to the first claim alone.
-    LaunchedEffect(pageHasFocus, windowInfo.isWindowFocused, token) {
-        if (!claimEnabled || pageHasFocus ||
+    // Idle / time-degradation recovery (1.22.18, hardened
+    // into a periodic watchdog): the focused node can die
+    // while the app sits idle (hero rotation, data
+    // republish, row recycling) or the window loses and
+    // regains focus (chat app in front), leaving focus
+    // NOWHERE — Left never reaches the rail because no
+    // node holds focus to move from, and it gets worse
+    // the longer the app sits. Reopening worked because
+    // every witness was fresh; this loop is the in-place
+    // equivalent. Every ~900 ms, only while this host is
+    // the registered active tab page, the window is
+    // focused, no overlay is up and claims are enabled:
+    // if focus is in neither page nor rail nor the
+    // deliberate outside control for two consecutive
+    // checks AND the entry token has settled (delivered,
+    // user-cancelled on the rail, or older than 4 s — a
+    // fresh entry still loading is never restarted), mint
+    // a RESTORE token: the ladder returns to the same
+    // row/item and Left-to-rail works again. Cooldown
+    // 3 s between recoveries; the probe is deduped, so a
+    // permanently-detached page retries quietly instead
+    // of flooding. Dialog-window overlays keep the main
+    // window unfocused (guard above); same-window
+    // overlays report through [overlayOpen]; sheets
+    // inside the host keep pageHasFocus true. The shell
+    // adds the event-driven twin: a D-pad press while
+    // focus is nowhere recovers immediately (TvShell).
+    LaunchedEffect(
+        route, claimEnabled, overlayOpen, windowInfo.isWindowFocused
+    ) {
+        if (!claimEnabled || overlayOpen ||
             !windowInfo.isWindowFocused
         ) {
             return@LaunchedEffect
         }
-        if (!coordinator.claimDeliveredFor(route, token) &&
-            !coordinator.wasCancelledByUserRailInput(token)
-        ) {
-            return@LaunchedEffect
-        }
-        delay(700L)
-        if (!pageHasFocus && !externalFocusHeldNow &&
-            !coordinator.railFocused &&
-            windowInfo.isWindowFocused
-        ) {
-            coordinator.probeDeduped(
-                "claim:$route:idle-recovery", "Focus claim",
-                "Focus claim on $route: idle recovery — focus was nowhere",
-                "After idle/window return focus held by neither page " +
-                    "nor rail; minting a fresh entry token to restore " +
-                    "the last place so nav is reachable again."
-            )
-            coordinator.requestEnterCurrentPage()
+        var nowhereTicks = 0
+        var lastRecoveryAt = 0L
+        while (true) {
+            delay(900L)
+            val settled = coordinator.claimDeliveredFor(
+                route, coordinator.entryToken
+            ) || coordinator.wasCancelledByUserRailInput(
+                coordinator.entryToken
+            ) || SystemClock.uptimeMillis() -
+                coordinator.tokenMintedAtMs > 4_000L
+            if (!settled || pageHasFocus || hostGate.isFocused ||
+                externalFocusHeldNow || overlayOpenNow ||
+                coordinator.railFocused ||
+                !windowInfo.isWindowFocused ||
+                !coordinator.isActiveHost(
+                    route, hostGate, registrationSeq[0]
+                )
+            ) {
+                nowhereTicks = 0
+                continue
+            }
+            nowhereTicks++
+            val now = SystemClock.uptimeMillis()
+            if (nowhereTicks >= 2 && now - lastRecoveryAt > 3_000L) {
+                nowhereTicks = 0
+                lastRecoveryAt = now
+                coordinator.probeDeduped(
+                    "claim:$route:idle-recovery", "Focus claim",
+                    "Focus claim on $route: idle recovery — focus was nowhere",
+                    "Focus held by neither page nor rail after " +
+                        "idle/window return; minting a RESTORE " +
+                        "entry token to return to the same place " +
+                        "so nav is reachable again."
+                )
+                coordinator.requestEnter(route, TvEnterIntent.RESTORE)
+            }
         }
     }
 
@@ -655,7 +980,12 @@ fun TvPageFocusHost(
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { hostBounds = it.boundsInWindow() }
-            .onFocusChanged { pageHasFocus = it.hasFocus }
+            .onFocusChanged {
+                pageHasFocus = it.hasFocus
+                coordinator.notePageFocus(
+                    route, hostGate, registrationSeq[0], it.hasFocus
+                )
+            }
             .focusRequester(hostGate.requester)
             .focusProperties {
                 enter = {
@@ -669,6 +999,19 @@ fun TvPageFocusHost(
                     // flight (row 129); the fallback below is
                     // reached only by an enter after the window
                     // with the row still detached.
+                    // FRESH_TOP pending (OK Home): enter goes
+                    // to the page-top target or stays for the
+                    // claim's scroll-to-top — never the deep
+                    // last row the viewer explicitly left.
+                    if (coordinator.intentFor(route) ==
+                        TvEnterIntent.FRESH_TOP &&
+                        freshTopTargetGate != null
+                    ) {
+                        freshTopTargetGate
+                            .takeIf { it.isAttached }
+                            ?.requesterOrDefault()
+                            ?: FocusRequester.Cancel
+                    } else {
                     val last = lastFocusedGate.value
                     val now = SystemClock.uptimeMillis()
                     val restorePending = last != null &&
@@ -721,6 +1064,7 @@ fun TvPageFocusHost(
                             // reached when nothing else exists.
                             FocusRequester.Default
                         }
+                    }
                     }
                 }
                 exit = { direction ->

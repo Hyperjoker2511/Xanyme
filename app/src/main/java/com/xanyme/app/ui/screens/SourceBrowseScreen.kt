@@ -54,6 +54,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -109,7 +110,11 @@ fun SourcePosterCard(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val cardShape = RoundedCornerShape(14.dp)
+    // Card roundness reaches source cards too (was fixed
+    // 14dp, ignoring the Appearance pick on both faces).
+    val cardShape = RoundedCornerShape(
+        com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp
+    )
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val cardScope = rememberCoroutineScope()
     Column(
@@ -176,6 +181,18 @@ fun SourcePosterCard(
                 .then(
                     if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier
                 )
+                .then(
+                    if (com.xanyme.app.ui.theme.AppearanceStore.cardGlow &&
+                        (!isTv || focused)
+                    ) {
+                        val glow = com.xanyme.app.ui.theme.AccentStore.current.color
+                        Modifier.shadow(
+                            elevation = 14.dp, shape = cardShape, clip = false,
+                            ambientColor = glow.copy(alpha = 0.50f),
+                            spotColor = glow.copy(alpha = 0.50f)
+                        )
+                    } else Modifier
+                )
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
@@ -213,16 +230,18 @@ fun SourcePosterCard(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = anime.title,
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = if (isTv) 19.sp else 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = if (isTv) Modifier.padding(horizontal = 10.dp) else Modifier
-        )
+        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = anime.title,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = if (isTv) 19.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (isTv) Modifier.padding(horizontal = 10.dp) else Modifier
+            )
+        }
     }
 }
 

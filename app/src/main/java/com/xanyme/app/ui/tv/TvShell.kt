@@ -17,6 +17,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -139,7 +144,7 @@ fun TvShell(
     // showing page's claim runs under it) and leaves a
     // deduped destination witness in Diagnostics.
     LaunchedEffect(currentRoute) {
-        coordinator.onRouteChanged()
+        coordinator.onRouteChanged(currentRoute)
         coordinator.probeDeduped(
             "dest:$currentRoute", "Destination",
             "Destination changed: $currentRoute",
@@ -160,7 +165,70 @@ fun TvShell(
         onNavigate("home")
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().background(TvColors.Bg)
+            .onPreviewKeyEvent { event ->
+                // Event-driven focus recovery (idle/time
+                // degradation): a D-pad/Centre press on a
+                // tab route while focus is NOWHERE — page
+                // witness false, rail witness false, no
+                // overlay, entry token settled — recovers
+                // immediately instead of waiting for the
+                // host watchdog's next tick. Observed only,
+                // never consumed: the press that finds
+                // focus restored acts on the restored place
+                // from the next press. Sheets inside the
+                // page host keep the page witness true;
+                // dialog windows never reach this preview.
+                if (event.type == KeyEventType.KeyDown &&
+                    isTabRoute
+                ) {
+                    when (event.key) {
+                        Key.DirectionUp, Key.DirectionDown,
+                        Key.DirectionLeft, Key.DirectionRight,
+                        Key.DirectionCenter, Key.Enter -> {
+                            coordinator.noteKeyInput()
+                            val settled =
+                                coordinator.claimDeliveredFor(
+                                    currentRoute,
+                                    coordinator.entryToken
+                                ) || coordinator
+                                    .wasCancelledByUserRailInput(
+                                        coordinator.entryToken
+                                    ) || android.os.SystemClock
+                                    .uptimeMillis() -
+                                    coordinator.tokenMintedAtMs >
+                                    2_500L
+                            if (settled &&
+                                !coordinator.railFocused &&
+                                !coordinator.activePageHasFocus &&
+                                !coordinator.overlayOpen &&
+                                coordinator.activeRoute ==
+                                currentRoute
+                            ) {
+                                coordinator.probeDeduped(
+                                    "claim:$currentRoute:key-recovery",
+                                    "Focus claim",
+                                    "Focus claim on $currentRoute: " +
+                                        "key-press recovery — " +
+                                        "focus was nowhere",
+                                    "A remote press found focus " +
+                                        "held by neither page nor " +
+                                        "rail; minting a RESTORE " +
+                                        "entry token."
+                                )
+                                coordinator.requestEnter(
+                                    currentRoute,
+                                    TvEnterIntent.RESTORE
+                                )
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                false
+            }
+    ) {
         // 1.22.2: scale by BOTH axes — height-only scaling
         // overflowed the right edge on any window narrower
         // than 16:9 (design widths assumed 960 at 540 tall).
@@ -223,7 +291,9 @@ fun TvShell(
                     1f
                 )
             }.getOrDefault(1f)
-            TvMotion.reduced = animatorScale == 0f || reduceAnimations
+            // Toggle half lives in TvMotion.reduced's getter;
+            // reading reduceAnimations above recomposes here.
+            TvMotion.systemReduced = animatorScale == 0f
         }
         // ONE window entry per cold start, beside the install
         // self-test's results in Diagnostics, so a size report
@@ -250,10 +320,15 @@ fun TvShell(
         // hero-fix mockup's frame line, 32dp). Provided to
         // the whole TV tree; the rail placement and the
         // content inset below are stated against it.
-        val safeFrame = remember(window) {
+        // Read outside remember: storedDp subscribes to
+        // SafeMargins' tick, so a confirmed calibration
+        // recomposes the shell and re-keys the frame
+        // (remember(window) alone kept the stale margin).
+        val storedMarginDp = SafeMargins.storedDp(context)
+        val safeFrame = remember(window, storedMarginDp) {
             TvSafeFrame.of(
                 window.widthDp, window.heightDp,
-                SafeMargins.storedDp(context).toFloat(),
+                storedMarginDp.toFloat(),
                 TvSafeFrame.FRAME_V_INSET_DP
             )
         }

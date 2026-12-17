@@ -75,6 +75,8 @@ object MalAuth {
     private const val KEY_EXPIRES_AT = "token_expires_at"
     private const val KEY_SIGN_IN_EXPIRED = "sign_in_expired"
     private const val KEY_LAST_SYNC_AT = "last_sync_at"
+    private const val KEY_LAST_PULL_AT = "last_pull_at"
+    private const val KEY_LAST_PUSH_AT = "last_push_at"
     private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"
     private const val KEY_PENDING_VERIFIER = "pending_verifier"
     private const val KEY_PENDING_STATE = "pending_state"
@@ -244,6 +246,8 @@ object MalAuth {
             edit.remove(KEY_ID_MAP)
                 .remove(KEY_PUSHED_SNAPSHOT)
                 .remove(KEY_LAST_SYNC_AT)
+                .remove(KEY_LAST_PULL_AT)
+                .remove(KEY_LAST_PUSH_AT)
                 .remove(KEY_LAST_SYNC_SUMMARY)
         }
         // commit(): a process death right after sign-in must
@@ -340,6 +344,27 @@ object MalAuth {
 
     fun lastSyncAt(context: Context): Long =
         prefs(context).getLong(KEY_LAST_SYNC_AT, 0L)
+
+    /** Last COMPLETE pull (every page/chunk landed and was
+     *  reconciled), epoch ms; 0 = never. Separate from
+     *  [lastSyncAt] so a push-flush success can never make a
+     *  stale pull look fresh — the frequent-pull throttle
+     *  keys off this alone. */
+    fun lastPullAt(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_PULL_AT, 0L)
+
+    fun recordPull(context: Context, atMs: Long) {
+        prefs(context).edit().putLong(KEY_LAST_PULL_AT, atMs).apply()
+    }
+
+    /** Last push phase that completed with nothing failed,
+     *  epoch ms; 0 = never. */
+    fun lastPushAt(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_PUSH_AT, 0L)
+
+    fun recordPush(context: Context, atMs: Long) {
+        prefs(context).edit().putLong(KEY_LAST_PUSH_AT, atMs).apply()
+    }
 
     // ---- Sync bookkeeping (non-secret; MalSync owns the shape) ----
 

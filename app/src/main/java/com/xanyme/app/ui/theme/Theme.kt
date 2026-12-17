@@ -38,8 +38,11 @@ val SurfaceDark: Color
         else -> Color(0xFF101014)
     }
 val SurfaceVariantDark: Color
-    get() = if (AppearanceStore.darkActive) Color(0xFF1B1B22)
-    else Color(0xFFE8E8EE)
+    get() = when {
+        !AppearanceStore.darkActive -> Color(0xFFE8E8EE)
+        AppearanceStore.amoled -> Color(0xFF1A1A1A)
+        else -> Color(0xFF1B1B22)
+    }
 val TextPrimary: Color
     get() = if (AppearanceStore.darkActive) Color(0xFFF4F2FA)
     else Color(0xFF141419)

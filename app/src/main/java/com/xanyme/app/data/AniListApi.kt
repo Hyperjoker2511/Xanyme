@@ -251,7 +251,17 @@ object AniListApi {
         val failed: Set<String>
     )
 
-    suspend fun homeRows(genres: List<String>): HomeRowsResult? {
+    suspend fun homeRows(
+        genres: List<String>,
+        // Row keys the viewer left visible (hero needs
+        // trending+airing). Null = every row, as before.
+        // Hidden rows are not queried at all.
+        wanted: Set<String>? = null
+    ): HomeRowsResult? {
+        fun want(key: String) = wanted == null || key in wanted
+        if (wanted != null && wanted.isEmpty()) {
+            return HomeRowsResult(emptyMap(), emptySet())
+        }
         val (season, year) = currentSeason()
         val (nextSeason, nextYear) = when (season) {
             "WINTER" -> "SPRING" to year
@@ -269,20 +279,25 @@ object AniListApi {
         """
         fun page(alias: String, args: String) =
             "$alias: Page(page: 1, perPage: 12) { media(type: ANIME, isAdult: false, $args) { $fields } }"
-        val genrePages = genres.mapIndexed { i, g ->
-            page("g$i", "genre: \"$g\", sort: POPULARITY_DESC")
+        val genrePages = genres.mapIndexedNotNull { i, g ->
+            if (want("genre:$g")) {
+                page("g$i", "genre: \"$g\", sort: POPULARITY_DESC")
+            } else null
         }.joinToString("\n")
-        val q = """
-            query {
-                ${page("trending", "sort: TRENDING_DESC")}
-                ${page("airing", "status: RELEASING, sort: SCORE_DESC")}
-                ${page("season", "season: $season, seasonYear: $year, sort: POPULARITY_DESC")}
-                ${page("upcoming", "season: $nextSeason, seasonYear: $nextYear, status: NOT_YET_RELEASED, sort: POPULARITY_DESC")}
-                recommend: Page(page: 1, perPage: 12) {
+        val recommendPage = if (want("recommend")) {
+            """recommend: Page(page: 1, perPage: 12) {
                     recommendations(sort: RATING_DESC) {
                         mediaRecommendation { $fields }
                     }
-                }
+                }"""
+        } else ""
+        val q = """
+            query {
+                ${if (want("trending")) page("trending", "sort: TRENDING_DESC") else ""}
+                ${if (want("airing")) page("airing", "status: RELEASING, sort: SCORE_DESC") else ""}
+                ${if (want("season")) page("season", "season: $season, seasonYear: $year, sort: POPULARITY_DESC") else ""}
+                ${if (want("upcoming")) page("upcoming", "season: $nextSeason, seasonYear: $nextYear, status: NOT_YET_RELEASED, sort: POPULARITY_DESC") else ""}
+                $recommendPage
                 $genrePages
             }
         """
@@ -296,14 +311,13 @@ object AniListApi {
             val errorAliases = response.errors.orEmpty().mapNotNull { err ->
                 (err["path"] as? List<*>)?.firstOrNull()?.toString()
             }.toSet()
-            val aliasToKey = mutableMapOf(
-                "trending" to "trending",
-                "airing" to "airing",
-                "season" to "season",
-                "upcoming" to "upcoming",
-                "recommend" to "recommend"
-            )
-            genres.forEachIndexed { i, g -> aliasToKey["g$i"] = "genre:$g" }
+            val aliasToKey = mutableMapOf<String, String>()
+            listOf("trending", "airing", "season", "upcoming", "recommend")
+                .filter { want(it) }
+                .forEach { aliasToKey[it] = it }
+            genres.forEachIndexed { i, g ->
+                if (want("genre:$g")) aliasToKey["g$i"] = "genre:$g"
+            }
             val rows = mutableMapOf<String, List<Media>>()
             val failed = mutableSetOf<String>()
             for ((alias, key) in aliasToKey) {

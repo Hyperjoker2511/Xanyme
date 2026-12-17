@@ -283,28 +283,34 @@ fun Modifier.tvFocus(
 ): Modifier {
     if (!isTv) return this
     var focused by remember { mutableStateOf(false) }
+    val reduced = AppearanceStore.reduceAnimations
     val scale = animateFloatAsState(
         targetValue = if (focused) focusedScale else 1f,
-        animationSpec = if (focused) {
-            spring(dampingRatio = 0.8f, stiffness = 420f)
-        } else {
-            spring(dampingRatio = 1f, stiffness = 600f)
+        animationSpec = when {
+            reduced -> androidx.compose.animation.core.snap()
+            focused -> spring(dampingRatio = 0.8f, stiffness = 420f)
+            else -> spring(dampingRatio = 1f, stiffness = 600f)
         },
         label = "tvFocusScale"
     )
     val ringAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = spring(dampingRatio = 1f, stiffness = 600f),
+        animationSpec = if (reduced) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(dampingRatio = 1f, stiffness = 600f)
+        },
         label = "tvFocusRing"
     )
-    // 1.22.11 fresh review (owner: TV Settings AniList/MAL
-    // buttons "not selecting"): the ring was accent-coloured,
-    // and on an accent-filled control (selected segment,
-    // primary button, selected repo tab) accent-on-accent
-    // made focus indistinguishable from selection. The ring
-    // is now the on-surface colour — white on the dark TV
-    // frame, dark on a light one — visible on every fill.
-    val ringColor = MaterialTheme.colorScheme.onSurface
+    // Accent focus: the ring is the picked accent (the
+    // Settings row's promise). Default accent is white, so
+    // the shipped white ring is unchanged until a colour is
+    // picked; Light darkens pale accents via AccentStore,
+    // so the ring stays visible there too. Accent-filled
+    // controls keep a contrasting inner edge from their own
+    // content/on-accent text; pill/row focus keep the
+    // on-surface ring where fill itself is the accent.
+    val ringColor = MaterialTheme.colorScheme.primary
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .graphicsLayer {
@@ -344,7 +350,11 @@ fun Modifier.tvRowFocus(
     val tintColor = MaterialTheme.colorScheme.primary
     val ringAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = spring(dampingRatio = 1f, stiffness = 600f),
+        animationSpec = if (AppearanceStore.reduceAnimations) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(dampingRatio = 1f, stiffness = 600f)
+        },
         label = "tvRowFocusRingAlpha"
     )
     return this
@@ -1013,7 +1023,7 @@ fun LoadingRow(cardWidth: Dp, cardHeight: Dp, count: Int = 6) {
             Box(
                 modifier = Modifier
                     .size(cardWidth, cardHeight)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(AppearanceStore.cardRoundnessDp.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             )
         }
@@ -1492,6 +1502,11 @@ fun Modifier.tvRestoreFocus(id: Int): Modifier {
  * sits under a cropped edge. Phone keeps its 16dp.
  */
 object SafeMargins {
+    // Live tick: save() bumps it, storedDp()/margin() read
+    // it, so a calibration confirmed in Settings recomposes
+    // the shell frame and every margin consumer at once
+    // (the frame used to stay stale until a window change).
+    private var tick by mutableStateOf(0)
     private const val PREFS = "xanyme_ui"
     private const val KEY = "safe_margin_dp"
     private const val EXTRA_KEY = "safe_margin_extra_dp"
@@ -1548,8 +1563,10 @@ object SafeMargins {
     /** The EFFECTIVE TV margin: the design floor plus the
      *  stored calibration extra. Never below [DESIGN_MIN_DP],
      *  whatever an earlier version or a raw write stored. */
-    fun storedDp(context: android.content.Context): Int =
-        DESIGN_MIN_DP + extraDp(context)
+    fun storedDp(context: android.content.Context): Int {
+        tick // subscribe composition readers to save()
+        return DESIGN_MIN_DP + extraDp(context)
+    }
 
     /** Persist a confirmed TOTAL margin (the calibration
      *  overlay works in totals); only the part above the
@@ -1557,6 +1574,7 @@ object SafeMargins {
     fun save(context: android.content.Context, dp: Int) {
         val extra = (dp - DESIGN_MIN_DP).coerceIn(0, MAX_EXTRA_DP)
         prefs(context).edit().putInt(EXTRA_KEY, extra).apply()
+        tick++
     }
 
     /** One calibration step (1.22.8): +/- [deltaDp], clamped

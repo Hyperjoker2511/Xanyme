@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
@@ -254,7 +255,17 @@ fun LibraryScreen(
         airedEpisodes = airedById[entry.mediaId]
     ).label
 
-    val continueWatching = library.filter { it.watchedEpisode > 0 && (it.status == "WATCHING" || it.status == "REPEATING") }
+    // Same rule as Home's Continue Watching: watching /
+    // repeating with episodes left — finished shows leave
+    // the continue set even if the status still says
+    // WATCHING. The list itself observes the library table,
+    // so a landing pull refreshes it in place.
+    val continueWatching = library.filter {
+        it.watchedEpisode > 0 &&
+            (it.status == "WATCHING" || it.status == "REPEATING") &&
+            (it.totalEpisodes == null || it.totalEpisodes <= 0 ||
+                it.watchedEpisode < it.totalEpisodes)
+    }
     val watchlist = library.filter { it.status == "PLANNING" }
     val watching = library.filter { it.status == "WATCHING" }
     val completed = library.filter { it.status == "COMPLETED" }
@@ -302,11 +313,10 @@ fun LibraryScreen(
     var selectedStatus by remember { mutableStateOf("WATCHING") }
     // Phone status filter (1.21.0 redesign chips).
     var phoneFilter by remember { mutableStateOf("WATCHING") }
-    var phoneSort by remember {
-        mutableStateOf(
-            com.xanyme.app.ui.theme.AppearanceStore.librarySort
-        )
-    }
+    // Live from the store: a Settings pick applies here
+    // without waiting for this screen to be recreated.
+    val phoneSort =
+        com.xanyme.app.ui.theme.AppearanceStore.librarySort
     val statusGroups = listOf(
         Triple("WATCHING", "Watching", watching),
         Triple("PLANNING", "Watchlist", watchlist),
@@ -517,6 +527,15 @@ fun LibraryScreen(
         val shownEntries = sortLibraryEntries(baseEntries, phoneSort)
         val phoneGrid =
             com.xanyme.app.ui.theme.AppearanceStore.libraryView == "grid"
+        // Poster size on phone (was dead here): grid density
+        // and list thumbnail follow the same pick as TV.
+        val phonePoster = PosterSizeSetting.current(LocalContext.current)
+        val phoneGridCols = when (phonePoster) {
+            PosterSizeSetting.SMALL -> 4
+            PosterSizeSetting.LARGE -> 2
+            else -> 3
+        }
+        val phoneThumbScale = PosterSizeSetting.scaleFactor(phonePoster)
         val libContext = LocalContext.current
         var aniTick by remember { mutableStateOf(0) }
         var aniPanelOpen by remember { mutableStateOf(false) }
@@ -642,7 +661,6 @@ fun LibraryScreen(
                                     else Color.Transparent
                                 )
                                 .clickable {
-                                    phoneSort = key
                                     com.xanyme.app.ui.theme
                                         .AppearanceStore
                                         .setLibrarySort(libContext, key)
@@ -680,11 +698,11 @@ fun LibraryScreen(
             }
             if (phoneGrid) {
                 itemsIndexed(
-                    shownEntries.chunked(3),
+                    shownEntries.chunked(phoneGridCols),
                     key = { i, _ -> "libgrid-$i" }
                 ) { _, rowEntries ->
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val cellW = (maxWidth - 24.dp) / 3
+                        val cellW = (maxWidth - 12.dp * (phoneGridCols - 1)) / phoneGridCols
                         Row(
                             horizontalArrangement =
                                 Arrangement.spacedBy(12.dp)
@@ -722,6 +740,20 @@ fun LibraryScreen(
             itemsIndexed(shownEntries, key = { _, e -> e.mediaId }) { _, e ->
                 Row(
                     modifier = Modifier.fillMaxWidth()
+                        .then(
+                            if (com.xanyme.app.ui.theme.AppearanceStore.cardGlow) {
+                                val glow = com.xanyme.app.ui.theme.AccentStore.current.color
+                                Modifier.shadow(
+                                    elevation = 12.dp,
+                                    shape = RoundedCornerShape(
+                                        com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp
+                                    ),
+                                    clip = false,
+                                    ambientColor = glow.copy(alpha = 0.45f),
+                                    spotColor = glow.copy(alpha = 0.45f)
+                                )
+                            } else Modifier
+                        )
                         .clip(
                             RoundedCornerShape(
                                 com.xanyme.app.ui.theme.AppearanceStore
@@ -747,7 +779,7 @@ fun LibraryScreen(
                                 .crossfade(false).build(),
                             contentDescription = e.title,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.width(72.dp).height(104.dp)
+                            modifier = Modifier.width(72.dp * phoneThumbScale).height(104.dp * phoneThumbScale)
                                 .clip(
                                     RoundedCornerShape(
                                         com.xanyme.app.ui.theme
@@ -784,30 +816,35 @@ fun LibraryScreen(
                             color = com.xanyme.app.ui.components.Pack.Muted,
                             fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp)
                         )
-                        if (com.xanyme.app.ui.theme.AppearanceStore
-                                .cardEpisodes
-                        ) {
+                        // Episodes and score are independent
+                        // toggles (score used to nest inside
+                        // episodes, so hiding episodes hid it).
+                        val showEps = com.xanyme.app.ui.theme
+                            .AppearanceStore.cardEpisodes
+                        val listScore = if (com.xanyme.app.ui.theme
+                                .AppearanceStore.cardScore
+                        ) e.score else null
+                        if (showEps || listScore != null) {
                         Row(
                             modifier = Modifier.padding(top = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                "Ep ${e.watchedEpisode}",
-                                color = com.xanyme.app.ui.components.Pack.Text, fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                " / ${e.totalEpisodes ?: "?"}",
-                                color = com.xanyme.app.ui.components.Pack.Muted,
-                                fontSize = 13.sp
-                            )
-                            (if (com.xanyme.app.ui.theme.AppearanceStore.cardScore) {
-                                e.score
-                            } else {
-                                null
-                            })?.let { sc ->
+                            if (showEps) {
                                 Text(
-                                    "   ★ ${"%.1f".format(sc / 10.0)}",
+                                    "Ep ${e.watchedEpisode}",
+                                    color = com.xanyme.app.ui.components.Pack.Text, fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    " / ${e.totalEpisodes ?: "?"}",
+                                    color = com.xanyme.app.ui.components.Pack.Muted,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            listScore?.let { sc ->
+                                Text(
+                                    (if (showEps) "   " else "") +
+                                        "★ ${"%.1f".format(sc / 10.0)}",
                                     color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.8f),
                                     fontSize = 13.sp, fontWeight = FontWeight.SemiBold
                                 )
@@ -940,7 +977,8 @@ private fun LibraryRow(
                     id = e.mediaId,
                     title = MediaTitle(english = e.title),
                     coverImage = CoverImage(large = e.coverUrl),
-                    episodes = e.totalEpisodes
+                    episodes = e.totalEpisodes,
+                    averageScore = e.score
                 )
                 // No focus CLAIM lives in this item any more
                 // (1.6.0, workstream L): the card only REGISTERS
@@ -1151,7 +1189,16 @@ private fun TvLibraryContent(
                             .onFocusChanged { state ->
                                 if (state.isFocused) onCardFocused(e)
                             }
-                            .tvFloatFocus(1.02f)
+                            .tvFloatFocus(
+                                1.02f,
+                                RoundedCornerShape(
+                                    du(
+                                        com.xanyme.app.ui.theme
+                                            .AppearanceStore
+                                            .cardRoundnessDp.toFloat()
+                                    )
+                                )
+                            )
                             .clip(
                                 RoundedCornerShape(
                                     du(
@@ -1180,8 +1227,24 @@ private fun TvLibraryContent(
                                 .crossfade(false).build(),
                             contentDescription = e.title,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.width(du(54f))
-                                .height(du(76f))
+                            modifier = Modifier.width(
+                                du(
+                                    54f * PosterSizeSetting.scaleFactor(
+                                        PosterSizeSetting.current(
+                                            LocalContext.current
+                                        )
+                                    )
+                                )
+                            )
+                                .height(
+                                    du(
+                                        76f * PosterSizeSetting.scaleFactor(
+                                            PosterSizeSetting.current(
+                                                LocalContext.current
+                                            )
+                                        )
+                                    )
+                                )
                                 .clip(
                                     RoundedCornerShape(
                                         du(
@@ -1208,12 +1271,24 @@ private fun TvLibraryContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (com.xanyme.app.ui.theme
-                                    .AppearanceStore.cardEpisodes
-                            ) {
-                                Text(
+                            val tvListMeta = listOfNotNull(
+                                if (com.xanyme.app.ui.theme
+                                        .AppearanceStore.cardEpisodes
+                                ) {
                                     "Ep ${e.watchedEpisode}" +
-                                        " / ${e.totalEpisodes ?: "?"}",
+                                        " / ${e.totalEpisodes ?: "?"}"
+                                } else null,
+                                if (com.xanyme.app.ui.theme
+                                        .AppearanceStore.cardScore
+                                ) {
+                                    e.score?.let {
+                                        "★ ${"%.1f".format(it / 10.0)}"
+                                    }
+                                } else null
+                            ).joinToString("   ")
+                            if (tvListMeta.isNotEmpty()) {
+                                Text(
+                                    tvListMeta,
                                     color = TvColors.Secondary,
                                     fontSize = su(14f),
                                     modifier = Modifier
@@ -1267,7 +1342,8 @@ private fun TvLibraryContent(
                             id = e.mediaId,
                             title = MediaTitle(english = e.title),
                             coverImage = CoverImage(large = e.coverUrl),
-                            episodes = e.totalEpisodes
+                            episodes = e.totalEpisodes,
+                            averageScore = e.score
                         ),
                         cellWidthU = cellWidthU,
                         chipText = if (unwatched > 0) "$unwatched new" else null,
@@ -1399,9 +1475,17 @@ internal fun TvMediaPosterCell(
                 }
             }
         }
+        // Title / episodes / score: three independent
+        // toggles (score was missing on this cell entirely,
+        // so TV Library/Search never showed it).
+        val cellScore = if (com.xanyme.app.ui.theme
+                .AppearanceStore.cardScore
+        ) media.scoreText() else null
+        val cellEps = if (com.xanyme.app.ui.theme
+                .AppearanceStore.cardEpisodes
+        ) media.episodes else null
         if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle ||
-            (com.xanyme.app.ui.theme.AppearanceStore.cardEpisodes &&
-                media.episodes != null)
+            cellEps != null || cellScore != null
         ) {
             Spacer(modifier = Modifier.height(du(10f)))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1415,12 +1499,16 @@ internal fun TvMediaPosterCell(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
-                if (com.xanyme.app.ui.theme.AppearanceStore
-                        .cardEpisodes && media.episodes != null
-                ) {
+                val cellMeta = listOfNotNull(
+                    cellScore?.let { "★ $it" },
+                    cellEps?.let { "$it Ep" }
+                ).joinToString("  ")
+                if (cellMeta.isNotEmpty()) {
                     Text(
-                        text = "${media.episodes} Ep",
+                        text = cellMeta,
                         color = TvColors.Tertiary,
                         fontSize = su(12f),
                         fontWeight = FontWeight.SemiBold,

@@ -12,20 +12,24 @@ import androidx.compose.ui.graphics.Color
  * AccentStore, so a Settings pick applies live on both faces.
  * Every value has a named consumer (1.22.7 audit rule: a row
  * with no consumer is removed, never shipped fake):
- * amoled -> theme scheme + canvas tokens; cardScore/cardTitle/
- * cardEpisodes/cardRoundnessDp -> PosterCard + TvMediaPosterCell
- * + Library rows; themeMode/darkActive -> MainActivity theme +
- * Theme/Pack/TvColors tokens; reduceAnimations -> TvMotion +
- * phone springs; heroChips -> HeroBanner; glassIntensity ->
- * NavGlass; libraryView/librarySort -> LibraryScreen;
- * subtitleColorName/subtitleBg -> player CaptionStyle + previews;
- * heroEnabled/homeRow* -> TV TvHomeScreen + phone HomeScreen
- * (hero item + row items, both faces); cardGlow -> tvFloatFocus
- * focused shadow + PosterCard art shadow; dynamicPosterColor ->
- * hero Play/eyebrow accent from AniList coverImage.color
- * (fallback AccentStore) + glow colour. Defaults = shipped look
- * (hero/rows on, glow/dynamic off), so switching back restores
- * the exact previous screen.
+ * amoled -> theme scheme + canvas tokens (Dark only, labelled);
+ * cardScore/cardTitle/cardEpisodes/cardRoundnessDp -> PosterCard
+ * + TvPosterCard + TvMediaPosterCell + source cards + Library
+ * rows + CW cards (score/episodes only where data is known,
+ * labelled); themeMode/darkActive -> MainActivity theme +
+ * Theme/Pack/TvColors tokens; reduceAnimations -> TvMotion
+ * (system OR toggle, both faces) + phone nav/press springs +
+ * hero auto-advance off; heroChips -> both heroes;
+ * glassIntensity -> NavGlass only (labelled); libraryView/
+ * librarySort -> LibraryScreen both faces; subtitle* -> player
+ * CaptionStyle + previews (hard subs unaffected, labelled);
+ * heroEnabled/homeRow* -> both Home faces AND the loader
+ * (hidden rows are not fetched; hero keeps trending+airing);
+ * cardGlow -> tvFloatFocus + PosterCard/source/CW/list shadows
+ * (phone every card, TV focused, labelled); dynamicPosterColor
+ * -> hero Play + glow colour from AniList coverImage.color
+ * (fallback AccentStore). Defaults/keys unchanged, so
+ * switching back restores the previous screen.
  */
 object AppearanceStore {
     const val KEY_AMOLED = "appearance_amoled"

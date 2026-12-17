@@ -1,0 +1,136 @@
+package com.xanyme.app
+
+import com.xanyme.app.data.CwKind
+import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.WatchProgress
+import com.xanyme.app.data.deriveContinueWatching
+import com.xanyme.app.data.parseMalUpdatedAt
+import com.xanyme.app.data.primaryTrackerWarning
+import com.xanyme.app.ui.screens.cwCardLabel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Tracker-first Continue Watching: the synced library
+ *  derives the row, local progress only refines it, and the
+ *  labels never claim a position travelled. */
+class ContinueWatchingTest {
+
+    private fun entry(
+        id: Int,
+        status: String = "WATCHING",
+        watched: Int = 5,
+        total: Int? = 12,
+        lastWatched: Long = 1_000L
+    ) = LibraryEntry(
+        mediaId = id, title = "Show $id", coverUrl = null,
+        status = status, watchedEpisode = watched,
+        totalEpisodes = total, lastWatched = lastWatched,
+        updatedAt = lastWatched
+    )
+
+    private fun progress(
+        id: Int, episode: Int, positionMs: Long,
+        durationMs: Long = 1_440_000L, updatedAt: Long = 2_000L
+    ) = WatchProgress(
+        key = "$id:$episode", mediaId = id, episode = episode,
+        positionMs = positionMs, durationMs = durationMs,
+        updatedAt = updatedAt
+    )
+
+    @Test
+    fun trackerOnlyShow_appearsAtWatchedPlusOne() {
+        val out = deriveContinueWatching(listOf(entry(1)), emptyList())
+        assertEquals(1, out.size)
+        assertEquals(6, out[0].episode)
+        assertEquals(CwKind.UP_NEXT, out[0].kind)
+        assertEquals(
+            "Up next E6 · from AniList",
+            cwCardLabel(out[0], "AniList", tv = true)
+        )
+    }
+
+    @Test
+    fun exactLocalPosition_mergesAndLabelsThisDevice() {
+        val out = deriveContinueWatching(
+            listOf(entry(1)),
+            listOf(progress(1, episode = 6, positionMs = 720_000L))
+        )
+        assertEquals(CwKind.EXACT_LOCAL, out[0].kind)
+        assertEquals(6, out[0].episode)
+        assertEquals(
+            "Episode 6  •  12 min left  •  on this device",
+            cwCardLabel(out[0], "AniList", tv = false)
+        )
+    }
+
+    @Test
+    fun finishedShows_leaveTheRow() {
+        val out = deriveContinueWatching(
+            listOf(
+                entry(1, status = "COMPLETED", watched = 12),
+                entry(2, watched = 12), // watching but at total
+                entry(3, status = "PLANNING", watched = 0),
+                entry(4, status = "REPEATING", watched = 3)
+            ),
+            emptyList()
+        )
+        assertEquals(listOf(4), out.map { it.mediaId })
+        assertEquals(4, out[0].episode)
+    }
+
+    @Test
+    fun finishedLocalEpisode_advancesToNext() {
+        val out = deriveContinueWatching(
+            listOf(entry(1, watched = 5)),
+            listOf(progress(1, episode = 6, positionMs = 1_400_000L))
+        )
+        assertEquals(CwKind.UP_NEXT, out[0].kind)
+        assertEquals(7, out[0].episode)
+    }
+
+    @Test
+    fun dismissedCard_returnsOnlyWhenProgressAdvances() {
+        val first = deriveContinueWatching(listOf(entry(1)), emptyList())
+        val key = first[0].dismissKey
+        assertTrue(
+            deriveContinueWatching(listOf(entry(1)), emptyList(), setOf(key))
+                .isEmpty()
+        )
+        val advanced = deriveContinueWatching(
+            listOf(entry(1, watched = 6)), emptyList(), setOf(key)
+        )
+        assertEquals(7, advanced[0].episode)
+    }
+
+    @Test
+    fun progressOnlyShow_exactLocalOnly() {
+        val out = deriveContinueWatching(
+            emptyList(),
+            listOf(progress(9, episode = 2, positionMs = 60_000L))
+        )
+        assertEquals(1, out.size)
+        assertEquals(CwKind.EXACT_LOCAL, out[0].kind)
+    }
+
+    @Test
+    fun primaryWarning_namesAccountsAndSignedOutPrimary() {
+        assertTrue(
+            primaryTrackerWarning(
+                primaryIsMal = true, aniListUser = "alice", malUser = null
+            ).contains("MyAnimeList is primary but not signed in")
+        )
+        val both = primaryTrackerWarning(
+            primaryIsMal = false, aniListUser = "alice", malUser = "alice_mal"
+        )
+        assertTrue(both.contains("AniList: alice"))
+        assertTrue(both.contains("MyAnimeList: alice_mal"))
+    }
+
+    @Test
+    fun malUpdatedAt_parsesIsoAndRejectsGarbage() {
+        assertTrue(parseMalUpdatedAt("2026-12-17T10:00:00+00:00") > 0L)
+        assertEquals(0L, parseMalUpdatedAt(null))
+        assertEquals(0L, parseMalUpdatedAt("not a date"))
+    }
+}

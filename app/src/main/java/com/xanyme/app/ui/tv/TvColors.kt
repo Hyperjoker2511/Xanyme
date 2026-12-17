@@ -6,8 +6,8 @@ import androidx.compose.ui.graphics.Color
  * The Zangetsu-frame colour tokens (spec §3.1, 1.15.0). Flat
  * colours only — the TV face carries no glass, no blur and no
  * gradient surfaces in this frame; the page background is [Bg]
- * everywhere and the accent jobs stay white (the viewer's accent
- * pick reaches only the §3.4 *row* focus halo, never a ring).
+ * everywhere. Focus rings take the viewer's accent (white by
+ * default — see TvFocus).
  */
 object TvColors {
     /** Page background, everywhere on the TV face. */
@@ -31,10 +31,12 @@ object TvColors {
 
     /** Second raised surface (resting buttons, chips). */
     val Surface2: Color
-        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
-            Color(0xFF20212A)
-        } else {
-            Color(0xFFE4E4EC)
+        get() = when {
+            !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
+                Color(0xFFE4E4EC)
+            com.xanyme.app.ui.theme.AppearanceStore.amoled ->
+                Color(0xFF141418)
+            else -> Color(0xFF20212A)
         }
 
     /** Settings card fill (spec §3.8). */

@@ -31,9 +31,13 @@ import androidx.compose.ui.unit.dp
  * The frame's focus language (spec §3.4, 1.15.0), as modifiers
  * every TV surface codes against:
  *
- *  - WHITE is the focus colour. The viewer's accent never draws
- *    a ring; it appears only in the *row* halo ([tvRowFocus]),
- *    which is a fill/border wash, not a ring.
+ *  - The picked accent is the focus colour (Settings row:
+ *    "buttons, focus and progress"). The default accent is
+ *    white, so the shipped white ring is unchanged until a
+ *    colour is picked; Light darkens pale accents first.
+ *    Pill focus is the exception: its fill IS the accent,
+ *    so its ring stays on-surface to separate focus from
+ *    selection.
  *  - *float* ([tvFloatFocus]) — posters / cards / chips.
  *  - *pill* ([tvPillFocus]) — tabs and action rows that invert.
  *  - *box* ([tvBoxFocus]) — buttons.
@@ -167,7 +171,7 @@ fun Modifier.tvFloatFocus(
                     }
                 }
                 translate(inset, inset) {
-                    drawPath(path, color = TvColors.FocusRing, alpha = a, style = Stroke(stroke))
+                    drawPath(path, color = AccentStore.current.color, alpha = a, style = Stroke(stroke))
                 }
             }
         }
@@ -270,7 +274,7 @@ fun Modifier.tvBoxFocus(
     // black border + no wash — the default white border and
     // white 8% fill on a white button washed its text out
     // and hid focus entirely (owner TV photo).
-    focusedBorder: Color = TvColors.FocusRing,
+    focusedBorder: Color = AccentStore.current.color,
     focusedFill: Color = TvColors.FocusRing.copy(alpha = 0.08f),
     focusedScale: Float = 1.08f
 ): Modifier {
@@ -327,10 +331,8 @@ fun Modifier.tvBoxFocus(
 
 /**
  * *row* focus (spec §3.4): the accent halo — [accent] fill at
- * 10% + [accent] border at 55%, width 2, radius 10, NO scale
- * and no inversion. This is the one place the viewer's accent
- * appears in the focus language, and it is a wash, never a
- * ring. The halo fades on the focus clock (it used to snap).
+ * 10% + full [accent] border, width 2, NO scale and no
+ * inversion. The halo fades on the focus clock.
  */
 @Composable
 fun Modifier.tvRowFocus(accent: Color): Modifier {
@@ -347,14 +349,9 @@ fun Modifier.tvRowFocus(accent: Color): Modifier {
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .background(accent.copy(alpha = 0.10f * haloAlpha.value), RowShape)
-        // 1.22.11 fresh review: the border is the frame's
-        // focus colour (white on dark), not accent at 55% —
-        // accent borders read as selection/branding, and on
-        // accent-tinted rows the focused row was hard to
-        // pick out. Tint keeps the accent identity.
         .border(
             2.dp,
-            TvColors.FocusRing.copy(alpha = haloAlpha.value),
+            accent.copy(alpha = haloAlpha.value),
             RowShape
         )
 }

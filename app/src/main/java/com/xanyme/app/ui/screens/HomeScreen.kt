@@ -80,6 +80,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -123,7 +124,11 @@ import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
-import com.xanyme.app.data.WatchProgress
+import com.xanyme.app.data.CwDismissals
+import com.xanyme.app.data.CwEntry
+import com.xanyme.app.data.CwKind
+import com.xanyme.app.data.cwTrackerName
+import com.xanyme.app.data.deriveContinueWatching
 import com.xanyme.app.ui.components.ArtImageWithFallback
 import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.FocusGate
@@ -467,12 +472,17 @@ internal object HomeStateCache {
     var upcoming: List<Media> = emptyList()
     var recommendations: List<Media> = emptyList()
     var genreRows: List<Pair<String, List<Media>>> = emptyList()
-    var continueItems: List<Pair<Media, WatchProgress>> = emptyList()
+    var continueItems: List<Pair<Media, CwEntry>> = emptyList()
     var cwLoaded: Boolean = false
     var primariesLoaded: Boolean = false
     var deferredComplete: Boolean = false
     var allPrimaryEmpty: Boolean = false
     var loadedAtMs: Long = 0L
+    // Row keys the cached load actually fetched. A fresh
+    // cache only stands down when it covers every row now
+    // wanted — a row switched back on after being hidden
+    // (never fetched) reloads instead of resting empty.
+    var loadedWanted: Set<String> = emptySet()
     var scrollIndex: Int = 0
     var scrollOffset: Int = 0
     // Place memory (1.22.15, row 129 + owner "forgets
@@ -494,8 +504,9 @@ internal object HomeStateCache {
     // in the back stack, never on a restored tab (row 100:
     // "stuck on sources page" after exit + reopen).
 
-    fun fresh(): Boolean =
+    fun fresh(wanted: Set<String> = loadedWanted): Boolean =
         primariesLoaded && deferredComplete &&
+            loadedWanted.containsAll(wanted) &&
             System.currentTimeMillis() - loadedAtMs < REFRESH_AFTER_MS
 }
 
@@ -630,6 +641,28 @@ fun HomeScreen(
     // on landing, so the screen settles early and the work
     // (and the image burst) spreads out. The error flag
     // keeps its meaning: all three primaries empty.
+    // Hidden rows do not load (Appearance audit): the load
+    // set is the visible rows, plus trending+airing while
+    // the hero is on (the hero is built from them). Read in
+    // composition, so a Settings toggle recomposes Home and
+    // re-keys the load effect below.
+    val wantedRows: Set<String> = run {
+        val store = com.xanyme.app.ui.theme.AppearanceStore
+        val keys = listOf(
+            "trending", "airing", "season",
+            HomeLoads.KEY_UPCOMING, HomeLoads.KEY_RECOMMEND
+        ) + HOME_GENRES.map { HomeLoads.genreRowKey(it) }
+        val visible = keys.filter { store.homeRowVisible(it) }.toMutableSet()
+        if (store.heroEnabled) {
+            visible += "trending"
+            visible += "airing"
+        }
+        visible
+    }
+    val wantedKey = wantedRows.sorted().joinToString(",")
+    val cwWanted = com.xanyme.app.ui.theme.AppearanceStore
+        .homeRowVisible("cw") ||
+        com.xanyme.app.ui.theme.AppearanceStore.heroEnabled
     val rowRetryScope = rememberCoroutineScope()
     fun publishDeferred(key: String, items: List<Media>) {
         when (key) {
@@ -657,7 +690,7 @@ fun HomeScreen(
         }
     }
     fun retryRow(key: String) {
-        if (key in pendingRows) return
+        if (key in pendingRows || key !in wantedRows) return
         failedRows = failedRows - key
         pendingRows = pendingRows + key
         rowRetryScope.launch {
@@ -689,14 +722,14 @@ fun HomeScreen(
             }
         }
     }
-    LaunchedEffect(reloadKey) {
+    LaunchedEffect(reloadKey, wantedKey) {
         // 1.17.9: a fresh cache IS this visit's data — the
         // states above already hold it, so the staged load
         // stands down entirely (no "loading again" replay on
         // a return). The error retry (forceReload) and a
         // stale cache take the full load below, which writes
         // through to the cache as every list lands.
-        if (HomeStateCache.fresh() && !forceReload) {
+        if (HomeStateCache.fresh(wantedRows) && !forceReload) {
             loading = false
             error = HomeStateCache.allPrimaryEmpty
             return@LaunchedEffect
@@ -705,6 +738,7 @@ fun HomeScreen(
         HomeStateCache.deferredComplete = false
         loading = true; error = false
         pendingRows = HomeLoads.deferredRowKeys()
+            .filter { it in wantedRows }.toSet()
         failedRows = emptySet()
         try {
             // Fast path (1.22.10): all rows in ONE AniList
@@ -715,37 +749,39 @@ fun HomeScreen(
             // fallback for one bad alias. Only a whole-
             // request failure runs the bounded staged load
             // below (total Home load <= 15 + 30 s).
-            val fast = withTimeoutOrNull(HomeLoads.ROW_TIMEOUT_MS) {
-                com.xanyme.app.data.AniListApi.homeRows(HOME_GENRES)
+            val fast = if (wantedRows.isEmpty()) {
+                com.xanyme.app.data.AniListApi.HomeRowsResult(
+                    emptyMap(), emptySet()
+                )
+            } else {
+                withTimeoutOrNull(HomeLoads.ROW_TIMEOUT_MS) {
+                    com.xanyme.app.data.AniListApi.homeRows(
+                        HOME_GENRES, wantedRows
+                    )
+                }
             }
             if (fast != null) {
                 val rows = fast.rows
-                publishDeferred("trending", rows["trending"].orEmpty())
-                publishDeferred("airing", rows["airing"].orEmpty())
-                publishDeferred("season", rows["season"].orEmpty())
-                publishDeferred(
-                    HomeLoads.KEY_UPCOMING,
-                    rows[HomeLoads.KEY_UPCOMING].orEmpty()
-                )
-                publishDeferred(
-                    HomeLoads.KEY_RECOMMEND,
-                    rows[HomeLoads.KEY_RECOMMEND].orEmpty()
-                )
-                HOME_GENRES.forEach { genre ->
-                    publishDeferred(
-                        HomeLoads.genreRowKey(genre),
-                        rows[HomeLoads.genreRowKey(genre)].orEmpty()
-                    )
+                // Only wanted rows publish; hidden rows keep
+                // whatever the cache holds for switch-back.
+                rows.forEach { (key, items) ->
+                    publishDeferred(key, items)
                 }
                 failedRows = fast.failed
-                val allEmpty = trending.isEmpty() &&
-                    topAiring.isEmpty() && popularSeason.isEmpty()
+                val wantedPrimaries = listOf(
+                    "trending" to trending,
+                    "airing" to topAiring,
+                    "season" to popularSeason
+                ).filter { it.first in wantedRows }
+                val allEmpty = wantedPrimaries.isNotEmpty() &&
+                    wantedPrimaries.all { it.second.isEmpty() }
                 error = allEmpty
                 loading = false
                 pendingRows = emptySet()
                 HomeStateCache.primariesLoaded = true
                 HomeStateCache.allPrimaryEmpty = allEmpty
                 HomeStateCache.loadedAtMs = System.currentTimeMillis()
+                HomeStateCache.loadedWanted = wantedRows
                 // Failed rows retry on return, not cached
                 // as settled for the fresh window.
                 HomeStateCache.deferredComplete = fast.failed.isEmpty()
@@ -753,17 +789,17 @@ fun HomeScreen(
             }
             val allPrimaryEmpty = HomeLoads.runStaged(
                 primaries = listOf(
-                    { loadTrending() },
-                    { loadTopAiring() },
-                    { loadPopularSeason() }
+                    { if ("trending" in wantedRows) loadTrending() else emptyList() },
+                    { if ("airing" in wantedRows) loadTopAiring() else emptyList() },
+                    { if ("season" in wantedRows) loadPopularSeason() else emptyList() }
                 ),
-                deferred = listOf<Pair<String, suspend () -> List<Media>?>>(
+                deferred = (listOf<Pair<String, suspend () -> List<Media>?>>(
                     HomeLoads.KEY_UPCOMING to { loadUpcoming() },
                     HomeLoads.KEY_RECOMMEND to { loadRecommendations() }
                 ) + HOME_GENRES.map { genre ->
                     val genreLoad: suspend () -> List<Media>? = { loadGenre(genre) }
                     HomeLoads.genreRowKey(genre) to genreLoad
-                },
+                }).filter { it.first in wantedRows },
                 onPrimary = { index, items ->
                     when (index) {
                         0 -> { trending = items; HomeStateCache.trending = items }
@@ -789,7 +825,9 @@ fun HomeScreen(
                     HomeStateCache.loadedAtMs = System.currentTimeMillis()
                 }
             )
-            error = allPrimaryEmpty
+            error = allPrimaryEmpty &&
+                wantedRows.any { it in listOf("trending", "airing", "season") }
+            HomeStateCache.loadedWanted = wantedRows
             HomeStateCache.deferredComplete = true
         } catch (e: CancellationException) {
             throw e
@@ -802,52 +840,54 @@ fun HomeScreen(
         }
     }
 
-    // Continue Watching observes the progress table itself
-    // (1.17.9). FOUND (owner's 1.17.8 box test — watched an
-    // anime, stopped a few minutes in: it was "not in CW until
-    // he restarted the app", then "after some time the entry
-    // vanished"): the load was a ONE-SHOT read keyed to
-    // reloadKey, so a watch recorded during the session never
-    // appeared until a restart — and every card's existence
-    // depended on a per-card AniList lookup (time-boxed,
-    // sequential): a lookup that failed, timed out or hit
-    // AniList's rate gate silently DROPPED the card, which is
-    // what "vanished" was. Now: the row rebuilds from each
-    // table emission (a watch shows on the next Home visit,
-    // no restart); the time-box stays (1.17.6), but a failed
-    // lookup falls back to the library's own locally stored
-    // record (title/cover), so a saved progress row can
-    // never be dropped by the network. CW's rule is
-    // unchanged: newest first, one card per show, the recent
-    // few, in-progress only (ProgressDao.recentFlow) — the
-    // full record lives on the History page.
+    // Continue Watching is tracker-first: derived from the
+    // synced library (WATCHING/REPEATING at watched+1, so a
+    // show watched on the other device appears here) merged
+    // with this device's exact progress positions — see
+    // deriveContinueWatching. It observes BOTH tables, so a
+    // sync pull landing while Home is open, or a watch
+    // recorded this session, rebuilds the row in place with
+    // no restart and no reload. A failed per-card AniList
+    // lookup falls back to the library's stored title/cover,
+    // so the network can never drop a card.
+    // Frequent pull on Home open (throttled + backoff-gated
+    // inside the sync facades; IO only, focus-safe).
+    LaunchedEffect(Unit) {
+        com.xanyme.app.data.AniListSync.onHomeOpen(context)
+    }
+    var cwTracker by remember { mutableStateOf(cwTrackerName(context)) }
     // Media for the cards, by AniList id — a remembered join
     // cache so a table emission rebuilds from what is already
     // known instead of re-fetching every card.
     val cwMediaCache = remember { mutableStateMapOf<Int, Media>() }
     val progressRows by db.progress().recentFlow().collectAsState(initial = null)
-    LaunchedEffect(progressRows, reloadKey) {
+    val libraryRows by db.library().all().collectAsState(initial = null)
+    LaunchedEffect(progressRows, libraryRows, reloadKey, cwWanted) {
+        // CW row hidden and hero off: no per-card lookups.
+        if (!cwWanted) return@LaunchedEffect
         val rows = progressRows ?: return@LaunchedEffect
-        val picks = rows.distinctBy { it.mediaId }.take(10)
-        val built = ArrayList<Pair<Media, WatchProgress>>(picks.size)
-        for (p in picks) {
-            val cached = cwMediaCache[p.mediaId]
+        val library = libraryRows ?: return@LaunchedEffect
+        cwTracker = cwTrackerName(context)
+        val picks = deriveContinueWatching(
+            library = library,
+            progressRows = rows,
+            dismissed = CwDismissals.load(context)
+        )
+        val built = ArrayList<Pair<Media, CwEntry>>(picks.size)
+        for (pick in picks) {
+            val cached = cwMediaCache[pick.mediaId]
             if (cached != null) {
-                built += cached to p
+                built += cached to pick
                 continue
             }
             val fetched = try {
-                withTimeoutOrNull(CW_LOOKUP_TIMEOUT_MS) { loadMediaById(p.mediaId) }
+                withTimeoutOrNull(CW_LOOKUP_TIMEOUT_MS) { loadMediaById(pick.mediaId) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 null
             }
-            val media = fetched ?: db.library().get(p.mediaId)?.let { entry ->
-                // The local join, exactly as the first-frame
-                // local Continue Watching builds it below:
-                // the library's stored title and cover are
-                // all a card needs; Details fetches the rest.
+            val media = fetched ?: pick.libraryEntry?.let { entry ->
                 Media(
                     id = entry.mediaId,
                     title = MediaTitle(english = entry.title),
@@ -855,8 +895,8 @@ fun HomeScreen(
                 )
             }
             if (media != null) {
-                cwMediaCache[p.mediaId] = media
-                built += media to p
+                cwMediaCache[pick.mediaId] = media
+                built += media to pick
             }
         }
         continueItems = built
@@ -871,8 +911,13 @@ fun HomeScreen(
     // and the shipped 2:3 aspect. The TV face no longer
     // uses these — its poster size comes from the engine
     // (HomeLayout) — but the phone rows still do.
-    val cardW = 116.dp
-    val cardH = 174.dp
+    // Poster size reaches phone Home rows too (was TV-only,
+    // so the phone row in Settings changed nothing here).
+    val phonePosterScale = PosterSizeSetting.scaleFactor(
+        PosterSizeSetting.current(context)
+    )
+    val cardW = 116.dp * phonePosterScale
+    val cardH = 174.dp * phonePosterScale
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, tv
     )
@@ -962,6 +1007,7 @@ fun HomeScreen(
                 failedRows = failedRows,
                 onRetryRow = { retryRow(it) },
                 continueItems = continueItems,
+                cwTracker = cwTracker,
                 cwLoaded = cwLoaded,
                 loading = loading,
                 error = error,
@@ -1035,8 +1081,15 @@ fun HomeScreen(
                         val safeIndex = heroIndex.coerceIn(0, trending.lastIndex)
                         val pageMedia = trending[safeIndex]
                         val heroVisible = listState.firstVisibleItemIndex == 0
-                        LaunchedEffect(safeIndex, trending.size, heroVisible) {
-                            if (trending.size > 1 && heroVisible) {
+                        val reduceHero =
+                            com.xanyme.app.ui.theme.AppearanceStore
+                                .reduceAnimations
+                        LaunchedEffect(
+                            safeIndex, trending.size, heroVisible, reduceHero
+                        ) {
+                            if (trending.size > 1 && heroVisible &&
+                                !reduceHero
+                            ) {
                                 delay(7_500)
                                 heroIndex = (safeIndex + 1) % trending.size
                             }
@@ -1126,6 +1179,7 @@ fun HomeScreen(
                     updateAvailable = updateAvailable,
                     updateCurrentLabel = com.xanyme.app.data.UpdateNotice.currentVersion(noticeContext),
                     continueItems = continueItems,
+                    cwTracker = cwTracker,
                     trending = trending,
                     topAiring = topAiring,
                     popularSeason = popularSeason,
@@ -1179,6 +1233,15 @@ fun HomeScreen(
                 onRemoveFromContinueWatching = if (actionFromCw) {
                     {
                         scope.launch {
+                            // Local removal only: clear this
+                            // device's positions and record a
+                            // dismissal for the current
+                            // watched count, so a tracker-
+                            // derived card leaves too without
+                            // touching the synced status.
+                            continueItems.firstOrNull { it.first.id == am.id }
+                                ?.second?.dismissKey
+                                ?.let { CwDismissals.dismiss(context, it) }
                             db.progress().deleteForMedia(am.id)
                             reloadKey++
                         }
@@ -1617,7 +1680,8 @@ private fun TvHomeScreen(
     pendingRows: Set<String>,
     failedRows: Set<String> = emptySet(),
     onRetryRow: (String) -> Unit = {},
-    continueItems: List<Pair<Media, WatchProgress>>,
+    continueItems: List<Pair<Media, CwEntry>>,
+    cwTracker: String? = null,
     cwLoaded: Boolean,
     loading: Boolean,
     error: Boolean,
@@ -1670,10 +1734,12 @@ private fun TvHomeScreen(
     var trailerYoutubeId by remember { mutableStateOf<String?>(null) }
 
     // The local first frame (kept from 1.14.0, spec §5.2's
-    // case A): a Room join — recent progress, one entry per
-    // show, the library row per id — painted the moment Home
-    // opens, before any network list lands.
-    var localContinueItems by remember { mutableStateOf<List<Pair<Media, WatchProgress>>>(emptyList()) }
+    // case A): the same tracker-first derivation over the
+    // local tables — synced library + exact positions —
+    // painted the moment Home opens, before any network
+    // list lands. Progress-only shows have no local title,
+    // so they wait for the main derivation's lookup.
+    var localContinueItems by remember { mutableStateOf<List<Pair<Media, CwEntry>>>(emptyList()) }
     var localLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         val recent = try {
@@ -1683,25 +1749,27 @@ private fun TvHomeScreen(
         } catch (e: Exception) {
             emptyList()
         }
-        val picks = recent.distinctBy { it.mediaId }.take(10)
-        val joined = mutableListOf<Pair<Media, WatchProgress>>()
-        for (p in picks) {
-            val entry = try {
-                db.library().get(p.mediaId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
-            }
-            if (entry != null) {
-                joined += Media(
+        val library = try {
+            db.library().all().first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val picks = deriveContinueWatching(
+            library = library,
+            progressRows = recent,
+            dismissed = CwDismissals.load(context)
+        )
+        localContinueItems = picks.mapNotNull { pick ->
+            pick.libraryEntry?.let { entry ->
+                Media(
                     id = entry.mediaId,
                     title = MediaTitle(english = entry.title),
                     coverImage = CoverImage(large = entry.coverUrl)
-                ) to p
+                ) to pick
             }
         }
-        localContinueItems = joined
         localLoaded = true
     }
     val localHero = localContinueItems.firstOrNull()?.first
@@ -1833,8 +1901,17 @@ private fun TvHomeScreen(
     // by itself after. Hero off (1.22.11 option): no hero
     // item composes, so the clock stands down too.
     val heroIdsKey = heroList.joinToString(",") { it.id.toString() }
-    LaunchedEffect(dialogOpen, heroIdsKey, heroResetKey, com.xanyme.app.ui.theme.AppearanceStore.heroEnabled) {
-        if (!com.xanyme.app.ui.theme.AppearanceStore.heroEnabled || dialogOpen || heroList.size <= 1) return@LaunchedEffect
+    LaunchedEffect(
+        dialogOpen, heroIdsKey, heroResetKey,
+        com.xanyme.app.ui.theme.AppearanceStore.heroEnabled,
+        com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+    ) {
+        // Reduce animations: no auto-rotation (manual
+        // Prev/Next still work), same as phone hero.
+        if (!com.xanyme.app.ui.theme.AppearanceStore.heroEnabled ||
+            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations ||
+            dialogOpen || heroList.size <= 1
+        ) return@LaunchedEffect
         while (true) {
             delay(TvHomeSpec.ROTATE_MS)
             if (heroList.size > 1) {
@@ -2728,6 +2805,7 @@ private fun TvHomeScreen(
                                 ) {
                                 TvContinueWatchingRow(
                                     items = cwItems,
+                                    cwTracker = cwTracker,
                                     isFirstRow = firstRowKey == "cw",
                                     firstRowUpTarget = firstRowUpTarget,
                                     onFirstRowEntry = { firstRowEntryTarget = it },
@@ -2894,17 +2972,42 @@ private fun TvHomeScreen(
                 // error Retry. With no content gate attached
                 // the host enter STAYS (Left still reaches
                 // the rail; Sources/Home are rail doors).
-                preferredTargetGate = returnPosterGate
-                    ?: if (error && !hasLocalContent) {
-                        errorRetryGate
-                    } else {
-                        animeContentGate
-                    },
+                // The remembered poster is preferred only
+                // while its return is unresolved. Naming it
+                // forever (the old wiring) left a stale,
+                // detached gate as preferred after the row
+                // scrolled/recycled away, and the claim's
+                // preferred grace then blocked the hero
+                // fallback — Home alone could not be entered
+                // from nav, worse after idle/data republish.
+                preferredTargetGate = when {
+                    error && !hasLocalContent -> errorRetryGate
+                    !returnResolved -> returnPosterGate
+                        ?: animeContentGate
+                    else -> animeContentGate
+                },
                 fallbackAnchorGate = if (error && !hasLocalContent) {
                     errorRetryGate
                 } else {
                     animeContentGate
                 },
+                // OK Home = hero/top fresh; Right = restore
+                // same row/item (host intent ladder).
+                freshTopTargetGate = if (error && !hasLocalContent) {
+                    errorRetryGate
+                } else {
+                    animeContentGate
+                },
+                onFreshTopEnter = {
+                    returnResolved = true
+                    TvFocusMemory.lastDetailsId = null
+                    HomeStateCache.lastFocusMediaId = null
+                    HomeStateCache.lastFocusRowKey = null
+                    scope.launch {
+                        runCatching { listState.scrollToItem(0) }
+                    }
+                },
+                overlayOpen = dialogOpen || trailerYoutubeId != null,
                 enterFallbackStay = true,
                 onClaimOutcome = onHomeClaimOutcome,
                 modifier = Modifier.fillMaxSize()
@@ -4001,7 +4104,8 @@ private fun TvPosterCard(
  */
 @Composable
 private fun TvContinueWatchingRow(
-    items: List<Pair<Media, WatchProgress>>,
+    items: List<Pair<Media, CwEntry>>,
+    cwTracker: String? = null,
     isFirstRow: Boolean,
     firstRowUpTarget: FocusGate,
     onFirstRowEntry: (FocusGate) -> Unit,
@@ -4060,7 +4164,7 @@ private fun TvContinueWatchingRow(
             contentPadding = PaddingValues(0.dp),
             horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.CW_GAP))
         ) {
-            itemsIndexed(items, key = { i, it -> "cw-${it.first.id}-$i" }) { index, (media, progress) ->
+            itemsIndexed(items, key = { i, it -> "cw-${it.first.id}-$i" }) { index, (media, cwEntry) ->
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
                 // 1.22.15 (row 129): column scroll + row
@@ -4094,7 +4198,8 @@ private fun TvContinueWatchingRow(
                 }
                 TvContinueWatchingCard(
                     media = media,
-                    progress = progress,
+                    entry = cwEntry,
+                    cwTracker = cwTracker,
                     index = index,
                     replayKey = "Continue Watching",
                     focusTarget = cardTarget,
@@ -4137,7 +4242,8 @@ private fun TvContinueWatchingRow(
 @Composable
 private fun TvContinueWatchingCard(
     media: Media,
-    progress: WatchProgress,
+    entry: CwEntry,
+    cwTracker: String? = null,
     index: Int,
     replayKey: Any?,
     focusTarget: FocusGate,
@@ -4149,9 +4255,15 @@ private fun TvContinueWatchingCard(
     onLongClick: () -> Unit
 ) {
     val focusReporter = LocalTvFocusReporter.current
-    val artShape = RoundedCornerShape(du(TvHomeSpec.CW_RADIUS))
-    val fraction = if (progress.durationMs > 0) {
-        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
+    val artShape = RoundedCornerShape(
+        du(
+            com.xanyme.app.ui.theme.AppearanceStore
+                .cardRoundnessDp.toFloat()
+        )
+    )
+    val exact = entry.progress
+    val fraction = if (exact != null && exact.durationMs > 0) {
+        (exact.positionMs.toFloat() / exact.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -4169,7 +4281,7 @@ private fun TvContinueWatchingCard(
                 .background(TvColors.Surface2)
                 .focusGate(focusTarget)
                 .tvFloatFocus(
-                    1.05f,
+                    1.05f, artShape,
                     glowColor = com.xanyme.app.ui.theme
                         .heroAccentColor(media.coverImage?.color)
                 )
@@ -4226,6 +4338,7 @@ private fun TvContinueWatchingCard(
                 )
             }
         }
+        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
         Spacer(modifier = Modifier.height(du(TvHomeSpec.CW_TITLE_GAP)))
         Text(
             text = media.titleText(),
@@ -4236,12 +4349,9 @@ private fun TvContinueWatchingCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth()
         )
+        }
         Text(
-            text = buildString {
-                append("E${progress.episode}")
-                timeLeftText(progress.positionMs, progress.durationMs)
-                    ?.let { append(" · $it") }
-            },
+            text = cwCardLabel(entry, cwTracker, tv = true),
             color = TvColors.Secondary,
             fontSize = su(TvHomeSpec.CW_SUB),
             maxLines = 1,
@@ -4852,19 +4962,27 @@ fun HeroBanner(
                         else if (dragTotal > 80f) onPrev?.invoke()
                         dragTotal = 0f
                         heroScope.launch {
-                            dragOffset.animateTo(
-                                0f,
-                                spring(dampingRatio = 0.82f, stiffness = 320f)
-                            )
+                            if (TvMotion.reduced) {
+                                dragOffset.snapTo(0f)
+                            } else {
+                                dragOffset.animateTo(
+                                    0f,
+                                    spring(dampingRatio = 0.82f, stiffness = 320f)
+                                )
+                            }
                         }
                     },
                     onDragCancel = {
                         dragTotal = 0f
                         heroScope.launch {
-                            dragOffset.animateTo(
-                                0f,
-                                spring(dampingRatio = 0.82f, stiffness = 320f)
-                            )
+                            if (TvMotion.reduced) {
+                                dragOffset.snapTo(0f)
+                            } else {
+                                dragOffset.animateTo(
+                                    0f,
+                                    spring(dampingRatio = 0.82f, stiffness = 320f)
+                                )
+                            }
                         }
                     }
                 )
@@ -5172,7 +5290,11 @@ fun HeroBanner(
                             // alpha (transform only, no layout).
                             val dotP by animateFloatAsState(
                                 targetValue = if (index == currentPage) 1f else 0f,
-                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
+                                animationSpec = if (TvMotion.reduced) {
+                                    androidx.compose.animation.core.snap()
+                                } else {
+                                    spring(dampingRatio = 0.85f, stiffness = 380f)
+                                },
                                 label = "heroDotMorph"
                             )
                             // Tap target stays the full fixed
@@ -5221,7 +5343,8 @@ fun HeroBanner(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ContinueWatchingRow(
-    items: List<Pair<Media, WatchProgress>>,
+    items: List<Pair<Media, CwEntry>>,
+    cwTracker: String? = null,
     cardW: androidx.compose.ui.unit.Dp,
     cardH: androidx.compose.ui.unit.Dp,
     sidePad: androidx.compose.ui.unit.Dp,
@@ -5242,12 +5365,35 @@ fun ContinueWatchingRow(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
         ) {
             itemsIndexed(items, key = { i, it -> "cw2-${it.first.id}-$i" }) { _, (m, p) ->
-                Column(modifier = Modifier.width(232.dp)) {
+                val cwScale = PosterSizeSetting.scaleFactor(
+                    PosterSizeSetting.current(
+                        androidx.compose.ui.platform.LocalContext.current
+                    )
+                )
+                val cwShape = RoundedCornerShape(
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .cardRoundnessDp.dp
+                )
+                Column(modifier = Modifier.width(232.dp * cwScale)) {
                     Box(
                         modifier = Modifier
-                            .width(232.dp)
-                            .height(130.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                            .width(232.dp * cwScale)
+                            .height(130.dp * cwScale)
+                            .then(
+                                if (com.xanyme.app.ui.theme
+                                        .AppearanceStore.cardGlow
+                                ) {
+                                    val glow = com.xanyme.app.ui.theme
+                                        .heroAccentColor(m.coverImage?.color)
+                                    Modifier.shadow(
+                                        elevation = 14.dp, shape = cwShape,
+                                        clip = false,
+                                        ambientColor = glow.copy(alpha = 0.50f),
+                                        spotColor = glow.copy(alpha = 0.50f)
+                                    )
+                                } else Modifier
+                            )
+                            .clip(cwShape)
                             .background(com.xanyme.app.ui.theme.SurfaceFill)
                             .combinedClickable(
                                 onClick = { onOpen(m.id) },
@@ -5273,7 +5419,8 @@ fun ContinueWatchingRow(
                             placeholderCacheKey =
                                 posterPlaceholderCacheKey(m.coverUrl())
                         )
-                        if (p.durationMs > 0) {
+                        val exact = p.progress
+                        if (exact != null && exact.durationMs > 0) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -5283,31 +5430,61 @@ fun ContinueWatchingRow(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth((p.positionMs.toFloat() / p.durationMs.toFloat()).coerceIn(0f, 1f))
+                                        .fillMaxWidth((exact.positionMs.toFloat() / exact.durationMs.toFloat()).coerceIn(0f, 1f))
                                         .height(4.dp)
                                         .background(AccentStore.current.color)
                                 )
                             }
                         }
                     }
+                    if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
+                        Text(
+                            m.titleText(),
+                            color = com.xanyme.app.ui.components.Pack.Text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
                     Text(
-                        m.titleText(),
-                        color = com.xanyme.app.ui.components.Pack.Text,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                    Text(
-                        "Episode ${p.episode}" +
-                            (timeLeftText(p.positionMs, p.durationMs)?.let { "  •  $it" } ?: ""),
+                        cwCardLabel(p, cwTracker, tv = false),
                         color = com.xanyme.app.ui.theme.TextSecondary,
                         fontSize = 12.sp,
                         maxLines = 1,
                         modifier = Modifier.padding(top = 2.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * The honest Continue Watching card label. An exact saved
+ * position exists only on this device and says so; a
+ * tracker-derived next episode names the tracker it came
+ * from and claims no position. Pure, so tests pin it.
+ */
+internal fun cwCardLabel(entry: CwEntry, trackerName: String?, tv: Boolean): String {
+    val sep = if (tv) " · " else "  •  "
+    return when (entry.kind) {
+        CwKind.EXACT_LOCAL -> buildString {
+            append(if (tv) "E${entry.episode}" else "Episode ${entry.episode}")
+            entry.progress?.let {
+                timeLeftText(it.positionMs, it.durationMs)
+                    ?.let { left -> append(sep).append(left) }
+            }
+            append(sep).append("on this device")
+        }
+        CwKind.UP_NEXT -> buildString {
+            append(
+                if (tv) "Up next E${entry.episode}"
+                else "Up next Episode ${entry.episode}"
+            )
+            if (trackerName != null) {
+                append(sep).append("from ").append(trackerName)
             }
         }
     }
@@ -5415,7 +5592,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
     allSourcesDown: Boolean,
     updateAvailable: String?,
     updateCurrentLabel: String,
-    continueItems: List<Pair<Media, WatchProgress>>,
+    continueItems: List<Pair<Media, CwEntry>>,
+    cwTracker: String? = null,
     trending: List<Media>,
     topAiring: List<Media>,
     popularSeason: List<Media>,
@@ -5516,6 +5694,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
         item {
             ContinueWatchingRow(
                 items = continueItems,
+                cwTracker = cwTracker,
                 cardW = cardW,
                 cardH = cardH,
                 sidePad = sidePad,

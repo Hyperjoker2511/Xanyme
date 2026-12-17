@@ -205,7 +205,7 @@ fun HistoryScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "Everything you've watched, newest first",
+                        "Watched on this device, newest first — history doesn't sync",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = su(15f),
                         modifier = Modifier.padding(top = 4.dp)
@@ -215,7 +215,7 @@ fun HistoryScreen(
                 // Mobile redesign (1.21.0).
                 com.xanyme.app.ui.components.MobileHeader(
                     title = "History",
-                    subtitle = "Everything you've watched, newest first",
+                    subtitle = "Watched on this device, newest first — history doesn't sync",
                     chip = "${animeRows.size} shows",
                     modifier = Modifier.padding(top = 20.dp, bottom = 12.dp)
                 )
@@ -507,8 +507,8 @@ private fun PhoneHistory(
             com.xanyme.app.ui.components.MobileHeader(
                 title = "History",
                 subtitle = if (history.isEmpty())
-                    "Everything you watch shows up here"
-                else "${history.size} episodes watched",
+                    "Everything you watch on this device shows up here"
+                else "${history.size} episodes watched on this device",
                 right = if (history.isNotEmpty()) {
                     {
                         Box(
@@ -618,7 +618,7 @@ private fun PhoneHistory(
                 ) {
                     Box(
                         modifier = Modifier.width(118.dp).height(66.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp))
                             .background(com.xanyme.app.ui.components.Pack.Card2),
                         contentAlignment = Alignment.Center
                     ) {
@@ -692,7 +692,7 @@ private fun PhoneHistory(
     if (clearOpen) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { clearOpen = false },
-            containerColor = Color(0xFF1B1B20),
+            containerColor = com.xanyme.app.ui.components.Pack.Card,
             title = { Text("Clear all history?", color = com.xanyme.app.ui.components.Pack.Text) },
             text = {
                 Text(

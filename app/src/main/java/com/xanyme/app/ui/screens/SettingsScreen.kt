@@ -110,6 +110,7 @@ import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.MalSync
+import com.xanyme.app.data.primaryTrackerWarning
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.PlaybackSettings
 import com.xanyme.app.data.SourceHealth
@@ -841,7 +842,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "Subtitle preview",
+                        "Subtitle preview — colour & background",
                         color = AppearanceStore.subtitleColor(),
                         fontSize = 20.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier
@@ -860,7 +861,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("subtitle colour color") && sectionVisible("video")) item {
             SettingChoiceRow(
                 "Subtitle colour",
-                "Colour of the subtitle words in the player",
+                "Player subtitles only — burned-in hard subs cannot change",
                 options = AppearanceStore.subtitleColorOptions
                     .map { it.first to it.first },
                 selected = AppearanceStore.subtitleColorName
@@ -869,7 +870,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("subtitle background") && sectionVisible("video")) item {
             SettingChoiceRow(
                 "Subtitle background",
-                "Dark backing behind subtitle words",
+                "Player subtitles only — burned-in hard subs cannot change",
                 options = listOf(
                     "0" to "None", "1" to "Soft", "2" to "Strong"
                 ),
@@ -879,7 +880,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("subtitle outline edge shadow") && sectionVisible("video")) item {
             SettingChoiceRow(
                 "Subtitle outline",
-                "Edge style around subtitle words in the player",
+                "Player subtitles only — burned-in hard subs cannot change",
                 options = listOf(
                     "0" to "Outline", "1" to "None", "2" to "Shadow"
                 ),
@@ -945,7 +946,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("poster size screen") && sectionVisible("appearance")) item {
             SettingChoiceRow(
                 "Poster size",
-                "How big posters are on Home and in your library",
+                "Poster cards on Home and in your library, phone and TV",
                 options = PosterSizeSetting.values.map {
                     it to PosterSizeSetting.label(it)
                 },
@@ -962,7 +963,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             // wall of preset chips instead).
             SettingRow(
                 "Accent colour",
-                "The colour used for buttons, focus and progress",
+                "Buttons, focus rings and progress — TV pill focus keeps a contrasting ring",
                 AccentStore.current.name,
                 isTv = isTv,
                 trailingButton = "Change"
@@ -971,7 +972,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("amoled black oled theme") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "AMOLED black",
-                "True-black background for OLED screens",
+                "True-black backgrounds in Dark theme (no effect in Light)",
                 AppearanceStore.amoled,
                 isTv = isTv
             ) { AppearanceStore.setAmoled(context, it) }
@@ -979,7 +980,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("card score rating show hide") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Show score on cards",
-                "The star rating on poster cards",
+                "Star rating on poster cards and library rows, where a score is known",
                 AppearanceStore.cardScore,
                 isTv = isTv
             ) { AppearanceStore.setCardScore(context, it) }
@@ -998,7 +999,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("reduce animations motion") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Reduce animations",
-                "Calmer movement — also lighter on slow devices",
+                "Stops hero auto-advance and springs; calmer movement on phone and TV",
                 AppearanceStore.reduceAnimations,
                 isTv = isTv
             ) { AppearanceStore.setReduceAnimations(context, it) }
@@ -1006,7 +1007,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("card roundness corners radius") && sectionVisible("appearance")) item {
             SettingChoiceRow(
                 "Card roundness",
-                "How round poster card corners are",
+                "Corners of poster cards and library rows, phone and TV",
                 options = listOf(
                     "8" to "Slight", "18" to "Standard", "28" to "Round"
                 ),
@@ -1016,7 +1017,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("card title show hide") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Show title on cards",
-                "The show name under poster cards",
+                "Show name under poster cards and in library rows",
                 AppearanceStore.cardTitle,
                 isTv = isTv
             ) { AppearanceStore.setCardTitle(context, it) }
@@ -1024,7 +1025,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("card episode count show hide") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Show episode count on cards",
-                "Episode numbers on poster cards and library rows",
+                "Episode numbers where known — source cards carry no episode count",
                 AppearanceStore.cardEpisodes,
                 isTv = isTv
             ) { AppearanceStore.setCardEpisodes(context, it) }
@@ -1105,7 +1106,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("card glow shadow accent") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Card glow",
-                "A coloured glow shadow on poster cards",
+                "Coloured glow — every card on phone, the focused card on TV",
                 AppearanceStore.cardGlow,
                 isTv = isTv
             ) { AppearanceStore.setCardGlow(context, it) }
@@ -1113,7 +1114,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("dynamic poster colour color accent hero") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Dynamic poster colour",
-                "Hero Play button takes the poster's own colour",
+                "Hero Play button and card glow take the poster's own colour, when known",
                 AppearanceStore.dynamicPosterColor,
                 isTv = isTv
             ) { AppearanceStore.setDynamicPosterColor(context, it) }
@@ -1121,7 +1122,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("glass intensity blur nav") && sectionVisible("appearance")) item {
             SettingChoiceRow(
                 "Glass intensity",
-                "How strong the frosted navigation glass is",
+                "Navigation bar/rail only — blur on strong devices, tint on light ones",
                 options = listOf(
                     "0" to "Soft", "1" to "Standard", "2" to "Strong"
                 ),
@@ -1131,7 +1132,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("library view grid list") && sectionVisible("appearance")) item {
             SettingChoiceRow(
                 "Library view",
-                "Poster grid or list rows in your library",
+                "Grid or list in your library — Default is list on phone, grid on TV",
                 options = listOf(
                     "" to "Default", "grid" to "Grid", "list" to "List"
                 ),
@@ -1141,7 +1142,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("library sort default order") && sectionVisible("appearance")) item {
             SettingChoiceRow(
                 "Library sort",
-                "Order your library opens in",
+                "Order your library opens in, phone and TV",
                 options = listOf(
                     "recent" to "Recently updated",
                     "az" to "A to Z", "score" to "Score"
@@ -1918,8 +1919,21 @@ private fun PrimaryTrackerSegmented(
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp)
             )
+            val warningContext = androidx.compose.ui.platform.LocalContext.current
             Text(
-                "Your main list — progress still goes to both when both are connected",
+                primaryTrackerWarning(
+                    primaryIsMal = primaryTracker == MalAuth.TRACKER_MAL,
+                    aniListUser = AniListAuth.username(warningContext)
+                        ?.takeIf {
+                            AniListAuth.isSignedIn(warningContext) &&
+                                !AniListAuth.isExpired(warningContext)
+                        },
+                    malUser = MalAuth.username(warningContext)
+                        ?.takeIf {
+                            MalAuth.isSignedIn(warningContext) &&
+                                !MalAuth.isExpired(warningContext)
+                        }
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp)
             )
@@ -2511,6 +2525,11 @@ internal fun SettingSwitch(
  * (Library) read this same key.
  */
 object PosterSizeSetting {
+    // Live tick (Appearance audit): current() reads it and
+    // select() bumps it, so Home/Library/Search consumers
+    // recompose on a pick instead of reading a stale plain
+    // preference until some unrelated recomposition.
+    private var tick by mutableStateOf(0)
     const val KEY = "poster_size"
     const val SMALL = "SMALL"
     const val STANDARD = "STANDARD"
@@ -2518,6 +2537,7 @@ object PosterSizeSetting {
     val values: List<String> = listOf(SMALL, STANDARD, LARGE)
 
     fun current(context: Context): String {
+        tick // subscribe composition readers to select()
         @Suppress("DEPRECATION")
         val stored = android.preference.PreferenceManager
             .getDefaultSharedPreferences(context).getString(KEY, null)
@@ -2528,6 +2548,7 @@ object PosterSizeSetting {
         @Suppress("DEPRECATION")
         android.preference.PreferenceManager.getDefaultSharedPreferences(context)
             .edit().putString(KEY, value).apply()
+        tick++
     }
 
     fun label(value: String): String = when (value) {
@@ -3437,7 +3458,7 @@ private fun TvSettingsHub(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            "Subtitle preview",
+                                            "Subtitle preview — colour & background",
                                             color = AppearanceStore
                                                 .subtitleColor(),
                                             fontSize = su(18f),
@@ -3460,7 +3481,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Subtitle colour",
-                                        subtitle = "Colour of the subtitle words in the player",
+                                        subtitle = "Player subtitles only — burned-in hard subs cannot change",
                                         value = AppearanceStore.subtitleColorName
                                     ) {
                                         openPicker(
@@ -3476,7 +3497,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Subtitle background",
-                                        subtitle = "Dark backing behind subtitle words",
+                                        subtitle = "Player subtitles only — burned-in hard subs cannot change",
                                         value = listOf("None", "Soft", "Strong").getOrElse(AppearanceStore.subtitleBg) { "Soft" }
                                     ) {
                                         openPicker(
@@ -3492,7 +3513,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Subtitle outline",
-                                        subtitle = "Edge style around subtitle words in the player",
+                                        subtitle = "Player subtitles only — burned-in hard subs cannot change",
                                         value = listOf("Outline", "None", "Shadow").getOrElse(AppearanceStore.subtitleEdge) { "Outline" }
                                     ) {
                                         openPicker(
@@ -3530,7 +3551,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Palette,
                                         title = "Accent colour",
-                                        subtitle = "The colour used for buttons, focus and progress",
+                                        subtitle = "Buttons, focus rings and progress — TV pill focus keeps a contrasting ring",
                                         value = AccentStore.current.name,
                                         modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
                                     if (state.isFocused) focusReporter?.invoke(pageGate)
@@ -3540,7 +3561,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
                                         title = "Poster size",
-                                        subtitle = "How big posters are on Home and in your library",
+                                        subtitle = "Poster cards on Home and in your library, phone and TV",
                                         value = PosterSizeSetting.label(posterSizeValue)
                                     ) {
                                         openPicker(
@@ -3568,7 +3589,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Palette,
                                         title = "AMOLED black",
-                                        subtitle = "True-black background for OLED screens",
+                                        subtitle = "True-black backgrounds in Dark theme (no effect in Light)",
                                         value = if (AppearanceStore.amoled) "On" else "Off"
                                     ) {
                                         AppearanceStore.setAmoled(
@@ -3579,7 +3600,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
                                         title = "Show score on cards",
-                                        subtitle = "The star rating on poster cards",
+                                        subtitle = "Star rating on poster cards and library rows, where a score is known",
                                         value = if (AppearanceStore.cardScore) "On" else "Off"
                                     ) {
                                         AppearanceStore.setCardScore(
@@ -3606,14 +3627,14 @@ private fun TvSettingsHub(
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Tune,
                                         title = "Reduce animations",
-                                        subtitle = "Calmer movement — also lighter on slow devices",
+                                        subtitle = "Stops hero auto-advance and springs; calmer movement on phone and TV",
                                         checked = AppearanceStore.reduceAnimations
                                     ) { AppearanceStore.setReduceAnimations(context, it) }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
                                         title = "Card roundness",
-                                        subtitle = "How round poster card corners are",
+                                        subtitle = "Corners of poster cards and library rows, phone and TV",
                                         value = when (AppearanceStore.cardRoundnessDp) { 8 -> "Slight"; 28 -> "Round"; else -> "Standard" }
                                     ) {
                                         openPicker(
@@ -3629,14 +3650,14 @@ private fun TvSettingsHub(
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Image,
                                         title = "Show title on cards",
-                                        subtitle = "The show name under poster cards",
+                                        subtitle = "Show name under poster cards and in library rows",
                                         checked = AppearanceStore.cardTitle
                                     ) { AppearanceStore.setCardTitle(context, it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Image,
                                         title = "Show episode count on cards",
-                                        subtitle = "Episode numbers on poster cards and library rows",
+                                        subtitle = "Episode numbers where known — source cards carry no episode count",
                                         checked = AppearanceStore.cardEpisodes
                                     ) { AppearanceStore.setCardEpisodes(context, it) }
                                     TvSettingDivider()
@@ -3706,21 +3727,21 @@ private fun TvSettingsHub(
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Tune,
                                         title = "Card glow",
-                                        subtitle = "A coloured glow shadow on the focused poster card",
+                                        subtitle = "Coloured glow — every card on phone, the focused card on TV",
                                         checked = AppearanceStore.cardGlow
                                     ) { AppearanceStore.setCardGlow(context, it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Palette,
                                         title = "Dynamic poster colour",
-                                        subtitle = "Hero Play button takes the poster's own colour",
+                                        subtitle = "Hero Play button and card glow take the poster's own colour, when known",
                                         checked = AppearanceStore.dynamicPosterColor
                                     ) { AppearanceStore.setDynamicPosterColor(context, it) }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Tune,
                                         title = "Glass intensity",
-                                        subtitle = "How strong the frosted navigation glass is",
+                                        subtitle = "Navigation bar/rail only — blur on strong devices, tint on light ones",
                                         value = listOf("Soft", "Standard", "Strong").getOrElse(AppearanceStore.glassIntensity) { "Standard" }
                                     ) {
                                         openPicker(
@@ -3736,7 +3757,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
                                         title = "Library view",
-                                        subtitle = "Poster grid or list rows in your library",
+                                        subtitle = "Grid or list in your library — Default is list on phone, grid on TV",
                                         value = when (AppearanceStore.libraryView) { "grid" -> "Grid"; "list" -> "List"; else -> "Default" }
                                     ) {
                                         openPicker(
@@ -3752,7 +3773,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Tune,
                                         title = "Library sort",
-                                        subtitle = "Order your library opens in",
+                                        subtitle = "Order your library opens in, phone and TV",
                                         value = when (AppearanceStore.librarySort) { "az" -> "A to Z"; "score" -> "Score"; else -> "Recently updated" }
                                     ) {
                                         openPicker(
@@ -4277,11 +4298,24 @@ private fun TvPrimaryTrackerSegmented(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        val warningContext = androidx.compose.ui.platform.LocalContext.current
         Text(
-            "Your main list — progress still goes to both when both are connected",
+            primaryTrackerWarning(
+                primaryIsMal = primaryTracker == MalAuth.TRACKER_MAL,
+                aniListUser = AniListAuth.username(warningContext)
+                    ?.takeIf {
+                        AniListAuth.isSignedIn(warningContext) &&
+                            !AniListAuth.isExpired(warningContext)
+                    },
+                malUser = MalAuth.username(warningContext)
+                    ?.takeIf {
+                        MalAuth.isSignedIn(warningContext) &&
+                            !MalAuth.isExpired(warningContext)
+                    }
+            ),
             color = TvColors.Secondary,
             fontSize = su(12.8f),
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         Row(

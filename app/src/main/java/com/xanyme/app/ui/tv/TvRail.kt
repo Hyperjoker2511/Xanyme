@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -202,6 +203,69 @@ fun TvRail(
     hazeState: dev.chrisbanes.haze.HazeState? = null
 ) {
     val barShape = RoundedCornerShape(du(TvRailSpec.BAR_RADIUS))
+    // canFocus inputs (see RailItem): read in composition
+    // so opening/closing the rail or an overlay recomposes
+    // every item's focus candidacy before the next key.
+    val railOpen = coordinator.railOpen
+    val overlayOpen = coordinator.overlayOpen
+    DisposableEffect(coordinator) {
+        onDispose { coordinator.noteRailDisposed() }
+    }
+    // Centre/OK on a door, explicit: same page enters it
+    // (Home fresh to hero/top, every other page restore);
+    // another page navigates (Home armed fresh so its
+    // arrival claim lands hero/top, not the deep row).
+    fun handleCentre(item: TvRailItem) {
+        if (item.route == currentRoute) {
+            coordinator.probeDeduped(
+                "rail:reselect:${item.route}", "Rail",
+                "Rail: ${item.label} pressed again — entering the page",
+                "The viewer pressed the rail item of the page " +
+                    "already showing (${item.route}); entering " +
+                    if (item.route == "home") {
+                        "fresh at the hero/top (OK Home rule)."
+                    } else {
+                        "at the same place (restore)."
+                    }
+            )
+            coordinator.requestEnter(
+                item.route,
+                if (item.route == "home") {
+                    TvEnterIntent.FRESH_TOP
+                } else {
+                    TvEnterIntent.RESTORE
+                }
+            )
+            coordinator.tryEnterActivePage()
+        } else {
+            coordinator.probeDeduped(
+                "rail:click:${item.route}", "Rail",
+                "Rail: ${item.label} pressed",
+                "The viewer pressed the ${item.label} rail item " +
+                    "on the $currentRoute page; navigating to " +
+                    "${item.route}."
+            )
+            if (item.route == "home") {
+                coordinator.armFreshTop("home")
+            }
+            coordinator.beginTabNavigation()
+            onNavigate(item.route)
+        }
+    }
+    // Right from the rail, explicit KeyDown: restore the
+    // showing page's same row/item. The coordinator mints
+    // a restore token (registration-race + detached-gate
+    // guard) and tries the host same-frame; geometry and
+    // the focusProperties link are only backstops now.
+    fun handleRight() {
+        coordinator.probeDeduped(
+            "rail:right:$currentRoute", "Rail",
+            "Rail: Right — entering $currentRoute at the same place",
+            "Explicit Right KeyDown on the rail; restore " +
+                "entry token minted and the active host tried."
+        )
+        coordinator.enterActivePageFromRail()
+    }
     Box(
         modifier = modifier
             .animateContentSize(
@@ -286,36 +350,13 @@ fun TvRail(
                     onFocusChanged = { focused ->
                         coordinator.noteRailFocusChanged(focused)
                     },
-                    onClick = {
-                        if (item.route == currentRoute) {
-                            // Re-selecting the showing page
-                            // ENTERS it (1.17.10): a fresh
-                            // token re-runs the page's entry
-                            // claim. Before this round the
-                            // press navigated to the same
-                            // route with launchSingleTop —
-                            // a genuine no-op.
-                            coordinator.probeDeduped(
-                                "rail:reselect:${item.route}", "Rail",
-                                "Rail: ${item.label} pressed again — entering the page",
-                                "The viewer pressed the rail item of the page " +
-                                    "already showing (${item.route}); the shell " +
-                                    "minted a fresh entry token so the page's " +
-                                    "focus claim re-runs."
-                            )
-                            coordinator.requestEnterCurrentPage()
-                        } else {
-                            coordinator.probeDeduped(
-                                "rail:click:${item.route}", "Rail",
-                                "Rail: ${item.label} pressed",
-                                "The viewer pressed the ${item.label} rail item " +
-                                    "on the $currentRoute page; navigating to " +
-                                    "${item.route}."
-                            )
-                            coordinator.beginTabNavigation()
-                            onNavigate(item.route)
-                        }
-                    }
+                    railOpen = railOpen,
+                    overlayOpen = overlayOpen,
+                    onCentreKey = { handleCentre(item) },
+                    onRightKey = { handleRight() },
+                    // Touch/mouse click takes the same road
+                    // as explicit Centre.
+                    onClick = { handleCentre(item) }
                 )
                 if (index < TV_RAIL_ITEMS.lastIndex) {
                     Spacer(modifier = Modifier.height(du(TvRailSpec.TILE_GAP)))
@@ -346,6 +387,10 @@ private fun RailItem(
     rightRequester: () -> FocusRequester,
     onBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
     onFocusChanged: (Boolean) -> Unit = {},
+    railOpen: Boolean = false,
+    overlayOpen: Boolean = false,
+    onCentreKey: () -> Unit = {},
+    onRightKey: () -> Unit = {},
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -393,9 +438,51 @@ private fun RailItem(
                 if (focused) onBounds(coords.boundsInWindow())
             }
             .focusProperties {
+                // canFocus only open/focused (adapted, not
+                // blind): while the page holds focus the
+                // rail is closed and only the CURRENT door
+                // stays a focus candidate — it is the wired
+                // Left-exit target, so Left can never trap,
+                // while geometric Up/Down/Right search from
+                // inside the page can no longer land on a
+                // random rail item ("suddenly goes to nav").
+                // The moment any item is focused the rail is
+                // open and every item is focusable for the
+                // Up/Down walk. Under an overlay, none are.
+                canFocus = !overlayOpen &&
+                    (selected || focused || railOpen)
                 if (upRequester != null) up = upRequester
                 if (downRequester != null) down = downRequester
                 right = rightRequester()
+            }
+            .onPreviewKeyEvent { event ->
+                // Explicit Centre/Right KeyDown (owner:
+                // Home could not be entered from nav — the
+                // wired Right link Cancelled when every
+                // Home gate was detached, and Centre relied
+                // on clickable's key handling). Consumed
+                // both halves so clickable never double-
+                // fires; Up/Down/Left keep their roads.
+                when (event.key) {
+                    Key.DirectionRight -> {
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.nativeKeyEvent.repeatCount == 0
+                        ) {
+                            onRightKey()
+                        }
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter,
+                    Key.NumPadEnter -> {
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.nativeKeyEvent.repeatCount == 0
+                        ) {
+                            onCentreKey()
+                        }
+                        true
+                    }
+                    else -> false
+                }
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },

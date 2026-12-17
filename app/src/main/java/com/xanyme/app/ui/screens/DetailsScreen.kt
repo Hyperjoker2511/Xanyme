@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.border
@@ -60,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -105,6 +107,7 @@ import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.cleanSynopsisText
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
+import com.xanyme.app.ui.components.trackFocusGate
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
@@ -461,6 +464,23 @@ fun DetailsScreen(
     val syncUiState by AniListSync.uiState.collectAsState()
     val scope = rememberCoroutineScope()
     val markContext = androidx.compose.ui.platform.LocalContext.current
+    // Frequent pull on Details open (throttled + backoff-
+    // gated inside the sync facades; IO only). The library
+    // observation below applies a landing pull in place —
+    // watched/status refresh without leaving the page, and
+    // no layout or focus work is touched.
+    LaunchedEffect(mediaId) {
+        com.xanyme.app.data.AniListSync.onDetailsOpen(markContext)
+    }
+    LaunchedEffect(mediaId) {
+        db.library().all().collect { entries ->
+            val entry = entries.firstOrNull { it.mediaId == mediaId }
+            inLibrary = entry != null
+            libraryStatus = entry?.status
+            libraryScore = entry?.score
+            watchedEp = entry?.watchedEpisode ?: 0
+        }
+    }
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, isTv
     )
@@ -1094,93 +1114,54 @@ fun DetailsScreen(
         }
     }
 
-    // ---- TV Details (1.17.0, the commissioned single-scroll
-    // design — spec §2/§3, accent WHITE per decision D-ACCENT):
-    // Fixed chrome over a full-bleed backdrop washing into
-    // TvColors.Bg, body in its own LazyColumn below it
-    // (1.22.15 collapsing header, owner option C: full
-    // header at every tab's top, slim poster/title/tabs bar
-    // while the body scrolls — the poster never cuts off;
-    // 1.22.16: the slim bar latches the moment the body
-    // gains focus, not only after a scroll — the full
-    // header left too small a body viewport, so focused
-    // Sources cards / Related posters reached but cut off
-    // below; fit-aware expand, same round: scrolling the
-    // body back to its exact top restores the full header
-    // on Overview/Episodes, whose top items fit the short
-    // viewport, while Sources/Related stay slim at their
-    // top — their focused card/poster row would cut under
-    // the full header — until focus lands back on the
-    // tabs, which expands full on every tab, Play/actions
-    // one more Up from there).
-    // Header (poster + "Your progress", pills,
-    // title, romaji, 3-line synopsis, 5-stat card, countdown),
-    // THREE actions (Resume/Play, Download, Status), the
-    // focus-select tab row, then the active tab's body —
-    // episode rows stay individual
-    // lazy items, so the recycling discipline of the 2026-12-02
-    // lag restructure holds (a plain switch stands in for the
-    // two-pane frame's AnimatedContent host, which cannot wrap
-    // lazy items). Supersedes the 1.15.0 two-pane frame: its
-    // extra left-pane doors (Search episodes as a button, the
-    // matched-source line, a standalone Tracking button) are
-    // gone by design — Tracking opens from inside the status
-    // sheet instead. Every action and data path is the
-    // screen's existing engine (playEpisode, markEpisode, the
-    // pick store, pairing, AniList sync, DownloadEngine),
-    // shared with the phone face; only the presentation is new.
+    // ---- TV Details (premium normal scroll, owner
+    // 2026-12-17): ONE LazyColumn — header (poster full
+    // size, title/story/stats), actions, tabs and the
+    // active tab's body are all items of the same list.
+    // The poster scrolls away at full size, never shrinks,
+    // never collapses, never pins; tabs are non-sticky and
+    // scroll with the page. This replaces the fixed-chrome
+    // + body-list frame whose full header left too small a
+    // body viewport (focused cards/rows cut off at the
+    // bottom) and whose slim-bar latch the owner rejected.
+    // Header (poster + "Your progress", pills, title,
+    // romaji, synopsis, stat card, countdown), actions
+    // (Resume/Play, Trailer, Download, Status — all pill),
+    // the focus-select tab row, then the body — episode
+    // rows stay individual lazy items, so the recycling
+    // discipline holds. Every action/data path is the
+    // screen's existing engine, shared with the phone
+    // face (untouched); only TV presentation is here.
     val tvDetailsPane: @Composable () -> Unit = {
         val tvContext = androidx.compose.ui.platform.LocalContext.current
         val tvListState = androidx.compose.foundation.lazy.rememberLazyListState()
-        // 1.22.15 collapsing header latch: true the moment
-        // the body gains focus (1.22.16 — waiting for a
-        // scroll left the focused Sources card / Related
-        // poster cut off under the full header) or scrolls
-        // past a small threshold. It expands again on a tab
-        // landing / a tab switch while focus is outside the
-        // body (selectTab + the tab effect below, every
-        // tab), and — fit-aware, 1.22.16 review — when the
-        // body is scrolled back to its exact top on
-        // Overview/Episodes only (the scroll effect below):
-        // collapse-on-body-focus alone broke option C's
-        // scroll-top-full there, but expanding at the
-        // Sources/Related top would cut the focused
-        // 88du card / ~197du poster row under the full
-        // header's ~120-185du viewport, so those tabs stay
-        // slim until the tabs are landed on. A pure
-        // offset-derived collapse would loop on short tabs
-        // (Sources): collapsing grows the body viewport, the
-        // scroll clamps back to 0, the header re-expands, the
-        // focused card falls below the fold and scrolls
-        // again. The latch + the tab gate break that cycle:
-        // expand-at-top fires only on the TRANSITION into
-        // (0, 0), never continuously while resting there,
-        // so it cannot fight collapse-on-body-focus (which
-        // does not re-fire while the body keeps focus).
-        var tvCollapsed by remember { mutableStateOf(false) }
-        // Tab-landing scroll race (1.22.15 review): the
-        // scroll-to-top selectTab launches is async; a fast
-        // Down into the body before it lands used to let it
-        // complete under the viewer, disposing the focused
-        // body node (focus lost / yanked to the top). The
-        // job is kept in a plain holder (no recomposition),
-        // cancelled the moment the body gains focus, and
-        // selectTab's copy rechecks the body does not hold
-        // focus before scrolling. Plain holders, not state:
-        // written from focus callbacks.
-        val tvTabScrollJob =
+        // Tab-focus debounce job (plain holder, written
+        // from focus callbacks): sweeping Left/Right across
+        // the tab row must not rebuild the body under every
+        // tab it crosses — only the tab focus settles on
+        // (220 ms) switches. Centre/click applies at once.
+        val tvTabDebounceJob =
             remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
         val tvBodyFocused = remember { booleanArrayOf(false) }
         val tvDensity = androidx.compose.ui.platform.LocalDensity.current
         val tvPlayGate = remember { FocusGate() }
         val tvPickerGate = remember { FocusGate() }
         val tvFirstRowGate = remember { FocusGate() }
+        // Whole-list focus host: player/sheet return claims
+        // this when Play is scrolled out of composition —
+        // enter lands on the first visible focusable at the
+        // restored scroll place instead of focus nowhere.
+        val tvListHostGate = remember { FocusGate() }
         // Downloads (1.16.0): the engine's live item list — the
         // episode rows' download-state lines and the select
         // mode's Downloaded locks read it, keyed by (mediaId,
         // episode number, the effective source's id).
         val downloadItems by DownloadEngine.items.collectAsState()
-        var tvFocusClaimed by remember { mutableStateOf(false) }
+        // Saveable: survives the player/related push-pop so
+        // return is recognised as a return (restore place),
+        // not a fresh entry (claim Play at top).
+        var tvFocusClaimed by androidx.compose.runtime.saveable
+            .rememberSaveable { mutableStateOf(false) }
         // Download select mode (spec §3): the ticked episode
         // numbers, spanning ranges; entering lands on the
         // Episodes tab, leaving (tab switch / Cancel / confirm)
@@ -1223,36 +1204,25 @@ fun DetailsScreen(
             selectMode = false
             pickedEps = emptySet()
         }
-        fun selectTab(i: Int) {
+        fun applyTab(i: Int) {
             if (i != 1 && selectMode) exitSelectMode()
             tab = i
-            // Landing on the tab row is "back at the top"
-            // (owner: scroll top -> poster full normal again):
-            // full header returns and the body resets, whether
-            // the tab changed or focus just came back Up from
-            // deep in the body. Focus stays on the tab node,
-            // which exists in both chrome states.
-            tvCollapsed = false
-            tvTabScrollJob[0]?.cancel()
-            tvTabScrollJob[0] = scope.launch {
-                // 1.22.18 (owner: selecting Episodes lands
-                // on Ep 1, then suddenly jumps to top): the
-                // focus claim into the body is async, so an
-                // immediate scroll could win the race before
-                // tvBodyFocused flipped. Wait, then recheck —
-                // body focus gain also cancels this job.
-                if (com.xanyme.app.ui.tv.TvMotion.reduced ||
-                    com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
-                ) {
-                    if (!tvBodyFocused[0]) {
-                        runCatching { tvListState.scrollToItem(0) }
-                    }
-                } else {
-                    kotlinx.coroutines.delay(180)
-                    if (!tvBodyFocused[0]) {
-                        runCatching { tvListState.animateScrollToItem(0) }
-                    }
-                }
+            // NO scroll reset: the list keeps its exact
+            // place, tabs stay where the viewer left them,
+            // the new body starts below them. (The old
+            // scroll-to-top on every tab landing was the
+            // "lands on Ep 1 then jumps to top" class.)
+        }
+        fun selectTab(i: Int, immediate: Boolean = false) {
+            tvTabDebounceJob[0]?.cancel()
+            if (i == tab) return
+            if (immediate) {
+                applyTab(i)
+                return
+            }
+            tvTabDebounceJob[0] = scope.launch {
+                kotlinx.coroutines.delay(220)
+                applyTab(i)
             }
         }
         // The pick write path (the same one the phone Sources
@@ -1262,114 +1232,57 @@ fun DetailsScreen(
             pickChoice = choice
             scope.launch { db.source().setPick(AnimeSourcePick(mediaId, choice)) }
         }
-        // Play autofocus, latched once per screen entry (the
-        // same discipline as the phone face's claim).
+        // Play autofocus on fresh entry; on return from
+        // the player / a related title (claimed flag is
+        // saveable, scroll place restored by the list
+        // state) focus returns to Play when the header is
+        // composed, else to the first visible focusable at
+        // the restored place — never nowhere, never a
+        // 10 s claim on a detached Play gate that yanks
+        // focus when the viewer later scrolls top.
         LaunchedEffect(Unit) {
             if (!tvFocusClaimed) {
                 tvFocusClaimed = true
                 tvPlayGate.claim()
-            }
-        }
-        // Collapse latch backstop + fit-aware expand-at-top
-        // (see tvCollapsed): the body gaining focus
-        // collapses immediately (the LazyColumn's
-        // onFocusChanged below); the scroll arm covers a
-        // body scroll with no focus gain (programmatic
-        // jump / bring-into-view) past ~36du. The expand
-        // arm restores option C's scroll-top-full where it
-        // FITS: the body scrolled back to its exact top
-        // (index 0, offset 0) on Overview/Episodes expands
-        // the full header even while the body keeps focus
-        // — their top items (genre chips, the episodes
-        // header / first rows) show whole in the short
-        // viewport. Sources/Related do NOT expand at their
-        // top: the focused card / poster row would cut
-        // under the full header, so they stay slim until
-        // focus lands on the tabs (selectTab expands full
-        // on every tab; Play/actions are one more Up).
-        // Download select mode likewise stays slim at the
-        // top — the select bar overlays the body's bottom
-        // and needs the tall viewport; leaving select mode
-        // at the top re-emits here and expands.
-        // snapshotFlow emits on CHANGE, so expand fires on
-        // the transition into (0, 0) — or a tab/select
-        // change while resting there — never continuously:
-        // resting at the top after a body-focus collapse
-        // (short tab, no scroll ever happened) stays slim
-        // until the tabs, and expanding cannot loop with
-        // the collapse arms (neither re-fires while the
-        // body keeps focus at the top; moving Down again
-        // scrolls past the threshold and re-collapses).
-        val tvCollapseThresholdPx = with(tvDensity) { du(36f).toPx() }
-        LaunchedEffect(tvListState, tvCollapseThresholdPx) {
-            androidx.compose.runtime.snapshotFlow {
-                Triple(
-                    tvListState.firstVisibleItemIndex,
-                    tvListState.firstVisibleItemScrollOffset,
-                    tab to selectMode
-                )
-            }.collect { (index, offset, tabAndSelect) ->
-                val (currentTab, inSelectMode) = tabAndSelect
-                when {
-                    index > 0 || offset > tvCollapseThresholdPx ->
-                        tvCollapsed = false // beta: poster never shrinks (owner 2026-12-17)
-                    // A programmatic switch into Sources/
-                    // Related while the body already holds
-                    // focus (See sources from a full-header
-                    // Episodes top) gets no body-focus gain
-                    // to collapse on — collapse here, or the
-                    // focused card/poster cuts under the
-                    // full header. A tab landing (body
-                    // unfocused) is untouched and stays full.
-                    (currentTab == 2 || currentTab == 3) &&
-                        tvBodyFocused[0] ->
-                        tvCollapsed = false // beta: poster never shrinks (owner 2026-12-17)
-                    index == 0 && offset == 0 &&
-                        (currentTab == 0 || currentTab == 1) &&
-                        !inSelectMode ->
-                        tvCollapsed = false
-                }
-            }
-        }
-        // Programmatic tab switches bypass selectTab (See
-        // sources / Play with no pick -> Sources, Download ->
-        // Episodes select mode): same full-header-at-top
-        // reset, so every tab opens with the full poster —
-        // UNLESS the body already holds focus (1.22.16).
-        // Those paths claim a body node (picker card, first
-        // episode row) and the claim can land before this
-        // effect runs; expanding then would put the full
-        // header back over the focused card and cut it off
-        // again, with no later focus gain to re-collapse.
-        // Body focus wins either order: claim-after-effect
-        // collapses in onFocusChanged, claim-before-effect
-        // is honoured here. A tab landing (focus on the
-        // tab row, body unfocused) still expands full.
-        LaunchedEffect(tab) {
-            if (!tvBodyFocused[0]) {
-                tvCollapsed = false
-            }
-            // Same kept job as selectTab's (this effect also
-            // fires for a focus-selected tab change): a body
-            // focus gain cancels whichever copy is pending,
-            // and the job rechecks, so the scroll can never
-            // dispose the node the viewer just landed on.
-            tvTabScrollJob[0]?.cancel()
-            tvTabScrollJob[0] = scope.launch {
-                if (com.xanyme.app.ui.tv.TvMotion.reduced ||
-                    com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
-                ) {
-                    if (!tvBodyFocused[0]) {
-                        runCatching { tvListState.scrollToItem(0) }
-                    }
+            } else {
+                kotlinx.coroutines.delay(60)
+                if (tvPlayGate.isAttached) {
+                    tvPlayGate.claim(1_000L)
                 } else {
-                    kotlinx.coroutines.delay(180)
-                    if (!tvBodyFocused[0]) {
-                        runCatching { tvListState.animateScrollToItem(0) }
+                    tvListHostGate.claim(1_000L)
+                }
+            }
+        }
+        // Sheet/dialog return: if closing one leaves focus
+        // nowhere in the list (framework return missed),
+        // claim Play / first visible. If focus already
+        // returned to the opener, the host witness is true
+        // and nothing is stolen.
+        val tvOverlayWasOpen = remember { booleanArrayOf(false) }
+        LaunchedEffect(
+            statusSheetOpen, trackingSheetOpen, trailerOpen,
+            epActionFor, pairingSource
+        ) {
+            val open = statusSheetOpen || trackingSheetOpen ||
+                trailerOpen || epActionFor != null ||
+                pairingSource != null
+            val wasOpen = tvOverlayWasOpen[0]
+            tvOverlayWasOpen[0] = open
+            if (wasOpen && !open && tvFocusClaimed) {
+                kotlinx.coroutines.delay(80)
+                if (!tvListHostGate.isFocused) {
+                    if (tvPlayGate.isAttached) {
+                        tvPlayGate.claim(1_000L)
+                    } else {
+                        tvListHostGate.claim(1_000L)
                     }
                 }
             }
         }
+        // Back leaves download select mode first; the
+        // screen's own Back (pop) is next. Registered after
+        // the outer handler, so it wins while selecting.
+        BackHandler(enabled = selectMode) { exitSelectMode() }
         // "See sources" (the Episodes empty states): the
         // Sources tab opens and focus lands on its Auto card —
         // the TV twin of the phone picker-focus effect above
@@ -1377,7 +1290,12 @@ fun DetailsScreen(
         // playEpisode).
         LaunchedEffect(focusPickerTick) {
             if (focusPickerTick > 0) {
+                tvTabDebounceJob[0]?.cancel()
                 tab = 2
+                // Programmatic door: bring the body start
+                // (item 1; header/tabs are item 0) into view
+                // so the picker card composes, then claim it.
+                runCatching { tvListState.scrollToItem(1) }
                 tvPickerGate.claim()
             }
         }
@@ -1386,21 +1304,21 @@ fun DetailsScreen(
         // once it has composed (the two-frame latch).
         LaunchedEffect(tvSelectFocusTick) {
             if (tvSelectFocusTick > 0) {
-                // 1.17.5: the two-frame hope is replaced by
-                // the first row's own attach signal.
+                runCatching { tvListState.scrollToItem(1) }
+                // The first row's own attach signal, not a
+                // two-frame hope.
                 tvFirstRowGate.claim()
             }
         }
-        // Jump-to-episode scroll against the BODY list
-        // (chrome is fixed above it since 1.22.15): the
-        // episodes header/banner at 0, then — multi-range
-        // shows only — the jump/search item and the top
-        // range rail precede the first row.
+        // Jump-to-episode scroll in the ONE list: header/
+        // actions/tabs item 0, episodes header/banner at 1,
+        // then — multi-range shows only — the jump/search
+        // item and the top range rail precede the first row.
         LaunchedEffect(pendingJumpEp, activeChunkIdx) {
             val n = pendingJumpEp ?: return@LaunchedEffect
             val pos = activeChunk.indexOfFirst { it.number == n }
             if (pos >= 0) {
-                val firstRow = 1 + (if (epChunks.size > 1) 2 else 0)
+                val firstRow = 2 + (if (epChunks.size > 1) 2 else 0)
                 runCatching { tvListState.animateScrollToItem(firstRow + pos) }
             }
         }
@@ -1477,39 +1395,77 @@ fun DetailsScreen(
             // safe inset wins where they don't (the top's
             // 28 sat inside a 48dp overscan crop).
             val safeFrame = LocalTvSafeFrame.current
-            // 1.22.15 collapsing header (owner option C, row
-            // 125): the chrome — full header + actions, or the
-            // slim poster/title bar — and the tab row are FIXED
-            // above the body list, so the poster can never
-            // scroll or cut off on any tab. The body gaining
-            // focus (or scrolling) latches the slim bar at
-            // once, giving the body the tall viewport its
-            // cards/posters need to show whole (1.22.16);
-            // scrolling back to the exact top restores the
-            // full header on Overview/Episodes, Sources/
-            // Related stay slim there until landing on the
-            // tabs restores it (fit-aware, see tvCollapsed).
-            // The tabs are ONE persistent node in both states,
-            // so focus survives the collapse/expand.
-            // The bring-into-view provider wraps the Column
-            // (not just the LazyColumn, whose weight needs
-            // the ColumnScope): only the body list is a
-            // scrollable consumer, and its nested horizontal
-            // rows re-provide the platform spec.
+            // ONE LazyColumn, normal scroll (owner
+            // 2026-12-17): header/actions/tabs are item 0,
+            // the tab body follows in the same list. Poster
+            // full size scrolls away, never shrinks/pins;
+            // tabs non-sticky. The Box is the list's focus
+            // host for player/sheet return. Bring-into-view
+            // spec (bottom margin) governs this list; nested
+            // horizontal rows re-provide the platform spec.
             CompositionLocalProvider(
                 LocalBringIntoViewSpec provides tvBodyBringIntoViewSpec
             ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = maxOf(du(48f), safeFrame.insetHDp.dp),
-                            end = maxOf(du(48f), safeFrame.insetHDp.dp),
-                            top = maxOf(du(28f), safeFrame.insetVDp.dp)
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .focusRequester(tvListHostGate.requester)
+                    .focusGroup()
+                    .trackFocusGate(tvListHostGate)
+            ) {
+                // Tab switch fade (spring, alpha only — no
+                // translation: header/tabs under focus must
+                // never move; single tree, no focus disposal).
+                // Reduced motion snaps.
+                val tvBodyIn = remember(tab) {
+                    Animatable(
+                        if (com.xanyme.app.ui.tv.TvMotion.reduced ||
+                            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+                        ) 1f else 0f
+                    )
+                }
+                LaunchedEffect(tab) {
+                    if (tvBodyIn.value < 1f) {
+                        tvBodyIn.animateTo(
+                            1f,
+                            spring(dampingRatio = 0.85f, stiffness = 420f)
                         )
+                    }
+                }
+                LazyColumn(
+                    state = tvListState,
+                    modifier = Modifier.fillMaxSize()
+                        .then(
+                            if (tvBodyIn.value < 1f) {
+                                Modifier.graphicsLayer {
+                                    alpha = (0.35f + 0.65f * tvBodyIn.value)
+                                        .coerceIn(0f, 1f)
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .onFocusChanged { state ->
+                            tvBodyFocused[0] = state.hasFocus
+                        },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = maxOf(du(48f), safeFrame.insetHDp.dp),
+                        end = maxOf(du(48f), safeFrame.insetHDp.dp),
+                        top = maxOf(du(28f), safeFrame.insetVDp.dp),
+                        // Bottom room (72du + end spacer) lets
+                        // the bring-into-view bottom margin
+                        // scroll the last focusable row fully
+                        // clear of the bottom edge / overscan /
+                        // select bar — bottom always visible.
+                        bottom = if (selectMode && tab == 1) {
+                            du(84f)
+                        } else {
+                            maxOf(du(72f), safeFrame.insetVDp.dp)
+                        }
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(du(12f))
                 ) {
-                    if (!tvCollapsed) {
+                item(key = "tv-details-header") {
+                Column(modifier = Modifier.fillMaxWidth()) {
                         // ---- Header (full, at body top) ----
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(24f))) {
                             Column(modifier = Modifier.width(du(144f))) {
@@ -1777,9 +1733,9 @@ fun DetailsScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(du(40f))
-                                        .clip(RoundedCornerShape(du(8f)))
+                                        .clip(RoundedCornerShape(percent = 50))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
-                                        .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                        .tvBoxFocus(RoundedCornerShape(percent = 50))
                                         .clickable { trailerOpen = true }
                                         .padding(horizontal = du(16f)),
                                     horizontalArrangement = Arrangement.Center,
@@ -1820,6 +1776,7 @@ fun DetailsScreen(
                                         when {
                                             selectMode -> exitSelectMode()
                                             selected != null -> {
+                                                tvTabDebounceJob[0]?.cancel()
                                                 selectMode = true
                                                 pickedEps = emptySet()
                                                 tab = 1
@@ -1877,76 +1834,39 @@ fun DetailsScreen(
                             }
                         }
                         Spacer(modifier = Modifier.height(du(12f)))
-                    } else {
-                        // ---- Slim pinned bar (body scrolled):
-                        // small poster + title, never cut.
-                        // Non-focusable — Up from the body
-                        // lands on the tabs below, which
-                        // restores the full header. ----
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(du(12f)),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            DetailsPoster(
-                                media = m,
-                                widthPx = 288,
-                                heightPx = 432,
-                                modifier = Modifier
-                                    .size(du(36f), du(54f))
-                                    .clip(RoundedCornerShape(du(6f)))
-                                    .background(TvColors.Surface2)
-                                    .border(
-                                        1.dp,
-                                        TvColors.Text.copy(alpha = 0.35f),
-                                        RoundedCornerShape(du(6f))
-                                    )
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    m.titleText(),
-                                    color = TvColors.Text,
-                                    fontSize = su(17f),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    listOfNotNull(
-                                        prettyStatus(m.status),
-                                        m.seasonYear?.toString()
-                                    ).joinToString(" · "),
-                                    color = TvColors.Text.copy(alpha = 0.70f),
-                                    fontSize = su(11f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = du(2f))
-                                )
+                    // ---- Tabs (focus selects, debounced) ----
+                    Column(
+                        modifier = Modifier.onFocusChanged { state ->
+                            // Focus left the tab row (Down into
+                            // the body, Up to actions) before
+                            // the debounce settled: cancel the
+                            // pending switch so the body never
+                            // rebuilds under a focused node.
+                            if (!state.hasFocus) {
+                                tvTabDebounceJob[0]?.cancel()
                             }
                         }
-                        Spacer(modifier = Modifier.height(du(8f)))
-                    }
-                    // ---- Tabs (focus selects) ----
-                    Column {
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(du(8f))
                         ) {
-                            TvDetailsTab("Overview", tab == 0, Modifier.weight(1f)) { selectTab(0) }
+                            TvDetailsTab("Overview", tab == 0, Modifier.weight(1f), onImmediateSelect = { selectTab(0, immediate = true) }) { selectTab(0) }
                             TvDetailsTab(
                                 if (anchoredEps.isNotEmpty()) {
                                     "Episodes ${anchoredEps.size}"
                                 } else {
                                     "Episodes"
                                 },
-                                tab == 1, Modifier.weight(1f)
+                                tab == 1, Modifier.weight(1f),
+                                onImmediateSelect = { selectTab(1, immediate = true) }
                             ) { selectTab(1) }
-                            TvDetailsTab("Sources", tab == 2, Modifier.weight(1f)) { selectTab(2) }
+                            TvDetailsTab("Sources", tab == 2, Modifier.weight(1f), onImmediateSelect = { selectTab(2, immediate = true) }) { selectTab(2) }
                             if (hasRelated) {
-                                TvDetailsTab("Related", tab == 3, Modifier.weight(1f)) { selectTab(3) }
+                                TvDetailsTab("Related", tab == 3, Modifier.weight(1f), onImmediateSelect = { selectTab(3, immediate = true) }) { selectTab(3) }
                             }
                             if (recommendationList.isNotEmpty()) {
-                                TvDetailsTab("Recommendations", tab == 4, Modifier.weight(1f)) { selectTab(4) }
+                                TvDetailsTab("Recommendations", tab == 4, Modifier.weight(1f), onImmediateSelect = { selectTab(4, immediate = true) }) { selectTab(4) }
                             }
                         }
                         Box(
@@ -1958,106 +1878,7 @@ fun DetailsScreen(
                         )
                     }
                 }
-                // 1.22.18 smooth transitions (owner: abrupt,
-                // no smoothness): tab body fades/rises in on
-                // a spring, transform only — single tree, no
-                // focus disposal. Reduced motion snaps.
-                val tvBodyIn = remember(tab) {
-                    Animatable(
-                        if (com.xanyme.app.ui.tv.TvMotion.reduced ||
-                            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
-                        ) 1f else 0f
-                    )
                 }
-                LaunchedEffect(tab) {
-                    if (tvBodyIn.value < 1f) {
-                        tvBodyIn.animateTo(
-                            1f,
-                            spring(dampingRatio = 0.85f, stiffness = 420f)
-                        )
-                    }
-                }
-                LazyColumn(
-                    state = tvListState,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                        .then(
-                            if (tvBodyIn.value < 1f) {
-                                Modifier.graphicsLayer {
-                                    alpha = (0.35f + 0.65f * tvBodyIn.value)
-                                        .coerceIn(0f, 1f)
-                                    translationY =
-                                        (1f - tvBodyIn.value) * 28f
-                                }
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .onFocusChanged { state ->
-                            tvBodyFocused[0] = state.hasFocus
-                            if (state.hasFocus) {
-                                // Body focus gain cancels a
-                                // pending tab-landing
-                                // scroll-to-top (see
-                                // tvTabScrollJob): the scroll
-                                // must never complete under a
-                                // viewer who already moved
-                                // into the body.
-                                tvTabScrollJob[0]?.cancel()
-                                // 1.22.16: collapse IMMEDIATELY
-                                // on body focus, not after a
-                                // ~36du scroll. Under the full
-                                // header the body viewport is
-                                // ~120-185du of the 540du
-                                // frame — shorter than a
-                                // Sources card stack or a
-                                // Related row — so the focused
-                                // item reached but cut off
-                                // below, and a short tab
-                                // (Sources) might never scroll
-                                // far enough to latch. Slim
-                                // chrome leaves ~400du, so the
-                                // focused item shows whole.
-                                // Focus stays on the same body
-                                // node (only the chrome above
-                                // shrinks). Expand paths: scroll
-                                // back to the exact top on
-                                // Overview/Episodes, or Up to
-                                // the tabs on any tab (selectTab;
-                                // Sources/Related stay slim at
-                                // their top until then, Play/
-                                // actions one more Up). Losing
-                                // body focus (sheet/dialog/
-                                // select bar) never expands on
-                                // its own.
-                                tvCollapsed = false // beta: poster never shrinks (owner 2026-12-17)
-                            }
-                        },
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = maxOf(du(48f), safeFrame.insetHDp.dp),
-                        end = maxOf(du(48f), safeFrame.insetHDp.dp),
-                        top = du(12f),
-                        // 1.22.16: 32du left the last row
-                        // sitting in the bottom overscan /
-                        // focus-scale zone even when it
-                        // could scroll; 72du (plus the end
-                        // spacer item below) is the room
-                        // TvDetailsBringIntoViewSpec's
-                        // bottom margin needs to scroll the
-                        // last focusable row fully clear of
-                        // the bottom edge / select bar —
-                        // the spec asks, this room lets the
-                        // list satisfy it. Mid-list rows
-                        // still render through the padding
-                        // zone while scrolling — it only
-                        // adds room past the end.
-                        bottom = if (selectMode && tab == 1) {
-                            du(84f)
-                        } else {
-                            maxOf(du(72f), safeFrame.insetVDp.dp)
-                        }
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(du(12f))
-                ) {
                 // ---- Overview ----
                 if (tab == 0) {
                     if (!m.genres.isNullOrEmpty()) {
@@ -3045,11 +2866,11 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(36f))
-                                    .clip(RoundedCornerShape(du(8f)))
+                                    .clip(RoundedCornerShape(percent = 50))
                                     .background(
                                         if (canDownload) AccentStore.current.color else TvColors.Text.copy(alpha = 0.15f)
                                     )
-                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                    .tvBoxFocus(RoundedCornerShape(percent = 50))
                                     .then(
                                         if (canDownload) {
                                             Modifier.clickable {
@@ -3515,7 +3336,11 @@ fun DetailsScreen(
                             val s = (nextProg.positionMs / 1000).toInt()
                             "Resume Episode $nextEp · Left at ${s / 60}:${"%02d".format(s % 60)}"
                         }
-                        watchedEp > 0 -> "Resume Episode $nextEp"
+                        // No saved position on this device:
+                        // the next episode is up next (its
+                        // count may have come from the
+                        // tracker) — not a resume.
+                        watchedEp > 0 -> "Up next Episode $nextEp"
                         else -> "Play"
                     }
                     // Label colour pinned explicitly (it rode
@@ -6074,9 +5899,9 @@ private fun TvSmallButton(
     Box(
         modifier = modifier
             .height(du(44f))
-            .clip(RoundedCornerShape(du(8f)))
+            .clip(RoundedCornerShape(percent = 50))
             .background(TvColors.Surface2)
-            .tvBoxFocus(RoundedCornerShape(du(8f)))
+            .tvBoxFocus(RoundedCornerShape(percent = 50))
             .clickable { onClick() }
             .padding(horizontal = du(16f)),
         contentAlignment = Alignment.Center
@@ -6104,6 +5929,10 @@ private fun TvDetailsTab(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    // Centre/click applies immediately; focus landing is
+    // debounced by the caller (sweeping the row must not
+    // rebuild the body under every tab crossed).
+    onImmediateSelect: (() -> Unit)? = null,
     onSelect: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -6136,7 +5965,7 @@ private fun TvDetailsTab(
                 focused = state.isFocused
                 if (state.isFocused) onSelect()
             }
-            .clickable { onSelect() }
+            .clickable { (onImmediateSelect ?: onSelect)() }
             .padding(horizontal = du(16f), vertical = du(10f)),
         contentAlignment = Alignment.Center
     ) {
@@ -6185,7 +6014,7 @@ private fun TvEpisodeRangeRail(
             var focused by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(du(12f)))
+                    .clip(RoundedCornerShape(percent = 50))
                     .background(if (isActive || focused) AccentStore.current.color else TvColors.Surface2)
                     .tvPillFocus()
                     .onFocusChanged { focused = it.isFocused }
@@ -6277,7 +6106,10 @@ internal fun detailsPlayLabel(watchedEp: Int, nextEp: Int, nextPositionMs: Long)
         val s = (nextPositionMs / 1000).toInt()
         "Resume Episode $nextEp · Left at ${s / 60}:${"%02d".format(s % 60)}"
     }
-    watchedEp > 0 -> "Resume Episode $nextEp"
+    // No exact position here: up next, not resume — the
+    // watched count may have synced from the other device,
+    // but a position never does.
+    watchedEp > 0 -> "Up next Episode $nextEp"
     else -> "Play"
 }
 
@@ -6403,9 +6235,9 @@ private fun TvDetailsEmptyState(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(du(8f)))
+            .clip(RoundedCornerShape(du(16f)))
             .background(TvColors.Text.copy(alpha = 0.06f))
-            .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(8f)))
+            .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(16f)))
             .padding(du(16f))
     ) {
         Text(
@@ -6453,7 +6285,7 @@ private fun TvSourceCard(
         modifier = modifier
             .width(du(152f))
             .height(du(88f))
-            .clip(RoundedCornerShape(du(8f)))
+            .clip(RoundedCornerShape(du(16f)))
             .background(
                 if (selected) {
                     TvColors.Text.copy(alpha = 0.16f)
@@ -6464,9 +6296,9 @@ private fun TvSourceCard(
             .border(
                 if (selected) 2.dp else 1.dp,
                 if (selected) AccentStore.current.color else TvColors.Text.copy(alpha = 0.10f),
-                RoundedCornerShape(du(8f))
+                RoundedCornerShape(du(16f))
             )
-            .tvBoxFocus(RoundedCornerShape(du(8f)))
+            .tvBoxFocus(RoundedCornerShape(du(16f)))
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(du(10f)),
         verticalArrangement = Arrangement.SpaceBetween
@@ -6625,7 +6457,7 @@ internal fun TvDetailsEpRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(du(8f)))
+                .clip(RoundedCornerShape(du(16f)))
                 .background(
                     when {
                         locked -> TvColors.Text.copy(alpha = 0.04f)
@@ -6635,13 +6467,13 @@ internal fun TvDetailsEpRow(
                 )
                 .then(
                     if (selectMode && checked && !locked) {
-                        Modifier.border(2.dp, TvColors.FocusRing, RoundedCornerShape(du(8f)))
+                        Modifier.border(2.dp, TvColors.FocusRing, RoundedCornerShape(du(16f)))
                     } else {
                         Modifier
                     }
                 )
                 .then(if (locked) Modifier.alpha(0.6f) else Modifier)
-                .tvRowFocus(true, RoundedCornerShape(du(8f)))
+                .tvRowFocus(true, RoundedCornerShape(du(16f)))
                 .focusGate(rowGate)
                 .then(
                     if (rowFocusGate != null) {

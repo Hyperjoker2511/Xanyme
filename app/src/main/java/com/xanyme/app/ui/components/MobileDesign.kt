@@ -74,10 +74,12 @@ object Pack {
             else -> Color(0xFF1A1A1F)
         }
     val Card2: Color
-        get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
-            Color(0xFF25252C)
-        } else {
-            Color(0xFFE8E8EE)
+        get() = when {
+            !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
+                Color(0xFFE8E8EE)
+            com.xanyme.app.ui.theme.AppearanceStore.amoled ->
+                Color(0xFF16161A)
+            else -> Color(0xFF25252C)
         }
     val Muted: Color
         get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
@@ -102,7 +104,13 @@ fun Modifier.packPress(onClick: () -> Unit): Modifier {
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.955f else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f),
+        animationSpec = if (
+            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+        ) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(dampingRatio = 0.62f, stiffness = 420f)
+        },
         label = "packPress"
     )
     return this
@@ -114,13 +122,19 @@ fun Modifier.packPress(onClick: () -> Unit): Modifier {
 fun MobileSpringIn(content: @Composable () -> Unit) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
+    val reduced =
+        com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
     AnimatedVisibility(
         visible = shown,
-        enter = fadeIn(animationSpec = spring(dampingRatio = 0.85f, stiffness = 220f)) +
-            slideInVertically(
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 200f),
-                initialOffsetY = { 24 }
-            )
+        enter = if (reduced) {
+            fadeIn(animationSpec = androidx.compose.animation.core.snap())
+        } else {
+            fadeIn(animationSpec = spring(dampingRatio = 0.85f, stiffness = 220f)) +
+                slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 200f),
+                    initialOffsetY = { 24 }
+                )
+        }
     ) { content() }
 }
 

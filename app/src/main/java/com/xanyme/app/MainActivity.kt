@@ -194,6 +194,16 @@ class MainActivity : ComponentActivity() {
             isInPictureInPictureMode
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Foreground frequent pull (throttled + backoff-gated
+        // inside the sync facades): returning to the app is
+        // when the other device's watching should land.
+        // onCreate's onAppOpen covers the cold start; this
+        // covers every return after it. No-op signed out.
+        com.xanyme.app.data.AniListSync.onForeground(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -500,15 +510,22 @@ fun XanymeApp(db: AppDatabase) {
     val springy = !com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
     val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
         if (isTv) ({ EnterTransition.None }) else ({
-            androidx.compose.animation.fadeIn(
-                if (springy) androidx.compose.animation.core.spring(
-                    dampingRatio = 0.82f, stiffness = 380f
-                ) else androidx.compose.animation.core.tween(140)
-            ) + androidx.compose.animation.slideInVertically(
-                if (springy) androidx.compose.animation.core.spring(
-                    dampingRatio = 0.82f, stiffness = 380f
-                ) else androidx.compose.animation.core.tween(140)
-            ) { it / 24 }
+            if (springy) {
+                androidx.compose.animation.fadeIn(
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = 0.82f, stiffness = 380f
+                    )
+                ) + androidx.compose.animation.slideInVertically(
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = 0.82f, stiffness = 380f
+                    )
+                ) { it / 24 }
+            } else {
+                // Reduced: short fade only, no slide/spring.
+                androidx.compose.animation.fadeIn(
+                    androidx.compose.animation.core.tween(120)
+                )
+            }
         })
     val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
         if (isTv) ({ ExitTransition.None }) else ({
@@ -520,15 +537,21 @@ fun XanymeApp(db: AppDatabase) {
     val tabPopExitSpec = tabExitSpec
     val drillEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
         if (isTv) ({ EnterTransition.None }) else ({
-            androidx.compose.animation.fadeIn(
-                if (springy) androidx.compose.animation.core.spring(
-                    dampingRatio = 0.85f, stiffness = 420f
-                ) else androidx.compose.animation.core.tween(140)
-            ) + androidx.compose.animation.slideInHorizontally(
-                if (springy) androidx.compose.animation.core.spring(
-                    dampingRatio = 0.85f, stiffness = 420f
-                ) else androidx.compose.animation.core.tween(140)
-            ) { it / 8 }
+            if (springy) {
+                androidx.compose.animation.fadeIn(
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = 0.85f, stiffness = 420f
+                    )
+                ) + androidx.compose.animation.slideInHorizontally(
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = 0.85f, stiffness = 420f
+                    )
+                ) { it / 8 }
+            } else {
+                androidx.compose.animation.fadeIn(
+                    androidx.compose.animation.core.tween(120)
+                )
+            }
         })
     val drillExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
         if (isTv) ({ ExitTransition.None }) else ({
@@ -1164,7 +1187,7 @@ fun XanymeApp(db: AppDatabase) {
                         val selected = index == selectedIndex
                         val cellWeight by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = if (selected) 2.3f else 1f,
-                            animationSpec = if (glassTier == NavGlassTier.Liquid) {
+                            animationSpec = if (glassTier == NavGlassTier.Liquid && springy) {
                                 androidx.compose.animation.core.spring(
                                     dampingRatio = 0.68f, stiffness = 320f
                                 )
@@ -1175,7 +1198,7 @@ fun XanymeApp(db: AppDatabase) {
                         )
                         val iconScale by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = if (selected) 1.08f else 1f,
-                            animationSpec = if (glassTier == NavGlassTier.Liquid) {
+                            animationSpec = if (glassTier == NavGlassTier.Liquid && springy) {
                                 androidx.compose.animation.core.spring(
                                     dampingRatio = 0.55f, stiffness = 420f
                                 )
@@ -1262,7 +1285,13 @@ private fun PhoneTopBar() {
             .background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(
                     colors = listOf(
-                        androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f),
+                        // Light theme: pale scrim, not a
+                        // black band over a light page.
+                        if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
+                            androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)
+                        } else {
+                            androidx.compose.ui.graphics.Color.White.copy(alpha = 0.55f)
+                        },
                         androidx.compose.ui.graphics.Color.Transparent
                     )
                 )
@@ -1277,7 +1306,7 @@ private fun PhoneTopBar() {
     ) {
         Text(
             text = "XANYME",
-            color = androidx.compose.ui.graphics.Color.White,
+            color = com.xanyme.app.ui.theme.TextPrimary,
             fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 2.5.sp,

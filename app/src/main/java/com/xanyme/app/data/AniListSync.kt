@@ -27,9 +27,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - [syncNow] runs a sync and returns its plain-words summary.
  *    full=false is a push-flush only; full=true is the full
  *    pull → reconcile → push of §5.4.
- *  - [onAppOpen] is the app-open trigger (§5.5): push-flush
- *    always, full pull throttled to 6 h, plus the debounced
- *    dirty-watch for the process's life.
+ *  - [onAppOpen] / [onForeground] / [onScreenOpen] are the
+ *    frequent-pull triggers: a full pull whenever the last
+ *    complete pull is over [SYNC_PULL_FRESH_MS] old, plus the
+ *    debounced dirty-watch for the process's life. A
+ *    push-flush also pulls first when the pull is stale, so
+ *    a local change never overwrites (or auto-creates over)
+ *    a newer tracker entry unseen.
  *
  * All library / sync-state writes the engine makes live in
  * THIS file (the choke-point grep gate allowlists it beside
@@ -70,8 +74,11 @@ mutation (${'$'}id: Int, ${'$'}mediaId: Int, ${'$'}progress: Int) {
 const val COLLECTION_MAX_CHUNKS = 25
 private const val ABSENCE_CAP_ENTRIES = 11_000
 private const val SKEW_LIMIT_MS = 120_000L
-private const val FULL_PULL_THROTTLE_MS = 6L * 60L * 60L * 1000L
-private const val LIBRARY_PULL_THROTTLE_MS = 15L * 60L * 1000L
+/** Tracker-first freshness: a pull older than this is stale.
+ *  Foreground / Home / Library / Details triggers and any
+ *  push-flush pull first when stale, so the other device's
+ *  watching lands here within minutes, not hours. */
+const val SYNC_PULL_FRESH_MS = 3L * 60L * 1000L
 private const val PUSH_DEBOUNCE_MS = 10_000L
 
 /** Remote → local status (§5.2). REPEATING maps to WATCHING;
@@ -130,6 +137,10 @@ object AniListSync {
     private val supervisorStarted = AtomicBoolean(false)
 
     @Volatile private var followUpFull: Boolean? = null
+    // Frequent-pull triggers arrive in bursts (foreground +
+    // Home composing together); one attempt per window, so a
+    // burst never queues a duplicate follow-up pull.
+    @Volatile private var lastPullTriggerMs = 0L
 
     // Auto-sync backoff (1.20.1), MalSync's ladder: a failed
     // auto run waits 30 s doubling to 15 min (429 starts at
@@ -171,15 +182,23 @@ object AniListSync {
         if (!AniListAuth.isSignedIn(appContext)) {
             return "Not signed in to AniList"
         }
+        // Pull-before-push: a push-flush with a stale (or
+        // never-done) pull becomes a full sync, so the push
+        // phase only sends what still differs after the
+        // tracker — including the other device's progress and
+        // any entry auto-creation would otherwise duplicate
+        // or overwrite — has been merged in.
+        val effectiveFull = full ||
+            nowMs() - AniListAuth.lastPullAt(appContext) >= SYNC_PULL_FRESH_MS
         if (!runMutex.tryLock()) {
             // Coalesce triggers during a run into at most one
             // follow-up run (§5.1 rule 3).
             val prev = followUpFull
-            followUpFull = (prev == true) || full
+            followUpFull = (prev == true) || effectiveFull
             return (_uiState.value as? SyncUiState.Running)?.text ?: "Sync already running"
         }
         try {
-            return runSync(appContext, full)
+            return runSync(appContext, effectiveFull)
         } finally {
             runMutex.unlock()
             val follow = followUpFull
@@ -213,13 +232,29 @@ object AniListSync {
         startSupervisor(appContext, initialSync = false)
     }
 
-    /** Library opened (1.20.1): pull if the last successful
-     *  sync is over 15 min old; also a safety net that
-     *  starts the supervisor if sign-in happened without
-     *  [onSignedIn]. Focus-safe: IO scope only, no UI. */
-    fun onLibraryOpen(context: Context) {
+    /** Library opened: frequent pull (see [onScreenOpen]). */
+    fun onLibraryOpen(context: Context) = onScreenOpen(context)
+
+    /** Home opened: frequent pull (see [onScreenOpen]). */
+    fun onHomeOpen(context: Context) = onScreenOpen(context)
+
+    /** Details opened: frequent pull (see [onScreenOpen]) —
+     *  the page observes the library, so a pull landing while
+     *  it is open refreshes watched/status in place. */
+    fun onDetailsOpen(context: Context) = onScreenOpen(context)
+
+    /** App returned to the foreground: frequent pull. */
+    fun onForeground(context: Context) = onScreenOpen(context)
+
+    /** Frequent-pull trigger: when the last COMPLETE pull is
+     *  over [SYNC_PULL_FRESH_MS] old (or never happened), run
+     *  a full pull → reconcile → push. Backoff-gated, IO
+     *  scope only, no UI — focus-safe on both faces. Also a
+     *  safety net that starts the supervisor if sign-in
+     *  happened without [onSignedIn]. */
+    fun onScreenOpen(context: Context) {
         val appContext = context.applicationContext
-        MalSync.onLibraryOpen(appContext)
+        MalSync.onScreenOpen(appContext)
         if (!AniListAuth.isSignedIn(appContext) ||
             AniListAuth.isExpired(appContext)
         ) {
@@ -227,8 +262,11 @@ object AniListSync {
         }
         startSupervisor(appContext, initialSync = false)
         if (!autoAllowed()) return
-        val since = nowMs() - AniListAuth.lastSyncAt(appContext)
-        if (since < LIBRARY_PULL_THROTTLE_MS) return
+        if (_uiState.value is SyncUiState.Running) return
+        val sincePull = nowMs() - AniListAuth.lastPullAt(appContext)
+        if (sincePull < SYNC_PULL_FRESH_MS) return
+        if (nowMs() - lastPullTriggerMs < 20_000L) return
+        lastPullTriggerMs = nowMs()
         appScope.launch {
             runCatching { syncNow(appContext, full = true) }
         }
@@ -239,11 +277,14 @@ object AniListSync {
         val appContext = context.applicationContext
         appScope.launch {
             if (initialSync && autoAllowed()) {
-                // App open (§5.5): push-flush always; full
-                // pull only if >= 6 h since last success.
-                val since = nowMs() - AniListAuth.lastSyncAt(appContext)
+                // App open: full pull when the last complete
+                // pull is stale (the normal case after the app
+                // sat closed), else a push-flush of anything
+                // dirty. lastPullAt, never lastSyncAt: a recent
+                // push must not mask an old pull.
+                val sincePull = nowMs() - AniListAuth.lastPullAt(appContext)
                 runCatching {
-                    syncNow(appContext, full = since >= FULL_PULL_THROTTLE_MS)
+                    syncNow(appContext, full = sincePull >= SYNC_PULL_FRESH_MS)
                 }
             }
             // Debounced push watch (§5.5): while the process
@@ -375,6 +416,11 @@ object AniListSync {
                 val present = allEntries.keys
 
                 val statesSnapshot = database.anilistSync().all().associateBy { it.mediaId }
+                // Local generations at pull time: the absence
+                // clear below spares any row written after
+                // this snapshot (changed during the pull).
+                val libraryStampsAtPull = database.library().all().first()
+                    .associate { it.mediaId to it.updatedAt }
                 isFirstSync = statesSnapshot.values.none { it.lastSyncedAt != 0L }
                 // Primary tracker (1.20.1): when MAL is primary
                 // AND connected, status is MAL's call — an
@@ -566,12 +612,26 @@ object AniListSync {
                     database.withTransaction {
                         val currentState = database.anilistSync().get(mediaId)
                         val currentLocal = database.library().get(mediaId) ?: return@withTransaction
+                        // Generation race: changed locally
+                        // during the pull — the merge maths
+                        // above used a stale row. Skip this
+                        // entry entirely (baseline not
+                        // advanced); the next frequent pull
+                        // re-merges against the fresh row.
+                        if (currentLocal.updatedAt != local.updatedAt ||
+                            currentState?.deletedLocally == true
+                        ) {
+                            return@withTransaction
+                        }
                         // Apply the merged result locally (title/
                         // cover/total refresh per the field table;
                         // lastWatched + score never touched).
                         val merged = currentLocal.copy(
                             status = resultStatus,
                             watchedEpisode = resultProgress,
+                            lastWatched = maxOf(
+                                currentLocal.lastWatched, remoteStamp * 1000L
+                            ),
                             totalEpisodes = remote.media?.episodes ?: currentLocal.totalEpisodes,
                             title = remoteTitle(remote) ?: currentLocal.title,
                             coverUrl = remoteCover(remote) ?: currentLocal.coverUrl,
@@ -598,34 +658,93 @@ object AniListSync {
                 }
 
                 // ----- Remote absence (rule 6) -----
-                if (!absenceDisabled && !isFirstSync) {
-                    for (state in statesSnapshot.values) {
-                        if (state.mediaId <= 0 || state.deletedLocally) continue
-                        if (state.lastSyncedAt == 0L) continue
-                        if (state.mediaId in present) continue
-                        val local = database.library().get(state.mediaId) ?: continue
-                        if (!state.dirty) {
-                            database.withTransaction {
-                                val current = database.anilistSync().get(state.mediaId)
-                                if (current?.dirty != true && current?.deletedLocally != true) {
-                                    database.library().delete(state.mediaId)
-                                    database.anilistSync().delete(state.mediaId)
+                // Only a COMPLETE pull reaches here (every
+                // chunk landed above; a partial pull aborts
+                // before any reconcile), so absence is a fact
+                // about the tracker, never a guess. An entry
+                // with a baseline that is absent was removed
+                // on AniList:
+                //  - AniList is the deciding tracker (primary,
+                //    or MAL primary-but-absent): the removal
+                //    clears the local row too, dirty or not —
+                //    tracker-first. The generation re-check
+                //    inside the transaction spares a row the
+                //    viewer changed DURING this pull.
+                //  - MAL is primary and connected: AniList's
+                //    removal clears only AniList's baseline.
+                //    The row stays (MAL decides), and with no
+                //    entry id / remote status and dirty=false
+                //    the push phase will not recreate it until
+                //    a real local change marks it dirty.
+                // An empty remote list against existing
+                // baselines is treated as suspect (wrong
+                // account / truncated answer), never as a
+                // mass deletion.
+                val baselinedAbsent = statesSnapshot.values.filter {
+                    it.mediaId > 0 && !it.deletedLocally &&
+                        it.lastSyncedAt != 0L && it.mediaId !in present &&
+                        (it.anilistEntryId != null || it.remoteStatus != null)
+                }
+                if (!absenceDisabled && !isFirstSync && baselinedAbsent.isNotEmpty()) {
+                    if (totalEntries == 0) {
+                        Diagnostics.record(database, "AniList", "anilist", "Sync import",
+                            "AniList sent an empty list — nothing was removed here",
+                            "${baselinedAbsent.size} shows have an AniList baseline but the pulled list was empty; absence was not applied")
+                    } else {
+                        for (state in baselinedAbsent) {
+                            val stampAtPull = libraryStampsAtPull[state.mediaId]
+                                ?: continue
+                            if (primaryIsMalConnected) {
+                                if (!state.dirty) {
+                                    database.anilistSync().upsert(
+                                        state.copy(
+                                            anilistEntryId = null,
+                                            remoteStatus = null,
+                                            remoteUpdatedAt = 0L
+                                        )
+                                    )
+                                } else {
+                                    // Local change pending: keep
+                                    // it and re-push as a NEW
+                                    // entry (no entry id).
+                                    database.anilistSync().upsert(
+                                        state.copy(anilistEntryId = null)
+                                    )
+                                }
+                            } else {
+                                database.withTransaction {
+                                    val current = database.anilistSync().get(state.mediaId)
+                                    val currentLocal = database.library().get(state.mediaId)
+                                    // Generation race: a local
+                                    // write during the pull
+                                    // (updatedAt moved) spares
+                                    // the row this run; the
+                                    // next pull re-judges it.
+                                    if (current?.deletedLocally != true &&
+                                        currentLocal != null &&
+                                        currentLocal.updatedAt == stampAtPull
+                                    ) {
+                                        database.library().delete(state.mediaId)
+                                        database.anilistSync().delete(state.mediaId)
+                                    }
                                 }
                             }
-                        } else {
-                            // Locally dirty: keep it and re-push
-                            // as a NEW entry (no entry id).
-                            database.anilistSync().upsert(
-                                state.copy(anilistEntryId = null)
-                            )
                         }
                     }
                 }
+                // The pull is complete and reconciled: stamp
+                // it even if the push below fails, so the
+                // frequent-pull throttle measures pull age,
+                // not push luck.
+                AniListAuth.recordPull(context, nowMs())
             }
 
             // ---------- Push phase (rules 3/6; the whole of a
             // push-flush run) ----------
             val pushResult = pushPhase(context, database, authClient, isFirstSync)
+            if (pushResult.failed == 0) {
+                AniListAuth.recordPush(context, nowMs())
+            }
             if (pushResult.failed > 0) {
                 return failRun(context, database, "Sync push", SYNC_PARTIAL_PUSH_LINE,
                     "${pushResult.failed} entr${if (pushResult.failed == 1) "y" else "ies"} failed to push and stayed dirty")
@@ -717,13 +836,27 @@ object AniListSync {
                 database.withTransaction {
                     val current = database.anilistSync().get(state.mediaId)
                     if (current != null) {
+                        // Dirty-generation race: the viewer may
+                        // have changed this show again while the
+                        // save was in flight (LibraryStore moved
+                        // updatedAt and re-marked dirty). Only
+                        // clear dirty when the row still holds
+                        // exactly what was pushed; otherwise the
+                        // baseline advances but the newer change
+                        // stays dirty for the next push.
+                        val currentLocal = database.library().get(state.mediaId)
+                        val unchanged = currentLocal != null &&
+                            currentLocal.updatedAt == local.updatedAt &&
+                            currentLocal.status == local.status &&
+                            currentLocal.watchedEpisode == local.watchedEpisode &&
+                            !current.deletedLocally
                         database.anilistSync().upsert(
                             current.copy(
                                 anilistEntryId = saved.id ?: current.anilistEntryId,
                                 remoteStatus = saved.status ?: current.remoteStatus,
                                 remoteUpdatedAt = saved.updatedAt ?: current.remoteUpdatedAt,
                                 lastSyncedAt = nowMs(),
-                                dirty = false
+                                dirty = if (unchanged) false else current.dirty
                             )
                         )
                     }
@@ -828,7 +961,8 @@ object AniListSync {
     /** Build a library row from a pulled entry per the §5.4
      *  field table. [existing] null = import (lastWatched =
      *  remote stamp × 1000, score null); non-null = pull-apply
-     *  to an existing row (lastWatched and score NEVER touched,
+     *  to an existing row (score NEVER touched; lastWatched
+     *  only ever raised to the remote stamp,
      *  title/cover refreshed only when non-blank/non-null,
      *  totalEpisodes only when non-null, updatedAt = remote
      *  stamp × 1000). */
@@ -858,6 +992,12 @@ object AniListSync {
                 totalEpisodes = remote.media?.episodes ?: existing.totalEpisodes,
                 title = remoteTitle(remote) ?: existing.title,
                 coverUrl = remoteCover(remote) ?: existing.coverUrl,
+                // Continue Watching ordering: a pull that
+                // brings the other device's progress raises
+                // lastWatched to the remote stamp (never
+                // lowers it), so the show surfaces in CW in
+                // the order it was actually watched.
+                lastWatched = maxOf(existing.lastWatched, remoteStampMs),
                 updatedAt = remoteStampMs
             )
         }

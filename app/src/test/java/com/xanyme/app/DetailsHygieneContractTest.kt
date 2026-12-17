@@ -287,9 +287,11 @@ class DetailsHygieneContractTest {
     }
 
     @Test
-    fun playLabel_watchedWithoutSavedPosition_resumesNextEpisode() {
+    fun playLabel_watchedWithoutSavedPosition_saysUpNextNotResume() {
+        // No exact position on this device (the count may
+        // have synced from the other device): up next.
         assertEquals(
-            "Resume Episode 6",
+            "Up next Episode 6",
             detailsPlayLabel(watchedEp = 5, nextEp = 6, nextPositionMs = 0L)
         )
     }
