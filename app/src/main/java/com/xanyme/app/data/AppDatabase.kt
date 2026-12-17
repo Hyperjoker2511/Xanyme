@@ -208,13 +208,18 @@ data class SourceTestResult(
         else -> playableNote
     }
 
-    /** One line for a source row: the whole verdict in plain words. */
-    fun summaryLine(): String = if (allOk) {
-        "Passed its check — search, episodes, videos and the play link all answered"
+    /** One line for a source row: the whole verdict in plain
+     *  words. The playable note already names the server/
+     *  language that answered ("Plays — English Soft sub"),
+     *  so the pass line carries it instead of a generic
+     *  four-leg sentence; whitespace is flattened so the
+     *  result is always exactly one line. */
+    fun summaryLine(): String = (if (allOk) {
+        "Working — $playableNote"
     } else {
         val leg = firstFailedLeg()!!
-        "Failed its check at $leg: ${noteFor(leg)}"
-    }
+        "Not working yet — $leg: ${noteFor(leg)}"
+    }).replace(Regex("""\s+"""), " ").trim()
 }
 
 // ---- DAOs ----

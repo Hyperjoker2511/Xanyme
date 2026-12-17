@@ -9,8 +9,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,11 +93,14 @@ object SourceSelfTest {
      * ever returns, its verdict is discarded by the generation
      * guard below instead of overwriting the timeout verdict.
      */
-    // Budget (reviewer P1): the videos leg owes a
-    // proven-slow hoster its 45 s floor (extendedBudget
-    // below) on top of search + episodes + the playable
-    // leg — a 60 s check cut exactly the slow-but-working
-    // sources it exists to judge fairly.
+    // Budget: search + episodes + the serial playable
+    // probe (75 s background / 90 s manual, short
+    // per-server timeouts, stops at the first playable
+    // stream) must fit inside the hard cap — a 60 s check
+    // cut exactly the slow-but-working sources it exists
+    // to judge fairly. The check itself always runs in
+    // the background after install (callers launch it;
+    // legs run on checkScope, never inline).
     internal const val CHECK_TIMEOUT_MS = 180_000L
     private val checkScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val runGenerations =
@@ -413,56 +414,36 @@ object SourceSelfTest {
             Leg(false, plainReason(t), t.fullReason())
         }
 
-        // Leg 3 — video links for the first real episode
-        // (number >= 1: a 0-numbered special/prologue must not
-        // be the episode the whole verdict rides on).
+        // Legs 3+4 — serial playable probe: servers and
+        // languages are tried ONE at a time with short
+        // timeouts, stopping at the FIRST playable stream.
+        // A dead Hindi Dub server therefore never fails the
+        // source on its own — the walk continues to the
+        // next server/language (pending servers are
+        // interleaved by kind in the bridge) until one
+        // plays, the servers run out, or the probe budget
+        // ends. Nothing is extracted in parallel and no
+        // server beyond the first playable one is touched,
+        // so the check stays light behind an install.
         var probeVideos: List<Video> = emptyList()
-        val videosLeg = try {
-            val ep = probeEpisodes.firstOrNull {
-                it.episode_number >= 1f
-            } ?: probeEpisodes.firstOrNull()
-            if (ep == null) {
-                Leg(false, "No episode to open — the episodes leg found nothing")
-            } else {
-                // Extended budget: background gate treatment,
-                // manual-sized hoster floors — a proven-slow
-                // server (~35 s) is judged on its answer,
-                // not on a wave share (reviewer P1).
-                val videos = ExtensionBridge.videos(
-                    source, ep, manual, extendedBudget = true
-                )
-                probeVideos = videos
-                if (videos.isEmpty()) {
-                    Leg(false, "No video links came back")
-                } else {
-                    Leg(true, "Found ${videos.size} video link${if (videos.size == 1) "" else "s"}")
-                }
+        val ep = probeEpisodes.firstOrNull {
+            it.episode_number >= 1f
+        } ?: probeEpisodes.firstOrNull()
+        val (videosLeg, playableLeg) = if (ep == null) {
+            Leg(false, "No episode to open — the episodes leg found nothing") to
+                Leg(false, "No link to check — the episodes leg found nothing")
+        } else {
+            val collected = mutableListOf<Video>()
+            val legs = try {
+                serialPlayableProbe(source, ep, manual, collected)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Leg(false, plainReason(t), t.fullReason()) to
+                    Leg(false, "No playable link — ${plainReason(t)}", t.fullReason())
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Leg(false, plainReason(t), t.fullReason())
-        }
-
-        // Leg 4 — the playable-link check. The old road checked
-        // ONLY the first link: a source whose first server was
-        // a dead Hindi Dub (while its English Hard sub played
-        // fine) earned a failed verdict for the whole source.
-        // Now up to 8 candidates, deduped by type+server+
-        // language so each distinct door gets a chance, are
-        // checked 3 at a time with an 8 s budget each; ANY
-        // playable link passes, and the note names what was
-        // tried either way.
-        val playableLeg = try {
-            if (probeVideos.isEmpty()) {
-                Leg(false, "No link to check — the video-links leg found nothing")
-            } else {
-                checkPlayableCandidates(source, probeVideos)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Leg(false, plainReason(t), t.fullReason())
+            probeVideos = collected
+            legs
         }
 
         // The probe's local-proxy lease (if the source proxied
@@ -555,7 +536,7 @@ object SourceSelfTest {
             consecutiveFailures.remove(result.sourceId)
             SourceHealth.set(
                 result.sourceId,
-                SourceStatus.Working("Passed its check — search, episodes, videos and the play link all answered")
+                SourceStatus.Working("Working — a playable link answered")
             )
         } else {
             val streak = consecutiveFailures.merge(result.sourceId, 1, Int::plus) ?: 1
@@ -577,7 +558,11 @@ object SourceSelfTest {
      *  answered with media-shaped bytes (anything that isn't an
      *  HTML page); the player still makes the final call at play
      *  time — this leg exists to catch dead/gated links early. */
-    private suspend fun checkPlayable(source: AnimeCatalogueSource, video: Video): Leg =
+    private suspend fun checkPlayable(
+        source: AnimeCatalogueSource,
+        video: Video,
+        timeoutSeconds: Long = 5L
+    ): Leg =
         withContext(Dispatchers.IO) {
             val baseUrl = (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
             val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(video.videoUrl, baseUrl)
@@ -588,7 +573,7 @@ object SourceSelfTest {
                 headers["User-Agent"] = DEFAULT_UA
             }
             val client = NetworkHelper.get().client.newBuilder()
-                .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
             val req = Request.Builder()
                 .url(url)
@@ -658,6 +643,9 @@ object SourceSelfTest {
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
                 .ifBlank { video.videoTitle.ifBlank { "Unnamed server" } }
+                // One-line plain result: a source title with
+                // line breaks must not break the row.
+                .replace(Regex("""\s+"""), " ").trim()
         val dedupeKey: String
             get() {
                 val base = listOf(type, server, language)
@@ -761,87 +749,149 @@ object SourceSelfTest {
         return (firstOfKind + firstOfType + rest).take(8)
     }
 
-    private suspend fun checkPlayableCandidates(
+    /**
+     * The serial playable probe (legs 3+4): first walk
+     * through the bridge's short probe budget, then one
+     * pending server at a time ([ExtensionBridge
+     * .fetchNextPending], 12 s each), checking each
+     * server's distinct language/type doors one link at a
+     * time (5 s each) and STOPPING at the first playable
+     * stream. At most [MAX_PROBE_SERVERS] servers — the
+     * bridge interleaves pending servers by language/type,
+     * so those six already span the kinds on offer and a
+     * Hindi-only failure cannot happen while another
+     * language waits behind it. Overall probe budget
+     * 75 s background / 90 s manual, inside the check's
+     * hard timeout; every note is one plain line.
+     */
+    private suspend fun serialPlayableProbe(
         source: AnimeCatalogueSource,
-        videos: List<Video>
-    ): Leg {
-        val candidates = playableCandidates(videos)
-        val semaphore = Semaphore(3)
-        // First playable link passes at once (the rest are
-        // cancelled): waiting for all 8 could push the whole
-        // check past its 60 s verdict budget. Total playable
-        // budget 24 s; each candidate 8 s.
-        val results = mutableListOf<Pair<Candidate, Leg>>()
-        kotlinx.coroutines.supervisorScope {
-            val channel =
-                kotlinx.coroutines.channels.Channel<Pair<Candidate, Leg>>(
-                    kotlinx.coroutines.channels.Channel.UNLIMITED
-                )
-            val jobs = candidates.map { candidate ->
-                async {
-                    semaphore.withPermit {
-                        val leg = try {
-                            withTimeoutOrNull(9_000L) {
-                                checkPlayable(source, candidate.video)
-                            } ?: Leg(
-                                false,
-                                "The link took too long to answer"
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (t: Throwable) {
-                            Leg(false, plainReason(t), t.fullReason())
+        episode: eu.kanade.tachiyomi.animesource.model.SEpisode,
+        manual: Boolean,
+        collected: MutableList<Video>
+    ): Pair<Leg, Leg> {
+        val deadline = System.currentTimeMillis() +
+            if (manual) 90_000L else 75_000L
+        val triedLabels = mutableListOf<String>()
+        var serversTried = 0
+        var anyLinks = false
+        var lastError: Throwable? = null
+
+        // First batch: the bridge's serial walk under the
+        // probe budget. It may throw (every server it tried
+        // failed) while untried servers stay pending — that
+        // is not the verdict yet, the walk continues below.
+        var batch: List<Video> = try {
+            ExtensionBridge.videos(
+                source, episode, manual,
+                extendedBudget = true,
+                probeBudgetMs = if (manual) 45_000L else 35_000L
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            lastError = t
+            emptyList()
+        }
+        serversTried = 1
+
+        while (true) {
+            if (batch.isNotEmpty()) {
+                anyLinks = true
+                collected += batch
+                // Distinct doors on this server, diversity
+                // first, checked serially; cap 4 so one
+                // server cannot eat the whole probe.
+                for (candidate in playableCandidates(batch).take(4)) {
+                    if (System.currentTimeMillis() >= deadline) break
+                    if (candidate.label !in triedLabels) {
+                        triedLabels += candidate.label
+                    }
+                    val leg = try {
+                        withTimeoutOrNull(6_000L) {
+                            checkPlayable(source, candidate.video)
+                        } ?: Leg(false, "The link took too long to answer")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Leg(false, plainReason(t), t.fullReason())
+                    }
+                    if (leg.ok) {
+                        val triedNote = if (serversTried > 1) {
+                            " (after trying earlier servers)"
+                        } else {
+                            ""
                         }
-                        channel.trySend(candidate to leg)
+                        return Leg(
+                            true,
+                            "Server answered — ${candidate.label}"
+                        ) to Leg(
+                            true,
+                            "Plays — ${candidate.label}$triedNote"
+                        )
                     }
                 }
             }
-            val deadline = System.currentTimeMillis() + 24_000L
-            while (results.size < candidates.size &&
-                results.none { it.second.ok }
+            if (serversTried >= MAX_PROBE_SERVERS ||
+                System.currentTimeMillis() >= deadline
             ) {
-                val wait = deadline - System.currentTimeMillis()
-                if (wait <= 0) break
-                val next = withTimeoutOrNull(wait) {
-                    channel.receive()
-                } ?: break
-                results += next
+                break
             }
-            jobs.forEach { it.cancel() }
+            // Next server/language, serially, short budget.
+            val next = try {
+                ExtensionBridge.fetchNextPending(
+                    source, episode, budgetMs = 12_000L,
+                    manual = manual
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                lastError = t
+                null
+            } ?: break
+            serversTried++
+            batch = next
         }
-        if (results.isEmpty()) {
-            return Leg(
-                false,
-                "No play link answered in time — tried " +
-                    candidates.joinToString(", ") { it.label }
-            )
+
+        val triedText = when {
+            triedLabels.isEmpty() ->
+                lastError?.let { plainReason(it) }
+                    ?: "no server gave a link"
+            triedLabels.size <= 4 ->
+                "tried " + triedLabels.joinToString(", ")
+            else ->
+                "tried " + triedLabels.take(4).joinToString(", ") +
+                    " and ${triedLabels.size - 4} more"
         }
-        val tried = results.joinToString(", ") { it.first.label }
-        val winner = results.firstOrNull { it.second.ok }
-        return if (winner != null) {
-            Leg(
-                true,
-                "The play link answered (${winner.first.label})" +
-                    if (results.size > 1) {
-                        " — tried ${results.size}: $tried"
-                    } else {
-                        ""
-                    }
-            )
+        // Full detail for Diagnostics: every server that
+        // failed along the walk, named by the bridge.
+        val droppedDetail = ExtensionBridge
+            .takeDropped(source, episode)
+            .joinToString("\n\n") {
+                "${it.hosterName}\n${it.detail}"
+            }
+        val detail = listOf(
+            lastError?.fullReason().orEmpty(), droppedDetail
+        ).filter { it.isNotBlank() }.joinToString("\n\n")
+            .ifBlank { triedText }
+        val videosLeg = if (anyLinks) {
+            Leg(true, "Servers gave links — $triedText", detail)
         } else {
             Leg(
                 false,
-                "No play link answered — tried ${results.size}: " +
-                    results.joinToString(", ") {
-                        "${it.first.label} (${it.second.note})"
-                    },
-                results.joinToString("\n") {
-                    "${it.first.label}: " +
-                        it.second.detail.ifBlank { it.second.note }
-                }
+                "No server gave a playable link — $triedText",
+                detail
             )
         }
+        val playableLeg = Leg(
+            false,
+            "No playable link — $triedText",
+            detail
+        )
+        return videosLeg to playableLeg
     }
+
+    private const val MAX_PROBE_SERVERS = 6
 
     /** JSON error detection on the first bytes (reviewer
      *  P1): a '{'/'[' body naming error/message/status/code

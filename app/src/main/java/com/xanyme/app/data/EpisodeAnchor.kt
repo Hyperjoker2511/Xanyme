@@ -142,31 +142,68 @@ private fun episodeTitleKey(ep: SEpisode): String = ep.name.lowercase()
     .trim()
 
 /**
+ * Stated language/type variant of an episode row
+ * ("hindi|dub", "english|soft", "" when unstated), read
+ * from the name and URL. Part of the dedupe identity: a
+ * Hindi-dub row and an English-sub row of the same
+ * season+episode are different doors, not duplicates —
+ * collapsing them would make one language unreachable.
+ */
+private fun episodeVariantKey(ep: SEpisode): String {
+    val hay = (ep.name + " " + ep.url).lowercase()
+    val tokens = hay.split(Regex("[^a-z]+")).toSet()
+    val language = listOf(
+        "hindi", "english", "telugu", "tamil", "malayalam",
+        "kannada", "bengali", "marathi", "punjabi", "urdu",
+        "gujarati", "japanese", "korean", "chinese"
+    ).firstOrNull { it in tokens } ?: ""
+    val type = when {
+        Regex("""\bdub(bed)?\b""").containsMatchIn(hay) -> "dub"
+        Regex("""\b(h-?sub|hard\s?-?sub)\b""")
+            .containsMatchIn(hay) -> "hard"
+        Regex("""\b(soft\s?-?sub|sub(bed|s)?)\b""")
+            .containsMatchIn(hay) -> "soft"
+        else -> ""
+    }
+    return "$language|$type"
+}
+
+/**
  * One row per EPISODE, season-aware (reviewer P1): sources
  * routinely list the same episode twice (multi-server rows,
- * a re-upload beside the original) and those duplicates
- * collapse — but a multi-season source numbering every
- * season from 1 must not lose seasons 2+ to a number-only
- * dedupe. Identity is number + season when a season is
- * stated; with no season stated, number + stripped title
- * (same title = the duplicate rows, different titles at
- * one number = different seasons' episodes, both kept);
- * a blank title falls back to the URL so unnamed rows at
- * one number collapse only when they are the same link.
- * First appearance wins the position; a later copy only
- * replaces it when it carries a preview thumbnail the kept
- * row lacks (the same fill-missing rule as
- * [buildStreamEpisodeMap]).
+ * a re-upload beside the original — AnimeNest's duplicate
+ * rows) and those duplicates collapse — but a multi-season
+ * source numbering every season from 1 must not lose
+ * seasons 2+ to a number-only dedupe, and stated
+ * language/type variants of one episode are kept apart
+ * ([episodeVariantKey]). Identity is number + season when
+ * a season is stated; with no season stated, number +
+ * stripped title (same title = the duplicate rows,
+ * different titles at one number = different seasons'
+ * episodes, both kept); a blank title falls back to the
+ * URL so unnamed rows at one number collapse only when
+ * they are the same link. First appearance wins the
+ * position; a later copy only replaces it when it carries
+ * a preview thumbnail the kept row lacks (the same
+ * fill-missing rule as [buildStreamEpisodeMap]).
+ *
+ * Applied at the ExtensionBridge.episodes choke point, so
+ * every consumer (Details anchor, the source's own episode
+ * page, player next/prev, downloads, self-test) sees the
+ * deduped list; anchorEpisodes re-applying it is a no-op.
  */
-private fun dedupeEpisodes(sourceEps: List<SEpisode>): List<SEpisode> {
+internal fun dedupeEpisodes(sourceEps: List<SEpisode>): List<SEpisode> {
     val byIdentity = linkedMapOf<String, SEpisode>()
     for (ep in sourceEps) {
         val season = episodeSeasonOf(ep)
         val titleKey = episodeTitleKey(ep)
+        val variant = episodeVariantKey(ep)
         val key = when {
-            season != null -> "s$season#${ep.episode_number}"
-            titleKey.isNotBlank() -> "t$titleKey#${ep.episode_number}"
-            else -> "u${ep.url}#${ep.episode_number}"
+            season != null ->
+                "s$season#${ep.episode_number}#$variant"
+            titleKey.isNotBlank() ->
+                "t$titleKey#${ep.episode_number}#$variant"
+            else -> "u${ep.url}#${ep.episode_number}#$variant"
         }
         val kept = byIdentity[key]
         if (kept == null ||

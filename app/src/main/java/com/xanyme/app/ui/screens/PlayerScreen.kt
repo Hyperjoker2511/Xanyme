@@ -198,7 +198,7 @@ sealed interface ResolveOutcome {
         val sourceName: String,
         val sourceId: Long = 0L,
         // Hosters that failed while others answered (1.22.9,
-        // row 84) — named in the player note + Diagnostics,
+        // row 84) — named in the Quality panel + Diagnostics,
         // never silently dropped.
         val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
         // The episode's source URL: identity for matching
@@ -1693,33 +1693,27 @@ internal fun failoverNote(
     return "${videoLinkLabel(from, fromType)} $verb — trying $toPart"
 }
 
-/** Dropped-hoster note (1.22.9, row 84): "Soft sub server
- *  didn't answer — playing Hard sub". Prefers naming a
- *  dropped hoster whose type differs from what is playing
- *  (that is the divergence the owner saw); an unnamed
- *  hoster is named by its own words, a blank one plainly. */
-internal fun droppedHosterNote(
-    dropped: List<ExtensionBridge.DroppedHoster>,
+/** Simple playing note (owner, 1.22.27): "Playing VidStream
+ *  1080p" — the only server words that may toast. Which
+ *  servers didn't answer lives ONLY inside the Quality
+ *  panel (qualityDroppedNote), never as a toast over the
+ *  picture or over the select-player dialog. Null when
+ *  neither a server name nor a resolution is known. */
+internal fun playingNote(
     playing: VideoLink,
     playingType: String = effectiveSubType(playing)
 ): String? {
-    if (dropped.isEmpty()) return null
-    // Name EVERY dropped server, not just the first: the
-    // aggregate is the news ("Hindi Dub and Soft sub didn't
-    // answer — playing Hard sub"), and hiding the rest is
-    // how a missing Dub stayed unexplained.
-    val names = dropped.map { it.hosterName.trim() }
-        .filter { it.isNotBlank() }
-        .distinct()
-    val who = when {
-        names.isEmpty() -> "One server"
-        names.size == 1 -> "\"${names[0]}\" server"
-        else -> "Servers " + names.joinToString(", ") {
-            "\"$it\""
-        }
+    val server = videoLinkServerName(playing, playingType).trim()
+    val res = videoLinkResolution(playing)
+    val parts = listOfNotNull(
+        server.takeIf { it.isNotBlank() },
+        res?.let { "${it}p" }
+    )
+    return if (parts.isEmpty()) {
+        null
+    } else {
+        "Playing " + parts.joinToString(" ")
     }
-    return "$who didn't answer — playing " +
-        videoLinkLabel(playing, playingType)
 }
 
 /** Speed chip ladder (1.22.9): the settings panel's own
@@ -1905,7 +1899,7 @@ object VideoResolver {
                 // Dropped hosters (1.22.9, row 84): a hoster
                 // that failed while others answered is named
                 // in Diagnostics here and rides the Success so
-                // the player note can name it too — the silent
+                // the Quality panel can name it too — the silent
                 // drop is how TV ended up on hard-sub with no
                 // explanation.
                 val dropped = ExtensionBridge.takeDropped(source, ep)
@@ -2543,10 +2537,10 @@ internal object NextLinkHolder {
     private var key: String? = null
     // The WHOLE LoadedLinks rides the holder (1.22.9 fresh
     // review), not just the link list: the dropped hosters
-    // (for the note on play) and the serving source's
+    // (for the Quality panel) and the serving source's
     // name/id (for the Diagnostics link-list record) used to
     // be thrown away at prefetch, so a prefetched episode
-    // played with no dropped-server note and a record
+    // played with no dropped-server list and a record
     // credited to whatever source the caller last named.
     private var loaded: LoadedLinks? = null
 
@@ -3893,7 +3887,7 @@ fun SessionPlayerScreen(
             }
             if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
             // Dropped hosters (1.22.9, row 84): named in
-            // Diagnostics here, in the player note by the core.
+            // Diagnostics here, in the Quality panel by the core.
             val dropped = ExtensionBridge.takeDropped(req.source, ep)
             val links = videos.toLinks(
                 (req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
@@ -4958,12 +4952,6 @@ private fun PlayerCore(
                 val known = videos.map { linkKey(it) }.toSet()
                 val fresh = incoming.filter { linkKey(it) !in known }
                 if (fresh.isNotEmpty()) {
-                    val hadTypes = videos.map {
-                        effectiveSubType(it)
-                    }.toSet()
-                    val hadLangs = videos.mapNotNull {
-                        titleLanguageOf(it)
-                    }.toSet()
                     videos = videos + fresh
                     // This hoster answered: it is no longer
                     // a dropped server in the Quality header.
@@ -4973,16 +4961,9 @@ private fun PlayerCore(
                                 arrival.hosterName, ignoreCase = true
                             )
                         }
-                    val newKind = fresh.any {
-                        effectiveSubType(it) !in hadTypes ||
-                            (titleLanguageOf(it) != null &&
-                                titleLanguageOf(it) !in hadLangs)
-                    }
-                    if (newKind) {
-                        playerNote = "More servers just loaded " +
-                            "(${arrival.hosterName.ifBlank { "another server" }})" +
-                            " — open Quality to see them"
-                    }
+                    // No toast for late servers (owner,
+                    // 1.22.27): they are in the Quality
+                    // panel when the viewer opens it.
                 }
             }
             if (arrival.dropped.isNotEmpty() &&
@@ -4995,6 +4976,25 @@ private fun PlayerCore(
                         it.hosterName.lowercase() !in knownNames
                     }
             }
+        }
+    }
+    // Quality-on-open (serial lazy extraction): the resolve
+    // extracted only the first answering server; the rest
+    // wait pending in the bridge. Opening Quality is the
+    // ask — extract them one by one behind the panel and
+    // merge each live through lateArrivals above. No-op
+    // when nothing is pending or a drain already runs.
+    LaunchedEffect(
+        settingsOpen, settingsSection,
+        servingSourceId, servingEpisodeUrl
+    ) {
+        if (settingsOpen && settingsSection == "quality" &&
+            servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            ExtensionBridge.fetchRemaining(
+                servingSourceId, servingEpisodeUrl
+            )
         }
     }
     // FILLER badge for the TV top scrim (spec §3.7): the verified
@@ -6204,20 +6204,20 @@ private fun PlayerCore(
                 val ranked = rankedLinks(next.videos, next.sourceName)
                 activeSourceName = next.sourceName
                 activeSourceKeyState = next.sourceId.toString()
-                // A dropped hoster on the new source is the
-                // more specific news (row 84); else the source
-                // switch itself is named as before. A nearest
-                // (not exact) intent match is named too.
-                val baseNote = droppedHosterNote(
-                    next.dropped, ranked[0]
-                ) ?: if (from != null && from != nextName) {
+                // Simple words only (owner, 1.22.27): a
+                // dropped server is named in the Quality
+                // panel, never toasted; here just what is
+                // playing, or the source being tried.
+                playerNote = if (
+                    next.dropped.isNotEmpty() ||
+                    intentDivergenceNote(ranked, next.sourceName) != null
+                ) {
+                    playingNote(ranked[0]) ?: "Trying $nextName"
+                } else if (from != null && from != nextName) {
                     "$from couldn't play — trying $nextName"
                 } else {
                     "Trying $nextName"
                 }
-                playerNote = intentDivergenceNote(
-                    ranked, next.sourceName
-                )?.let { "$baseNote. $it" } ?: baseNote
                 val prevDubLang = videos
                     .getOrNull(currentIndex)
                     ?.audioUrls?.map { it.first }
@@ -6314,10 +6314,7 @@ private fun PlayerCore(
                     fromType = effectiveTypeForLink(fromLink),
                     toType = effectiveTypeForLink(videos[currentIndex])
                 )
-                playerNote = playbackIntentDivergenceNote(
-                    playbackIntent, videos[currentIndex],
-                    effectiveTypeForLink(videos[currentIndex])
-                )?.let { "$baseNote. $it" } ?: baseNote
+                playerNote = baseNote
                 prepare(videos[currentIndex], positionMs, true)
             }
             nextSourceLoader != null -> {
@@ -6571,12 +6568,10 @@ private fun PlayerCore(
                         // load ends loading too — the spinner
                         // it replaces must not outlive it.
                         loading = false
-                        val baseNote = droppedHosterNote(
-                            outcome.dropped, ranked[0]
-                        ) ?: "Switched to ${outcome.sourceName}"
-                        playerNote = intentDivergenceNote(
-                            ranked, outcome.sourceName
-                        )?.let { "$baseNote. $it" } ?: baseNote
+                        // Dropped servers: Quality panel
+                        // only, no toast (owner, 1.22.27).
+                        playerNote =
+                            "Switched to ${outcome.sourceName}"
                         recordLinkList(
                             ranked, outcome.dropped,
                             outcome.sourceName
@@ -8988,15 +8983,7 @@ private fun PlayerCore(
                                 videos[currentIndex]
                             )
                         )
-                        playerNote =
-                            playbackIntentDivergenceNote(
-                                playbackIntent,
-                                videos[currentIndex],
-                                effectiveTypeForLink(
-                                    videos[currentIndex]
-                                )
-                            )?.let { "$baseNote. $it" }
-                                ?: baseNote
+                        playerNote = baseNote
                         prepare(videos[currentIndex], positionMs, true)
                     }
                     // Every link from this source is dead. The
@@ -9171,11 +9158,19 @@ private fun PlayerCore(
             applyServerAudioIntent(vids[0], null)
             if (!localMode) {
                 recordLinkList(vids, loaded.dropped, loaded.sourceName)
-                // Nearest-not-exact intent match is named;
-                // a dropped hoster is the fallback news.
-                playerNote = intentDivergenceNote(
-                    vids, loaded.sourceName
-                ) ?: droppedHosterNote(loaded.dropped, vids[0])
+                // A dropped server / nearest-match choice
+                // toasts only as simple "Playing X 1080p"
+                // (owner, 1.22.27); the didn't-answer list
+                // itself is in the Quality panel only. A
+                // clean start toasts nothing.
+                playerNote = if (
+                    loaded.dropped.isNotEmpty() ||
+                    intentDivergenceNote(vids, loaded.sourceName) != null
+                ) {
+                    playingNote(vids[0])
+                } else {
+                    null
+                }
             }
             // External player choice: the internal player is
             // prepared PAUSED (so duration/place are real and
@@ -10152,7 +10147,7 @@ private fun PlayerCore(
         }
     }
     // The player note's own alpha (1.22.9 fresh review):
-    // a failover / dropped-server note must stay readable
+    // a failover / playing note must stay readable
     // when the controls auto-hide — it used to ride
     // chromeProgress inside the chrome block, so the very
     // news it carried faded with the bars. Lock and PiP
@@ -10161,7 +10156,9 @@ private fun PlayerCore(
     val playerNoteAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (playerNote != null && !screenLocked &&
             !inPip && !loading && streamError == null &&
-            resumePrompt == null
+            resumePrompt == null && !externalAskOpen &&
+            !externalReturnAskOpen && externalMessage == null &&
+            externalPickerChoices == null
         ) {
             1f
         } else {
@@ -11059,7 +11056,10 @@ private fun PlayerCore(
             // parked above where the bottom chrome sits.
             // Locked (1.22.9 fresh review): suppressed — the
             // Unlock pill is the only thing on a locked screen.
-            if (!screenLocked) seekNote?.let { note ->
+            if (!screenLocked && !externalAskOpen &&
+                !externalReturnAskOpen && externalMessage == null &&
+                externalPickerChoices == null
+            ) seekNote?.let { note ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -11075,7 +11075,10 @@ private fun PlayerCore(
                     )
                 }
             }
-            if (!screenLocked) playerNote?.let { note ->
+            if (!screenLocked && !externalAskOpen &&
+                !externalReturnAskOpen && externalMessage == null &&
+                externalPickerChoices == null
+            ) playerNote?.let { note ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -11457,20 +11460,24 @@ private fun PlayerCore(
                 }
             }
         }
-        // Failover / dropped-server note (1.1.7; own layer
+        // Failover / playing note (1.1.7; own layer
         // 1.22.9 fresh review): a quiet pill low on the
-        // picture when the player recovered on its own (bad
-        // audio track dropped, next link taken, a server
-        // didn't answer) — the viewer is told what happened
-        // without playback stopping for an error screen. It
+        // picture when the player recovered on its own.
+        // Servers that didn't answer are named ONLY in the
+        // Quality panel, never here (owner, 1.22.27). It
         // rides playerNoteAlpha, NOT the chrome: hiding the
         // controls (tap-off, 5 s auto-hide) must not take
         // the news with them. Locked/PiP suppress it (only
         // Unlock shows locked); while Prev/Next is up it
         // lifts above that row instead of overlapping it,
         // and with the controls hidden it settles lower.
+        // Never over the select-player dialog (owner,
+        // 1.22.27): Another player / Back stay uncovered.
         if (!isTv && !screenLocked && !inPip && !loading &&
-            streamError == null && resumePrompt == null
+            streamError == null && resumePrompt == null &&
+            !externalAskOpen && !externalReturnAskOpen &&
+            externalMessage == null &&
+            externalPickerChoices == null
         ) {
             playerNote?.let { note ->
                 Box(

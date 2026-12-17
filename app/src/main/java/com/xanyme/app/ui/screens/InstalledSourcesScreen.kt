@@ -219,7 +219,7 @@ fun InstalledSourcesScreen(
     val loaded = remember(installed) { LoadedExtensions.all() }
     // Installed DB row per loaded source, matched by name (the same
     // join the management screen uses) for version/language/icon.
-    val rows = loaded.map { source ->
+    val rows = loaded.distinctBy { it.id }.map { source ->
         source to installed.firstOrNull { it.name.equals(source.name, ignoreCase = true) }
     }
     // One extension = ONE installed entry (1.3.0, owner addition:
@@ -336,7 +336,18 @@ fun InstalledSourcesScreen(
         onRefresh = { refreshForUpdates() }
     ) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = sidePad),
+        // Opaque page background before the padding: no
+        // white/transparent break at the gutters (owner,
+        // 1.22.27), same colour the shell paints behind us.
+        modifier = Modifier.fillMaxSize()
+            .background(
+                if (isTv) {
+                    com.xanyme.app.ui.tv.TvColors.Bg
+                } else {
+                    com.xanyme.app.ui.components.Pack.Bg
+                }
+            )
+            .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             bottom = if (isTv) 0.dp else navClearance
         )
@@ -597,7 +608,7 @@ fun InstalledSourcesScreen(
             // Filed under the entry, not hidden by it: the entry
             // folds them away only when the viewer taps it shut.
             if (group.sections.size > 1 && group.key !in collapsedKeys) {
-                itemsIndexed(group.sections, key = { i, it -> "sec-${group.key}-$i-${it.first.id}" }) { _, (source, row) ->
+                itemsIndexed(group.sections, key = { _, it -> "sec-${group.key}-${it.first.id}" }) { _, (source, row) ->
                     val (healthText, healthColor) = sectionHealth(source)
                     val sectionName = row?.name ?: source.name
                     val langName = languageName(row?.language ?: source.lang)
@@ -792,12 +803,12 @@ internal fun InstalledEntryRow(
     onContentClick: () -> Unit,
     onUninstallRequest: (() -> Unit)?,
     claimGate: com.xanyme.app.ui.components.FocusGate? = null,
-    // Our built-in source: violet chip + tint, same mark
-    // as Manage (Option A).
+    // Our built-in source: small "Ours" mark only,
+    // same as Manage.
     isOurSource: Boolean = false
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
-    // Compact Option A row (~60dp, both faces one Row):
+    // Clean row (both faces one Row):
     // health dot merges into the meta line (one reserved
     // line, no height jump), opaque fill (ghosting fix),
     // Uninstall a compact visible button at the end —
@@ -843,11 +854,8 @@ internal fun InstalledEntryRow(
                     .size(if (isTv) 36.dp else ad.dp(36f))
                     .clip(RoundedCornerShape(12.dp))
                     .background(
-                        if (isOurSource) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            com.xanyme.app.ui.theme.SurfaceVariantDark
-                        }
+                        MaterialTheme.colorScheme.onBackground
+                            .copy(alpha = 0.10f)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -860,11 +868,7 @@ internal fun InstalledEntryRow(
                 } else {
                     Text(
                         name.trim().firstOrNull()?.uppercase() ?: "?",
-                        color = if (isOurSource) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onBackground
-                        },
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontSize = if (isTv) 17.sp else ad.sp(17f),
                         fontWeight = FontWeight.Bold
                     )
@@ -875,14 +879,13 @@ internal fun InstalledEntryRow(
                     .padding(start = 11.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Full name, never cut: wraps to 2 lines.
                     Text(
                         name,
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = if (isTv) 15.sp else ad.sp(15f),
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text
-                            .style.TextOverflow.Ellipsis,
+                        maxLines = 2,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (isOurSource) {
@@ -1002,7 +1005,7 @@ internal fun InstalledSectionRow(
     isOurSource: Boolean = false
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
-    // Compact section row (~48dp): title + merged health
+    // Section row: title + merged health
     // line, Browse + compact Uninstall at the end, opaque.
     Row(
         modifier = Modifier
@@ -1035,14 +1038,13 @@ internal fun InstalledSectionRow(
                 .padding(end = 4.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Full name, never cut: wraps to 2 lines.
                 Text(
                     title,
                     color = MaterialTheme.colorScheme.onBackground,
                     fontSize = if (isTv) 14.sp else ad.sp(14f),
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text
-                        .style.TextOverflow.Ellipsis,
+                    maxLines = 2,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (isOurSource) {

@@ -736,9 +736,13 @@ internal fun SourceBrowseHeader(
     searchModifier: Modifier,
     onBack: () -> Unit
 ) {
+    // One small plain line (owner, 1.22.27): the failed
+    // check's full reason used to wrap into a huge banner
+    // over this page on phone. The detail lives in Manage
+    // (Test again) and Diagnostics, not here.
     val statusText = when (health) {
         is SourceStatus.Working -> "Working"
-        is SourceStatus.Failed -> health.reason
+        is SourceStatus.Failed -> "Check failed"
         SourceStatus.Testing -> "Checking…"
         SourceStatus.Unknown -> "Not checked yet"
     }
@@ -777,7 +781,7 @@ internal fun SourceBrowseHeader(
                     Text(
                         statusText,
                         color = statusColor,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp)
@@ -864,7 +868,9 @@ internal fun SourceBrowseHeader(
                     Text(
                         text = statusText,
                         color = statusColor,
-                        fontSize = ad.sp(14f),
+                        fontSize = ad.sp(12.5f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }

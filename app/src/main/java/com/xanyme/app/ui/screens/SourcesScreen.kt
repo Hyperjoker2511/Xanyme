@@ -149,7 +149,7 @@ internal fun isOurSourceRepo(repoUrl: String): Boolean =
 /** Packages shipped in the built-in repo (assets/builtin-repo
  *  index). A healed installed row can carry repoUrl = ""
  *  (catalogue had no match when the record was rebuilt), so
- *  repoUrl alone lost its OUR SOURCE mark, tint and place in
+ *  repoUrl alone lost its Ours mark and place in
  *  the Our filter (reviewer P2) — the package is the other
  *  half of the test for every INSTALLED row. Keep in step
  *  with the bundled index when a built-in is added/removed. */
@@ -169,39 +169,43 @@ internal fun isOurSource(repoUrl: String?, pkg: String?): Boolean =
 
 /** Opaque card fill for Manage rows (ghosting fix): the old
  *  translucent SurfaceFill let text beneath print through
- *  while scrolling. Our sources get an opaque violet tint
- *  so they read at a glance, chip or no chip. */
-internal fun manageCardColor(isOur: Boolean): Color = when {
-    isOur && com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
-        Color(0xFF2A2145)
-    isOur -> Color(0xFFE7DEFF)
-    else -> SurfaceVariantDark
-}
+ *  while scrolling. One clean neutral fill for every row —
+ *  our sources carry only the small "Ours" mark, no violet
+ *  tinted row (owner: previous clean style, 1.22.27). The
+ *  parameter stays so callers read the same either way. */
+internal fun manageCardColor(isOur: Boolean): Color =
+    SurfaceVariantDark
 
-/** Solid violet OUR SOURCE chip — same mark in Manage,
- *  Installed and search results. */
+/** Small plain "Ours" mark — the only sign of a built-in
+ *  source, same in Manage, Installed and search results.
+ *  Neutral, never a solid violet badge (owner, 1.22.27). */
 @Composable
 internal fun OurSourceChip(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(MaterialTheme.colorScheme.primary)
+            .background(
+                MaterialTheme.colorScheme.onBackground
+                    .copy(alpha = 0.12f)
+            )
             .padding(horizontal = 7.dp, vertical = 2.dp)
     ) {
         Text(
-            "OUR SOURCE",
-            color = MaterialTheme.colorScheme.onPrimary,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.ExtraBold,
+            "Ours",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false
         )
     }
 }
 
-/** Manage filter (Option A): everything, only our built-in
- *  sources, or only what is already installed. */
-internal enum class ManageFilter { All, Our, Installed }
+/** Manage filter — ONE pill row (owner, 1.22.27):
+ *  All / Ours / Installed / Yuzono / Salman (plus any added
+ *  repo, full name), scrollable. Repo picks the repo named
+ *  by selectedRepo; there is no second repo pill row. */
+internal enum class ManageFilter { All, Our, Installed, Repo }
 
 /** One full-name repo/filter pill, 36dp, count badge — the
  *  old equal-weight Row crushed "Built-in/Yuzono/Salman"
@@ -213,7 +217,6 @@ internal fun ManagePill(
     count: Int?,
     selected: Boolean,
     isTv: Boolean,
-    violetDot: Boolean = false,
     heightDp: Int = 36,
     onClick: () -> Unit
 ) {
@@ -242,14 +245,6 @@ internal fun ManagePill(
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (violetDot && !selected) {
-                Box(
-                    modifier = Modifier.size(8.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-                Spacer(modifier = Modifier.size(6.dp))
-            }
             Text(
                 label,
                 color = if (selected) {
@@ -997,27 +992,56 @@ private fun SourcesScreenBody(
     // BOTH repos (the repo tabs step aside); otherwise it's the
     // selected repo's sources, as before.
     var manageFilter by remember { mutableStateOf(ManageFilter.All) }
-    val visibleRepoSources = when {
-        // Installed filter: the available catalogue steps
-        // aside entirely; the Installed section is the list.
+    // One pill row, one list (owner, 1.22.27): All is every
+    // repo together, Ours the built-in list, Yuzono/Salman
+    // (or an added repo) that repo alone, Installed steps
+    // the catalogue aside. Every list is deduped by stable
+    // source identity — the same source listed by two repos
+    // (or twice by one) is ONE card, never a duplicate
+    // ghost; in All the first repo in repo order wins
+    // (built-in, then Yuzono, then Salman).
+    fun dedupeSources(rows: List<SourceInfo>): List<SourceInfo> =
+        rows.distinctBy {
+            if (it.pkg.isBlank()) {
+                "id|" + it.id + "|" + it.repoUrl
+            } else {
+                sourceIdentityKey(it.pkg, it.name)
+            }
+        }
+    val visibleRepoSources = dedupeSources(when {
         manageFilter == ManageFilter.Installed -> emptyList()
         searching -> availableShown.filter {
             it.name.contains(query.trim(), ignoreCase = true) &&
-                (manageFilter != ManageFilter.Our ||
-                    isOurSourceRepo(it.repoUrl))
+                when (manageFilter) {
+                    ManageFilter.Our -> isOurSourceRepo(it.repoUrl)
+                    ManageFilter.Repo -> it.repoUrl == selectedRepoUrl
+                    else -> true
+                }
         }
         manageFilter == ManageFilter.Our ->
             repoSections.firstOrNull { it.first == REPO_BUILTIN }
                 ?.second ?: emptyList()
-        else ->
+        manageFilter == ManageFilter.Repo ->
             repoSections.firstOrNull { it.first == selectedRepoUrl }
                 ?.second ?: emptyList()
-    }
+        else -> repoSections.flatMap { it.second }
+    })
     val installedShown = installed.filter {
         (!searching ||
             it.name.contains(query.trim(), ignoreCase = true)) &&
+            // Installed stays on top in every view but Ours
+            // (the previous behaviour); only Ours narrows it.
             (manageFilter != ManageFilter.Our ||
                 isOurSource(it.repoUrl, it.pkg))
+    }.distinctBy {
+        // One installed source, one card: a drifted-id twin
+        // record for the same package + name is a duplicate
+        // ghost, not a second source.
+        if (it.pkg.isBlank()) {
+            "id|" + it.id
+        } else {
+            sourceIdentityKey(it.pkg, it.name)
+        }
     }
     // Neighbour focus (1.17.9): uninstalling the row that
     // held focus lands focus on the nearest surviving row,
@@ -1035,7 +1059,7 @@ private fun SourcesScreenBody(
     // uninstalling the focused Our row dumped focus on the
     // nav rail (reviewer P2). Focusing a row again re-arms
     // it through onFocusChanged below.
-    LaunchedEffect(manageFilter, searching, query) {
+    LaunchedEffect(manageFilter, selectedRepoUrl, searching, query) {
         neighbourFocus.focusedKey = null
     }
     com.xanyme.app.ui.components.rememberNeighbourFocusClaim(
@@ -1151,9 +1175,11 @@ private fun SourcesScreenBody(
     // check keeps the catalogue (refresh() already holds
     // that line) and the status line above the search says
     // so. Row-65 list keys below are untouched.
-    // Option A filter row: All / Our sources / Installed,
-    // scrollable full-name pills with counts. Shown above
-    // the repo pills and in search results alike.
+    // ONE filter pill row (owner, 1.22.27): All / Ours /
+    // Installed / Yuzono / Salman, plus any added repo by
+    // its full name — scrollable, pills sized to their
+    // label, never cut. The built-in list is "Ours"; there
+    // is no second repo row under it.
     val manageFilterRow: @Composable () -> Unit = {
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1161,33 +1187,47 @@ private fun SourcesScreenBody(
         ) {
             item(key = "filter-all") {
                 ManagePill(
-                    "All", availableShown.size + installed.size,
+                    "All", dedupeSources(availableShown).size + installed.size,
                     manageFilter == ManageFilter.All, isTv,
-                    heightDp = 32
+                    heightDp = 36
                 ) { manageFilter = ManageFilter.All }
             }
-            item(key = "filter-our") {
+            item(key = "filter-ours") {
                 ManagePill(
-                    "Our sources",
+                    "Ours",
                     availableShown.count { isOurSourceRepo(it.repoUrl) } +
                         installed.count {
                             isOurSource(it.repoUrl, it.pkg)
                         },
                     manageFilter == ManageFilter.Our, isTv,
-                    violetDot = true, heightDp = 32
-                ) {
-                    manageFilter = ManageFilter.Our
-                    if (repoSections.any { it.first == REPO_BUILTIN }) {
-                        selectedRepo = REPO_BUILTIN
-                    }
-                }
+                    heightDp = 36
+                ) { manageFilter = ManageFilter.Our }
             }
             item(key = "filter-installed") {
                 ManagePill(
                     "Installed", installed.size,
                     manageFilter == ManageFilter.Installed, isTv,
-                    heightDp = 32
+                    heightDp = 36
                 ) { manageFilter = ManageFilter.Installed }
+            }
+            for ((repoUrl, repoSources) in repoSections) {
+                if (repoUrl == REPO_BUILTIN) continue
+                item(key = "filter-repo-$repoUrl") {
+                    ManagePill(
+                        label = repoDisplayName(repoUrl),
+                        count = repoSources.size,
+                        selected = manageFilter == ManageFilter.Repo &&
+                            repoUrl == selectedRepoUrl,
+                        isTv = isTv,
+                        heightDp = 36
+                    ) {
+                        selectedRepo = repoUrl
+                        repoPrefs.edit()
+                            .putString("sources_last_repo", repoUrl)
+                            .apply()
+                        manageFilter = ManageFilter.Repo
+                    }
+                }
             }
         }
     }
@@ -1211,7 +1251,19 @@ private fun SourcesScreenBody(
         0.dp
     }
     Column(
+        // Opaque page background, painted BEFORE the padding
+        // so the side gutters are the page colour too — no
+        // white/transparent break at the edges while the
+        // list scrolls under the fixed header (owner,
+        // 1.22.27). Same colour the shell paints behind us.
         modifier = Modifier.fillMaxSize()
+            .background(
+                if (isTv) {
+                    com.xanyme.app.ui.tv.TvColors.Bg
+                } else {
+                    com.xanyme.app.ui.components.Pack.Bg
+                }
+            )
             .padding(horizontal = sidePad)
             .padding(top = manageTopPad)
     ) {
@@ -1605,14 +1657,21 @@ private fun SourcesScreenBody(
             )
     LazyColumn(
         state = listState,
-        modifier = Modifier.weight(1f).fillMaxWidth(),
+        modifier = Modifier.weight(1f).fillMaxWidth()
+            .background(
+                if (isTv) {
+                    com.xanyme.app.ui.tv.TvColors.Bg
+                } else {
+                    com.xanyme.app.ui.components.Pack.Bg
+                }
+            ),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             bottom = if (isTv) 0.dp else navClearance
         )
     ) {
         // Sources that are on disk but failed to load at startup.
         if (loadErrors.isNotEmpty()) {
-            item {
+            item(key = "load-errors") {
                 val first = loadErrors.entries.first()
                 val more = loadErrors.size - 1
                 Text(
@@ -1628,7 +1687,7 @@ private fun SourcesScreenBody(
         // what to do first. Shown when zero sources are installed,
         // and highlighted when routed here from a failed play.
         if (guidanceVisible) {
-            item {
+            item(key = "guidance") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1677,7 +1736,7 @@ private fun SourcesScreenBody(
         // bare number here said "4" while the Sources tab listed
         // the same install's 11+ sections — two true numbers that
         // read as a contradiction because neither named its unit.
-        item {
+        item(key = "installed-head") {
             Text(
                 if (installedOrNull == null) {
                     "Installed  •  loading…"
@@ -1694,7 +1753,7 @@ private fun SourcesScreenBody(
             )
         }
         if (updatePkgs.isNotEmpty()) {
-            item {
+            item(key = "update-head") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(bottom = 6.dp)
@@ -1738,7 +1797,7 @@ private fun SourcesScreenBody(
             }
         }
         if (installedShown.isEmpty()) {
-            item {
+            item(key = "installed-empty") {
                 Text(
                     when {
                         installedOrNull == null -> "Loading your sources…"
@@ -1754,7 +1813,7 @@ private fun SourcesScreenBody(
                 )
             }
         } else {
-            itemsIndexed(installedShown, key = { i, it -> "inst-$i-" + it.id }) { instIndex, src ->
+            itemsIndexed(installedShown, key = { _, it -> "inst-" + it.id }) { instIndex, src ->
                 // 1.17.9: the wrapper reports this row's focus
                 // to the neighbour-focus memory; the row
                 // registers its claim target with it (below).
@@ -1786,6 +1845,7 @@ private fun SourcesScreenBody(
                 // its own Browse door.
                 val sectionsOfRow = LoadedExtensions.all()
                     .filter { it.name.equals(src.name, ignoreCase = true) }
+                    .distinctBy { it.id }
                 val health = loadedSource?.let { healthStatuses[it.id] } ?: SourceStatus.Unknown
                 val storedTest = com.xanyme.app.data.SourceTestStore
                     .of(loadedSource?.id ?: -1)
@@ -1893,7 +1953,7 @@ private fun SourcesScreenBody(
                         }
                         val sFailed = sHealth is SourceStatus.Failed ||
                             (com.xanyme.app.data.SourceTestStore.of(section.id)?.allOk == false)
-                        // Compact section row (Option A): one
+                        // Section row: one
                         // row both faces, health merged into
                         // the meta line, opaque fill.
                         Row(
@@ -1913,14 +1973,14 @@ private fun SourcesScreenBody(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                // Full name, never cut: wraps
+                                // to a second line (owner).
                                 Text(
                                     "${src.name}  •  ${languageName(section.lang)}",
                                     color = MaterialTheme.colorScheme.onBackground,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text
-                                        .style.TextOverflow.Ellipsis
+                                    maxLines = 2
                                 )
                                 Text(
                                     "● $sLine",
@@ -1956,9 +2016,9 @@ private fun SourcesScreenBody(
                 }
             }
         }
-        // Available — one clearly separated section PER REPO.
+        // Available — the one filter row's list.
         if (loading && available.isEmpty()) {
-            item {
+            item(key = "catalogue-loading") {
                 Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
@@ -1966,7 +2026,7 @@ private fun SourcesScreenBody(
         } else if (repoSections.isEmpty() &&
             manageFilter != ManageFilter.Installed
         ) {
-            item {
+            item(key = "catalogue-empty") {
                 Text(
                     "No sources available right now. Check the connection and tap Refresh.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1975,9 +2035,7 @@ private fun SourcesScreenBody(
                 )
             }
         } else {
-            // Repo tabs (1.1.4): two big pills, one per repo, with
-            // its source count. The selected repo's tab is the solid
-            // violet pill; the list below shows ONLY that repo.
+            // The one filter row (All/Ours/Installed/repos).
             if (searching) {
                 // While searching, the tabs step aside (1.2.0,
                 // item 6c): results come from BOTH repos, and the
@@ -2011,85 +2069,30 @@ private fun SourcesScreenBody(
             } else {
             item(key = "repo-tabs") {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
-                    // Installed filter (reviewer P2): the
-                    // installed section above IS the list, so
-                    // the browse heading and repo pills step
-                    // aside entirely — only the filter row
-                    // stays, as the way back out. Showing
-                    // pills over an empty catalogue read as a
-                    // broken list and their taps disagreed
-                    // with the lit Installed pill.
-                    if (manageFilter == ManageFilter.Installed) {
-                        manageFilterRow()
-                    } else {
-                    Text(
-                        "Browse & install — pick a source list",
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = 2.dp)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(DividerDark)
-                    )
-                    manageFilterRow()
-                    // Scrollable full-name pills (Option A):
-                    // never equal-weight, never ellipsised —
-                    // Built-in / Yuzono / Salman / custom
-                    // names always read whole, count badge
-                    // beside the name. OK/tap selects; focus
-                    // alone changes nothing.
-                    LazyRow(
-                        horizontalArrangement =
-                            Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                            .padding(top = 8.dp)
-                    ) {
-                        for ((repoUrl, repoSources) in repoSections) {
-                            item(key = "repo-pill-$repoUrl") {
-                                ManagePill(
-                                    label = repoDisplayName(repoUrl),
-                                    count = repoSources.size,
-                                    // Lit only in All: in Our
-                                    // mode the Our pill alone is
-                                    // lit (two lit pills — Our +
-                                    // Built-in — read as a
-                                    // mismatch, reviewer P2).
-                                    selected =
-                                        repoUrl == selectedRepoUrl &&
-                                            manageFilter ==
-                                                ManageFilter.All,
-                                    isTv = isTv,
-                                    violetDot =
-                                        isOurSourceRepo(repoUrl)
-                                ) {
-                                    selectedRepo = repoUrl
-                                    repoPrefs.edit()
-                                        .putString(
-                                            "sources_last_repo", repoUrl
-                                        )
-                                        .apply()
-                                    // A repo pill tap always
-                                    // switches the filter to
-                                    // All, so the list below
-                                    // follows the pill tapped —
-                                    // in Our mode it used to
-                                    // stay on Built-in under a
-                                    // lit Yuzono/Salman pill
-                                    // (reviewer P2).
-                                    manageFilter = ManageFilter.All
-                                }
-                            }
-                        }
+                    // Installed filter: the installed section
+                    // above IS the list, so the browse heading
+                    // steps aside — only the one filter row
+                    // stays, as the way back out.
+                    if (manageFilter != ManageFilter.Installed) {
+                        Text(
+                            "Browse & install",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(DividerDark)
+                        )
                     }
-                    } // else: not the Installed filter
+                    manageFilterRow()
                 }
             }
             }
-            // Language grouping kept WITHIN the selected repo —
+            // Language grouping within the filtered list —
             // English first, then A–Z.
             val byLanguage = visibleRepoSources.groupBy { it.language.lowercase() }
                 .entries
@@ -2104,7 +2107,7 @@ private fun SourcesScreenBody(
             for ((lang, langSources) in byLanguage) {
                     val groupStart = langGroupStart
                     langGroupStart += 1 + langSources.size
-                    item(key = "lang-$selectedRepoUrl-$lang") {
+                    item(key = "lang-$manageFilter-$selectedRepoUrl-$lang") {
                         Text(
                             "${languageName(lang)}  •  ${langSources.size}",
                             color = MaterialTheme.colorScheme.onBackground,
@@ -2113,7 +2116,7 @@ private fun SourcesScreenBody(
                             modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
                         )
                     }
-                    itemsIndexed(langSources, key = { i, it -> "avail-$i-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl + "|" + it.language.lowercase() }) { availIndex, src ->
+                    itemsIndexed(langSources, key = { _, it -> "avail-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl + "|" + it.language.lowercase() }) { availIndex, src ->
                         val availGate = rowGate(
                             "avail-" + sourceIdentityKey(src.pkg, src.name) +
                                 "|" + src.repoUrl + "|" +
@@ -2275,25 +2278,16 @@ private fun SourcesScreenBody(
                                         )
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
-                                            if (isOur) {
-                                                MaterialTheme.colorScheme
-                                                    .primary
-                                            } else {
-                                                MaterialTheme.colorScheme
-                                                    .surfaceVariant
-                                            }
+                                            MaterialTheme.colorScheme
+                                                .onBackground
+                                                .copy(alpha = 0.10f)
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         src.name.take(1).uppercase(),
-                                        color = if (isOur) {
-                                            MaterialTheme.colorScheme
-                                                .onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme
-                                                .onBackground
-                                        },
+                                        color = MaterialTheme.colorScheme
+                                            .onBackground,
                                         fontSize = if (isTv) 15.sp else ad.sp(15f),
                                         fontWeight = FontWeight.ExtraBold
                                     )
@@ -2306,16 +2300,15 @@ private fun SourcesScreenBody(
                                         verticalAlignment =
                                             Alignment.CenterVertically
                                     ) {
+                                        // Full name, never cut:
+                                        // wraps to 2 lines.
                                         Text(
                                             src.name,
                                             color = MaterialTheme
                                                 .colorScheme.onBackground,
                                             fontSize = if (isTv) 14.5.sp else ad.sp(14.5f),
                                             fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui
-                                                .text.style.TextOverflow
-                                                .Ellipsis,
+                                            maxLines = 2,
                                             modifier = Modifier
                                                 .weight(1f, fill = false)
                                         )
@@ -2477,7 +2470,7 @@ private fun SourcesScreenBody(
                                 }
                             }
                         }
-                        // One compact row both faces (~56dp):
+                        // One clean row both faces:
                         // opaque fill, NO animateItem — placement
                         // animation over scrolling text was the
                         // Manage ghosting (owner proof).
@@ -2504,7 +2497,7 @@ private fun SourcesScreenBody(
             }
         }
         // Repo info footer
-        item {
+        item(key = "repo-footer") {
             Column(modifier = Modifier.padding(top = 10.dp, bottom = if (isTv) 24.dp else 8.dp)) {
                 Text(lastChecked, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 TextButton(
@@ -2680,7 +2673,7 @@ fun InstalledSourceRow(
     updateError: String?,
     enabled: Boolean,
     isTv: Boolean,
-    // Our built-in source: violet chip + tint (Option A).
+    // Our built-in source: small "Ours" mark only.
     isOurSource: Boolean = false,
     // Neighbour focus (1.17.9): the claim target for this
     // row's primary stop (the name column) — see
@@ -2697,7 +2690,7 @@ fun InstalledSourceRow(
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val testing = health is SourceStatus.Testing
-    // Compact Option A row (owner proof: cards ~190dp).
+    // Clean row (owner, 1.22.27: previous style).
     // Health dot + verdict merge INTO the meta line — one
     // reserved line, always present, so the row height
     // never jumps as Testing… lands on a verdict. Opaque
@@ -2758,21 +2751,14 @@ fun InstalledSourceRow(
                         )
                         .clip(RoundedCornerShape(10.dp))
                         .background(
-                            if (isOurSource) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            }
+                            MaterialTheme.colorScheme.onBackground
+                                .copy(alpha = 0.10f)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         name.take(1).uppercase(),
-                        color = if (isOurSource) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onBackground
-                        },
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontSize = if (isTv) 15.sp else ad.sp(15f),
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -2782,14 +2768,14 @@ fun InstalledSourceRow(
                         .padding(start = 10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Full name, never cut: wraps to
+                        // a second line (owner, 1.22.27).
                         Text(
                             name,
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = if (isTv) 14.5.sp else ad.sp(14.5f),
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text
-                                .style.TextOverflow.Ellipsis,
+                            maxLines = 2,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (isOurSource) {
@@ -3036,7 +3022,7 @@ fun InstalledSourceRow(
         }
     }
     if (isTv) {
-        // ~64dp TV row: text left, compact actions right,
+        // TV row: text left, actions right,
         // name column is the primary stop, Right walks the
         // actions, Left from the name exits (host rule).
         Row(
@@ -3054,7 +3040,7 @@ fun InstalledSourceRow(
             actions()
         }
     } else {
-        // Phone: text + switch line, compact actions under
+        // Phone: text line, actions under
         // it — about half the old card, nothing buried.
         Column(
             modifier = Modifier
