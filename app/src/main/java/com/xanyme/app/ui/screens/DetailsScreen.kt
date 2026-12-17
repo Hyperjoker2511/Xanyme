@@ -5126,7 +5126,6 @@ private fun DetailsFillerTag(insetStart: Boolean = true) {
  * "I am resting here" and "this tab is open" are two different,
  * both-visible facts.
  */
-@Composable
 /** Phone Details tab weight (1.22.21): the long
  *  Recommendations label earns 1.85 of a normal tab;
  *  every other label keeps 1. Pure for tests. */
@@ -5146,6 +5145,7 @@ internal fun phoneDetailsTabFontSp(
     else -> 13f
 }
 
+@Composable
 internal fun DetailsTabButton(
     label: String,
     selected: Boolean,
