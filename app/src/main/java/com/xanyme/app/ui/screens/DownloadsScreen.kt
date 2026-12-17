@@ -47,6 +47,7 @@ import com.xanyme.app.data.LocalEpisode
 import com.xanyme.app.data.LocalPlaybackRequest
 import com.xanyme.app.data.LocalPlaybackStore
 import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.cardGlowShadow
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.tv.LocalTvShellFocus
@@ -314,6 +315,7 @@ private fun TvDownloadRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .cardGlowShadow(RoundedCornerShape(du(10f)))
             .background(TvColors.Surface, RoundedCornerShape(du(10f)))
             .padding(du(12f)),
         verticalAlignment = Alignment.CenterVertically
@@ -539,6 +541,7 @@ private fun DownloadPhoneCard(
     val isDone = item.state == DownloadState.DONE
     Column(
         modifier = Modifier.fillMaxWidth()
+            .cardGlowShadow(RoundedCornerShape(24.dp))
             .clip(RoundedCornerShape(24.dp))
             .background(com.xanyme.app.ui.components.Pack.Card)
             .padding(12.dp)

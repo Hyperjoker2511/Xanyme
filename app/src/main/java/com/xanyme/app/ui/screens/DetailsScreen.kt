@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -250,32 +251,34 @@ internal fun autoPickIndex(failedFlags: List<Boolean>): Int {
 }
 
 /**
- * TV Details body bring-into-view distance (1.22.16 review):
- * the platform pivot (focused child scrolled to 30% of the
- * container, as HomeScreen's HomeBringIntoViewSpec
- * reproduces — that spec is private to HomeScreen, so the
- * pattern is copied locally, not shared) FLOORED by a bottom
- * margin: the focused item's bottom must end at least
- * [bottomMarginPx] above the body viewport's bottom edge.
- *
- * The end spacer + bottom contentPadding only provide the
- * ROOM to scroll the last row clear of the bottom edge /
- * overscan / download select bar; room is not delivery —
- * a spec that is satisfied by "already visible" (or whose
- * pivot target the end of the list cannot reach) rests the
- * focused last row in that zone anyway. This distance
- * always asks for at least the margin, and the spacer /
- * padding room is what lets the list satisfy the ask at
- * the end. Mid-list the pivot already clears the margin,
- * so focus scrolling there is unchanged.
- *
- * A child too tall to satisfy both margins (a Related
- * poster row / recommendation poster under the full
- * header's short viewport) aligns its TOP to
- * [topMarginPx] instead: top visibility wins over a
- * bottom margin that cannot physically be met, rather
- * than scrolling the child's top off-screen chasing it.
- * Pure, so the contract tests can drive it directly.
+ * TV Details body bring-into-view distance: MINIMUM
+ * scroll (1.22.21 reviewer P1). The old pivot dragged
+ * every margin-crossing child to 30% of the container:
+ * Down from the tabs into the body scrolled ~150du in
+ * one step and cut the poster off the top, and Up-back
+ * overshot the same way. Now focus travel scrolls
+ * only enough to satisfy the margin actually crossed:
+ *  - fully visible inside both margins: NO scroll
+ *    (claiming Play on open never cuts the poster);
+ *  - crossing the top margin: scroll up just enough
+ *    to rest the child's top at [topMarginPx];
+ *  - crossing the bottom margin: scroll down just
+ *    enough to rest the child's bottom
+ *    [bottomMarginPx] above the viewport bottom (the
+ *    end spacer + bottom contentPadding provide the
+ *    room for the last row; room is not delivery, so
+ *    the ask is always made);
+ *  - a child too tall for both margins (a Related
+ *    poster row under the full header's short
+ *    viewport) aligns its TOP to [topMarginPx]: top
+ *    visibility wins over a bottom margin that cannot
+ *    physically be met.
+ * Poster-whole on Up-back is NOT this spec's job any
+ * more: focus returning to the actions row scrolls
+ * the list to its top (see the actions item), so the
+ * header poster is whole again exactly when the
+ * viewer is back at Play. Pure, so the contract
+ * tests drive it directly.
  */
 internal fun tvDetailsBringIntoViewDistance(
     offset: Float,
@@ -285,16 +288,19 @@ internal fun tvDetailsBringIntoViewDistance(
     topMarginPx: Float
 ): Float {
     if (containerSize <= 0f || size <= 0f) return 0f
+    if (offset >= topMarginPx &&
+        offset + size <= containerSize - bottomMarginPx
+    ) {
+        return 0f
+    }
     if (size + bottomMarginPx + topMarginPx > containerSize) {
         return offset - topMarginPx
     }
-    val pivotDistance = offset - 0.3f * containerSize
-    val bottomMarginDistance =
+    return if (offset < topMarginPx) {
+        offset - topMarginPx
+    } else {
         (offset + size) - (containerSize - bottomMarginPx)
-    // Never scroll so far that the child's top passes the
-    // top margin (binds only in a very short viewport).
-    return maxOf(pivotDistance, bottomMarginDistance)
-        .coerceAtMost(offset - topMarginPx)
+    }
 }
 
 /** [tvDetailsBringIntoViewDistance] as the body list's spec. */
@@ -354,6 +360,16 @@ fun DetailsScreen(
     // TV Details sheets (1.15.0): the My List status sheet and
     // the Tracking (AniList) sheet, opened from the left pane.
     var statusSheetOpen by remember { mutableStateOf(false) }
+    // When the status sheet opened (1.22.21): the OK press
+    // that opens it must not also click the sheet's
+    // initially-focused row on key-UP — that closed the
+    // sheet instantly with the same status, so the
+    // Watching (4th) button looked dead on TV.
+    var statusSheetOpenedAtMs by remember { mutableStateOf(0L) }
+    fun openStatusSheet() {
+        statusSheetOpenedAtMs = android.os.SystemClock.uptimeMillis()
+        statusSheetOpen = true
+    }
     var trackingSheetOpen by remember { mutableStateOf(false) }
     var watchedEp by remember { mutableStateOf(0) }
     var expanded by remember { mutableStateOf(false) }
@@ -1023,6 +1039,15 @@ fun DetailsScreen(
         scope.launch {
             val entry = db.library().get(mediaId)
             val total = m.episodes
+            // Verified total only (1.22.21): a known AniList
+            // total with NO next episode airing. A stale/
+            // split-cour total with ep 22 already scheduled
+            // must never auto-complete at 21 — COMPLETED
+            // pushed to a tracker inflates progress to the
+            // full total server-side and ticks every episode.
+            val verifiedTotal = total?.takeIf {
+                it > 0 && m.nextAiringEpisode?.episode == null
+            }
             if (watched) {
                 val newWatched = maxOf(watchedEp, n)
                 val base = entry ?: LibraryEntry(
@@ -1037,9 +1062,15 @@ fun DetailsScreen(
                 LibraryStore(db).upsert(
                     base.copy(
                         watchedEpisode = newWatched,
-                        status = if (total != null && total > 0 && newWatched >= total) {
+                        status = if (verifiedTotal != null && newWatched >= verifiedTotal) {
                             "COMPLETED"
-                        } else if (base.status == "PLANNING") {
+                        } else if (base.status == "PLANNING" ||
+                            (base.status == "COMPLETED" &&
+                                total != null && total > 0 &&
+                                newWatched < total)
+                        ) {
+                            // Partial COMPLETED is not
+                            // complete: heal to Watching.
                             "WATCHING"
                         } else {
                             base.status
@@ -1049,7 +1080,7 @@ fun DetailsScreen(
                 )
                 if (entry == null) {
                     inLibrary = true
-                    libraryStatus = if (total != null && total > 0 && newWatched >= total) {
+                    libraryStatus = if (verifiedTotal != null && newWatched >= verifiedTotal) {
                         "COMPLETED"
                     } else {
                         "WATCHING"
@@ -1150,7 +1181,6 @@ fun DetailsScreen(
         val tvTabFocusedIndex = remember { intArrayOf(-1) }
         val tvTabDownJob =
             remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
-        val tvFocusManager = LocalFocusManager.current
         val tvBodyFocused = remember { booleanArrayOf(false) }
         val tvDensity = androidx.compose.ui.platform.LocalDensity.current
         val tvPlayGate = remember { FocusGate() }
@@ -1223,49 +1253,17 @@ fun DetailsScreen(
             // "lands on Ep 1 then jumps to top" class.)
         }
         fun selectTab(i: Int, immediate: Boolean = false) {
+            // 1.22.21 (owner): tabs change on OK/tap only.
+            // Focus landing on a tab highlights it and
+            // nothing else — no debounce, no focus-select.
             tvTabDebounceJob[0]?.cancel()
-            if (i == tab) return
-            if (immediate) {
-                applyTab(i)
-                return
-            }
-            tvTabDebounceJob[0] = scope.launch {
-                kotlinx.coroutines.delay(220)
-                applyTab(i)
-            }
-        }
-        // Down from a tab whose select is still debounced
-        // (reviewer P1: quick Down must select): the old
-        // road let Down move into the OLD tab's body and
-        // the tab row's focus-loss cancelled the pending
-        // switch, so the tab the viewer landed on never
-        // selected. Now Down applies the tab at once,
-        // consumes the press, and moves focus Down into
-        // the NEW body once it has composed — guarded by
-        // the tab still holding focus, so a faster
-        // Up/Left/Right in between is never overridden.
-        // Down from the already-selected tab is untouched
-        // (returns false, ordinary focus search).
-        fun handleTabDown(i: Int): Boolean {
-            if (i == tab) return false
-            selectTab(i, immediate = true)
             tvTabDownJob[0]?.cancel()
-            tvTabDownJob[0] = scope.launch {
-                // Two frames for the new body to compose
-                // and lay out under the tab row.
-                val framed = runCatching {
-                    androidx.compose.runtime.withFrameNanos { }
-                    androidx.compose.runtime.withFrameNanos { }
-                }.isSuccess
-                if (!framed) kotlinx.coroutines.delay(80)
-                if (tvTabFocusedIndex[0] == i) {
-                    runCatching {
-                        tvFocusManager.moveFocus(FocusDirection.Down)
-                    }
-                }
-            }
-            return true
+            applyTab(i)
         }
+        // Down from a tab is ordinary focus travel into
+        // the SELECTED tab's body; it never selects the
+        // focused-but-unselected tab (OK does that).
+        fun handleTabDown(i: Int): Boolean = false
         // The pick write path (the same one the phone Sources
         // tab performs): the in-memory choice and the stored
         // per-anime pick move together.
@@ -1284,6 +1282,11 @@ fun DetailsScreen(
         LaunchedEffect(Unit) {
             if (!tvFocusClaimed) {
                 tvFocusClaimed = true
+                // Open at the very top: poster whole, Play
+                // claimed without scrolling it off (the
+                // bring-into-view spec now asks for no
+                // scroll when Play is already visible).
+                runCatching { tvListState.scrollToItem(0) }
                 // Bounded: a Play gate that never attaches
                 // must not claim minutes later under a
                 // viewer who has already driven elsewhere.
@@ -1345,9 +1348,9 @@ fun DetailsScreen(
                 tvTabDebounceJob[0]?.cancel()
                 tab = 2
                 // Programmatic door: bring the body start
-                // (item 1; header/tabs are item 0) into view
+                // (item 3; header/actions/tabs are 0-2)
                 // so the picker card composes, then claim it.
-                runCatching { tvListState.scrollToItem(1) }
+                runCatching { tvListState.scrollToItem(3) }
                 tvPickerGate.claim(1_500L)
             }
         }
@@ -1356,7 +1359,7 @@ fun DetailsScreen(
         // once it has composed (the two-frame latch).
         LaunchedEffect(tvSelectFocusTick) {
             if (tvSelectFocusTick > 0) {
-                runCatching { tvListState.scrollToItem(1) }
+                runCatching { tvListState.scrollToItem(3) }
                 // The first row's own attach signal, not a
                 // two-frame hope. Bounded so an empty
                 // episode list cannot claim a row that
@@ -1364,15 +1367,15 @@ fun DetailsScreen(
                 tvFirstRowGate.claim(1_500L)
             }
         }
-        // Jump-to-episode scroll in the ONE list: header/
-        // actions/tabs item 0, episodes header/banner at 1,
+        // Jump-to-episode scroll in the ONE list: header
+        // 0, actions 1, tabs 2, episodes header/banner 3,
         // then — multi-range shows only — the jump/search
         // item and the top range rail precede the first row.
         LaunchedEffect(pendingJumpEp, activeChunkIdx) {
             val n = pendingJumpEp ?: return@LaunchedEffect
             val pos = activeChunk.indexOfFirst { it.number == n }
             if (pos >= 0) {
-                val firstRow = 2 + (if (epChunks.size > 1) 2 else 0)
+                val firstRow = 4 + (if (epChunks.size > 1) 2 else 0)
                 runCatching { tvListState.animateScrollToItem(firstRow + pos) }
             }
         }
@@ -1498,6 +1501,10 @@ fun DetailsScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(du(12f))
                 ) {
+                // Header, actions and tabs are SEPARATE
+                // lazy items (1.22.21): one giant item made
+                // focus bring-into-view scroll the whole
+                // block (poster cut) and blocked recycling.
                 item(key = "tv-details-header") {
                 Column(modifier = Modifier.fillMaxWidth()) {
                         // ---- Header (full, at body top) ----
@@ -1618,17 +1625,10 @@ fun DetailsScreen(
                                         modifier = Modifier.padding(top = du(2f))
                                     )
                                 }
-                                cleanSynopsis?.let { synopsis ->
-                                    Text(
-                                        synopsis,
-                                        color = TvColors.Text.copy(alpha = 0.88f),
-                                        fontSize = su(13.5f),
-                                        lineHeight = su(19f),
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth().padding(top = du(8f))
-                                    )
-                                }
+                                // Synopsis lives in the
+                                // Overview tab only (1.22.21:
+                                // it was duplicated here in
+                                // the header AND in Overview).
                                 // Stats card: five stats, hairline
                                 // dividers, one glass surface.
                                 val statCells = listOf(
@@ -1714,10 +1714,41 @@ fun DetailsScreen(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(du(8f)))
-                        // ---- Actions: THREE only ----
+                }
+                }
+                item(key = "tv-details-actions") {
+                        // ---- Actions: FOUR pill buttons ----
+                        // Focus back on the actions row means
+                        // the viewer is back at Play: scroll
+                        // to the very top so the header poster
+                        // is WHOLE again (owner row: Down
+                        // through the body, Up back, poster
+                        // whole). The minimum-scroll
+                        // bring-into-view spec alone rests
+                        // the actions at the top margin with
+                        // the poster still cut above them.
+                        // Only when scrolled; leaving focus
+                        // (Down to tabs/body) cancels the
+                        // animation mid-flight.
+                        var actionsFocused by remember {
+                            mutableStateOf(false)
+                        }
+                        LaunchedEffect(actionsFocused) {
+                            if (actionsFocused &&
+                                (tvListState.firstVisibleItemIndex > 0 ||
+                                    tvListState
+                                        .firstVisibleItemScrollOffset > 0)
+                            ) {
+                                runCatching {
+                                    tvListState.animateScrollToItem(0)
+                                }
+                            }
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth()
+                                .onFocusChanged { state ->
+                                    actionsFocused = state.hasFocus
+                                },
                             horizontalArrangement = Arrangement.spacedBy(du(10f)),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1862,7 +1893,7 @@ fun DetailsScreen(
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(percent = 50))
-                                    .clickable { statusSheetOpen = true }
+                                    .clickable { openStatusSheet() }
                                     .padding(horizontal = du(16f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
@@ -1879,8 +1910,10 @@ fun DetailsScreen(
                                 Text("▾", color = TvColors.Text, fontSize = su(10f))
                             }
                         }
-                        Spacer(modifier = Modifier.height(du(12f)))
-                    // ---- Tabs (focus selects, debounced) ----
+                }
+                item(key = "tv-details-tabs") {
+                    // ---- Tabs (OK/tap selects; focus only
+                    // highlights — 1.22.21 owner rule) ----
                     Column(
                         modifier = Modifier.onFocusChanged { state ->
                             // Focus left the tab row (Down into
@@ -1912,7 +1945,7 @@ fun DetailsScreen(
                                 TvDetailsTab("Related", tab == 3, Modifier.weight(1f), onImmediateSelect = { selectTab(3, immediate = true) }, onDownKey = { handleTabDown(3) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 3 else if (tvTabFocusedIndex[0] == 3) tvTabFocusedIndex[0] = -1 }) { selectTab(3) }
                             }
                             if (recommendationList.isNotEmpty()) {
-                                TvDetailsTab("Recommendations", tab == 4, Modifier.weight(1f), onImmediateSelect = { selectTab(4, immediate = true) }, onDownKey = { handleTabDown(4) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 4 else if (tvTabFocusedIndex[0] == 4) tvTabFocusedIndex[0] = -1 }) { selectTab(4) }
+                                TvDetailsTab("Recommendations", tab == 4, Modifier.weight(1.45f), onImmediateSelect = { selectTab(4, immediate = true) }, onDownKey = { handleTabDown(4) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 4 else if (tvTabFocusedIndex[0] == 4) tvTabFocusedIndex[0] = -1 }) { selectTab(4) }
                             }
                         }
                         Box(
@@ -1923,7 +1956,6 @@ fun DetailsScreen(
                                 .background(TvColors.Text.copy(alpha = 0.10f))
                         )
                     }
-                }
                 }
                 // ---- Overview ----
                 if (tab == 0) {
@@ -2015,65 +2047,9 @@ fun DetailsScreen(
                             )
                         }
                     }
-                    // Recommendations (1.17.7): AniList's
-                    // per-anime picks in rating order; a tap
-                    // opens that anime's Details. Hidden
-                    // entirely when AniList has none.
-                    if (recommendationList.isNotEmpty()) {
-                        item {
-                            TvDetailsSectionLabel("Recommendations")
-                        }
-                        item {
-                            // Horizontal row: platform bring-into-view spec,
-                            // not the body margin spec (see above).
-                            CompositionLocalProvider(
-                                LocalBringIntoViewSpec provides platformBringIntoViewSpec
-                            ) {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(du(10f)),
-                                modifier = Modifier.padding(top = du(2f))
-                            ) {
-                                items(recommendationList) { rec ->
-                                    Column(
-                                        modifier = Modifier.width(du(96f))
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(width = du(96f), height = du(136f))
-                                                .clip(RoundedCornerShape(du(8f)))
-                                                .background(TvColors.Surface2)
-                                                .tvBoxFocus(RoundedCornerShape(du(8f)))
-                                                .clickable { onOpenDetails(rec.id) }
-                                        ) {
-                                            if (!rec.coverUrl().isNullOrBlank()) {
-                                                AsyncImage(
-                                                    model = coil.request.ImageRequest.Builder(
-                                                        androidx.compose.ui.platform.LocalContext.current
-                                                    ).data(rec.coverUrl()).size(354, 501)
-                                                        .precision(coil.size.Precision.EXACT)
-                                                        .memoryCacheKey("${rec.coverUrl()}@354x501")
-                                                        .crossfade(false).build(),
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            rec.titleText(),
-                                            color = TvColors.Text,
-                                            fontSize = su(12f),
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = du(5f))
-                                        )
-                                    }
-                                }
-                            }
-                            }
-                        }
-                    }
+                    // Recommendations live in their own
+                    // tab only (1.22.21: they were duplicated
+                    // here in Overview AND in the tab).
                 }
                 // ---- Episodes ----
                 if (tab == 1) {
@@ -2736,14 +2712,14 @@ fun DetailsScreen(
                                             .widthIn(max = du(92f))
                                             .fillMaxWidth()
                                             .aspectRatio(2f / 3f)
-                                            .clip(RoundedCornerShape(du(8f)))
-                                            .background(TvColors.Surface2)
                                             .tvFloatFocus(
                                                 glowColor = com.xanyme.app
                                                     .ui.theme.heroAccentColor(
                                                         node.coverImage?.color
                                                     )
                                             )
+                                            .clip(RoundedCornerShape(du(8f)))
+                                            .background(TvColors.Surface2)
                                             .clickable { onOpenDetails(node.id) }
                                     ) {
                                         AsyncImage(
@@ -2813,13 +2789,15 @@ fun DetailsScreen(
                                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                                     Box(
                                         modifier = Modifier.widthIn(max = du(92f)).fillMaxWidth().aspectRatio(2f / 3f)
-                                            .clip(RoundedCornerShape(du(12f))).background(TvColors.Surface2)
                                             .tvFloatFocus(
                                                 glowColor = com.xanyme.app
                                                     .ui.theme.heroAccentColor(
                                                         rec.coverImage?.color
                                                     )
-                                            ).clickable { onOpenDetails(rec.id) }
+                                            )
+                                            .clip(RoundedCornerShape(du(12f)))
+                                            .background(TvColors.Surface2)
+                                            .clickable { onOpenDetails(rec.id) }
                                     ) {
                                         if (!rec.coverUrl().isNullOrBlank()) {
                                             AsyncImage(
@@ -3327,7 +3305,7 @@ fun DetailsScreen(
                     // Watch / Completed / On Hold /
                     // Rewatching / Dropped / Remove — and
                     // the label names the current status.
-                    onClick = { statusSheetOpen = true },
+                    onClick = { openStatusSheet() },
                     shape = RoundedCornerShape(28.dp),
                     modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
@@ -3447,14 +3425,24 @@ fun DetailsScreen(
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    DetailsTabButton("Overview", tab == 0, isTv, Modifier.weight(1f)) { tab = 0 }
-                    DetailsTabButton("Episodes", tab == 1, isTv, Modifier.weight(1f)) { tab = 1 }
-                    DetailsTabButton("Sources", tab == 2, isTv, Modifier.weight(1f)) { tab = 2 }
+                    // Phone tab fit (1.22.21 reviewer P1):
+                    // Recommendations gets 1.85 weight (the
+                    // TV tab's 1.45 is not enough at phone
+                    // width) and, with all five tabs up,
+                    // every label compacts a step — equal
+                    // weights cut "Recommendations" and
+                    // squeezed the rest. Weights/font are
+                    // the pure phoneDetailsTab* helpers.
+                    val phoneTabsCompact = hasRelated &&
+                        recommendationList.isNotEmpty()
+                    DetailsTabButton("Overview", tab == 0, isTv, Modifier.weight(phoneDetailsTabWeight("Overview")), compact = phoneTabsCompact) { tab = 0 }
+                    DetailsTabButton("Episodes", tab == 1, isTv, Modifier.weight(phoneDetailsTabWeight("Episodes")), compact = phoneTabsCompact) { tab = 1 }
+                    DetailsTabButton("Sources", tab == 2, isTv, Modifier.weight(phoneDetailsTabWeight("Sources")), compact = phoneTabsCompact) { tab = 2 }
                     if (hasRelated) {
-                        DetailsTabButton("Related", tab == 3, isTv, Modifier.weight(1f)) { tab = 3 }
+                        DetailsTabButton("Related", tab == 3, isTv, Modifier.weight(phoneDetailsTabWeight("Related")), compact = phoneTabsCompact) { tab = 3 }
                     }
                     if (recommendationList.isNotEmpty()) {
-                        DetailsTabButton("Recommendations", tab == 4, isTv, Modifier.weight(1f)) { tab = 4 }
+                        DetailsTabButton("Recommendations", tab == 4, isTv, Modifier.weight(phoneDetailsTabWeight("Recommendations")), compact = phoneTabsCompact) { tab = 4 }
                     }
                 }
             }
@@ -3548,43 +3536,44 @@ fun DetailsScreen(
                 }
             }
         }
-        // Recommendations (1.17.7): AniList's per-anime picks
-        // in rating order as poster cards; a tap opens that
-        // anime's Details. Hidden entirely when empty.
-        if (recommendationList.isNotEmpty()) {
-            item {
-                DetailsSectionTitle(
-                    "Recommendations",
-                    isTv,
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
-                )
-            }
-            item {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(recommendationList) { rec ->
-                        com.xanyme.app.ui.components.PosterCard(
-                            media = rec,
-                            width = 110.dp,
-                            height = 165.dp,
-                            isTv = isTv,
-                            onClick = { onOpenDetails(rec.id) }
-                        )
-                    }
-                }
-            }
-        }
+        // Recommendations: own tab only (1.22.21 dedupe,
+        // same as TV; phone design otherwise untouched).
         }
         if (tab == 4 && recommendationList.isNotEmpty()) {
             item {
                 DetailsSectionTitle("Recommendations", isTv, modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp))
             }
             items(recommendationList.chunked(3), key = { row -> "phonerec-${row.first().id}" }) { rowRecs ->
-                Row(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for (rec in rowRecs) {
-                        com.xanyme.app.ui.components.PosterCard(media = rec, width = 110.dp, height = 165.dp, isTv = isTv, onClick = { onOpenDetails(rec.id) })
+                // Glow room (1.22.21 P2), as Related above.
+                val recGlow =
+                    com.xanyme.app.ui.theme.AppearanceStore.cardGlow
+                val recSpacing = if (recGlow) 18.dp else 12.dp
+                // Derived grid width (reviewer P1): the old
+                // fixed 110.dp cards overflowed/clipped on
+                // narrow phones (3x110 + spacing + sidePad
+                // past the screen) and left a dead gap on
+                // wide ones. Card width falls out of the
+                // width actually available inside sidePad:
+                // three cards + two gaps fill the row
+                // exactly at any phone width; height keeps
+                // the 2:3 poster ratio. A short last row
+                // keeps the same card size, left-aligned.
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(
+                        start = sidePad, end = sidePad,
+                        top = if (recGlow) 12.dp else 0.dp,
+                        bottom = if (recGlow) 20.dp else 12.dp
+                    )
+                ) {
+                    val recCardWidth =
+                        (maxWidth - recSpacing * 2) / 3
+                    Row(
+                        horizontalArrangement =
+                            Arrangement.spacedBy(recSpacing)
+                    ) {
+                        for (rec in rowRecs) {
+                            com.xanyme.app.ui.components.PosterCard(media = rec, width = recCardWidth, height = recCardWidth * 1.5f, isTv = isTv, onClick = { onOpenDetails(rec.id) })
+                        }
                     }
                 }
             }
@@ -4306,9 +4295,25 @@ fun DetailsScreen(
                 )
             }
             item {
+                // Glow room (1.22.21 P2): the poster glow
+                // shadow was clipped by the row's bounds
+                // (no top/bottom/end padding). Content
+                // padding gives it room on every side
+                // when glow is on; off is the shipped
+                // layout exactly.
+                val relatedGlow =
+                    com.xanyme.app.ui.theme.AppearanceStore.cardGlow
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = Modifier.fillMaxWidth().detailsSheet(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        start = sidePad,
+                        end = sidePad,
+                        top = if (relatedGlow) 18.dp else 0.dp,
+                        bottom = if (relatedGlow) 18.dp else 0.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(
+                        if (relatedGlow) 18.dp else 14.dp
+                    )
                 ) {
                     itemsIndexed(related, key = { i, it -> "rel-${it.second.id}-$i" }) { _, (edge, node) ->
                         Column {
@@ -4450,6 +4455,15 @@ fun DetailsScreen(
                                 .background(if (isCurrent) SurfaceVariantDark else Color.Transparent)
                                 .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                                 .clickable {
+                                    // Ignore the opening
+                                    // press's key-up (TV) —
+                                    // see statusSheetOpenedAtMs.
+                                    if (isTv && android.os.SystemClock
+                                            .uptimeMillis() -
+                                        statusSheetOpenedAtMs < 400L
+                                    ) {
+                                        return@clickable
+                                    }
                                     statusSheetOpen = false
                                     setLibraryStatus(value)
                                 }
@@ -5113,11 +5127,31 @@ private fun DetailsFillerTag(insetStart: Boolean = true) {
  * both-visible facts.
  */
 @Composable
+/** Phone Details tab weight (1.22.21): the long
+ *  Recommendations label earns 1.85 of a normal tab;
+ *  every other label keeps 1. Pure for tests. */
+internal fun phoneDetailsTabWeight(label: String): Float =
+    if (label.length > 12) 1.85f else 1f
+
+/** Phone Details tab font size in sp (1.22.21): the
+ *  long label 10, normal labels 13, compacting to
+ *  11.5 when all five tabs share the phone width.
+ *  Pure for tests. */
+internal fun phoneDetailsTabFontSp(
+    label: String,
+    compact: Boolean
+): Float = when {
+    label.length > 12 -> 10f
+    compact -> 11.5f
+    else -> 13f
+}
+
 internal fun DetailsTabButton(
     label: String,
     selected: Boolean,
     isTv: Boolean,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(22.dp)
@@ -5141,8 +5175,9 @@ internal fun DetailsTabButton(
             .clip(shape)
             .background(bg)
             .onFocusChanged { state ->
+                // OK/tap only (1.22.21): focus highlights,
+                // it never switches the page by itself.
                 focused = state.isFocused
-                if (isTv && state.isFocused) onClick()
             }
             .clickable { onClick() }
             .then(
@@ -5164,7 +5199,14 @@ internal fun DetailsTabButton(
                 if (isTv) MaterialTheme.colorScheme.onPrimary else com.xanyme.app.ui.components.Pack.Text
             } else if (isTv) TvColors.Text
             else com.xanyme.app.ui.components.Pack.Muted,
-            fontSize = if (isTv) 17.sp else 13.sp,
+            fontSize = if (isTv) {
+                if (label.length > 12) 13.sp else 17.sp
+            } else {
+                phoneDetailsTabFontSp(label, compact).sp
+            },
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Bold
         )
     }
@@ -6025,9 +6067,11 @@ private fun TvDetailsTab(
             .background(bg)
             .tvPillFocus()
             .onFocusChanged { state ->
+                // 1.22.21 (owner): focus only HIGHLIGHTS the
+                // tab — the page changes on OK/tap only,
+                // never by navigating across the row.
                 focused = state.isFocused
                 onFocusedChanged(state.isFocused)
-                if (state.isFocused) onSelect()
             }
             .onPreviewKeyEvent { event ->
                 if (event.key == Key.DirectionDown) {
@@ -6044,7 +6088,7 @@ private fun TvDetailsTab(
                 }
             }
             .clickable { (onImmediateSelect ?: onSelect)() }
-            .padding(horizontal = du(16f), vertical = du(10f)),
+            .padding(horizontal = du(6f), vertical = du(10f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -6056,8 +6100,11 @@ private fun TvDetailsTab(
             } else {
                 TvColors.Secondary
             },
-            fontSize = su(16f),
+            // Long labels (Recommendations) shrink to fit
+            // their segment instead of cutting (owner).
+            fontSize = if (label.length > 12) su(12.5f) else su(15f),
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )

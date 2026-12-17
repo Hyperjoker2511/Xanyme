@@ -716,22 +716,23 @@ fun XanymeApp(db: AppDatabase) {
                 }
             }
             Box(
-                modifier = Modifier.fillMaxSize().then(
-                    if (tvRouteIn.value < 1f) {
-                        Modifier.graphicsLayer {
-                            val v = tvRouteIn.value
-                            // Alpha floor: autofocus claims
-                            // land inside; focus ring must
-                            // never be invisible (review P1).
-                            alpha = (0.35f + 0.65f * v).coerceIn(0f, 1f)
-                            translationY = (1f - v) * 36f
-                            scaleX = 0.985f + 0.015f * v
-                            scaleY = 0.985f + 0.015f * v
-                        }
-                    } else {
-                        Modifier
-                    }
-                )
+                // Deferred layer read (1.22.21 nav round):
+                // tvRouteIn is read inside graphicsLayer,
+                // never in composition — the old shape
+                // recomposed the whole incoming page on
+                // every transition frame, churning the
+                // very tree the entry claim was landing
+                // focus in. At rest v=1 is the identity.
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    val v = tvRouteIn.value
+                    // Alpha floor: autofocus claims land
+                    // inside; focus ring must never be
+                    // invisible (review P1).
+                    alpha = (0.35f + 0.65f * v).coerceIn(0f, 1f)
+                    translationY = (1f - v) * 36f
+                    scaleX = 0.985f + 0.015f * v
+                    scaleY = 0.985f + 0.015f * v
+                }
             ) {
             NavHost(navController = navController, startDestination = "home") {
                 composable(

@@ -364,7 +364,12 @@ fun SourceDetailsScreen(
                 resolvedId = id
             }
             val entry = db.library().get(id)
-            val total = episodes.size.takeIf { it > 0 }
+            // Source episode count is the AIRED count, not a
+            // verified total (1.22.21): marking the latest
+            // aired episode must never auto-complete the
+            // show — a pushed COMPLETED inflates tracker
+            // progress to the full total and ticks all.
+            val total: Int? = null
             if (watched) {
                 val newWatched = maxOf(watchedEp, epNum)
                 val base = entry ?: LibraryEntry(
@@ -381,7 +386,10 @@ fun SourceDetailsScreen(
                         watchedEpisode = newWatched,
                         status = if (total != null && newWatched >= total) {
                             "COMPLETED"
-                        } else if (base.status == "PLANNING") {
+                        } else if (base.status == "PLANNING" ||
+                            (base.status == "COMPLETED" &&
+                                (base.totalEpisodes ?: 0) > newWatched)
+                        ) {
                             "WATCHING"
                         } else {
                             base.status

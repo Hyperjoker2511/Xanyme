@@ -143,6 +143,13 @@ fun TvShell(
     // Every route change mints a fresh entry token (the
     // showing page's claim runs under it) and leaves a
     // deduped destination witness in Diagnostics.
+    // Route is truth, published after every composition
+    // (idempotent, no token) so host registrations and
+    // claims never lag an effect order; the token mint
+    // rides the route-change effect below.
+    SideEffect {
+        coordinator.noteCurrentRoute(currentRoute)
+    }
     LaunchedEffect(currentRoute) {
         coordinator.onRouteChanged(currentRoute)
         coordinator.probeDeduped(
@@ -168,43 +175,46 @@ fun TvShell(
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().background(TvColors.Bg)
             .onPreviewKeyEvent { event ->
-                // Event-driven focus recovery (idle/time
-                // degradation): a D-pad/Centre press on a
-                // tab route while focus is NOWHERE — page
-                // witness false, rail witness false, no
-                // overlay, entry token settled — recovers
-                // immediately instead of waiting for the
-                // host watchdog's next tick. Observed only,
+                // Event-driven focus recovery (1.22.21
+                // root-cause round): a D-pad/Centre press
+                // on a tab route while focus is NOWHERE —
+                // neither page nor rail holds it — mints
+                // a RESTORE entry immediately. No settled/
+                // token-age/overlay gates: those sticky
+                // witnesses were the trap (one stuck flag
+                // blocked every recovery road). A claim
+                // already in flight IS the recovery, so
+                // the pure decision stands down then; a
+                // dialog-window overlay never delivers
+                // its keys here, and a same-window
+                // overlay's claim stands down inside the
+                // host until it closes. Observed only,
                 // never consumed: the press that finds
-                // focus restored acts on the restored place
-                // from the next press. Sheets inside the
-                // page host keep the page witness true;
-                // dialog windows never reach this preview.
-                if (event.type == KeyEventType.KeyDown &&
-                    isTabRoute
-                ) {
+                // focus restored acts from the next press,
+                // and the focus ring appearing is the
+                // feedback. Idle focus death is caught
+                // here on the next press — no watchdog.
+                if (event.type == KeyEventType.KeyDown) {
                     when (event.key) {
                         Key.DirectionUp, Key.DirectionDown,
                         Key.DirectionLeft, Key.DirectionRight,
                         Key.DirectionCenter, Key.Enter -> {
-                            coordinator.noteKeyInput()
-                            val settled =
-                                coordinator.claimDeliveredFor(
-                                    currentRoute,
-                                    coordinator.entryToken
-                                ) || coordinator
-                                    .wasCancelledByUserRailInput(
-                                        coordinator.entryToken
-                                    ) || android.os.SystemClock
-                                    .uptimeMillis() -
-                                    coordinator.tokenMintedAtMs >
-                                    2_500L
-                            if (settled &&
-                                !coordinator.railFocused &&
-                                !coordinator.activePageHasFocus &&
-                                !coordinator.overlayOpen &&
-                                coordinator.activeRoute ==
-                                currentRoute
+                            if (tvShouldRecoverFocus(
+                                    isTabRoute = isTabRoute,
+                                    railFocused =
+                                        coordinator.railFocused,
+                                    pageFocused =
+                                        coordinator.activePageHasFocus,
+                                    hostRegisteredForRoute =
+                                        coordinator
+                                            .hostRegisteredFor(
+                                                currentRoute
+                                            ),
+                                    claimInFlight =
+                                        coordinator.claimInFlight(
+                                            currentRoute
+                                        )
+                                )
                             ) {
                                 coordinator.probeDeduped(
                                     "claim:$currentRoute:key-recovery",

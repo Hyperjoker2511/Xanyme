@@ -550,12 +550,20 @@ fun LibraryScreen(
         }
         var syncing by remember { mutableStateOf(false) }
         var syncNote by remember { mutableStateOf<String?>(null) }
+        // Glow room (1.22.21 P2): card glow shadows were
+        // clipped/overdrawn by neighbouring items at the
+        // shipped 12dp spacing. Glow on widens the item
+        // spacing; off is the shipped layout exactly.
+        val libraryGlow =
+            com.xanyme.app.ui.theme.AppearanceStore.cardGlow
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = sidePad, end = sidePad, bottom = 130.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(
+                if (libraryGlow) 20.dp else 12.dp
+            )
         ) {
             item {
                 com.xanyme.app.ui.components.MobileHeader(
@@ -708,10 +716,11 @@ fun LibraryScreen(
                     key = { i, _ -> "libgrid-$i" }
                 ) { _, rowEntries ->
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val cellW = (maxWidth - 12.dp * (phoneGridCols - 1)) / phoneGridCols
+                        val gridGap = if (libraryGlow) 18.dp else 12.dp
+                        val cellW = (maxWidth - gridGap * (phoneGridCols - 1)) / phoneGridCols
                         Row(
                             horizontalArrangement =
-                                Arrangement.spacedBy(12.dp)
+                                Arrangement.spacedBy(gridGap)
                         ) {
                             rowEntries.forEach { e ->
                                 PosterCard(
@@ -750,13 +759,13 @@ fun LibraryScreen(
                             if (com.xanyme.app.ui.theme.AppearanceStore.cardGlow) {
                                 val glow = com.xanyme.app.ui.theme.AccentStore.current.color
                                 Modifier.shadow(
-                                    elevation = 12.dp,
+                                    elevation = 18.dp,
                                     shape = RoundedCornerShape(
                                         com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp
                                     ),
                                     clip = false,
-                                    ambientColor = glow.copy(alpha = 0.45f),
-                                    spotColor = glow.copy(alpha = 0.45f)
+                                    ambientColor = glow.copy(alpha = 0.70f),
+                                    spotColor = glow.copy(alpha = 0.70f)
                                 )
                             } else Modifier
                         )
@@ -1178,12 +1187,23 @@ private fun TvLibraryContent(
         if (com.xanyme.app.ui.theme.AppearanceStore.libraryView ==
             "list"
         ) {
+            // Glow room (1.22.21 P2): the focused row's
+            // glow was clipped at the list edges (no
+            // start/end padding, 10du spacing). Glow on
+            // pads every side; off is shipped exactly.
+            val tvListGlow =
+                com.xanyme.app.ui.theme.AppearanceStore.cardGlow
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    top = du(12f), bottom = du(40f)
+                    start = if (tvListGlow) du(14f) else du(0f),
+                    top = if (tvListGlow) du(20f) else du(12f),
+                    end = if (tvListGlow) du(14f) else du(0f),
+                    bottom = du(40f)
                 ),
-                verticalArrangement = Arrangement.spacedBy(du(10f))
+                verticalArrangement = Arrangement.spacedBy(
+                    if (tvListGlow) du(18f) else du(10f)
+                )
             ) {
                 items(entries, key = { e -> e.mediaId }) { e ->
                     val cellGate = remember(e.mediaId) { FocusGate() }
@@ -1321,11 +1341,22 @@ private fun TvLibraryContent(
             val scale = LocalTvScale.current
             val gridWidthU = maxWidth.value / scale
             val columns = tvGridColumns(posterSizeSettingCount(context), gridWidthU)
-            val cellWidthU = (gridWidthU - (columns - 1) * 18f) / columns
+            // Glow room (1.22.21 P2): edge cells' focused
+            // glow was clipped by the grid viewport (zero
+            // start/end padding). Glow on pads the grid
+            // and the cell width accounts for it; off is
+            // the shipped geometry exactly.
+            val tvGridGlow =
+                com.xanyme.app.ui.theme.AppearanceStore.cardGlow
+            val gridPadU = if (tvGridGlow) 14f else 0f
+            val cellWidthU = (gridWidthU - gridPadU * 2f -
+                (columns - 1) * 18f) / columns
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 contentPadding = PaddingValues(
-                    start = du(0f), top = du(12f), end = du(0f), bottom = du(40f)
+                    start = du(gridPadU),
+                    top = if (tvGridGlow) du(20f) else du(12f),
+                    end = du(gridPadU), bottom = du(40f)
                 ),
                 horizontalArrangement = Arrangement.spacedBy(du(18f)),
                 verticalArrangement = Arrangement.spacedBy(du(22f)),

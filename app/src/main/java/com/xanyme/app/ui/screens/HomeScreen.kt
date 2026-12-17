@@ -4007,14 +4007,18 @@ private fun TvPosterCard(
         Box(
             modifier = Modifier
                 .size(du(w), du(h))
-                .clip(artShape)
-                .background(TvColors.Surface2)
                 .focusGate(focusTarget)
+                // Glow order (1.22.21): tvFloatFocus's shadow
+                // must sit OUTSIDE the clip — clip-first
+                // clipped the glow to the card bounds and it
+                // never showed.
                 .tvFloatFocus(
                     1.06f, artShape,
                     glowColor = com.xanyme.app.ui.theme
                         .heroAccentColor(media.coverImage?.color)
                 )
+                .clip(artShape)
+                .background(TvColors.Surface2)
                 .focusLink(
                     upTarget = upTarget,
                     leftTarget = leftTarget,
@@ -4331,14 +4335,18 @@ private fun TvContinueWatchingCard(
         Box(
             modifier = Modifier
                 .size(du(TvHomeSpec.CW_W), du(TvHomeSpec.CW_H))
-                .clip(artShape)
-                .background(TvColors.Surface2)
                 .focusGate(focusTarget)
+                // Glow order (1.22.21): tvFloatFocus's shadow
+                // must sit OUTSIDE the clip — clip-first
+                // clipped the glow to the card bounds and it
+                // never showed.
                 .tvFloatFocus(
                     1.05f, artShape,
                     glowColor = com.xanyme.app.ui.theme
                         .heroAccentColor(media.coverImage?.color)
                 )
+                .clip(artShape)
+                .background(TvColors.Surface2)
                 .focusLink(
                     upTarget = upTarget,
                     leftTarget = leftTarget,
@@ -5416,7 +5424,10 @@ fun ContinueWatchingRow(
         androidx.compose.foundation.lazy.LazyRow(
             state = rowState,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = sidePad, end = sidePad,
+                top = 16.dp, bottom = 16.dp
+            )
         ) {
             itemsIndexed(items, key = { i, it -> "cw2-${it.first.id}-$i" }) { _, (m, p) ->
                 val cwScale = PosterSizeSetting.scaleFactor(
@@ -5440,10 +5451,10 @@ fun ContinueWatchingRow(
                                     val glow = com.xanyme.app.ui.theme
                                         .heroAccentColor(m.coverImage?.color)
                                     Modifier.shadow(
-                                        elevation = 14.dp, shape = cwShape,
+                                        elevation = 20.dp, shape = cwShape,
                                         clip = false,
-                                        ambientColor = glow.copy(alpha = 0.50f),
-                                        spotColor = glow.copy(alpha = 0.50f)
+                                        ambientColor = glow.copy(alpha = 0.75f),
+                                        spotColor = glow.copy(alpha = 0.75f)
                                     )
                                 } else Modifier
                             )
@@ -5601,7 +5612,10 @@ fun HomeRow(
         androidx.compose.foundation.lazy.LazyRow(
             state = rowState,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = sidePad, end = sidePad)
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = sidePad, end = sidePad,
+                top = 16.dp, bottom = 16.dp
+            )
         ) {
             itemsIndexed(items, key = { i, it -> "row-${it.id}-$i" }) { _, m ->
                 PosterCard(

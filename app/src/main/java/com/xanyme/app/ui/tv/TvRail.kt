@@ -10,11 +10,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,7 +29,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,19 +36,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.navGlass
 import androidx.compose.ui.graphics.Color
@@ -149,17 +144,18 @@ internal object TvRailSpec {
  * cards). One settings door: the gear.
  *
  * 1.17.4 (owner ruling): the FOCUSED item EXPANDS into
- * a white pill carrying its word — "Home", "Search",
+ * a pill carrying its word — "Home", "Search",
  * every item the same — so the viewer can read where
  * they are instead of guessing at icons. The expansion
  * is the item's own focus state and nothing else: the
  * moment focus leaves the rail for the page, no item is
  * focused, every pill settles back and the bar returns
  * to its slim icons-only width on the same calm spring.
- * No lingering expanded bar over content, ever. The
- * CURRENT route's tile at rest is the white circle (the
- * mockup's selected state), as before; a focused tile
- * takes the white treatment too (as the pill).
+ * No lingering expanded bar over content, ever.
+ * Selected is the CURRENT route only and rests on the
+ * accent fill; a focused door that is not current is a
+ * translucent wash with the focus ring and its label,
+ * so where-you-are and what-is-chosen never blur.
  *
  * Focus movement (1.17.7): the item-to-item Up/Down
  * focusProperties links this bar used to carry are
@@ -204,68 +200,69 @@ fun TvRail(
     hazeState: dev.chrisbanes.haze.HazeState? = null
 ) {
     val barShape = RoundedCornerShape(du(TvRailSpec.BAR_RADIUS))
-    // canFocus inputs (see RailItem): read in composition
-    // so opening/closing the rail or an overlay recomposes
-    // every item's focus candidacy before the next key.
-    val railOpen = coordinator.railOpen
-    val overlayOpen = coordinator.overlayOpen
-    DisposableEffect(coordinator) {
-        onDispose { coordinator.noteRailDisposed() }
-    }
-    // Centre/OK on a door, explicit: same page enters it
-    // (Home fresh to hero/top, every other page restore);
-    // another page navigates (Home armed fresh so its
-    // arrival claim lands hero/top, not the deep row).
-    fun handleCentre(item: TvRailItem) {
-        if (item.route == currentRoute) {
-            coordinator.probeDeduped(
-                "rail:reselect:${item.route}", "Rail",
-                "Rail: ${item.label} pressed again — entering the page",
-                "The viewer pressed the rail item of the page " +
-                    "already showing (${item.route}); entering " +
-                    if (item.route == "home") {
-                        "fresh at the hero/top (OK Home rule)."
-                    } else {
-                        "at the same place (restore)."
-                    }
-            )
-            coordinator.requestEnter(
-                item.route,
-                if (item.route == "home") {
-                    TvEnterIntent.FRESH_TOP
+    // No canFocus gating (1.22.21 root-cause round): the
+    // doors are always focusable, every rail key is
+    // explicit (TvNavLogic), and the page host's exit
+    // intercepts boundary directions — so no remembered
+    // open/overlay flag can stick and trap the viewer
+    // off the rail, and content focus never jumps here.
+    // Every rail key, explicit and decided by the pure
+    // state machine (TvNavLogic): Up/Down focus the
+    // neighbouring door by name, Left stays, Right
+    // enters the showing page at the same place,
+    // Centre enters the showing page (Home fresh to
+    // hero/top, others restore) or navigates to the
+    // focused door (Home armed fresh). No geometric
+    // search ever leaves the rail.
+    fun handleKey(index: Int, key: TvRailKey) {
+        val item = TV_RAIL_ITEMS[index]
+        when (val action = tvRailAction(
+            routes = TV_RAIL_ITEMS.map { it.route },
+            currentRoute = currentRoute,
+            focusedIndex = index,
+            key = key
+        )) {
+            is TvRailAction.FocusRail ->
+                coordinator.railGateAt(action.index)
+                    .tryRequestFocus()
+            TvRailAction.Stay -> Unit
+            is TvRailAction.EnterPage -> {
+                coordinator.probeDeduped(
+                    "rail:enter:${action.route}:${action.intent}",
+                    "Rail",
+                    "Rail: entering ${action.route} " +
+                        "(${action.intent})",
+                    "Explicit ${key.name} on the ${item.label} " +
+                        "door while $currentRoute shows; " +
+                        "entry token minted for the actual " +
+                        "current route and its host tried " +
+                        "same-frame (no stale door)."
+                )
+                if (key == TvRailKey.RIGHT) {
+                    coordinator.enterActivePageFromRail(
+                        action.route
+                    )
                 } else {
-                    TvEnterIntent.RESTORE
+                    coordinator.requestEnter(
+                        action.route, action.intent
+                    )
+                    coordinator.tryEnterActivePage(action.route)
                 }
-            )
-            coordinator.tryEnterActivePage()
-        } else {
-            coordinator.probeDeduped(
-                "rail:click:${item.route}", "Rail",
-                "Rail: ${item.label} pressed",
-                "The viewer pressed the ${item.label} rail item " +
-                    "on the $currentRoute page; navigating to " +
-                    "${item.route}."
-            )
-            if (item.route == "home") {
-                coordinator.armFreshTop("home")
             }
-            coordinator.beginTabNavigation()
-            onNavigate(item.route)
+            is TvRailAction.Navigate -> {
+                coordinator.probeDeduped(
+                    "rail:click:${action.route}", "Rail",
+                    "Rail: ${item.label} pressed",
+                    "The viewer pressed the ${item.label} " +
+                        "rail item on the $currentRoute page; " +
+                        "navigating to ${action.route}."
+                )
+                if (action.armFreshTop) {
+                    coordinator.armFreshTop(action.route)
+                }
+                onNavigate(action.route)
+            }
         }
-    }
-    // Right from the rail, explicit KeyDown: restore the
-    // showing page's same row/item. The coordinator mints
-    // a restore token (registration-race + detached-gate
-    // guard) and tries the host same-frame; geometry and
-    // the focusProperties link are only backstops now.
-    fun handleRight() {
-        coordinator.probeDeduped(
-            "rail:right:$currentRoute", "Rail",
-            "Rail: Right — entering $currentRoute at the same place",
-            "Explicit Right KeyDown on the rail; restore " +
-                "entry token minted and the active host tried."
-        )
-        coordinator.enterActivePageFromRail()
     }
     Box(
         modifier = modifier
@@ -288,266 +285,217 @@ fun TvRail(
             // fill the owner could not see any frost in.
             // High TVs get real backdrop blur, the 2 GB box
             // light frosted translucency — visibly lighter,
-            // brighter border, top highlight. The focused/
-            // selected pill stays solid white + black text
-            // over the glass.
+            // brighter border, top highlight. The selected
+            // (current-route) pill rests on the accent over
+            // the glass; focus adds ring + label (below).
             .navGlass(glassTier, hazeState, barShape),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
-            modifier = Modifier
-                .onPreviewKeyEvent { event ->
-                    // The viewer's own rail input (1.17.10):
-                    // driving the bar (Up/Down/Left) stands the
-                    // current token's pending entry claim down
-                    // — the claim never fights the viewer for
-                    // focus. Observed only, never consumed.
-                    // 1.22.15: Right and Centre/Enter do NOT
-                    // cancel — they ARE entering the page (Right
-                    // is wired to the host; Centre re-selects
-                    // or navigates, minting its own token), and
-                    // cancelling on Right killed the very claim
-                    // that would have restored a deep row after
-                    // the host enter stayed for its scroll
-                    // (row 129: Right returned to the row above).
-                    if (event.type == KeyEventType.KeyDown) {
-                        when (event.key) {
-                            Key.DirectionUp, Key.DirectionDown,
-                            Key.DirectionLeft ->
-                                coordinator.markUserRailInput()
-                            else -> Unit
-                        }
-                    }
-                    false
-                }
-                .padding(
-                    horizontal = du(TvRailSpec.BAR_PAD_H),
-                    vertical = du(TvRailSpec.BAR_PAD_V)
-                ),
+            modifier = Modifier.padding(
+                horizontal = du(TvRailSpec.BAR_PAD_H),
+                vertical = du(TvRailSpec.BAR_PAD_V)
+            ),
+            verticalArrangement =
+                Arrangement.spacedBy(du(TvRailSpec.TILE_GAP)),
             horizontalAlignment = Alignment.Start
         ) {
-            // The rail items, in order, Settings last.
+            // Per-item doors (restored after the splice
+            // that fused this Column into one door's Row):
+            // every door carries its own counted gate
+            // (railGateAt(index) — the coordinator's
+            // per-route gate, so Left-from-page and
+            // Up/Down land on the named door), reports
+            // focus gain/loss and its window bounds to
+            // the coordinator, and decides every key
+            // explicitly through handleKey(index, ...).
+            // Selected = the CURRENT route only, accent
+            // fill at rest; focused (another door) is a
+            // translucent wash + focus ring + its label,
+            // so selection and focus never read as the
+            // same picture. Focused+selected keeps the
+            // accent and gains the ring and label.
             TV_RAIL_ITEMS.forEachIndexed { index, item ->
-                RailItem(
-                    item = item,
-                    selected = currentRoute == item.route,
-                    gate = coordinator.railGateAt(index),
-                    // 1.17.7: only the end stops are wired
-                    // (Cancel); neighbours are reached by
-                    // geometric search — see this file's KDoc.
-                    upRequester = if (index == 0) {
-                        FocusRequester.Cancel
+                val selected = item.route == currentRoute
+                var focused by remember(item.route) {
+                    mutableStateOf(false)
+                }
+                var doorBounds by remember(item.route) {
+                    mutableStateOf<Rect?>(null)
+                }
+                val pillShape =
+                    RoundedCornerShape(du(TvRailSpec.TILE_RADIUS))
+                val pillFill by animateColorAsState(
+                    targetValue = when {
+                        selected -> AccentStore.current.color
+                        focused ->
+                            TvColors.Text.copy(alpha = 0.16f)
+                        else -> Color.Transparent
+                    },
+                    animationSpec = if (TvMotion.reduced) {
+                        snap()
                     } else {
-                        null
+                        spring(
+                            dampingRatio =
+                                Spring.DampingRatioNoBouncy,
+                            stiffness =
+                                Spring.StiffnessMediumLow
+                        )
                     },
-                    downRequester = if (index == TV_RAIL_ITEMS.lastIndex) {
-                        FocusRequester.Cancel
-                    } else {
-                        null
-                    },
-                    // 1.17.10: Right is wired to the active
-                    // page's focus host — never geometry
-                    // (see this file's KDoc).
-                    rightRequester = { coordinator.activePageHostGateOrDefault() },
-                    onBounds = { bounds -> coordinator.noteRailItemFocused(bounds) },
-                    // Place memory (1.22.15): the coordinator
-                    // tracks rail focus so a delivered claim
-                    // never steals back off the bar and a row
-                    // restore only claims while the viewer is
-                    // still waiting on the same rail item.
-                    onFocusChanged = { focused ->
-                        coordinator.noteRailFocusChanged(focused)
-                    },
-                    railOpen = railOpen,
-                    overlayOpen = overlayOpen,
-                    onCentreKey = { handleCentre(item) },
-                    onRightKey = { handleRight() },
-                    // Touch/mouse click takes the same road
-                    // as explicit Centre.
-                    onClick = { handleCentre(item) }
+                    label = "railPillFill"
                 )
-                if (index < TV_RAIL_ITEMS.lastIndex) {
-                    Spacer(modifier = Modifier.height(du(TvRailSpec.TILE_GAP)))
+                val iconTint = when {
+                    selected -> AccentStore.onColor
+                    focused -> TvColors.Text
+                    else -> TvColors.Secondary
                 }
-            }
-        }
-    }
-}
-
-/**
- * One rail item (1.17.4): a du(32) tile that is a white
- * CIRCLE with a black icon when it is the current route
- * or focused, an icon in white 62% otherwise — and, while
- * FOCUSED, a white PILL: the circle grows rightward into
- * the item's word (black, semibold, one line) on the calm
- * spring, and settles back to the circle the moment focus
- * moves off it. The icon's slot is a fixed du(32) box at
- * the pill's start, so the icon never moves sideways as
- * the pill grows — the word opens beside it.
- */
-@Composable
-private fun RailItem(
-    item: TvRailItem,
-    selected: Boolean,
-    gate: FocusGate,
-    upRequester: FocusRequester?,
-    downRequester: FocusRequester?,
-    rightRequester: () -> FocusRequester,
-    onBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
-    onFocusChanged: (Boolean) -> Unit = {},
-    railOpen: Boolean = false,
-    overlayOpen: Boolean = false,
-    onCentreKey: () -> Unit = {},
-    onRightKey: () -> Unit = {},
-    onClick: () -> Unit
-) {
-    var focused by remember { mutableStateOf(false) }
-    val lit = focused || selected
-    val pillShape = RoundedCornerShape(percent = 50)
-    // Fill + icon tint fade on the focus clock with the
-    // pill's size spring — they used to snap white/black
-    // in one frame while the width was still growing.
-    val pillFill by animateColorAsState(
-        targetValue = if (lit) AccentStore.current.color else Color.Transparent,
-        animationSpec = if (focused) {
-            TvMotion.enter(TvMotion.Duration.Focus)
-        } else {
-            TvMotion.exit(120)
-        },
-        label = "railPillFill"
-    )
-    val iconTint by animateColorAsState(
-        targetValue = if (lit) {
-            AccentStore.onColor
-        } else {
-            com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.62f)
-        },
-        animationSpec = if (focused) {
-            TvMotion.enter(TvMotion.Duration.Focus)
-        } else {
-            TvMotion.exit(120)
-        },
-        label = "railIconTint"
-    )
-    Row(
-        modifier = Modifier
-            .height(du(TvRailSpec.TILE))
-            .focusGate(gate)
-            .onFocusChanged { state ->
-                val now = state.isFocused || state.hasFocus
-                if (now != focused) onFocusChanged(now)
-                focused = now
-            }
-            .onGloballyPositioned { coords ->
-                // The Rank-1 witness (1.17.10): while this
-                // item holds focus, its bounds are the
-                // coordinator's record — a claim timeout's
-                // Diagnostics line reads them back.
-                if (focused) onBounds(coords.boundsInWindow())
-            }
-            .focusProperties {
-                // canFocus only open/focused (adapted, not
-                // blind): while the page holds focus the
-                // rail is closed and only the CURRENT door
-                // stays a focus candidate — it is the wired
-                // Left-exit target, so Left can never trap,
-                // while geometric Up/Down/Right search from
-                // inside the page can no longer land on a
-                // random rail item ("suddenly goes to nav").
-                // The moment any item is focused the rail is
-                // open and every item is focusable for the
-                // Up/Down walk; it stays open through the
-                // whole walk (focus loss of one item never
-                // closes it — fast Up/Down outran the
-                // close/reopen recomposition and stuck) and
-                // closes when the page gains focus, a claim
-                // delivers, or an overlay opens. Under an
-                // overlay, none are focusable.
-                canFocus = !overlayOpen &&
-                    (selected || focused || railOpen)
-                if (upRequester != null) up = upRequester
-                if (downRequester != null) down = downRequester
-                right = rightRequester()
-            }
-            .onPreviewKeyEvent { event ->
-                // Explicit Centre/Right KeyDown (owner:
-                // Home could not be entered from nav — the
-                // wired Right link Cancelled when every
-                // Home gate was detached, and Centre relied
-                // on clickable's key handling). Consumed
-                // both halves so clickable never double-
-                // fires; Up/Down/Left keep their roads.
-                when (event.key) {
-                    Key.DirectionRight -> {
-                        if (event.type == KeyEventType.KeyDown &&
-                            event.nativeKeyEvent.repeatCount == 0
-                        ) {
-                            onRightKey()
+                Row(
+                    modifier = Modifier
+                        .focusGate(coordinator.railGateAt(index))
+                        .onFocusChanged { state ->
+                            val nowFocused =
+                                state.isFocused || state.hasFocus
+                            if (nowFocused != focused) {
+                                focused = nowFocused
+                                coordinator.noteRailFocusChanged(
+                                    nowFocused
+                                )
+                                if (nowFocused) {
+                                    doorBounds?.let { bounds ->
+                                        coordinator
+                                            .noteRailItemFocused(bounds)
+                                    }
+                                }
+                            }
                         }
-                        true
-                    }
-                    Key.DirectionCenter, Key.Enter,
-                    Key.NumPadEnter -> {
-                        if (event.type == KeyEventType.KeyDown &&
-                            event.nativeKeyEvent.repeatCount == 0
-                        ) {
-                            onCentreKey()
+                        .onGloballyPositioned { coords ->
+                            val bounds = coords.boundsInWindow()
+                            doorBounds = bounds
+                            if (focused) {
+                                coordinator.noteRailItemFocused(bounds)
+                            }
                         }
-                        true
+                        .onPreviewKeyEvent { event ->
+                            // Explicit D-pad/Centre KeyDown,
+                            // decided by TvNavLogic in
+                            // handleKey. Consumed both halves
+                            // so clickable and the framework
+                            // search never double-fire or
+                            // geometrically jump. Up/Down/Left
+                            // ONLY mark the entry token
+                            // user-cancelled (the viewer is
+                            // driving the rail; a pending
+                            // claim stands down).
+                            // Right/Centre enter and never
+                            // cancel their own claim.
+                            val railKey = when (event.key) {
+                                Key.DirectionUp -> TvRailKey.UP
+                                Key.DirectionDown -> TvRailKey.DOWN
+                                Key.DirectionLeft -> TvRailKey.LEFT
+                                Key.DirectionRight -> TvRailKey.RIGHT
+                                Key.DirectionCenter, Key.Enter,
+                                Key.NumPadEnter -> TvRailKey.CENTRE
+                                else -> null
+                            }
+                            if (railKey == null) {
+                                false
+                            } else {
+                                // Held Up/Down walks door by
+                                // door on key repeat (fast
+                                // rail); Right/Centre fire
+                                // once per press.
+                                if (event.type ==
+                                        KeyEventType.KeyDown &&
+                                    (railKey == TvRailKey.UP ||
+                                        railKey == TvRailKey.DOWN ||
+                                        railKey == TvRailKey.LEFT ||
+                                        event.nativeKeyEvent
+                                            .repeatCount == 0)
+                                ) {
+                                    if (railKey == TvRailKey.UP ||
+                                        railKey == TvRailKey.DOWN ||
+                                        railKey == TvRailKey.LEFT
+                                    ) {
+                                        coordinator
+                                            .markUserRailInput()
+                                    }
+                                    handleKey(index, railKey)
+                                }
+                                true
+                            }
+                        }
+                        .clickable(
+                            interactionSource = remember {
+                                MutableInteractionSource()
+                            },
+                            indication = null
+                        ) { handleKey(index, TvRailKey.CENTRE) }
+                        .animateContentSize(
+                            // Reduce animations (system or
+                            // Appearance toggle, via
+                            // TvMotion.reduced): cut to the
+                            // new width, no spring
+                            // (review P1).
+                            animationSpec = if (TvMotion.reduced) {
+                                snap()
+                            } else {
+                                spring(
+                                    dampingRatio =
+                                        Spring.DampingRatioNoBouncy,
+                                    stiffness =
+                                        Spring.StiffnessMediumLow
+                                )
+                            }
+                        )
+                        .background(pillFill, pillShape)
+                        // Focus ring (1.22.12): frame ring
+                        // on the focused pill only, so
+                        // focus reads apart from the
+                        // selected route's accent fill.
+                        .then(
+                            if (focused) {
+                                Modifier.border(
+                                    2.dp,
+                                    TvColors.FocusRing,
+                                    pillShape
+                                )
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier =
+                            Modifier.size(du(TvRailSpec.TILE)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = item.label,
+                            tint = iconTint,
+                            modifier =
+                                Modifier.size(du(TvRailSpec.ICON))
+                        )
                     }
-                    else -> false
+                    if (focused) {
+                        Text(
+                            text = item.label,
+                            color = if (selected) {
+                                AccentStore.onColor
+                            } else {
+                                TvColors.Text
+                            },
+                            fontSize = su(TvRailSpec.LABEL_TEXT),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(
+                                end = du(TvRailSpec.PILL_END_PAD)
+                            )
+                        )
+                    }
                 }
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
-            .animateContentSize(
-                // Reduce animations (system or Appearance
-                // toggle, via TvMotion.reduced): cut to the
-                // new width, no spring (review P1).
-                animationSpec = if (TvMotion.reduced) {
-                    snap()
-                } else {
-                    spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                }
-            )
-            .background(pillFill, pillShape)
-            // Focus ring (1.22.12): white frame ring on the
-            // focused pill only, so focus reads apart from
-            // the selected route's accent fill at rest.
-            .then(
-                if (focused) {
-                    Modifier.border(2.dp, TvColors.FocusRing, pillShape)
-                } else {
-                    Modifier
-                }
-            ),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.size(du(TvRailSpec.TILE)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = item.icon,
-                contentDescription = item.label,
-                tint = iconTint,
-                modifier = Modifier.size(du(TvRailSpec.ICON))
-            )
-        }
-        if (focused) {
-            Text(
-                text = item.label,
-                color = AccentStore.onColor,
-                fontSize = su(TvRailSpec.LABEL_TEXT),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                modifier = Modifier.padding(end = du(TvRailSpec.PILL_END_PAD))
-            )
         }
     }
 }

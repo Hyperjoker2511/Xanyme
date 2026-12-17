@@ -1160,6 +1160,40 @@ object MalSync {
             }
         }
 
+        // Partial-COMPLETED heal obligation (1.22.21
+        // reviewer P1, MAL twin of AniListSync): MAL
+        // still says completed below the known total.
+        // Healing only the local row and recording the
+        // healed state in the snapshot left MAL inflated
+        // forever — the next run judged agreement and
+        // never re-pushed. Every branch below that meets
+        // this re-pushes the healed row and records the
+        // snapshot ONLY when that push landed; a failed
+        // heal push leaves the snapshot stale so the
+        // next run retries.
+        fun remoteHealNeeded(
+            remoteStatus: String?,
+            progress: Int,
+            total: Int?
+        ): Boolean = remoteStatus != null &&
+            partialCompletedHeal(remoteStatus, progress, total)
+
+        // Heal a local partial-COMPLETED row to WATCHING
+        // through the choke point (marks AniList dirty
+        // too, so both trackers converge) and return
+        // the row as stored — LibraryStore stamps
+        // updatedAt, and tryPush's generation check
+        // must compare against the stored stamp.
+        suspend fun healLocalRow(row: LibraryEntry): LibraryEntry {
+            val healed = effectiveWatchStatus(
+                row.status, row.watchedEpisode, row.totalEpisodes
+            )
+            if (healed == row.status) return row
+            LibraryStore(db).upsert(row.copy(status = healed))
+            return db.library().get(row.mediaId)
+                ?: row.copy(status = healed)
+        }
+
         for (local in localEntries) {
             // Generation race: the row changed (or was
             // deleted) after the pre-network snapshot —
@@ -1226,7 +1260,11 @@ object MalSync {
                         continue
                     }
                     if (tryPush(malId, local)) {
-                        snapshot[local.mediaId] = localState
+                        val healedRow = healLocalRow(local)
+                        snapshot[local.mediaId] = stateOf(
+                            healedRow.status,
+                            healedRow.watchedEpisode
+                        )
                     }
                 }
                 remote.progress > local.watchedEpisode -> {
@@ -1242,11 +1280,19 @@ object MalSync {
                     // own status, never overwritten wholesale.
                     val current = db.library().get(local.mediaId) ?: local
                     val takeStatus = primaryIsMal || !aniListConnected
-                    val merged = current.copy(
+                    val mergedRaw = current.copy(
                         status = if (takeStatus &&
                             current.updatedAt == local.updatedAt
                         ) {
-                            malPullStatus(current.status, remote.localStatus)
+                            malPullStatus(
+                                current.status,
+                                remote.localStatus?.let {
+                                    effectiveWatchStatus(
+                                        it, remote.progress,
+                                        current.totalEpisodes
+                                    )
+                                }
+                            )
                         } else {
                             current.status
                         },
@@ -1257,8 +1303,31 @@ object MalSync {
                             current.lastWatched, remote.updatedAtMs
                         )
                     )
+                    // Never land a partial COMPLETED
+                    // locally, whichever tracker is primary.
+                    val merged = mergedRaw.copy(
+                        status = effectiveWatchStatus(
+                            mergedRaw.status,
+                            mergedRaw.watchedEpisode,
+                            mergedRaw.totalEpisodes
+                        )
+                    )
                     LibraryStore(db).upsert(merged)
-                    if (merged.watchedEpisode == remote.progress) {
+                    if (remoteHealNeeded(
+                            remote.localStatus, remote.progress,
+                            current.totalEpisodes
+                        )
+                    ) {
+                        // Re-push the healed row to MAL;
+                        // snapshot only when it landed.
+                        val stored = db.library().get(local.mediaId)
+                            ?: merged
+                        if (tryPush(malId, stored)) {
+                            snapshot[local.mediaId] = stateOf(
+                                stored.status, stored.watchedEpisode
+                            )
+                        }
+                    } else if (merged.watchedEpisode == remote.progress) {
                         snapshot[local.mediaId] =
                             stateOf(merged.status, merged.watchedEpisode)
                     }
@@ -1266,7 +1335,11 @@ object MalSync {
                 }
                 local.watchedEpisode > remote.progress -> {
                     if (tryPush(malId, local)) {
-                        snapshot[local.mediaId] = localState
+                        val healedRow = healLocalRow(local)
+                        snapshot[local.mediaId] = stateOf(
+                            healedRow.status,
+                            healedRow.watchedEpisode
+                        )
                     }
                 }
                 else -> {
@@ -1277,12 +1350,38 @@ object MalSync {
                     // agrees with local REPEATING (never
                     // flatten, never re-push in a loop).
                     val remoteStatus = remote.localStatus?.let {
-                        malPullStatus(local.status, it)
+                        malPullStatus(
+                            local.status,
+                            effectiveWatchStatus(
+                                it, remote.progress,
+                                local.totalEpisodes
+                            )
+                        )
                     }
+                    val healNeeded = remoteHealNeeded(
+                        remote.localStatus, remote.progress,
+                        local.totalEpisodes
+                    )
                     when {
-                        remoteStatus == null || remoteStatus == local.status -> {
-                            snapshot[local.mediaId] = localState
-                            alreadyAgree++
+                        remoteStatus == null ||
+                            remoteStatus == local.status -> {
+                            if (healNeeded) {
+                                // Already-synced agreement on
+                                // an inflated completed: the
+                                // heal still owes MAL a
+                                // re-push (reviewer P1).
+                                val healedRow = healLocalRow(local)
+                                if (tryPush(malId, healedRow)) {
+                                    snapshot[local.mediaId] =
+                                        stateOf(
+                                            healedRow.status,
+                                            healedRow.watchedEpisode
+                                        )
+                                }
+                            } else {
+                                snapshot[local.mediaId] = localState
+                                alreadyAgree++
+                            }
                         }
                         primaryIsMal || !aniListConnected -> {
                             val current = db.library().get(local.mediaId)
@@ -1300,13 +1399,43 @@ object MalSync {
                                 )
                             )
                             LibraryStore(db).upsert(merged)
-                            snapshot[local.mediaId] =
-                                stateOf(merged.status, merged.watchedEpisode)
+                            if (healNeeded) {
+                                // MAL is primary and MAL is
+                                // the inflated one: heal
+                                // locally AND re-push, or
+                                // the snapshot claims an
+                                // agreement MAL never made.
+                                val stored =
+                                    db.library().get(local.mediaId)
+                                        ?: merged
+                                if (tryPush(malId, stored)) {
+                                    snapshot[local.mediaId] =
+                                        stateOf(
+                                            stored.status,
+                                            stored.watchedEpisode
+                                        )
+                                }
+                            } else {
+                                snapshot[local.mediaId] =
+                                    stateOf(
+                                        merged.status,
+                                        merged.watchedEpisode
+                                    )
+                            }
                             updated++
                         }
                         else -> {
-                            if (tryPush(malId, local)) {
-                                snapshot[local.mediaId] = localState
+                            // Heal a local partial COMPLETED
+                            // before pushing, or the push
+                            // sends watching while the local
+                            // row and snapshot keep claiming
+                            // completed in a loop.
+                            val healedRow = healLocalRow(local)
+                            if (tryPush(malId, healedRow)) {
+                                snapshot[local.mediaId] = stateOf(
+                                    healedRow.status,
+                                    healedRow.watchedEpisode
+                                )
                             }
                         }
                     }
@@ -1362,7 +1491,11 @@ object MalSync {
                         mediaId = media.id,
                         title = media.titleText(),
                         coverUrl = media.coverUrl(),
-                        status = remote.localStatus ?: "PLANNING",
+                        status = remote.localStatus?.let {
+                            effectiveWatchStatus(
+                                it, remote.progress, media.episodes
+                            )
+                        } ?: "PLANNING",
                         watchedEpisode = remote.progress,
                         totalEpisodes = media.episodes,
                         score = null,
@@ -1392,7 +1525,20 @@ object MalSync {
                     // an import target — never overwrite it.
                     if (db.library().get(media.id) != null) continue
                     LibraryStore(db).upsert(entry)
-                    snapshot[media.id] = stateOf(entry.status, entry.watchedEpisode)
+                    if (remoteHealNeeded(
+                            remote.localStatus, remote.progress,
+                            media.episodes
+                        )
+                    ) {
+                        // Imported healed, MAL still
+                        // inflated: no snapshot agreement —
+                        // the watcher/next run's same-
+                        // progress heal re-pushes watching.
+                        snapshot.remove(media.id)
+                    } else {
+                        snapshot[media.id] =
+                            stateOf(entry.status, entry.watchedEpisode)
+                    }
                     added++
                 }
                 // MAL shows AniList could not cross-list (or
@@ -1468,8 +1614,15 @@ object MalSync {
         malId: Int,
         local: LibraryEntry
     ): MalApi.PushResult {
+        // Never push completed below a known total
+        // (1.22.21): MAL inflates watched to the total.
         val result = MalApi.pushStatus(
-            context, malId, local.status, local.watchedEpisode
+            context, malId,
+            effectiveWatchStatus(
+                local.status, local.watchedEpisode,
+                local.totalEpisodes
+            ),
+            local.watchedEpisode
         )
         delay(PUSH_GAP_MS)
         return result

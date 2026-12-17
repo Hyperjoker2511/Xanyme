@@ -126,7 +126,7 @@ fun Modifier.tvFloatFocus(
         label = "tvFloatRing"
     )
     val elevation = animateDpAsState(
-        targetValue = if (focused) (if (glow) 28.dp else 22.dp) else 0.dp,
+        targetValue = if (focused) (if (glow) 36.dp else 22.dp) else 0.dp,
         animationSpec = if (focused) {
             TvMotion.enter(TvMotion.Duration.Focus)
         } else {
@@ -141,12 +141,12 @@ fun Modifier.tvFloatFocus(
             shape = shape,
             clip = false,
             ambientColor = if (glow) {
-                glowColor.copy(alpha = 0.55f)
+                glowColor.copy(alpha = 0.80f)
             } else {
                 Color.Black.copy(alpha = 0.6f)
             },
             spotColor = if (glow) {
-                glowColor.copy(alpha = 0.55f)
+                glowColor.copy(alpha = 0.80f)
             } else {
                 Color.Black.copy(alpha = 0.6f)
             }

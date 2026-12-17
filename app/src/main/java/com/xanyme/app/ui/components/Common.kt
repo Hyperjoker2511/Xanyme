@@ -262,6 +262,32 @@ fun PosterActionsDialog(
 }
 
 /**
+ * Card glow (1.22.21): the one shadow every list-card
+ * variant shares — History/Downloads rows included, which
+ * had none. MUST sit OUTSIDE the card's clip/background
+ * in the chain: clip-first clipped the shadow to the card
+ * bounds and the glow never showed (the Home/Details
+ * poster bug). Off = no shadow, as shipped.
+ */
+@Composable
+fun Modifier.cardGlowShadow(
+    shape: Shape,
+    color: androidx.compose.ui.graphics.Color =
+        com.xanyme.app.ui.theme.AccentStore.current.color
+): Modifier =
+    if (AppearanceStore.cardGlow) {
+        this.shadow(
+            elevation = 18.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = color.copy(alpha = 0.70f),
+            spotColor = color.copy(alpha = 0.70f)
+        )
+    } else {
+        this
+    }
+
+/**
  * The TV focus treatment, after AnymeX's focus recipe: when a
  * D-pad-focused element gains focus it grows slightly and gains a
  * solid accent ring, so the viewer can always see where they are.
@@ -760,11 +786,11 @@ fun PosterCard(
                         val glow = com.xanyme.app.ui.theme
                             .heroAccentColor(media.coverImage?.color)
                         Modifier.shadow(
-                            elevation = 14.dp,
+                            elevation = 20.dp,
                             shape = cardShape,
                             clip = false,
-                            ambientColor = glow.copy(alpha = 0.50f),
-                            spotColor = glow.copy(alpha = 0.50f)
+                            ambientColor = glow.copy(alpha = 0.75f),
+                            spotColor = glow.copy(alpha = 0.75f)
                         )
                     } else {
                         Modifier

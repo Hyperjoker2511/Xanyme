@@ -193,9 +193,9 @@ private fun SourceHitCard(
                     ) {
                         val glow = com.xanyme.app.ui.theme.AccentStore.current.color
                         Modifier.shadow(
-                            elevation = 14.dp, shape = cardShape, clip = false,
-                            ambientColor = glow.copy(alpha = 0.50f),
-                            spotColor = glow.copy(alpha = 0.50f)
+                            elevation = 20.dp, shape = cardShape, clip = false,
+                            ambientColor = glow.copy(alpha = 0.75f),
+                            spotColor = glow.copy(alpha = 0.75f)
                         )
                     } else Modifier
                 )

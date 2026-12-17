@@ -2525,6 +2525,9 @@ fun PlayerScreen(
         episodeNumber = episode,
         coverUrl = coverUrl,
         totalEpisodes = totalEpisodes,
+        verifiedTotalEpisodes = totalEpisodes?.takeIf {
+            it > 0 && airedEpisodes == null
+        },
         db = db,
         onBack = onBack,
         onNext = if (hasNextEpisode(episode, totalEpisodes, airedEpisodes)) {
@@ -3202,6 +3205,13 @@ private fun PlayerCore(
     // progress and watched marking are untouched: they key off
     // mediaId + episodeNumber exactly as on the streamed roads.
     localMode: Boolean = false,
+    // Verified AniList total (1.22.21): ONLY the AniList
+    // road passes it, and only with no next episode
+    // airing. Source/download episode counts are aired
+    // counts — auto-completing on them pushed COMPLETED
+    // at ep 21 of 24 and the tracker inflated progress
+    // to the full total, ticking every episode.
+    verifiedTotalEpisodes: Int? = null,
     // In-player source switching (1.17.0, spec §4): the options
     // the Source pill offers, the key currently playing, and the
     // loader that resolves the SAME episode from a picked key.
@@ -5362,15 +5372,22 @@ private fun PlayerCore(
         // an episode watched must not flatten a rewatch to
         // WATCHING (sync then pushes the flattening to both
         // trackers). Finishing the last episode completes it.
+        val newWatched = maxOf(existing?.watchedEpisode ?: 0, episodeNumber)
         val status = when {
-            totalEpisodes != null && episodeNumber >= totalEpisodes -> "COMPLETED"
+            verifiedTotalEpisodes != null &&
+                newWatched >= verifiedTotalEpisodes -> "COMPLETED"
             existing?.status == "REPEATING" -> "REPEATING"
+            // Partial COMPLETED heals to Watching.
+            existing?.status == "COMPLETED" &&
+                (existing.totalEpisodes ?: verifiedTotalEpisodes ?: 0) >
+                newWatched -> "WATCHING"
+            existing?.status == "COMPLETED" -> "COMPLETED"
             else -> "WATCHING"
         }
         if (existing != null) {
             LibraryStore(db).upsert(
                 existing.copy(
-                    watchedEpisode = maxOf(existing.watchedEpisode, episodeNumber),
+                    watchedEpisode = newWatched,
                     status = status,
                     lastWatched = now
                 )
@@ -5383,7 +5400,7 @@ private fun PlayerCore(
                     coverUrl = coverUrl,
                     status = status,
                     watchedEpisode = episodeNumber,
-                    totalEpisodes = totalEpisodes,
+                    totalEpisodes = verifiedTotalEpisodes,
                     lastWatched = now
                 )
             )
@@ -5415,7 +5432,7 @@ private fun PlayerCore(
                         coverUrl = coverUrl,
                         status = "WATCHING",
                         watchedEpisode = 0,
-                        totalEpisodes = totalEpisodes,
+                        totalEpisodes = verifiedTotalEpisodes,
                         lastWatched = System.currentTimeMillis()
                     )
                 )

@@ -514,7 +514,21 @@ object AniListSync {
                     }
                     if (remoteNewer) {
                         // The delete loses: restore locally.
-                        val mapped = remote.status?.let { mapRemoteStatusToLocal(it) }
+                        // Partial COMPLETED heals on restore
+                        // too (reviewer P1): restored as
+                        // WATCHING and marked dirty, so this
+                        // run's push phase re-pushes CURRENT
+                        // instead of leaving AniList inflated
+                        // behind a clean baseline.
+                        val rawMapped = remote.status?.let {
+                            mapRemoteStatusToLocal(it)
+                        }
+                        val mapped = rawMapped?.let {
+                            effectiveWatchStatus(
+                                it, remote.progress ?: 0,
+                                remote.media?.episodes
+                            )
+                        }
                         if (mapped == null) {
                             Diagnostics.record(database, "AniList", "anilist", "Sync import",
                                 "AniList sent a status Xanyme doesn't know — that show was skipped",
@@ -532,7 +546,7 @@ object AniListSync {
                                         remoteStatus = remote.status,
                                         remoteUpdatedAt = remote.updatedAt ?: 0L,
                                         lastSyncedAt = nowMs(),
-                                        dirty = false
+                                        dirty = mapped != rawMapped
                                     )
                                 )
                             }
@@ -546,7 +560,44 @@ object AniListSync {
                 for ((mediaId, remote) in importable) {
                     if (mediaId in tombstoneIds) continue
                     val remoteStatus = remote.status
-                    val mapped = remoteStatus?.let { mapRemoteStatusToLocal(it) }
+                    // Partial COMPLETED (1.22.21): progress
+                    // below the known total is a partial
+                    // watch, never a completion. Mapping it
+                    // to WATCHING heals the local row, keeps
+                    // ticks at ep <= progress, puts it back
+                    // in Continue Watching, and (differs
+                    // from remote) re-pushes CURRENT so the
+                    // tracker stops inflating progress.
+                    val rawMapped = remoteStatus?.let {
+                        mapRemoteStatusToLocal(it)
+                    }
+                    val knownTotal = if (remoteStatus == "COMPLETED") {
+                        remote.media?.episodes
+                            ?: database.library()
+                                .get(mediaId)?.totalEpisodes
+                    } else {
+                        null
+                    }
+                    val mapped = rawMapped?.let {
+                        effectiveWatchStatus(
+                            it, remote.progress ?: 0, knownTotal
+                        )
+                    }
+                    // The heal obligation (reviewer P1):
+                    // AniList still says COMPLETED below
+                    // the known total. EVERY path below —
+                    // import, rule 1 already-synced, rule
+                    // 2 pull, rules 4/5 merge — must leave
+                    // the row dirty so this run's push
+                    // phase re-pushes CURRENT. Healing
+                    // locally and marking clean left the
+                    // tracker inflated and every later
+                    // pull judged it already-synced.
+                    val healNeeded = rawMapped != null &&
+                        partialCompletedHeal(
+                            rawMapped, remote.progress ?: 0,
+                            knownTotal
+                        )
                     if (remoteStatus == null || mapped == null) {
                         Diagnostics.record(database, "AniList", "anilist", "Sync import",
                             "AniList sent a status Xanyme doesn't know — that show was skipped",
@@ -587,7 +638,10 @@ object AniListSync {
                                         remoteStatus = remoteStatus,
                                         remoteUpdatedAt = remoteStamp,
                                         lastSyncedAt = nowMs(),
-                                        dirty = false
+                                        // Partial COMPLETED
+                                        // import heals dirty
+                                        // (see healNeeded).
+                                        dirty = healNeeded
                                     )
                                 )
                             }
@@ -600,7 +654,61 @@ object AniListSync {
                     val localDirty = snapshotState?.dirty == true
                     val remoteChanged = !hasBaseline || remoteStamp != (snapshotState?.remoteUpdatedAt ?: 0L)
 
-                    if (hasBaseline && !remoteChanged && !localDirty) continue // rule 1
+                    if (hasBaseline && !remoteChanged && !localDirty) {
+                        // Rule 1, already-synced — EXCEPT a
+                        // partial COMPLETED (reviewer P1):
+                        // baseline and remote agree on the
+                        // inflated COMPLETED, so the old skip
+                        // never healed or re-pushed it. Heal
+                        // the local status and dirty the row;
+                        // this run's push phase re-pushes
+                        // CURRENT and the baseline then
+                        // records the healed remote status.
+                        if (!healNeeded) continue
+                        var healedLocal = false
+                        database.withTransaction {
+                            val currentState =
+                                database.anilistSync().get(mediaId)
+                            val currentLocal =
+                                database.library().get(mediaId)
+                            if (currentLocal != null &&
+                                currentState?.dirty != true &&
+                                currentState?.deletedLocally != true &&
+                                currentLocal.updatedAt ==
+                                local.updatedAt
+                            ) {
+                                if (currentLocal.status != mapped) {
+                                    database.library().upsert(
+                                        currentLocal.copy(
+                                            status = mapped,
+                                            totalEpisodes =
+                                                knownTotal
+                                                    ?: currentLocal
+                                                        .totalEpisodes
+                                        )
+                                    )
+                                    healedLocal = true
+                                }
+                                database.anilistSync().upsert(
+                                    (currentState
+                                        ?: AniListSyncState(
+                                            mediaId = mediaId
+                                        )).copy(
+                                        anilistEntryId = remote.id
+                                            ?: currentState
+                                                ?.anilistEntryId,
+                                        remoteStatus = remoteStatus,
+                                        remoteUpdatedAt = remoteStamp,
+                                        dirty = true,
+                                        deletedLocally = false,
+                                        deletedAt = null
+                                    )
+                                )
+                            }
+                        }
+                        if (healedLocal) updated++
+                        continue
+                    }
 
                     if (hasBaseline && remoteChanged && !localDirty) {
                         // Rule 2: pull wins, with the §5.1
@@ -617,17 +725,28 @@ object AniListSync {
                                 )
                                 // Primary-MAL guard (above): keep
                                 // local status, higher progress.
-                                val merged = if (primaryIsMalConnected) {
-                                    pulled.copy(
-                                        status = currentLocal.status,
-                                        watchedEpisode = maxOf(
-                                            currentLocal.watchedEpisode,
-                                            remote.progress ?: 0
+                                val mergedRaw =
+                                    if (primaryIsMalConnected) {
+                                        pulled.copy(
+                                            status = currentLocal.status,
+                                            watchedEpisode = maxOf(
+                                                currentLocal.watchedEpisode,
+                                                remote.progress ?: 0
+                                            )
                                         )
+                                    } else {
+                                        pulled
+                                    }
+                                // A partial COMPLETED never
+                                // lands locally as COMPLETED,
+                                // whichever tracker is primary.
+                                val merged = mergedRaw.copy(
+                                    status = effectiveWatchStatus(
+                                        mergedRaw.status,
+                                        mergedRaw.watchedEpisode,
+                                        mergedRaw.totalEpisodes
                                     )
-                                } else {
-                                    pulled
-                                }
+                                )
                                 database.library().upsert(merged)
                                 database.anilistSync().upsert(
                                     (currentState ?: AniListSyncState(mediaId = mediaId)).copy(
@@ -635,10 +754,17 @@ object AniListSync {
                                         remoteStatus = remoteStatus,
                                         remoteUpdatedAt = remoteStamp,
                                         lastSyncedAt = nowMs(),
-                                        dirty = primaryIsMalConnected &&
-                                            (merged.status != mapped ||
-                                                merged.watchedEpisode !=
-                                                (remote.progress ?: 0)),
+                                        // Dirty when the merged
+                                        // row differs from what
+                                        // AniList actually holds
+                                        // (rawMapped) — a healed
+                                        // partial COMPLETED
+                                        // differs by definition
+                                        // and must re-push.
+                                        dirty = healNeeded ||
+                                            merged.status != rawMapped ||
+                                            merged.watchedEpisode !=
+                                            (remote.progress ?: 0),
                                         deletedLocally = false,
                                         deletedAt = null
                                     )
@@ -658,27 +784,40 @@ object AniListSync {
                     // with both present. remoteStatus is
                     // recorded BEFORE any decision (rule 5/S8)
                     // — every state write below carries it.
+                    // Change detection on the RAW statuses:
+                    // the heal (COMPLETED -> WATCHING) is
+                    // not a remote status change and must
+                    // not manufacture a conflict that eats
+                    // a real local change.
                     val baselineMapped = if (hasBaseline) {
-                        snapshotState?.remoteStatus?.let { mapRemoteStatusToLocal(it) } ?: mapped
+                        snapshotState?.remoteStatus?.let { mapRemoteStatusToLocal(it) } ?: rawMapped
                     } else {
-                        mapped // rule 5: remote status IS the baseline
+                        rawMapped // rule 5: remote status IS the baseline
                     }
                     if (!hasBaseline && local.updatedAt == 0L) stamp0Merged++
                     val localStatusChanged = local.status != baselineMapped
-                    val remoteStatusChanged = hasBaseline && mapped != baselineMapped
+                    val remoteStatusChanged = hasBaseline && rawMapped != baselineMapped
                     val resultProgress = maxOf(local.watchedEpisode, remote.progress ?: 0)
-                    val resultStatus = when {
+                    val resultStatusRaw = when {
                         // Primary MAL connected: local status
                         // (MAL's call) wins over AniList's.
                         primaryIsMalConnected -> local.status
-                        localStatusChanged && remoteStatusChanged && local.status != mapped -> {
+                        localStatusChanged && remoteStatusChanged && local.status != rawMapped -> {
                             conflicts++
-                            mapped // both changed differently: remote wins
+                            rawMapped ?: mapped // both changed differently: remote wins
                         }
                         localStatusChanged -> local.status
-                        else -> mapped
+                        else -> rawMapped ?: mapped
                     }
-                    val differsFromRemote = resultStatus != mapped ||
+                    val resultStatus = effectiveWatchStatus(
+                        resultStatusRaw, resultProgress,
+                        knownTotal ?: local.totalEpisodes
+                    )
+                    // Differs from what AniList HOLDS
+                    // (rawMapped): a healed result differs
+                    // and stays dirty for the re-push.
+                    val differsFromRemote = healNeeded ||
+                        resultStatus != rawMapped ||
                         resultProgress != (remote.progress ?: 0)
                     val differsFromLocal = resultStatus != local.status ||
                         resultProgress != local.watchedEpisode
@@ -1003,7 +1142,16 @@ object AniListSync {
                     "The AniList account changed during sync — sending stopped",
                     "Account changed during the push phase"))
             }
-            val remoteStatusForLocal = mapLocalStatusToRemote(local.status)
+            // Never push COMPLETED below a known total
+            // (1.22.21): AniList inflates progress to the
+            // full total on COMPLETED, ticking episodes
+            // never watched. Partial pushes as CURRENT.
+            val pushLocalStatus = effectiveWatchStatus(
+                local.status, local.watchedEpisode,
+                local.totalEpisodes
+            )
+            val remoteStatusForLocal =
+                mapLocalStatusToRemote(pushLocalStatus)
             if (remoteStatusForLocal == null) {
                 failed++
                 done++
@@ -1013,7 +1161,7 @@ object AniListSync {
             // only if the local status differs from what the
             // remembered remote status maps to.
             val baselineMapped = state.remoteStatus?.let { mapRemoteStatusToLocal(it) }
-            val sendStatus = baselineMapped == null || baselineMapped != local.status
+            val sendStatus = baselineMapped == null || baselineMapped != pushLocalStatus
             val result = authClient.saveEntry(
                 entryId = state.anilistEntryId,
                 mediaId = state.mediaId,
@@ -1049,6 +1197,20 @@ object AniListSync {
                             currentLocal.status == local.status &&
                             currentLocal.watchedEpisode == local.watchedEpisode &&
                             !current.deletedLocally
+                        // Heal the local row itself when the
+                        // push went out healed (partial
+                        // COMPLETED pushed as CURRENT): the
+                        // local COMPLETED must not survive a
+                        // clean baseline (reviewer P1).
+                        if (unchanged && currentLocal != null &&
+                            pushLocalStatus != local.status
+                        ) {
+                            database.library().upsert(
+                                currentLocal.copy(
+                                    status = pushLocalStatus
+                                )
+                            )
+                        }
                         database.anilistSync().upsert(
                             current.copy(
                                 anilistEntryId = saved.id ?: current.anilistEntryId,

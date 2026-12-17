@@ -4,10 +4,16 @@ import com.xanyme.app.data.CwKind
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.data.deriveContinueWatching
+import com.xanyme.app.data.effectiveWatchStatus
+import com.xanyme.app.data.partialCompletedHeal
+import com.xanyme.app.ui.screens.phoneDetailsTabFontSp
+import com.xanyme.app.ui.screens.phoneDetailsTabWeight
+import com.xanyme.app.ui.screens.tvDetailsBringIntoViewDistance
 import com.xanyme.app.data.parseMalUpdatedAt
 import com.xanyme.app.data.primaryTrackerWarning
 import com.xanyme.app.ui.screens.cwCardLabel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -231,5 +237,132 @@ class ContinueWatchingTest {
         assertTrue(parseMalUpdatedAt("2026-12-17T10:00:00+00:00") > 0L)
         assertEquals(0L, parseMalUpdatedAt(null))
         assertEquals(0L, parseMalUpdatedAt("not a date"))
+    }
+
+    @Test
+    fun partialCompleted_isWatchingAndEntersCw() {
+        // Watched 21 of 24 but status COMPLETED (premature
+        // auto-complete): ticks/CW treat it as Watching.
+        assertEquals(
+            "WATCHING", effectiveWatchStatus("COMPLETED", 21, 24)
+        )
+        assertEquals(
+            "COMPLETED", effectiveWatchStatus("COMPLETED", 24, 24)
+        )
+        assertEquals(
+            "COMPLETED", effectiveWatchStatus("COMPLETED", 21, null)
+        )
+        val out = deriveContinueWatching(
+            listOf(entry(1, status = "COMPLETED", watched = 21, total = 24)),
+            emptyList()
+        )
+        assertEquals(1, out.size)
+        assertEquals(22, out[0].episode)
+    }
+
+    @Test
+    fun partialExact_anyEpisodePastWatched() {
+        val out = deriveContinueWatching(
+            listOf(entry(1, watched = 0)),
+            listOf(progress(1, episode = 5, positionMs = 60_000L))
+        )
+        assertEquals(1, out.size)
+        assertEquals(CwKind.EXACT_LOCAL, out[0].kind)
+        assertEquals(5, out[0].episode)
+    }
+
+    @Test
+    fun recentWatchingZero_earnsUpNext_oldDoesNot() {
+        val now = 100L * 24 * 3600 * 1000
+        val recent = deriveContinueWatching(
+            listOf(entry(1, watched = 0, lastWatched = now - 1000)),
+            emptyList(), nowMs = now
+        )
+        assertEquals(1, recent.size)
+        assertEquals(1, recent[0].episode)
+        val old = deriveContinueWatching(
+            listOf(entry(1, watched = 0, lastWatched = 1_000L)),
+            emptyList(), nowMs = now
+        )
+        assertTrue(old.isEmpty())
+    }
+
+    @Test
+    fun detailsBringIntoView_visibleChildAsksNoScroll() {
+        // Play fully visible in the header: no scroll, so
+        // the poster is never dragged off the top on open.
+        assertEquals(
+            0f,
+            tvDetailsBringIntoViewDistance(
+                offset = 300f, size = 40f, containerSize = 540f,
+                bottomMarginPx = 72f, topMarginPx = 12f
+            )
+        )
+    }
+
+    @Test
+    fun detailsBringIntoView_minimumScrollBothMargins() {
+        // Bottom-crossing (Down into the body): scroll
+        // only enough to clear the bottom margin — the
+        // old 30% pivot asked 500-162=338 and cut the
+        // poster; minimum asks 540-468=72.
+        assertEquals(
+            72f,
+            tvDetailsBringIntoViewDistance(
+                offset = 500f, size = 40f, containerSize = 540f,
+                bottomMarginPx = 72f, topMarginPx = 12f
+            )
+        )
+        // Top-crossing (Up-back): scroll up only enough
+        // to rest the top at the margin — the pivot
+        // asked 5-162=-157.
+        assertEquals(
+            -7f,
+            tvDetailsBringIntoViewDistance(
+                offset = 5f, size = 40f, containerSize = 540f,
+                bottomMarginPx = 72f, topMarginPx = 12f
+            )
+        )
+        // Child above the viewport: minimum to the margin.
+        assertEquals(
+            -212f,
+            tvDetailsBringIntoViewDistance(
+                offset = -200f, size = 40f, containerSize = 540f,
+                bottomMarginPx = 72f, topMarginPx = 12f
+            )
+        )
+        // Too tall for both margins: align the top.
+        assertEquals(
+            88f,
+            tvDetailsBringIntoViewDistance(
+                offset = 100f, size = 500f, containerSize = 540f,
+                bottomMarginPx = 72f, topMarginPx = 12f
+            )
+        )
+    }
+
+    @Test
+    fun partialCompletedHeal_onlyBelowKnownTotal() {
+        assertTrue(partialCompletedHeal("COMPLETED", 21, 24))
+        assertFalse(partialCompletedHeal("COMPLETED", 24, 24))
+        assertFalse(partialCompletedHeal("COMPLETED", 21, null))
+        assertFalse(partialCompletedHeal("COMPLETED", 21, 0))
+        assertFalse(partialCompletedHeal("WATCHING", 21, 24))
+        assertFalse(partialCompletedHeal("REPEATING", 21, 24))
+    }
+
+    @Test
+    fun phoneDetailsTabs_recommendationsWeightAndFontFit() {
+        assertEquals(1.85f, phoneDetailsTabWeight("Recommendations"))
+        assertEquals(1f, phoneDetailsTabWeight("Overview"))
+        assertEquals(1f, phoneDetailsTabWeight("Related"))
+        assertEquals(
+            10f, phoneDetailsTabFontSp("Recommendations", true)
+        )
+        assertEquals(
+            10f, phoneDetailsTabFontSp("Recommendations", false)
+        )
+        assertEquals(11.5f, phoneDetailsTabFontSp("Overview", true))
+        assertEquals(13f, phoneDetailsTabFontSp("Overview", false))
     }
 }

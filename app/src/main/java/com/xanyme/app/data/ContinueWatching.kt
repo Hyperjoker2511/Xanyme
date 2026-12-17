@@ -59,11 +59,58 @@ data class CwEntry(
  *  (the player's own mark-watched threshold). */
 const val CW_FINISHED_FRACTION = 0.92
 
+/** A Watching show touched inside this window counts as
+ *  recent for Continue Watching even at watched 0 (started
+ *  on the other device, progress not yet synced past 0). */
+const val CW_RECENT_WINDOW_MS = 45L * 24L * 60L * 60L * 1000L
+
+/**
+ * The status Continue Watching / tick logic must use
+ * (1.22.21): COMPLETED with a known total the watched
+ * count has not reached is NOT complete — it is a
+ * partial watch (premature auto-complete at the latest
+ * aired episode). Ticks are ep <= watched only, never
+ * COMPLETED alone; this row belongs in CW as Watching.
+ * Unknown total keeps COMPLETED (manual completion).
+ */
+fun effectiveWatchStatus(
+    status: String,
+    watchedEpisode: Int,
+    totalEpisodes: Int?
+): String =
+    if (status == "COMPLETED" && totalEpisodes != null &&
+        totalEpisodes > 0 && watchedEpisode < totalEpisodes
+    ) {
+        "WATCHING"
+    } else {
+        status
+    }
+
+/**
+ * Whether a COMPLETED row is really a partial watch
+ * that must heal to WATCHING locally AND be re-pushed
+ * to the tracker that still says completed (1.22.21
+ * reviewer P1). Healing only the local row and marking
+ * it clean/agreeing left the tracker inflated forever:
+ * the next pull saw the same completed, judged it
+ * already-synced, and skipped. Every sync path that
+ * meets this must dirty/re-push, including the
+ * already-synced rule and tombstone restore.
+ */
+fun partialCompletedHeal(
+    status: String,
+    watchedEpisode: Int,
+    totalEpisodes: Int?
+): Boolean =
+    effectiveWatchStatus(status, watchedEpisode, totalEpisodes) !=
+        status
+
 fun deriveContinueWatching(
     library: List<LibraryEntry>,
     progressRows: List<WatchProgress>,
     dismissed: Set<String> = emptySet(),
-    limit: Int = 10
+    limit: Int = 10,
+    nowMs: Long = System.currentTimeMillis()
 ): List<CwEntry> {
     val progressByMedia = progressRows.groupBy { it.mediaId }
     val out = ArrayList<CwEntry>()
@@ -74,7 +121,12 @@ fun deriveContinueWatching(
     val covered = library.mapTo(HashSet()) { it.mediaId }
 
     for (entry in library) {
-        if (entry.status != "WATCHING" && entry.status != "REPEATING") continue
+        val effectiveStatus = effectiveWatchStatus(
+            entry.status, entry.watchedEpisode, entry.totalEpisodes
+        )
+        if (effectiveStatus != "WATCHING" &&
+            effectiveStatus != "REPEATING"
+        ) continue
         val rowsByEpisode = progressByMedia[entry.mediaId]
             .orEmpty().associateBy { it.episode }
         var watched = entry.watchedEpisode.coerceAtLeast(0)
@@ -102,13 +154,37 @@ fun deriveContinueWatching(
             }
         }
         val total = entry.totalEpisodes
+        if (exact == null && effectiveStatus == "WATCHING") {
+            // Partial position on ANY episode past the
+            // watched count (1.22.21): started ep 5 here
+            // while the tracker still says 0/2 — that exact
+            // resume is the card, not silence. REPEATING is
+            // excluded: its far-ahead position is the old
+            // cycle's, never the rewatch resume.
+            exact = rowsByEpisode.values
+                .filter { row ->
+                    row.episode > watched && row.positionMs > 0 &&
+                        (total == null || total <= 0 ||
+                            row.episode <= total) &&
+                        (row.durationMs <= 0 ||
+                            row.positionMs.toDouble() /
+                            row.durationMs.toDouble() <
+                            CW_FINISHED_FRACTION)
+                }
+                .maxByOrNull { it.updatedAt }
+        }
         if (exact == null && total != null && total > 0 && watched >= total) {
             continue // finished: leaves Continue Watching
         }
-        // Nothing watched yet and no exact position: there is
-        // nothing to CONTINUE. Without this, every imported
-        // watching-at-0 show floods the row with "Up next E1".
-        if (exact == null && watched == 0) continue
+        // Nothing watched yet and no exact position: only a
+        // RECENT Watching row earns an Up-next-E1 card
+        // (touched on the other device inside the window);
+        // an old imported watching-at-0 list must not
+        // flood the row.
+        val recentWatching = effectiveStatus == "WATCHING" &&
+            entry.lastWatched > 0L &&
+            nowMs - entry.lastWatched in 0..CW_RECENT_WINDOW_MS
+        if (exact == null && watched == 0 && !recentWatching) continue
         val episode = exact?.episode ?: (watched + 1)
         if (total != null && total > 0 && episode > total) continue
         // An exact card's dismissal is keyed by the exact

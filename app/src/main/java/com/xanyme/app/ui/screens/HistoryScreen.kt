@@ -51,6 +51,7 @@ import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvClaimFocusUntilDelivered
+import com.xanyme.app.ui.components.cardGlowShadow
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.tv.LocalTvShellFocus
@@ -341,6 +342,7 @@ private fun HistoryRow(
             .onFocusChanged { state ->
                 if (state.isFocused && gate != null) focusReporter?.invoke(gate)
             }
+            .cardGlowShadow(shape)
             .tvRowFocus(isTv, shape)
             .clip(shape)
             .background(SurfaceFill)
