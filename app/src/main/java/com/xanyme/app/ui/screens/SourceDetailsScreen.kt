@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -84,6 +85,7 @@ import com.xanyme.app.ui.components.rememberPhoneAdaptive
 import com.xanyme.app.ui.components.rememberPhoneNavClearance
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.Accent
+import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import com.xanyme.app.ui.theme.SurfaceFillRaised
 import com.xanyme.app.ui.theme.SurfaceVariantDark
@@ -146,8 +148,6 @@ fun SourceDetailsScreen(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium
             )
-            Spacer(modifier = Modifier.height(16.dp))
-            Button(onClick = onBack) { Text("Back") }
         }
         return
     }
@@ -237,6 +237,10 @@ fun SourceDetailsScreen(
         epsError = null
         try {
             episodes = ExtensionBridge.episodes(source, detailed, manual = true)
+                // Exact-duplicate rows some sources repeat
+                // (same number + same URL) show once; distinct
+                // parts sharing a number keep their own rows.
+                .distinctBy { it.episode_number to it.url }
                 .sortedBy { it.episode_number }
             epsLoading = false
         } catch (e: CancellationException) {
@@ -508,18 +512,12 @@ fun SourceDetailsScreen(
     // not wrapped in MainActivity, so the screen wraps itself.
     PhoneAdaptiveScope(isTv) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-        // Header (restructured — screen-waste + focus-escape
-        // investigation, 2026-12-02): poster + title + clamped
-        // synopsis in ONE item, the main Details page's header
-        // shape. Pre-fix the page opened with a 360dp banner
-        // item (76% of the TV viewport, a 1920x720 decode) and a
-        // separate title/synopsis item whose 6-line synopsis ran
-        // ~280dp — together ~640dp of focus-free content above
-        // the first focusable (Play), so the page could never be
-        // scrolled back to its top by remote and at rest showed
-        // ZERO episodes and no actions. Now the header costs
-        // ~185dp, Play sits ~200dp into the page (on screen at
-        // rest), and the episodes begin within the first screen.
+        // Header (premium v2, owner approved): compact banner
+        // + source badge, whole poster overlapping it, full
+        // title/chips beside — ONE item, no focusable inside,
+        // so Play stays the first D-pad stop on the first
+        // screen (the 2026-12-02 focus-escape lesson: never a
+        // 360dp focus-free wall above the actions again).
         item {
             SourceDetailsHeader(
                 title = fullAnime.title,
@@ -557,6 +555,12 @@ fun SourceDetailsScreen(
                 // item below) so the buttons stay on the first
                 // screen however long the synopsis is.
                 synopsisInHeader = false,
+                // Premium v2 banner: the source's own backdrop
+                // first, then the paired AniList banner; the
+                // header falls back to the poster art itself.
+                bannerUrl = fullAnime.background_url?.takeIf { it.isNotBlank() }
+                    ?: anime.background_url?.takeIf { it.isNotBlank() }
+                    ?: pairedMedia?.bannerImage?.takeIf { it.isNotBlank() },
                 author = fullAnime.author?.takeIf { it.isNotBlank() }
                     ?: fullAnime.artist?.takeIf { it.isNotBlank() },
                 isTv = isTv,
@@ -649,37 +653,22 @@ fun SourceDetailsScreen(
                             containerColor = SurfaceFillRaised,
                             contentColor = TextPrimary
                         ),
-                        border = BorderStroke(1.dp, TextPrimary.copy(alpha = 0.22f)),
+                        border = BorderStroke(1.dp, Accent.copy(alpha = 0.55f)),
                         modifier = buttonModifier
                             .height(52.dp)
                             .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
                     ) {
-                        Text("Full details", fontSize = 15.sp, maxLines = 1, softWrap = false)
+                        // Premium v2 (owner): the existing
+                        // full-details road, renamed plainly —
+                        // same onOpenDetails(fullId) wiring.
+                        Text(
+                            "Open in Anime Details",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
-                }
-            }
-            val backButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-                OutlinedButton(
-                    onClick = onBack,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = SurfaceFillRaised,
-                        contentColor = TextPrimary
-                    ),
-                    border = BorderStroke(1.dp, TextPrimary.copy(alpha = 0.22f)),
-                    modifier = buttonModifier
-                        .height(52.dp)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
-                ) {
-                    Text(
-                        "Back",
-                        // Theme token, not white: white on the
-                        // Light page was invisible (fresh review).
-                        color = TextPrimary,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
                 }
             }
             if (isTv) {
@@ -691,7 +680,9 @@ fun SourceDetailsScreen(
                     playButton(Modifier)
                     libraryButton(Modifier)
                     fullDetailsButton(Modifier)
-                    backButton(Modifier)
+                    // No Back button (premium v2, owner):
+                    // system Back / BackHandler above is the
+                    // way back, on TV and phone alike.
                 }
             } else {
                 Column(
@@ -703,16 +694,14 @@ fun SourceDetailsScreen(
                     if (playTarget != null) {
                         playButton(Modifier.fillMaxWidth())
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        libraryButton(Modifier.weight(1f))
-                        if (fullId != null && fullId > 0) {
-                            fullDetailsButton(Modifier.weight(1f))
-                        }
-                        backButton(Modifier)
+                    // Add, then Open in Anime Details on its
+                    // own full-width line so its long plain
+                    // label is never squeezed or cut on a
+                    // narrow phone. No Back button here
+                    // either — system Back still works.
+                    libraryButton(Modifier.fillMaxWidth())
+                    if (fullId != null && fullId > 0) {
+                        fullDetailsButton(Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -943,14 +932,17 @@ fun SourceDetailsScreen(
 }
 
 /**
- * The SourceDetails header (restructured 2026-12-02): the show's
- * own poster beside its title, source line, genre and a full title,
- * clean meta row and full synopsis — the main Details page's header shape,
- * fed with the data this page actually has (the source's own
- * SAnime). Replaces the 360dp banner item + separate synopsis
- * wall: the header now costs ~185dp instead of ~640dp, so the
- * actions and the first episodes share the first screen and the
- * page's first focusable sits near its top.
+ * The SourceDetails header — premium v2 (owner approved),
+ * distinct from the AniList DetailsScreen: a compact full-bleed
+ * banner across the top carrying a frosted source badge
+ * ("From <source>"), the poster overlapping its lower edge
+ * WHOLE (Fit, never cut), then the full wrapping title, meta
+ * chips and genre beside it. The banner stays compact
+ * (148dp TV / adaptive phone) and holds NO focusable, so Play
+ * remains the page's first D-pad stop near the top — the
+ * 2026-12-02 focus-escape lesson (no 360dp focus-free wall)
+ * still holds. Fed with the data this page actually has (the
+ * source's own SAnime, paired AniList art only as fallback).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -971,11 +963,101 @@ internal fun SourceDetailsHeader(
     // The screen renders the full story after Play/Add via
     // [SourceSynopsisBlock]; direct callers (tests) keep the
     // synopsis inside the header by default.
-    synopsisInHeader: Boolean = true
+    synopsisInHeader: Boolean = true,
+    // Premium v2 banner art (source backdrop / paired AniList
+    // banner); null falls back to the poster art, then to a
+    // violet gradient — the badge shows either way.
+    bannerUrl: String? = null
 ) {
     val ad = rememberPhoneAdaptive()
+    val bannerH = if (isTv) 148.dp else ad.dp(124f)
+    val overlap = if (isTv) 52.dp else ad.dp(44f)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // Banner top: artwork cropped to the band (the POSTER
+        // below is the whole, uncropped art), a bottom scrim
+        // melting into the page, and the source badge. No
+        // click, no focus — Play stays the first D-pad stop.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(bannerH)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            Accent.copy(alpha = 0.45f),
+                            SurfaceVariantDark
+                        )
+                    )
+                )
+        ) {
+            val bannerArt = com.xanyme.app.data
+                .upgradeAniListCoverUrl(bannerUrl ?: posterUrl)
+            var bannerFailed by remember(bannerArt) { mutableStateOf(false) }
+            if (!bannerArt.isNullOrBlank() && !bannerFailed) {
+                val reqW = if (isTv) 1280 else 900
+                val reqH = if (isTv) 360 else 300
+                AsyncImage(
+                    model = coil.request.ImageRequest.Builder(
+                        androidx.compose.ui.platform.LocalContext.current
+                    ).data(bannerArt)
+                        .size(reqW, reqH)
+                        .precision(coil.size.Precision.EXACT)
+                        .memoryCacheKey("$bannerArt@${reqW}x$reqH")
+                        .crossfade(false).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    onError = { bannerFailed = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.25f),
+                                Color.Transparent,
+                                BackgroundDark
+                            )
+                        )
+                    )
+            )
+            // Source badge: frosted dark pill, violet edge,
+            // white ink — readable on any artwork, inside the
+            // TV overscan / phone gutter. This page's identity:
+            // the show came from THIS source.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(
+                        start = sidePad, end = sidePad,
+                        top = if (isTv) 30.dp else 20.dp
+                    )
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .border(
+                        1.dp,
+                        Accent.copy(alpha = 0.75f),
+                        RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 13.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    "From $sourceName",
+                    color = Color.White,
+                    fontSize = if (isTv) 14.sp else 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     Row(
-        modifier = Modifier.padding(start = sidePad, end = sidePad, top = 18.dp),
+        modifier = Modifier.padding(
+            start = sidePad, end = sidePad,
+            top = bannerH - overlap
+        ),
         verticalAlignment = Alignment.Top
     ) {
         // Poster LEFT, whole (Fit, never cropped), clean 2:3
@@ -1029,7 +1111,10 @@ internal fun SourceDetailsHeader(
             }
         }
         Spacer(modifier = Modifier.width(if (isTv) 20.dp else 14.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f)
+                .padding(top = overlap + 14.dp)
+        ) {
             // Title FULL: wraps to as many lines as it needs,
             // never cut, never ellipsised (owner design add).
             Text(
@@ -1038,13 +1123,6 @@ internal fun SourceDetailsHeader(
                 fontSize = if (isTv) 32.sp else ad.sp(24f),
                 fontWeight = FontWeight.Bold,
                 lineHeight = if (isTv) 37.sp else ad.sp(29f)
-            )
-            Text(
-                text = "From $sourceName",
-                color = TextSecondary,
-                fontSize = if (isTv) 14.sp else 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(top = 5.dp)
             )
             // One clean meta row: rating / status / year /
             // episodes (then author). Known facts only — an
@@ -1129,6 +1207,7 @@ internal fun SourceDetailsHeader(
             }
         }
     }
+    }
 }
 
 /**
@@ -1149,9 +1228,17 @@ internal fun SourceSynopsisBlock(
         ?.takeIf { it.isNotBlank() }
     if (clean == null && detailsNote == null) return
     Column(
-        modifier = Modifier.padding(
-            start = sidePad, end = sidePad, top = 22.dp
-        )
+        modifier = Modifier
+            .padding(start = sidePad, end = sidePad, top = 22.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(SurfaceFill)
+            .border(
+                1.dp,
+                Accent.copy(alpha = 0.22f),
+                RoundedCornerShape(18.dp)
+            )
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         if (clean != null) {
             Text(
@@ -1331,8 +1418,8 @@ internal fun SourceEpisodeRow(
         val rowAdaptive = rememberPhoneAdaptive()
         Box(
             modifier = Modifier
-                .width(if (isTv) 96.dp else rowAdaptive.dp(84f))
-                .height(if (isTv) 54.dp else rowAdaptive.dp(47f))
+                .width(if (isTv) 88.dp else rowAdaptive.dp(76f))
+                .height(if (isTv) 50.dp else rowAdaptive.dp(43f))
                 .clip(RoundedCornerShape(10.dp))
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center
@@ -1419,11 +1506,11 @@ internal fun SourceEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = sidePad, vertical = 3.dp)
+                .padding(horizontal = sidePad, vertical = 2.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(SurfaceFill)
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -1442,10 +1529,10 @@ internal fun SourceEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = sidePad, vertical = 3.dp)
+                .padding(horizontal = sidePad, vertical = 2.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(SurfaceFill)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -1519,8 +1606,8 @@ internal fun SourceWatchedToggle(
         onClick = onToggle,
         modifier = Modifier
             .padding(start = 10.dp)
-            .size(44.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .size(40.dp)
+            .clip(RoundedCornerShape(20.dp))
             .background(
                 if (isWatched) Accent
                 else SurfaceFillRaised
@@ -1529,7 +1616,7 @@ internal fun SourceWatchedToggle(
             // and on the violet watched fill the scale +
             // ring still read (ring drawn outside the fill
             // by tvFocus's border on the row card behind).
-            .tvFocus(isTv, RoundedCornerShape(22.dp), ringColor = Accent)
+            .tvFocus(isTv, RoundedCornerShape(20.dp), ringColor = Accent)
     ) {
         Icon(
             if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
