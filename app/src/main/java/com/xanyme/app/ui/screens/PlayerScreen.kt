@@ -1288,8 +1288,8 @@ internal fun videoLinkServerName(
     val titleLang = titleLanguageOf(link)
     if (titleLang != null) {
         val stripped = server.replace(
-            Regex("\b" + titleLang + "\b", RegexOption.IGNORE_CASE), " "
-        ).replace(Regex("\s+"), " ").trim()
+            Regex("\\b" + titleLang + "\\b", RegexOption.IGNORE_CASE), " "
+        ).replace(Regex("\\s+"), " ").trim()
         if (stripped.isNotBlank()) server = stripped
     }
     return server
@@ -3465,8 +3465,8 @@ fun PlayerScreen(
                     sourceId = out.sourceId,
                     episodeUrl = out.episodeUrl,
                     commit = {
-                        runCatching {
-                            db.source().setPick(AnimeSourcePick(mediaId, key))
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                            runCatching { db.source().setPick(AnimeSourcePick(mediaId, key)) }
                         }
                         savedPick = key
                         activeKey = key
@@ -3827,8 +3827,8 @@ fun SessionPlayerScreen(
         if (pickKey != null) {
             sessionActiveKey = pickKey
             sessionMediaId?.let { mid ->
-                runCatching {
-                    db.source().setPick(AnimeSourcePick(mid, pickKey))
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    runCatching { db.source().setPick(AnimeSourcePick(mid, pickKey)) }
                 }
             }
         } else {
@@ -3905,7 +3905,7 @@ fun SessionPlayerScreen(
                 episodeUrl = ep.url,
                 commit = {
                     if (dropped.isNotEmpty()) {
-                        com.xanyme.app.data.Diagnostics.record(
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { com.xanyme.app.data.Diagnostics.record(
                             db, req.source.name, req.source.id.toString(),
                             "Loading videos",
                             "Server didn't answer: " + dropped.joinToString {
@@ -3914,7 +3914,7 @@ fun SessionPlayerScreen(
                             dropped.joinToString("\n\n") {
                                 "${it.hosterName}\n${it.detail}"
                             }
-                        )
+                        ) }
                     }
                 }
             )

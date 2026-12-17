@@ -582,7 +582,7 @@ fun resolvePosterPlaceholderKey(
             .rightSizeAniListCoverUrl(large, w) ?: large
         val key = "$sized@${w}x$h"
         if (key != excludeKey &&
-            runCatching { cache.get(key) != null }
+            runCatching { cache.get(MemoryCache.Key(key)) != null }
                 .getOrDefault(false)
         ) {
             return key
@@ -654,7 +654,7 @@ fun prefetchPosterArt(
         // warm. Done only counts while the entry is still
         // actually in the memory cache.
         val stillCached = runCatching {
-            loader.memoryCache?.get(key) != null
+            loader.memoryCache?.get(MemoryCache.Key(key)) != null
         }.getOrDefault(false)
         val admitted = synchronized(PosterPrefetchGate) {
             when {

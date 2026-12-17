@@ -1420,7 +1420,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 Column {
                     Text(
                         if (nextDns) {
-                            Type your NextDNS config id from your NextDNS setup page. " +
+                            "Type your NextDNS config id from your NextDNS setup page. " +
                                 "If it can't be reached, the app falls back to system DNS — nothing breaks."
                         } else {
                             "Type a DNS name like dns.adguard.com, one.one.one.one or dns.quad9.net, " +
