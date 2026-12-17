@@ -92,9 +92,9 @@ val XanymeTypography = Typography(
 // all read as one family on phone and TV. Shapes only; no
 // focus or layout behaviour changes.
 val XanymeShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(20.dp),
+    extraSmall = RoundedCornerShape(percent = 50),
+    small = RoundedCornerShape(percent = 50),
+    medium = RoundedCornerShape(24.dp),
     large = RoundedCornerShape(28.dp),
     extraLarge = RoundedCornerShape(32.dp)
 )

@@ -66,7 +66,7 @@ object TvMotion {
 
     // ── Curves (Material 3 "emphasized" family) ──────────────────
     /** Arrivals: fast start, long soft landing. */
-    val Decelerate: Easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+    val Decelerate: Easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
     /** Departures: slow start, quick exit. */
     val Accelerate: Easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
     /** Things that move between two on-screen states. */
@@ -107,7 +107,7 @@ object TvMotion {
      * through a row. ~260 ms to settle at stiffness 420.
      */
     val FocusIn: FiniteAnimationSpec<Float>
-        get() = if (reduced) snap() else spring(dampingRatio = 0.75f, stiffness = 320f)
+        get() = if (reduced) snap() else spring(dampingRatio = 0.82f, stiffness = 420f)
 
     /** Focus loss is a quick, non-bouncy tween so the previous
      *  item is never still "hot" after focus has moved on. */

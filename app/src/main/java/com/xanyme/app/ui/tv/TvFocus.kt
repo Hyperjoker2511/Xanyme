@@ -64,10 +64,10 @@ import androidx.compose.ui.unit.dp
 /** easeOutCubic, the frame's one easing curve (spec §3.1/§3.4). */
 val TvEaseOutCubic: CubicBezierEasing = CubicBezierEasing(0.33f, 1.0f, 0.68f, 1.0f)
 
-private val FloatShape: Shape = RoundedCornerShape(12.dp)
+private val FloatShape: Shape = RoundedCornerShape(16.dp)
 private val PillShape: Shape = RoundedCornerShape(50)
-private val BoxShape: Shape = RoundedCornerShape(10.dp)
-private val RowShape: Shape = RoundedCornerShape(10.dp)
+private val BoxShape: Shape = RoundedCornerShape(16.dp)
+private val RowShape: Shape = RoundedCornerShape(16.dp)
 
 /**
  * *float* focus (spec §3.4, ring placement revised 1.16.0):

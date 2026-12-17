@@ -278,7 +278,7 @@ fun PosterActionsDialog(
 @Composable
 fun Modifier.tvFocus(
     isTv: Boolean,
-    shape: Shape = RoundedCornerShape(12.dp),
+    shape: Shape = RoundedCornerShape(16.dp),
     focusedScale: Float = 1.06f,
 ): Modifier {
     if (!isTv) return this
@@ -330,7 +330,7 @@ fun Modifier.tvFocus(
 @Composable
 fun Modifier.tvRowFocus(
     isTv: Boolean,
-    shape: Shape = RoundedCornerShape(12.dp),
+    shape: Shape = RoundedCornerShape(16.dp),
 ): Modifier {
     if (!isTv) return this
     var focused by remember { mutableStateOf(false) }
@@ -1013,7 +1013,7 @@ fun LoadingRow(cardWidth: Dp, cardHeight: Dp, count: Int = 6) {
             Box(
                 modifier = Modifier
                     .size(cardWidth, cardHeight)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             )
         }

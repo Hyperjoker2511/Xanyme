@@ -497,8 +497,7 @@ fun XanymeApp(db: AppDatabase) {
     // above — dual trees strand focus on the box, and
     // the 2 GB tier stays light). Frosted-tier phones
     // (low devices) get a short plain fade instead.
-    val springy = glassTier == NavGlassTier.Liquid &&
-        !com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+    val springy = !com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
     val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
         if (isTv) ({ EnterTransition.None }) else ({
             androidx.compose.animation.fadeIn(
@@ -689,7 +688,7 @@ fun XanymeApp(db: AppDatabase) {
                 if (tvRouteIn.value < 1f) {
                     tvRouteIn.animateTo(
                         1f,
-                        spring(dampingRatio = 0.85f, stiffness = 420f)
+                        spring(dampingRatio = 0.82f, stiffness = 380f)
                     )
                 }
             }

@@ -1312,7 +1312,7 @@ fun DetailsScreen(
                 val (currentTab, inSelectMode) = tabAndSelect
                 when {
                     index > 0 || offset > tvCollapseThresholdPx ->
-                        tvCollapsed = true
+                        tvCollapsed = false // beta: poster never shrinks (owner 2026-12-17)
                     // A programmatic switch into Sources/
                     // Related while the body already holds
                     // focus (See sources from a full-header
@@ -1323,7 +1323,7 @@ fun DetailsScreen(
                     // unfocused) is untouched and stays full.
                     (currentTab == 2 || currentTab == 3) &&
                         tvBodyFocused[0] ->
-                        tvCollapsed = true
+                        tvCollapsed = false // beta: poster never shrinks (owner 2026-12-17)
                     index == 0 && offset == 0 &&
                         (currentTab == 0 || currentTab == 1) &&
                         !inSelectMode ->
@@ -1508,9 +1508,6 @@ fun DetailsScreen(
                             end = maxOf(du(48f), safeFrame.insetHDp.dp),
                             top = maxOf(du(28f), safeFrame.insetVDp.dp)
                         )
-                        .animateContentSize(
-                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
-                        )
                 ) {
                     if (!tvCollapsed) {
                         // ---- Header (full, at body top) ----
@@ -1662,9 +1659,9 @@ fun DetailsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = du(10f))
-                                        .clip(RoundedCornerShape(du(8f)))
+                                        .clip(RoundedCornerShape(du(16f)))
                                         .background(TvColors.Text.copy(alpha = 0.07f))
-                                        .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(8f)))
+                                        .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(16f)))
                                         .padding(vertical = du(10f)),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1741,10 +1738,10 @@ fun DetailsScreen(
                                 modifier = Modifier
                                     .weight(1.6f)
                                     .height(du(40f))
-                                    .clip(RoundedCornerShape(du(10f)))
+                                    .clip(RoundedCornerShape(percent = 50))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
-                                        RoundedCornerShape(du(10f)),
+                                        RoundedCornerShape(percent = 50),
                                         focusedBorder = AccentStore.onColor,
                                         focusedFill = Color.Transparent
                                     )
@@ -1814,11 +1811,11 @@ fun DetailsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(du(40f))
-                                    .clip(RoundedCornerShape(du(8f)))
+                                    .clip(RoundedCornerShape(percent = 50))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
                                     )
-                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                    .tvBoxFocus(RoundedCornerShape(percent = 50))
                                     .clickable {
                                         when {
                                             selectMode -> exitSelectMode()
@@ -1859,9 +1856,9 @@ fun DetailsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(du(40f))
-                                    .clip(RoundedCornerShape(du(8f)))
+                                    .clip(RoundedCornerShape(percent = 50))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
-                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                    .tvBoxFocus(RoundedCornerShape(percent = 50))
                                     .clickable { statusSheetOpen = true }
                                     .padding(horizontal = du(16f)),
                                 horizontalArrangement = Arrangement.Center,
@@ -1948,6 +1945,9 @@ fun DetailsScreen(
                             if (hasRelated) {
                                 TvDetailsTab("Related", tab == 3, Modifier.weight(1f)) { selectTab(3) }
                             }
+                            if (recommendationList.isNotEmpty()) {
+                                TvDetailsTab("Recommendations", tab == 4, Modifier.weight(1f)) { selectTab(4) }
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -2029,7 +2029,7 @@ fun DetailsScreen(
                                 // body focus (sheet/dialog/
                                 // select bar) never expands on
                                 // its own.
-                                tvCollapsed = true
+                                tvCollapsed = false // beta: poster never shrinks (owner 2026-12-17)
                             }
                         },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -2168,11 +2168,11 @@ fun DetailsScreen(
                             ) {
                                 items(recommendationList) { rec ->
                                     Column(
-                                        modifier = Modifier.width(du(118f))
+                                        modifier = Modifier.width(du(96f))
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(width = du(118f), height = du(167f))
+                                                .size(width = du(96f), height = du(136f))
                                                 .clip(RoundedCornerShape(du(8f)))
                                                 .background(TvColors.Surface2)
                                                 .tvBoxFocus(RoundedCornerShape(du(8f)))
@@ -2866,7 +2866,7 @@ fun DetailsScreen(
                                     // still shrinks it by ratio.
                                     Box(
                                         modifier = Modifier
-                                            .widthIn(max = du(112f))
+                                            .widthIn(max = du(92f))
                                             .fillMaxWidth()
                                             .aspectRatio(2f / 3f)
                                             .clip(RoundedCornerShape(du(8f)))
@@ -2934,6 +2934,36 @@ fun DetailsScreen(
                         }
                     }
                 }
+                if (tab == 4 && recommendationList.isNotEmpty()) {
+                    itemsIndexed(recommendationList.chunked(6), key = { i, row -> "recrow-${row.first().id}-$i" }) { _, rowRecs ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(du(10f))) {
+                            for (rec in rowRecs) {
+                                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box(
+                                        modifier = Modifier.widthIn(max = du(92f)).fillMaxWidth().aspectRatio(2f / 3f)
+                                            .clip(RoundedCornerShape(du(12f))).background(TvColors.Surface2)
+                                            .tvFloatFocus().clickable { onOpenDetails(rec.id) }
+                                    ) {
+                                        if (!rec.coverUrl().isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = coil.request.ImageRequest.Builder(tvContext)
+                                                    .data(rec.coverUrl()).size(240, 360)
+                                                    .precision(coil.size.Precision.EXACT)
+                                                    .memoryCacheKey("${rec.coverUrl()}@240x360")
+                                                    .crossfade(false).build(),
+                                                contentDescription = rec.titleText(),
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+                                    Text(rec.titleText(), color = TvColors.Text, fontSize = su(10f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = du(4f)))
+                                }
+                            }
+                            repeat(6 - rowRecs.size) { Spacer(modifier = Modifier.weight(1f)) }
+                        }
+                    }
+                }
                 // End spacer (1.22.16, every tab): scroll room
                 // past the last item, on top of the 72du
                 // bottom contentPadding, so the last focusable
@@ -2997,9 +3027,9 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(36f))
-                                    .clip(RoundedCornerShape(du(8f)))
+                                    .clip(RoundedCornerShape(percent = 50))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
-                                    .tvBoxFocus(RoundedCornerShape(du(8f)))
+                                    .tvBoxFocus(RoundedCornerShape(percent = 50))
                                     .clickable { exitSelectMode() }
                                     .padding(horizontal = du(14f)),
                                 verticalAlignment = Alignment.CenterVertically
@@ -3543,6 +3573,9 @@ fun DetailsScreen(
                     if (hasRelated) {
                         DetailsTabButton("Related", tab == 3, isTv, Modifier.weight(1f)) { tab = 3 }
                     }
+                    if (recommendationList.isNotEmpty()) {
+                        DetailsTabButton("Recommendations", tab == 4, isTv, Modifier.weight(1f)) { tab = 4 }
+                    }
                 }
             }
         }
@@ -3663,6 +3696,18 @@ fun DetailsScreen(
                 }
             }
         }
+        }
+        if (tab == 4 && recommendationList.isNotEmpty()) {
+            item {
+                DetailsSectionTitle("Recommendations", isTv, modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp))
+            }
+            items(recommendationList.chunked(3), key = { row -> "phonerec-${row.first().id}" }) { rowRecs ->
+                Row(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for (rec in rowRecs) {
+                        com.xanyme.app.ui.components.PosterCard(media = rec, width = 110.dp, height = 165.dp, isTv = isTv, onClick = { onOpenDetails(rec.id) })
+                    }
+                }
+            }
         }
         if (tab == 2) {
         // "Watch from" picker — one row per installed source (Step 1).
