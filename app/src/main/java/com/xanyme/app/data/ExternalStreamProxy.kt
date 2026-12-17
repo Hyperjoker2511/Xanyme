@@ -718,7 +718,7 @@ object ExternalStreamProxy {
                             403 -> Response.Status.FORBIDDEN
                             404 -> Response.Status.NOT_FOUND
                             416 -> Response.Status.RANGE_NOT_SATISFIABLE
-                            else -> Response.Status.BAD_GATEWAY
+                            else -> BAD_GATEWAY
                         },
                         "upstream $code"
                     )
@@ -733,7 +733,7 @@ object ExternalStreamProxy {
                     runCatching { upstream.close() }
                     if (kind == SniffKind.DASH) {
                         return text(
-                            Response.Status.BAD_GATEWAY,
+                            BAD_GATEWAY,
                             "dash manifest blocked"
                         )
                     }
@@ -763,7 +763,7 @@ object ExternalStreamProxy {
                 if (kind == SniffKind.DASH) {
                     runCatching { upstream.close() }
                     return text(
-                        Response.Status.BAD_GATEWAY,
+                        BAD_GATEWAY,
                         "dash manifest blocked"
                     )
                 }
@@ -787,7 +787,7 @@ object ExternalStreamProxy {
                     runCatching { upstream.close() }
                     if (prefix.size + rest.size > MAX_PLAYLIST_BYTES) {
                         return text(
-                            Response.Status.BAD_GATEWAY,
+                            BAD_GATEWAY,
                             "playlist too large"
                         )
                     }
@@ -799,7 +799,7 @@ object ExternalStreamProxy {
                         ).startsWith("#EXTM3U", ignoreCase = true)
                     ) {
                         return text(
-                            Response.Status.BAD_GATEWAY,
+                            BAD_GATEWAY,
                             "not a playlist"
                         )
                     }
@@ -871,12 +871,22 @@ object ExternalStreamProxy {
             return buffer.copyOf(filled)
         }
 
-        private fun text(status: Response.Status, msg: String): Response =
+        private fun text(status: Response.IStatus, msg: String): Response =
             newFixedLengthResponse(status, "text/plain", msg)
 
         private companion object {
             const val SNIFF_BYTES = 8 * 1024
             const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
+
+            // NanoHTTPD's Response.Status has no 502, so the
+            // gateway status the proxy means is spelled as a
+            // custom IStatus instead of borrowing a wrong code.
+            val BAD_GATEWAY: Response.IStatus =
+                object : Response.IStatus {
+                    override fun getRequestStatus(): Int = 502
+                    override fun getDescription(): String =
+                        "502 Bad Gateway"
+                }
         }
     }
 }
