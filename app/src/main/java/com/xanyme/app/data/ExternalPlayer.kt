@@ -9,7 +9,6 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -45,6 +44,15 @@ import java.util.concurrent.TimeUnit
  *    token/secret/password/api-key shaped) NEVER ride the
  *    intent. User-Agent / Referer / Origin style headers
  *    do, because hosters often refuse without them.
+ *  - Row 191: a stream that NEEDS its headers (or hides
+ *    its format in the query — the black-cone VLC shape)
+ *    is not handed over directly at all. Xanyme fetches
+ *    it with every header itself and re-serves it on
+ *    loopback ([ExternalStreamProxy]); the other player
+ *    gets a localhost URL and no header material at all.
+ *    If that road cannot be proved working (preflight),
+ *    the handoff is refused plainly and the episode plays
+ *    here — never a knowingly black other player.
  *  - A downloaded file is shared only through FileProvider
  *    and only when its canonical path sits inside
  *    filesDir/downloads/ — the exact video file and the
@@ -91,7 +99,11 @@ object ExternalPlayer {
             val droppedSensitiveHeaders: Boolean = false,
             /** Subtitle files downloaded + granted locally
              *  (row 184); 0 = remote URLs / none rode along. */
-            val localSubtitles: Int = 0
+            val localSubtitles: Int = 0,
+            /** True when the stream rides the loopback proxy
+             *  (row 191) — stop it when the other player
+             *  returns / the handoff is abandoned. */
+            val proxied: Boolean = false
         ) : Launch
 
         /** Cannot hand off; [message] is viewer-plain. */
@@ -136,7 +148,7 @@ object ExternalPlayer {
         val headers = shareableHeaders(link.headers)
         val intent = baseIntent(
             data = Uri.parse(url),
-            mime = mimeForName(Uri.parse(url).path ?: url),
+            mime = mimeForStream(url),
             title = title,
             resumeMs = resumeMs,
             subs = subs,
@@ -186,23 +198,96 @@ object ExternalPlayer {
         val localSubs = if (remoteSubs.isEmpty()) {
             emptyList()
         } else {
-            downloadSubtitles(context, remoteSubs, link.headers)
+            downloadSubtitles(context, remoteSubs, link.headers, link.url)
         }
         val localByUrl = localSubs.toMap()
         val subs = remoteSubs.map { (lang, subUrl) ->
             lang to (localByUrl[subUrl] ?: Uri.parse(subUrl))
         }
-        val headers = shareableHeaders(link.headers)
+        // Row 191: a stream that needs its headers, or
+        // hides its format in the query, goes through the
+        // loopback proxy — the direct handoff is the known
+        // black-cone shape (VLC ignores the MX headers
+        // extra, credential headers never ride the intent,
+        // path-only typing called a playlist video/*).
+        // Preflight proves the upstream answers OUR fetch
+        // (all headers applied) before anyone is handed a
+        // screen; if it does not, refuse plainly and play
+        // here, where failover can walk to another server.
+        var mime = mimeForStream(url)
+        var proxied = false
+        var dataUri = Uri.parse(url)
+        var droppedSensitive = false
+        var keptHeaders: List<Pair<String, String>> = emptyList()
+        if (ExternalStreamProxy.needsProxy(link)) {
+            if (StreamTyping.explicitMime(url) ==
+                androidx.media3.common.MimeTypes.APPLICATION_MPD
+            ) {
+                // DASH segment templates resolve against the
+                // manifest URL; serving the manifest from
+                // loopback without rewriting them would send
+                // the other player to dead segment URLs.
+                // Refuse plainly rather than hand over a
+                // knowingly black screen.
+                return Launch.Blocked(
+                    "This stream type can't be handed to " +
+                        "another player safely, so it will " +
+                        "play here in Xanyme."
+                )
+            }
+            // Sniff, not URL shape (reviewer P1): an
+            // extension-less DASH manifest is blocked here
+            // exactly like a .mpd, and an extension-less
+            // playlist is handed over AS a playlist
+            // (stream.m3u8 name + mpegURL type).
+            val sniffed = preflight(link)
+            if (sniffed == ExternalStreamProxy.SniffKind.DASH) {
+                return Launch.Blocked(
+                    "This stream type can't be handed to " +
+                        "another player safely, so it will " +
+                        "play here in Xanyme."
+                )
+            }
+            if (sniffed == null) {
+                return Launch.Blocked(
+                    "This stream wouldn't answer Xanyme's " +
+                        "check, so another player would only " +
+                        "show a black screen. It will play " +
+                        "here in Xanyme instead."
+                )
+            }
+            val sniffedPlaylist =
+                sniffed == ExternalStreamProxy.SniffKind.HLS
+            if (sniffedPlaylist) mime = "application/x-mpegURL"
+            val proxyUrl = withContext(Dispatchers.IO) {
+                ExternalStreamProxy.start(link, sniffedPlaylist)
+            }
+            if (proxyUrl == null) {
+                return Launch.Blocked(
+                    "Xanyme couldn't prepare this stream for " +
+                        "another player, so it will play here " +
+                        "instead of showing a black screen there."
+                )
+            }
+            proxied = true
+            dataUri = Uri.parse(proxyUrl)
+            // Headers are applied by the proxy itself; none
+            // ride the intent, sensitive or otherwise.
+        } else {
+            val headers = shareableHeaders(link.headers)
+            droppedSensitive = headers.droppedSensitive
+            keptHeaders = headers.kept
+        }
         val intent = baseIntent(
-            data = Uri.parse(url),
-            mime = mimeForName(Uri.parse(url).path ?: url),
+            data = dataUri,
+            mime = mime,
             title = title,
             resumeMs = resumeMs,
             subs = subs,
             enableIndex = preferredSubtitleIndex(
                 subs.map { it.first }, preferredSubLang
             ),
-            headers = headers.kept
+            headers = keptHeaders
         )
         val granted = subs.map { it.second }
             .filter { it.scheme == "content" }
@@ -212,17 +297,276 @@ object ExternalPlayer {
             // grant and the subtitles silently fail there.
             val clip = ClipData(
                 title.ifBlank { "Xanyme episode" },
-                arrayOf(mimeForName(Uri.parse(url).path ?: url)),
-                ClipData.Item(Uri.parse(url))
+                arrayOf(mime),
+                ClipData.Item(dataUri)
             )
             granted.forEach { clip.addItem(ClipData.Item(it)) }
             intent.clipData = clip
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return Launch.Ready(
-            intent, headers.droppedSensitive,
-            localSubtitles = granted.size
+            intent, droppedSensitive,
+            localSubtitles = granted.size,
+            proxied = proxied
         )
+    }
+
+    /**
+     * Start the foreground-service guard for a proxied
+     * handoff ([ExternalProxyService]). Call immediately
+     * BEFORE launching the other player, while Xanyme is
+     * still foreground: once VLC/MX is in front, Xanyme
+     * is a backgrounded process holding the only copy of
+     * the stream, and a 2 GB TV box's low-memory killer
+     * can reap it mid-episode. Best effort — a refused
+     * FGS start never blocks the handoff.
+     */
+    fun startStreamProxyGuard(context: Context) =
+        ExternalProxyService.start(context)
+
+    /**
+     * Stop the loopback proxy AND its guard service
+     * (return / blocked / dispose). Both stops are
+     * idempotent, so roads where the guard never started
+     * (direct handoff, blocked before launch) call this
+     * unconditionally.
+     */
+    fun stopStreamProxy(context: Context) {
+        ExternalStreamProxy.stop()
+        ExternalProxyService.stop(context)
+    }
+
+    /**
+     * Prove the upstream stream answers a fetch carrying
+     * the link's own headers — the exact fetch the proxy
+     * will make for the other player, guard included.
+     * Returns what the body sniffed as (HLS / DASH /
+     * OTHER), or null when it did not answer as media:
+     * a playlist must actually be a playlist, a direct
+     * file's range must come back as media, not an HTML
+     * refusal page. Bounded at 15 s; any failure is a
+     * plain refusal upstream, never a black cone.
+     */
+    private suspend fun preflight(
+        link: VideoLink
+    ): ExternalStreamProxy.SniffKind? =
+        withContext(Dispatchers.IO) {
+            try {
+                val client = eu.kanade.tachiyomi.network
+                    .NetworkHelper.get().client.newBuilder()
+                    .cache(null)
+                    .callTimeout(15, TimeUnit.SECONDS)
+                    .build()
+                val playlist = ExternalStreamProxy
+                    .isPlaylistUrl(link.url)
+                val originalHost =
+                    ExternalStreamProxy.hostOf(link.url)
+                // The same SSRF/credential guard the proxy
+                // fetch runs: credentials only to the
+                // original host (+ its redirect chain),
+                // private targets refused — preflight must
+                // not leak what the proxy would not.
+                val credentialHosts = mutableSetOf<String>()
+                originalHost?.let { credentialHosts += it }
+                val res = ExternalStreamProxy.executeGuarded(
+                    client, link.url, link.headers,
+                    originalHost, credentialHosts,
+                    range = if (playlist) null else "bytes=0-8191"
+                ) ?: return@withContext null
+                res.use {
+                    if (!it.isSuccessful) return@use null
+                    val stream = it.body?.byteStream()
+                        ?: return@use null
+                    val buffer = ByteArray(8192)
+                    var filled = 0
+                    while (filled < buffer.size) {
+                        val read = stream.read(
+                            buffer, filled, buffer.size - filled
+                        )
+                        if (read <= 0) break
+                        filled += read
+                    }
+                    val head = buffer.copyOf(filled)
+                    val kind = ExternalStreamProxy.sniffKind(
+                        it.header("Content-Type"), head
+                    )
+                    when {
+                        // DASH by sniff, whatever the URL
+                        // claimed — the caller blocks it
+                        // with the plain DASH message.
+                        kind ==
+                            ExternalStreamProxy.SniffKind.DASH -> kind
+                        // A playlist by sniff (extension-less
+                        // variants included) passes as HLS.
+                        kind ==
+                            ExternalStreamProxy.SniffKind.HLS -> kind
+                        // URL said playlist, body is not one.
+                        playlist -> null
+                        else -> {
+                            val text = String(
+                                head, Charsets.UTF_8
+                            )
+                            val type = it.header("Content-Type")
+                                ?.lowercase() ?: ""
+                            if (text.isNotEmpty() &&
+                                !type.startsWith("text/html") &&
+                                !text.trimStart().lowercase()
+                                    .startsWith("<!doctype html") &&
+                                !text.trimStart().lowercase()
+                                    .startsWith("<html")
+                            ) {
+                                ExternalStreamProxy.SniffKind.OTHER
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                null
+            }
+        }
+
+    /**
+     * Row 192 (TV): turn a built handoff intent into one
+     * that will actually OPEN another player on this
+     * device, or null when no player app can take it.
+     *
+     * The old road launched the typed intent blind: on the
+     * TV box no installed player declared that exact
+     * type+scheme pair (application/x-mpegURL over https,
+     * or a content grant), the launch threw
+     * ActivityNotFound, and the viewer got an error dialog
+     * and internal playback — "doesn't open another
+     * player". Package visibility made it undiagnosable
+     * too: with no <queries> declaration, handler lookups
+     * return nothing on Android 11+ even when VLC is
+     * installed (the manifest now declares the video
+     * VIEW queries this reads).
+     *
+     * Ladder: exact type -> video/* -> untyped data
+     * (content grants only; untyped http/https would
+     * match browsers). The
+     * first rung with a real handler (never Xanyme itself)
+     * wins. On TV the winner rides an explicit chooser:
+     * a box's silent default is often a built-in player
+     * that cannot take the stream, and the viewer must
+     * SEE the choice (VLC / MX / …) instead of an error.
+     * On phone a set default is honoured; only a
+     * no-default multi-handler case gets the chooser the
+     * system would have shown anyway.
+     */
+    fun launchableIntent(
+        context: Context,
+        intent: Intent,
+        isTv: Boolean
+    ): Intent? {
+        val pm = context.packageManager
+        fun handlers(candidate: Intent): List<String> = try {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(
+                candidate,
+                android.content.pm.PackageManager
+                    .MATCH_DEFAULT_ONLY
+            ).map { it.activityInfo.packageName }
+                .filter { it != context.packageName }
+                .distinct()
+        } catch (t: Throwable) {
+            emptyList()
+        }
+        val data = intent.data ?: return null
+        val rungs = mutableListOf<Intent>()
+        rungs += Intent(intent)
+        if (intent.type != "video/*") {
+            rungs += Intent(intent).apply {
+                setDataAndType(data, "video/*")
+            }
+        }
+        // Untyped rung ONLY for content grants (reviewer
+        // P1): an untyped http/https VIEW matches every
+        // browser on the device, so the chooser filled
+        // with browsers and a browser default swallowed
+        // the stream. A downloaded file's content URI has
+        // no browser problem, and some players declare
+        // the scheme with no type — keep it there.
+        if (data.scheme == "content") {
+            rungs += Intent(intent).apply {
+                setDataAndType(data, null)
+            }
+        }
+        for (rung in rungs) {
+            val found = handlers(rung)
+            if (found.isEmpty()) continue
+            val noDefault = try {
+                @Suppress("DEPRECATION")
+                val resolved = pm.resolveActivity(
+                    rung,
+                    android.content.pm.PackageManager
+                        .MATCH_DEFAULT_ONLY
+                )?.activityInfo?.packageName
+                resolved == null || resolved == "android" ||
+                    resolved == context.packageName
+            } catch (t: Throwable) {
+                true
+            }
+            return if (isTv || (found.size > 1 && noDefault)) {
+                Intent.createChooser(rung, "Play with").apply {
+                    // Grants must ride the chooser wrapper as
+                    // well as the target, or the picked app
+                    // receives the video without the subtitle
+                    // files' grants.
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    clipData = rung.clipData
+                }
+            } else {
+                rung
+            }
+        }
+        return null
+    }
+
+    /** Any other player app on this device at all? Asked
+     *  BEFORE the internal player is stopped, so a device
+     *  with no player gets the plain message without a
+     *  teardown/re-prepare cycle. */
+    fun hasAnyVideoPlayer(context: Context): Boolean {
+        val pm = context.packageManager
+        val probes = listOf(
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    Uri.parse("https://127.0.0.1/stream.mp4"),
+                    "video/*"
+                )
+                addCategory(Intent.CATEGORY_DEFAULT)
+            },
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    Uri.parse(
+                        "content://com.xanyme.app.fileprovider" +
+                            "/downloads/stream.mp4"
+                    ),
+                    "video/*"
+                )
+                addCategory(Intent.CATEGORY_DEFAULT)
+            }
+        )
+        return probes.any { probe ->
+            try {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(
+                    probe,
+                    android.content.pm.PackageManager
+                        .MATCH_DEFAULT_ONLY
+                ).any {
+                    it.activityInfo.packageName !=
+                        context.packageName
+                }
+            } catch (t: Throwable) {
+                false
+            }
+        }
     }
 
     /** Download subtitle files to cache; returns
@@ -233,7 +577,8 @@ object ExternalPlayer {
     private suspend fun downloadSubtitles(
         context: Context,
         subs: List<Pair<String, String>>,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        linkUrl: String
     ): List<Pair<String, Uri>> = withContext(Dispatchers.IO) {
         val dir = File(
             context.applicationContext.cacheDir, "external-subs"
@@ -247,23 +592,23 @@ object ExternalPlayer {
             .cache(null)
             .callTimeout(15, TimeUnit.SECONDS)
             .build()
+        // Same guard as the stream fetch: subtitle URLs
+        // are source-named too, so credentials ride only
+        // to the link's own host (+ its redirect chain)
+        // and private targets are refused; Referer/UA
+        // still ride wider, as hosters check them.
+        val originalHost = ExternalStreamProxy.hostOf(linkUrl)
+        val credentialHosts = mutableSetOf<String>()
+        originalHost?.let { credentialHosts += it }
         val out = mutableListOf<Pair<String, Uri>>()
         for ((index, pair) in subs.withIndex()) {
             val (lang, subUrl) = pair
             try {
-                val request = Request.Builder().url(subUrl).apply {
-                    for ((name, value) in headers) {
-                        val n = name.trim()
-                        val v = value.trim()
-                        if (n.isNotEmpty() && v.isNotEmpty() &&
-                            n.all { it.isLetterOrDigit() || it == '-' || it == '_' } &&
-                            v.none { it == '\r' || it == '\n' }
-                        ) {
-                            header(n, v)
-                        }
-                    }
-                }.build()
-                client.newCall(request).execute().use { res ->
+                val response = ExternalStreamProxy.executeGuarded(
+                    client, subUrl, headers,
+                    originalHost, credentialHosts
+                ) ?: continue
+                response.use { res ->
                     if (!res.isSuccessful) return@use
                     val bytes = res.body?.bytes() ?: return@use
                     if (bytes.isEmpty() || bytes.size > 5 * 1024 * 1024) {
@@ -509,6 +854,17 @@ object ExternalPlayer {
         return File(path)
     }
 
+    /**
+     * MIME for a stream URL (row 191): [StreamTyping] first
+     * — it reads the format declared in the QUERY too
+     * (`?t.m3u8`, the MKissa/ReANIME shape the old
+     * path-only guess typed `video/*`, one leg of the VLC
+     * black cone) — then the path extension.
+     */
+    internal fun mimeForStream(url: String): String =
+        StreamTyping.explicitMime(url)
+            ?: mimeForName(Uri.parse(url).path ?: url)
+
     private fun mimeForName(name: String): String {
         val clean = name.substringBefore('?').substringBefore('#')
         return when (clean.substringAfterLast('.', "")
@@ -568,24 +924,10 @@ object ExternalPlayer {
                 continue
             }
             if (value.any { it == '\r' || it == '\n' }) continue
-            val lower = name.lowercase()
-            val sensitive = lower == "authorization" ||
-                lower == "proxy-authorization" ||
-                lower == "cookie" ||
-                lower == "set-cookie" ||
-                lower == "auth" ||
-                lower.startsWith("x-auth") ||
-                "token" in lower ||
-                "secret" in lower ||
-                "password" in lower ||
-                "passwd" in lower ||
-                "api-key" in lower ||
-                "apikey" in lower ||
-                "session" in lower ||
-                "credential" in lower ||
-                "private" in lower ||
-                value.startsWith("Bearer ", ignoreCase = true) ||
-                value.startsWith("Basic ", ignoreCase = true)
+            // One credential definition, shared with the
+            // proxy guard (ExternalStreamProxy).
+            val sensitive = ExternalStreamProxy
+                .isCredentialHeader(name, value)
             if (sensitive) {
                 droppedSensitive = true
                 continue

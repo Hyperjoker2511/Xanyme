@@ -172,7 +172,7 @@ fun InstalledSourcesScreen(
         scope.launch {
             pullRefreshing = true
             pullStatus = "Checking for source updates…"
-            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context)) }
+            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context), context) }
             val fetched = outcome.rows
             pullStatus = if (fetched.isEmpty()) {
                 "Couldn't check for updates — check the connection and pull down again"

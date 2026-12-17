@@ -54,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.graphics.Color
@@ -61,6 +63,7 @@ import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionLoader
 import com.xanyme.app.data.InstalledSource
 import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.REPO_BUILTIN
 import com.xanyme.app.data.REPO_SALMAN
 import com.xanyme.app.data.REPO_YUZONO
 import com.xanyme.app.data.RepoIndex
@@ -75,6 +78,7 @@ import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.LocalTvShellFocus
 import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.tvFocus
@@ -118,6 +122,7 @@ fun languageName(code: String): String = when (code.lowercase()) {
 /** Short repo label for a row, so the viewer knows which repo a
  *  source installs from (plan Step 2). */
 fun repoDisplayName(repoUrl: String): String = when {
+    repoUrl == REPO_BUILTIN -> "Built-in"
     repoUrl.contains("yuzono", ignoreCase = true) -> "Yuzono"
     repoUrl.contains("salmanbappi", ignoreCase = true) -> "Salman"
     else -> {
@@ -133,6 +138,63 @@ fun repoDisplayName(repoUrl: String): String = when {
             parts.isNotEmpty() -> parts[0]
             else -> "Added repo"
         }
+    }
+}
+
+/**
+ * Repo URL as shown in the Add Repo dialog: scheme, host
+ * and path only. A pasted repo link can carry a token in
+ * its query (or userinfo) — that secret must not sit on
+ * screen in plain text (reviewer P2); the stored URL
+ * itself is untouched.
+ */
+internal fun maskRepoUrlForDisplay(url: String): String {
+    val noFragment = url.substringBefore('#')
+    val hasQuery = '?' in noFragment
+    var base = noFragment.substringBefore('?')
+    // Strip userinfo: https://user:pass@host/… -> https://host/…
+    val schemeEnd = base.indexOf("://")
+    if (schemeEnd >= 0) {
+        val rest = base.substring(schemeEnd + 3)
+        val slash = rest.indexOf('/')
+        val authority = if (slash >= 0) rest.substring(0, slash) else rest
+        if ('@' in authority) {
+            val host = authority.substringAfterLast('@')
+            val tail = if (slash >= 0) rest.substring(slash) else ""
+            base = base.substring(0, schemeEnd + 3) + host + tail
+        }
+    }
+    return if (hasQuery) "$base?…hidden" else base
+}
+
+/**
+ * TV text-field OK key (search + Add Repo fields): focus
+ * alone never opens the keyboard, OK/Enter/NumPadEnter
+ * KeyDown starts editing — and the matching KeyUp is
+ * consumed too (reviewer P2), so the release cannot fall
+ * through to a click/default action on the now-editing
+ * field. KeyDown while already editing is left to the
+ * field/IME.
+ */
+private fun Modifier.tvFieldOkKey(
+    editing: Boolean,
+    onStartEditing: () -> Unit
+): Modifier = onPreviewKeyEvent { event ->
+    val ok = event.key ==
+        androidx.compose.ui.input.key.Key.DirectionCenter ||
+        event.key == androidx.compose.ui.input.key.Key.Enter ||
+        event.key == androidx.compose.ui.input.key.Key.NumPadEnter
+    when {
+        !ok -> false
+        event.type ==
+            androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+            !editing -> {
+            onStartEditing()
+            true
+        }
+        event.type ==
+            androidx.compose.ui.input.key.KeyEventType.KeyUp -> true
+        else -> false
     }
 }
 
@@ -454,27 +516,43 @@ private fun SourcesScreenBody(
     fun refresh() {
         scope.launch {
             loading = true
-            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context)) }
+            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context), context) }
             val fetched = outcome.rows
             // Show the V1 shortlist first, then the rest from the repos.
-            // A shortlist entry only survives if the repo really has it —
-            // merged with the repo's own pkg/apkUrl/id/language/version
-            // so the row is installable; otherwise it is left out
-            // entirely rather than shown as a dead grey Install.
-            val shortlistIds = V1_SHORTLIST.map { it.name.lowercase() }.toSet()
+            // A shortlist entry only survives if a repo really has it —
+            // merged with that repo's own pkg/apkUrl/id/language/version
+            // (and its repoUrl, so the row lists under the tab it
+            // really installs from) so the row is installable;
+            // otherwise it is left out entirely rather than shown as
+            // a dead grey Install. The shortlist's own repo wins the
+            // name match; a same-named source in ANOTHER repo (the
+            // built-in WatchAnimeWorld beside Salman's) is a
+            // different extension and stays in its own tab — the
+            // rest-filter therefore excludes only the exact rows
+            // the shortlist claimed, never a bare name.
             val shortlist = V1_SHORTLIST.mapNotNull { s ->
-                val fromRepo = fetched.firstOrNull { it.name.equals(s.name, ignoreCase = true) }
-                    ?: return@mapNotNull null
+                val fromRepo = fetched.firstOrNull {
+                    it.name.equals(s.name, ignoreCase = true) &&
+                        it.repoUrl == s.repoUrl
+                } ?: fetched.firstOrNull {
+                    it.name.equals(s.name, ignoreCase = true)
+                } ?: return@mapNotNull null
                 s.copy(
                     id = fromRepo.id,
                     language = fromRepo.language,
                     version = fromRepo.version,
+                    repoUrl = fromRepo.repoUrl,
                     pkg = fromRepo.pkg,
                     apkUrl = fromRepo.apkUrl,
                     versionCode = fromRepo.versionCode
                 )
             }
-            val rest = fetched.filter { it.name.lowercase() !in shortlistIds }
+            val shortlistKeys = shortlist.map {
+                sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl
+            }.toSet()
+            val rest = fetched.filter {
+                sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl !in shortlistKeys
+            }
             // A failed or PARTIAL check must not replace the
             // catalogue the viewer already had with half of
             // one (1.22.9 fresh review): only a complete
@@ -541,7 +619,7 @@ private fun SourcesScreenBody(
             updateErrors = updateErrors - pkg
             try {
                 val apk = withContext(Dispatchers.IO) {
-                    ExtensionLoader.downloadApk(context, pkg, repo.apkUrl)
+                    ExtensionLoader.obtainApk(context, pkg, repo.apkUrl)
                 }
                 val newCode = withContext(Dispatchers.IO) {
                     ExtensionLoader.apkVersionCode(context, apk)
@@ -638,15 +716,17 @@ private fun SourcesScreenBody(
     // refreshes in place, no page re-entry needed.
     val availableShown = catalogueAvailable(available, installed)
 
-    // Repo is the TOP-LEVEL split (owner, 1.1.1): the two repos never
-    // merge into one list. Yuzono first, then Salman, then any other
-    // repo in the order it first appears. Within a repo, the
+    // Repo is the TOP-LEVEL split (owner, 1.1.1): the repos never
+    // merge into one list. Built-in first (the owner's test
+    // extensions, installable offline), then Yuzono, then Salman,
+    // then any other repo in the order it first appears. The
+    // default selected tab stays Yuzono (below). Within a repo, the
     // start-here pick leads, the shortlist order is preserved after
     // it, and the language grouping that already existed is kept as
     // the sub-grouping inside the repo section.
     val byRepo = availableShown.groupBy { it.repoUrl }
-    val repoOrder = listOf(REPO_YUZONO, REPO_SALMAN).filter { byRepo.containsKey(it) } +
-        byRepo.keys.filter { it != REPO_YUZONO && it != REPO_SALMAN }
+    val repoOrder = listOf(REPO_BUILTIN, REPO_YUZONO, REPO_SALMAN).filter { byRepo.containsKey(it) } +
+        byRepo.keys.filter { it != REPO_BUILTIN && it != REPO_YUZONO && it != REPO_SALMAN }
     val repoSections: List<Pair<String, List<SourceInfo>>> = repoOrder.map { repo ->
         repo to byRepo.getValue(repo).sortedBy { if (isStartHere(it)) 0 else 1 }
     }
@@ -665,6 +745,64 @@ private fun SourcesScreenBody(
     // Add Repo (paste link): dialog state + the saved custom
     // repo list, refreshed whenever the dialog changes it.
     var showAddRepo by remember { mutableStateOf(false) }
+    // Add Repo flicker fix (owner proof: tap flickered,
+    // nothing happened): the dialog used to open from the
+    // Button's clickable on the SAME D-pad press whose
+    // release half then landed in the freshly-opened dialog
+    // window and dismissed/acted in it. The Details status
+    // sheet's proven road is used here: on TV the Centre
+    // Down is consumed and armed by press identity, the
+    // matching Up is consumed and only THEN opens — no half
+    // of the opening press can reach the dialog. Touch still
+    // opens through clickable. Closing returns focus to the
+    // Add Repo button's gate, never nowhere.
+    val addRepoGate = remember { FocusGate() }
+    var addRepoArmedPressDownTime by remember { mutableStateOf(-1L) }
+    fun openAddRepo() { showAddRepo = true }
+    fun closeAddRepo() {
+        showAddRepo = false
+        addRepoArmedPressDownTime = -1L
+        if (isTv) {
+            // Framework focus return usually lands here
+            // anyway; the bounded claim covers the miss.
+            scope.launch { addRepoGate.claim(1_000L) }
+        }
+    }
+    fun addRepoOpenKeyModifier(): Modifier =
+        if (!isTv) {
+            Modifier
+        } else {
+            Modifier.onPreviewKeyEvent { event ->
+                val isCentre = event.key ==
+                    androidx.compose.ui.input.key.Key.DirectionCenter ||
+                    event.key == androidx.compose.ui.input.key.Key.Enter ||
+                    event.key == androidx.compose.ui.input.key.Key.NumPadEnter
+                if (!isCentre) {
+                    false
+                } else {
+                    when (event.type) {
+                        androidx.compose.ui.input.key.KeyEventType.KeyDown -> {
+                            if (event.nativeKeyEvent.repeatCount == 0) {
+                                addRepoArmedPressDownTime =
+                                    event.nativeKeyEvent.downTime
+                            }
+                            true
+                        }
+                        androidx.compose.ui.input.key.KeyEventType.KeyUp -> {
+                            val armed = addRepoArmedPressDownTime
+                            addRepoArmedPressDownTime = -1L
+                            if (armed != -1L &&
+                                armed == event.nativeKeyEvent.downTime
+                            ) {
+                                openAddRepo()
+                            }
+                            true
+                        }
+                        else -> true
+                    }
+                }
+            }
+        }
     var customRepos by remember {
         mutableStateOf(com.xanyme.app.data.CustomRepos.list(context))
     }
@@ -816,16 +954,69 @@ private fun SourcesScreenBody(
             }
         }
     ) {
+    // Manage is full-screen (no shell inset): the header
+    // must clear the TV overscan safe frame itself. The old
+    // 6dp top sat inside the crop, cutting Refresh's top
+    // off (owner proof); focus scale needs the air too.
+    val manageTopPad = if (isTv && !inTvShell) {
+        LocalTvSafeFrame.current.insetVDp.dp + 12.dp
+    } else {
+        0.dp
+    }
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = sidePad)
+        modifier = Modifier.fillMaxSize()
+            .padding(horizontal = sidePad)
+            .padding(top = manageTopPad)
     ) {
             if (isTv) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Manage Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.weight(1f))
+                    // Title takes the leftover width and
+                    // ellipsises inside it (reviewer P2):
+                    // unbounded, it could push Add Repo /
+                    // Refresh off the safe frame.
+                    Text(
+                        "Manage Sources",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text
+                            .style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.size(10.dp))
+                    // One clean header row (owner: Add Repo's
+                    // old lone row under the status line was
+                    // awkward, Refresh cut at the top):
+                    // Title | Add Repo | Refresh, all inside
+                    // the safe frame. Down from either action
+                    // goes to search; Left/Right walk the row.
+                    Button(
+                        onClick = { openAddRepo() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.height(40.dp)
+                            .focusGate(addRepoGate)
+                            .then(addRepoOpenKeyModifier())
+                            .focusProperties {
+                                down = searchGate.requester
+                                up = FocusRequester.Cancel
+                            }
+                            .tvFocus(true, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                    ) {
+                        Text(
+                            "+ Add Repo",
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
+                    Spacer(modifier = Modifier.size(10.dp))
                     Button(
                         // Never disabled (1.22.8): this is the
                         // page's initial-focus claimant — a
@@ -871,21 +1062,39 @@ private fun SourcesScreenBody(
                     }
                 }
             } else {
-                // Mobile redesign (1.21.0): header + count,
-                // Refresh as a plain secondary action.
+                // Phone, same design as TV: title, then ONE
+                // clean actions row — Add Repo and Refresh
+                // side by side, equal weight, plain labels.
+                // (Both pills beside the 30sp title squeezed
+                // it into ellipsis on a phone width.)
+                com.xanyme.app.ui.components.MobileHeader(
+                    title = "Manage Sources",
+                    subtitle = "Browse source lists and install",
+                    chip = if (installedOrNull == null) "Loading sources…" else "${installed.size} installed"
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        com.xanyme.app.ui.components.MobileHeader(
-                            title = "Manage Sources",
-                            subtitle = "Browse source lists and install",
-                            chip = if (installedOrNull == null) "Loading sources…" else "${installed.size} installed"
+                    Box(
+                        modifier = Modifier.weight(1f).height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable { openAddRepo() }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "+ Add Repo",
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, softWrap = false
                         )
                     }
                     Box(
-                        modifier = Modifier.height(40.dp)
+                        modifier = Modifier.weight(1f).height(44.dp)
                             .focusGate(refreshGate)
                             .clip(RoundedCornerShape(50))
                             .background(
@@ -893,7 +1102,7 @@ private fun SourcesScreenBody(
                                     .copy(alpha = if (loading) 0.55f else 1f)
                             )
                             .clickable { if (!loading) refresh() }
-                            .padding(horizontal = 18.dp),
+                            .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -927,38 +1136,49 @@ private fun SourcesScreenBody(
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
-            // Add Repo: paste a repo link (like Yuzono's) and
-            // its extensions join the repo tabs below — the
-            // owner's own regional repo installs this way,
-            // no APK sideloading on the TV box.
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = { showAddRepo = true },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.height(48.dp)
-                        .tvFocus(true, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
-                ) { Text("+ Add Repo — paste link", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
-                if (customRepos.isNotEmpty()) {
-                    Text(
-                        "  ${customRepos.size} added repo" +
-                            if (customRepos.size == 1) "" else "s",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.5.sp
-                    )
-                }
+            if (customRepos.isNotEmpty()) {
+                Text(
+                    "${customRepos.size} added repo" +
+                        (if (customRepos.size == 1) "" else "s") +
+                        " — manage in Add Repo",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
             }
             if (showAddRepo) {
                 var repoLink by remember { mutableStateOf("") }
                 var repoError by remember { mutableStateOf<String?>(null) }
+                // Paste field focus + TV editing road (the
+                // search field's proven pattern): the field
+                // holds focus when the dialog opens, focus
+                // alone never opens the keyboard, OK starts
+                // editing (paste/type), Back closes the
+                // keyboard first and only the next Back
+                // dismisses the dialog. D-pad Down reaches
+                // Remove/Add/Cancel without the keyboard
+                // trapping travel.
+                val repoFieldRequester = remember { FocusRequester() }
+                var repoEditing by remember { mutableStateOf(false) }
+                val repoKeyboard =
+                    androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                LaunchedEffect(Unit) {
+                    // One frame for the dialog window to
+                    // attach before claiming the field.
+                    kotlinx.coroutines.delay(80)
+                    runCatching { repoFieldRequester.requestFocus() }
+                }
+                LaunchedEffect(isTv, repoEditing) {
+                    if (isTv && repoEditing) repoKeyboard?.show()
+                }
+                if (isTv && repoEditing) {
+                    androidx.activity.compose.BackHandler {
+                        repoEditing = false
+                        repoKeyboard?.hide()
+                    }
+                }
                 AlertDialog(
-                    onDismissRequest = { showAddRepo = false },
+                    onDismissRequest = { closeAddRepo() },
                     title = { Text("Add Repo") },
                     text = {
                         Column {
@@ -976,18 +1196,56 @@ private fun SourcesScreenBody(
                                 onValueChange = { repoLink = it; repoError = null },
                                 placeholder = { Text("https://…/index.min.json") },
                                 singleLine = true,
+                                readOnly = isTv && !repoEditing,
                                 modifier = Modifier.fillMaxWidth()
+                                    .focusRequester(repoFieldRequester)
+                                    .onFocusChanged { state ->
+                                        if (!state.isFocused && isTv) {
+                                            repoEditing = false
+                                        }
+                                    }
+                                    .then(
+                                        if (isTv) {
+                                            Modifier.tvFieldOkKey(repoEditing) {
+                                                repoEditing = true
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                             )
+                            if (isTv && !repoEditing) {
+                                Text(
+                                    "Press OK to paste or type the link",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.5.sp,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
                             repoError?.let {
                                 Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.5.sp)
                             }
+                            // Scroll-capped (reviewer P2): an
+                            // unbounded repo list pushed the
+                            // dialog's Add/Cancel off screen.
+                            // Query/userinfo masked on display
+                            // — a token in the link is not
+                            // shown in plain text.
+                            Column(
+                                modifier = Modifier
+                                    .heightIn(max = 240.dp)
+                                    .verticalScroll(
+                                        rememberScrollState()
+                                    )
+                            ) {
                             customRepos.forEach { url ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        url, fontSize = 11.5.sp,
+                                        maskRepoUrlForDisplay(url),
+                                        fontSize = 11.5.sp,
                                         modifier = Modifier.weight(1f), maxLines = 2
                                     )
                                     OutlinedButton(
@@ -1001,6 +1259,7 @@ private fun SourcesScreenBody(
                                         refresh()
                                     }) { Text("Remove") }
                                 }
+                            }
                             }
                         }
                     },
@@ -1019,14 +1278,14 @@ private fun SourcesScreenBody(
                                 customRepos =
                                     com.xanyme.app.data.CustomRepos.list(context)
                                 selectedRepo = added
-                                showAddRepo = false
+                                closeAddRepo()
                                 refresh()
                             }
                         }) { Text("Add Repo", fontWeight = FontWeight.Bold) }
                     },
                     dismissButton = {
                         OutlinedButton(
-                            onClick = { showAddRepo = false },
+                            onClick = { closeAddRepo() },
                             modifier = Modifier.height(48.dp)
                                 .tvFocus(isTv, RoundedCornerShape(24.dp))
                         ) { Text("Cancel") }
@@ -1081,20 +1340,8 @@ private fun SourcesScreenBody(
                     }
                     .then(
                         if (isTv) {
-                            Modifier.onPreviewKeyEvent { event ->
-                                val ok = event.key ==
-                                    androidx.compose.ui.input.key.Key.DirectionCenter ||
-                                    event.key ==
-                                    androidx.compose.ui.input.key.Key.Enter
-                                if (ok && event.type ==
-                                    androidx.compose.ui.input.key.KeyEventType.KeyDown &&
-                                    !searchEditing
-                                ) {
-                                    searchEditing = true
-                                    true
-                                } else {
-                                    false
-                                }
+                            Modifier.tvFieldOkKey(searchEditing) {
+                                searchEditing = true
                             }
                         } else {
                             Modifier
@@ -1632,7 +1879,7 @@ private fun SourcesScreenBody(
                                 installErrors = installErrors - src.id
                                 try {
                                     val apk = withContext(Dispatchers.IO) {
-                                        ExtensionLoader.downloadApk(context, src.pkg, src.apkUrl)
+                                        ExtensionLoader.obtainApk(context, src.pkg, src.apkUrl)
                                     }
                                     val loaded = withContext(Dispatchers.IO) {
                                         ExtensionLoader.loadApk(context, apk)
@@ -1817,10 +2064,32 @@ private fun SourcesScreenBody(
                             // pill on TV and phone alike. A failed
                             // install leaves its Retry right here.
                             Button(
-                                enabled = !rowInstalling && src.apkUrl.isNotBlank(),
-                                onClick = doInstall,
+                                // Never disabled (reviewer P2,
+                                // the Refresh rule): disabling
+                                // while installing dropped TV
+                                // focus off the row's one focus
+                                // stop mid-install. Busy /
+                                // unavailable = dimmed + guarded
+                                // in onClick, still focusable.
+                                enabled = true,
+                                onClick = {
+                                    if (!rowInstalling &&
+                                        src.apkUrl.isNotBlank()
+                                    ) {
+                                        doInstall()
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    containerColor = MaterialTheme
+                                        .colorScheme.primary.copy(
+                                            alpha = if (rowInstalling ||
+                                                src.apkUrl.isBlank()
+                                            ) {
+                                                0.45f
+                                            } else {
+                                                1f
+                                            }
+                                        ),
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                     disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                                     disabledContentColor = MaterialTheme.colorScheme.onPrimary

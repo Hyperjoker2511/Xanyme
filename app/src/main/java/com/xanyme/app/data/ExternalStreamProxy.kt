@@ -1,0 +1,882 @@
+package com.xanyme.app.data
+
+import fi.iki.elonen.NanoHTTPD
+import okhttp3.CookieJar
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response as OkResponse
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.io.SequenceInputStream
+import java.net.InetAddress
+import java.net.URI
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Local HTTP proxy for the external-player handoff (row 191,
+ * owner: Hunter x Hunter MKissa/ReANIME opened in VLC as a
+ * black screen with the cone — audio-less, picture-less,
+ * no error).
+ *
+ * Why the direct handoff goes black on those streams, all
+ * three legs at once:
+ *  1. The HLS marker lives only in the QUERY (`?t.m3u8`),
+ *     so the old path-only MIME guess handed VLC `video/*`
+ *     for a playlist. (ExternalPlayer now reuses
+ *     [StreamTyping], which reads the query too.)
+ *  2. The hoster refuses without the source's Referer /
+ *     User-Agent. Those rode only in MX Player's "headers"
+ *     extra, which VLC ignores — so VLC's own fetch was
+ *     refused and it sat on the cone.
+ *  3. Credential-shaped headers are (rightly) never shared
+ *     with another app, so a stream that needs them could
+ *     never play there directly either.
+ *
+ * The fix that covers all three without leaking anything:
+ * Xanyme itself fetches the stream — with the link's
+ * headers, exactly as the internal player does — and
+ * re-serves it on 127.0.0.1 under an unguessable
+ * per-handoff token. The other player gets a plain
+ * localhost URL with a truthful extension
+ * (`stream.m3u8` / `stream.mp4`); playlists are rewritten
+ * so every variant, key, map and segment also comes back
+ * through the proxy with the headers applied. Nothing
+ * credential-shaped ever rides the intent: the token in
+ * the URL is the only secret the other app sees, it dies
+ * with the handoff, and the server binds loopback only.
+ *
+ * SSRF / credential-leak guard (reviewer P1): a playlist
+ * names its own variant/segment/key URLs, and the token
+ * holder can ask for any encoded target — so an upstream
+ * (or a hostile playlist) must not be able to aim this
+ * proxy at the LAN or harvest the link's credentials:
+ *  - Credential-shaped headers (Authorization, Cookie,
+ *    token/secret/… — [isCredentialHeader]) are sent ONLY
+ *    to the original link's host, plus a host an original-
+ *    host fetch redirected to (the signed-CDN road; the
+ *    trust follows that redirect chain and no other).
+ *    Referer / User-Agent / Origin style headers still
+ *    ride wider — hosters check them on segment CDNs.
+ *  - Private / loopback / link-local / reserved targets
+ *    are refused outright, by literal, by local hostname
+ *    shape, and by DNS answer — unless the target host IS
+ *    the original link's host (a source the viewer
+ *    themselves pointed at their LAN stays playable).
+ *  - Redirects are followed by hand ([executeGuarded]),
+ *    never by OkHttp, so every hop re-runs both checks;
+ *    OkHttp's own follow would carry Cookie & friends
+ *    cross-host (it strips only Authorization).
+ *
+ * Format sniffing (reviewer P1): the URL does not decide
+ * what a body is. Content-Type and the first bytes
+ * (`#EXTM3U` / `<MPD`) are sniffed on every fetch,
+ * whatever the URL claims: an extension-less variant
+ * serving a playlist is rewritten like any playlist, and
+ * a DASH manifest is refused by sniff even at an
+ * extension-less or `.mp4`-shaped URL (its segment
+ * templates would resolve dead against loopback).
+ * Extension-less variant/rendition playlist URLs are
+ * named `stream.m3u8` in the rewrite so a player typing
+ * by extension sees a playlist, not a mystery file.
+ *
+ * Only streams that NEED it are proxied (see [needsProxy]):
+ * a clean direct file/playlist with no headers keeps the
+ * plain direct handoff every player already handles, so
+ * the proxy's failure surface is paid only where the
+ * direct road was already known to go black.
+ *
+ * Lifecycle: one proxy at a time, owned by [ExternalPlayer]
+ * (start on handoff, stop on return / blocked / player
+ * dispose / next handoff). Daemon threads, so a leaked
+ * lease can never hold the process open.
+ */
+object ExternalStreamProxy {
+
+    private var server: ProxyServer? = null
+
+    /** True while a handoff proxy is serving. */
+    @Synchronized
+    fun isRunning(): Boolean = server?.isAlive == true
+
+    /**
+     * Does this link need the proxy to have any chance in
+     * another player? Yes when the direct handoff would
+     * lose something the stream needs:
+     *  - ANY source header (Referer/UA/Origin are refused
+     *    by hosters without them, and only MX reads the
+     *    headers extra — VLC/mpv/Just Player do not), or
+     *  - the format is declared only in the query
+     *    ([StreamTyping] territory: extension-less path),
+     *    so players typing by path see a mystery file, or
+     *  - the path carries no recognisable video extension
+     *    at all (extension-less segment/playlist hosts).
+     * A clean `.mp4`/`.m3u8`/… path with no headers goes
+     * direct, exactly as before.
+     */
+    fun needsProxy(link: VideoLink): Boolean {
+        if (link.headers.any { it.key.isNotBlank() && it.value.isNotBlank() }) {
+            return true
+        }
+        val path = link.url.substringBefore('?')
+            .substringBefore('#').lowercase()
+        val ext = path.substringAfterLast('.', "")
+        if (ext in KNOWN_EXTS && StreamTyping.explicitMime(link.url) == null) {
+            return false
+        }
+        if (ext in KNOWN_EXTS &&
+            (path.endsWith(".m3u8") || path.endsWith(".mpd"))
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private val KNOWN_EXTS = setOf(
+        "m3u8", "mpd", "mp4", "m4v", "mkv", "webm", "ts",
+        "avi", "mov", "flv", "wmv", "3gp"
+    )
+
+    /**
+     * Start serving [link] and return the localhost URL to
+     * hand the other player, or null when the server could
+     * not start (caller then falls back plainly — never a
+     * knowingly-black direct handoff). Any previous proxy
+     * is stopped first: one handoff at a time.
+     * [playlistHint] is the preflight sniff's verdict: the
+     * body IS a playlist whatever the URL shape, so the
+     * handed-over name says `stream.m3u8`.
+     */
+    @Synchronized
+    fun start(link: VideoLink, playlistHint: Boolean = false): String? {
+        stopLocked()
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val srv = ProxyServer(token, link.url, link.headers)
+        return try {
+            srv.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
+            if (srv.listeningPort <= 0) {
+                runCatching { srv.stop() }
+                null
+            } else {
+                server = srv
+                srv.proxyUrl(
+                    link.url,
+                    if (playlistHint) "stream.m3u8"
+                    else proxyFileName(link.url)
+                )
+            }
+        } catch (t: Throwable) {
+            runCatching { srv.stop() }
+            null
+        }
+    }
+
+    /** Stop serving (return / blocked / dispose / replace). */
+    @Synchronized
+    fun stop() = stopLocked()
+
+    private fun stopLocked() {
+        server?.let { runCatching { it.stop() } }
+        server = null
+    }
+
+    // ── pure helpers (contract-tested) ─────────────────────
+
+    internal fun encodeTarget(url: String): String =
+        Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(url.toByteArray(Charsets.UTF_8))
+
+    internal fun decodeTarget(encoded: String): String? = try {
+        String(
+            Base64.getUrlDecoder().decode(encoded),
+            Charsets.UTF_8
+        ).takeIf {
+            it.startsWith("http://", ignoreCase = true) ||
+                it.startsWith("https://", ignoreCase = true)
+        }
+    } catch (t: Throwable) {
+        null
+    }
+
+    /** Truthful file name for a proxied target, so a player
+     *  typing by extension sees the real format even when
+     *  the upstream URL hides it in the query. */
+    internal fun proxyFileName(url: String): String {
+        val typed = StreamTyping.explicitMime(url)
+        val path = url.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('.', "").lowercase()
+        return when {
+            typed == androidx.media3.common.MimeTypes.APPLICATION_M3U8 ||
+                ext == "m3u8" -> "stream.m3u8"
+            typed == androidx.media3.common.MimeTypes.APPLICATION_MPD ||
+                ext == "mpd" -> "stream.mpd"
+            ext in KNOWN_EXTS -> "stream.$ext"
+            else -> "stream.mp4"
+        }
+    }
+
+    /** File name for a playlist's variant/rendition URI:
+     *  by HLS construction it IS a playlist, so an
+     *  extension-less (or unknown-extension) variant is
+     *  named `stream.m3u8` — the old `stream.mp4` default
+     *  made players type a playlist as a movie file. A
+     *  variant that honestly names a known extension
+     *  keeps it. */
+    internal fun proxyVariantFileName(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('.', "").lowercase()
+        return if (ext in KNOWN_EXTS ||
+            StreamTyping.explicitMime(url) != null
+        ) {
+            proxyFileName(url)
+        } else {
+            "stream.m3u8"
+        }
+    }
+
+    internal fun isPlaylistUrl(url: String): Boolean =
+        StreamTyping.explicitMime(url) ==
+            androidx.media3.common.MimeTypes.APPLICATION_M3U8 ||
+            url.substringBefore('?').substringBefore('#')
+                .lowercase().endsWith(".m3u8")
+
+    /** What a fetched body actually is, by Content-Type
+     *  and first bytes — never by URL shape. */
+    internal enum class SniffKind { HLS, DASH, OTHER }
+
+    internal fun sniffKind(
+        contentType: String?,
+        head: ByteArray
+    ): SniffKind {
+        // First bytes win over the declared type: hosters
+        // lie in both directions (the image/jpeg playlist,
+        // the mpegurl-typed error page).
+        val text = String(head, Charsets.UTF_8)
+            .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (text.startsWith("#EXTM3U", ignoreCase = true)) {
+            return SniffKind.HLS
+        }
+        if (text.startsWith("<") &&
+            Regex("""<MPD[\s>]""").containsMatchIn(text)
+        ) {
+            return SniffKind.DASH
+        }
+        val type = contentType?.substringBefore(';')
+            ?.trim()?.lowercase().orEmpty()
+        return when {
+            type.contains("dash+xml") -> SniffKind.DASH
+            type.contains("mpegurl") -> SniffKind.HLS
+            else -> SniffKind.OTHER
+        }
+    }
+
+    /**
+     * Credential-shaped header? The ONE definition, shared
+     * with [ExternalPlayer]'s intent header filter: these
+     * never ride to another app, and through this proxy
+     * they travel only to the original link's host (plus
+     * its redirect chain — see [executeGuarded]).
+     */
+    internal fun isCredentialHeader(name: String, value: String): Boolean {
+        val lower = name.trim().lowercase()
+        return lower == "authorization" ||
+            lower == "proxy-authorization" ||
+            lower == "cookie" ||
+            lower == "set-cookie" ||
+            lower == "auth" ||
+            lower.startsWith("x-auth") ||
+            "token" in lower ||
+            "secret" in lower ||
+            "password" in lower ||
+            "passwd" in lower ||
+            "api-key" in lower ||
+            "apikey" in lower ||
+            "session" in lower ||
+            "credential" in lower ||
+            "private" in lower ||
+            value.startsWith("Bearer ", ignoreCase = true) ||
+            value.startsWith("Basic ", ignoreCase = true)
+    }
+
+    /** Canonical host of an http(s) URL, or null. OkHttp's
+     *  parser canonicalises numeric host forms
+     *  (0x7f000001, 2130706433) to dotted quad, so the
+     *  private-range checks below see the real address. */
+    internal fun hostOf(url: String): String? =
+        url.trim().toHttpUrlOrNull()?.host?.lowercase()
+
+    private fun isIpLiteral(host: String): Boolean =
+        host.contains(':') ||
+            host.all { it.isDigit() || it == '.' }
+
+    /** Private / loopback / link-local / reserved address,
+     *  by raw bytes so ULA, CGNAT, documentation and
+     *  v4-mapped forms are all covered, not just what
+     *  [InetAddress.isSiteLocalAddress] knows. */
+    internal fun isPrivateAddress(address: InetAddress): Boolean {
+        if (address.isLoopbackAddress ||
+            address.isLinkLocalAddress ||
+            address.isMulticastAddress ||
+            address.isAnyLocalAddress ||
+            address.isSiteLocalAddress
+        ) {
+            return true
+        }
+        val b = address.address
+        fun u(i: Int) = b[i].toInt() and 0xFF
+        return when (b.size) {
+            4 -> isPrivateIpv4(u(0), u(1), u(2))
+            16 -> {
+                // ::ffff:a.b.c.d — judge the embedded IPv4.
+                val mapped = (0 until 10).all { b[it] == 0.toByte() } &&
+                    u(10) == 0xFF && u(11) == 0xFF
+                when {
+                    mapped -> isPrivateIpv4(u(12), u(13), u(14))
+                    u(0) == 0xFC || u(0) == 0xFD -> true // ULA
+                    u(0) == 0xFE && (u(1) and 0xC0) == 0x80 -> true
+                    u(0) == 0xFF -> true // multicast
+                    u(0) == 0x20 && u(1) == 0x01 &&
+                        u(2) == 0x0D && u(3) == 0xB8 -> true // doc
+                    b.all { it == 0.toByte() } -> true // ::
+                    else -> false
+                }
+            }
+            else -> true
+        }
+    }
+
+    // 198.18/15 (benchmarking) is deliberately absent:
+    // fake-IP VPN DNS answers every public host from
+    // that range, and it is not a LAN target.
+    private fun isPrivateIpv4(a: Int, b: Int, c: Int): Boolean =
+        a == 0 || a == 10 || a == 127 ||
+            (a == 100 && b in 64..127) || // CGNAT
+            (a == 169 && b == 254) || // link-local
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 0 && c == 0) ||
+            (a == 192 && b == 0 && c == 2) || // documentation
+            (a == 192 && b == 168) ||
+            (a == 198 && b == 51 && c == 100) ||
+            (a == 203 && b == 0 && c == 113) ||
+            a >= 224 // multicast + reserved + broadcast
+
+    /**
+     * Is this host private/loopback by its own shape —
+     * IP literal in a private range, localhost / mDNS /
+     * intranet name, or a single-label name (no public
+     * stream host is single-label; `2130706433`-style
+     * numeric forms land here too if uncanonicalised)?
+     * No DNS here; [isBlockedByDns] covers names that
+     * resolve private.
+     */
+    internal fun isPrivateOrLoopbackHost(host: String): Boolean {
+        val h = host.lowercase().trimEnd('.')
+        if (h.isEmpty()) return true
+        if (h == "localhost" ||
+            h.endsWith(".localhost") ||
+            h.endsWith(".local") ||
+            h.endsWith(".internal") ||
+            '.' !in h
+        ) {
+            return true
+        }
+        if (isIpLiteral(h)) {
+            val address = try {
+                InetAddress.getByName(h)
+            } catch (t: Throwable) {
+                return true
+            }
+            return isPrivateAddress(address)
+        }
+        return false
+    }
+
+    /**
+     * May the proxy fetch [url] at all? Only http(s), and
+     * never a private/loopback target — unless its host
+     * IS [originalHost], the link the viewer/source
+     * themselves handed over.
+     */
+    internal fun isBlockedTarget(
+        url: String,
+        originalHost: String?
+    ): Boolean {
+        val host = hostOf(url) ?: return true
+        if (host == originalHost) return false
+        return isPrivateOrLoopbackHost(host)
+    }
+
+    // Allowed DNS verdicts, cached briefly per host: a
+    // segment CDN is resolved once, not per segment.
+    // Blocked verdicts are never cached — a transient
+    // resolver failure must not blacklist a host.
+    private val dnsAllowedUntil =
+        ConcurrentHashMap<String, Long>()
+
+    /**
+     * Does [host] resolve to a private/loopback address
+     * (DNS rebinding shape: a public name pointing into
+     * the LAN)? Resolved through the CLIENT's resolver —
+     * the app default is DoH, and system DNS here may be
+     * poisoned or dead, which must not false-block a
+     * stream the client itself could fetch. The original
+     * host is exempt, as in [isBlockedTarget]. An
+     * unresolvable host blocks — the fetch would fail
+     * anyway. Note the residual TOCTOU: OkHttp
+     * re-resolves at connect; this check stops the plain
+     * rebinding answer, it does not pin.
+     */
+    internal fun isBlockedByDns(
+        client: OkHttpClient,
+        host: String,
+        originalHost: String?
+    ): Boolean {
+        val h = host.lowercase()
+        if (h == originalHost || isIpLiteral(h)) return false
+        val now = System.currentTimeMillis()
+        if ((dnsAllowedUntil[h] ?: 0L) > now) return false
+        val blocked = try {
+            client.dns.lookup(h)
+                .any { isPrivateAddress(it) }
+        } catch (t: Throwable) {
+            true
+        }
+        if (!blocked) {
+            dnsAllowedUntil[h] = now + DNS_ALLOWED_TTL_MS
+        }
+        return blocked
+    }
+
+    private const val DNS_ALLOWED_TTL_MS = 5 * 60 * 1000L
+
+    /**
+     * The link headers that may travel to [host]:
+     * Referer/User-Agent/Origin style headers ride wider
+     * (segment CDNs check them), credential-shaped ones
+     * only when [host] is in [credentialHosts] — the
+     * original link's host plus its redirect chain.
+     * Host/Range/Accept-Encoding never ride (the request
+     * line, the seek and OkHttp's own gzip own those).
+     */
+    internal fun headersForHost(
+        headers: Map<String, String>,
+        host: String?,
+        credentialHosts: Set<String>
+    ): List<Pair<String, String>> {
+        val trusted = host != null &&
+            host.lowercase() in credentialHosts
+        return headers.mapNotNull { (rawName, rawValue) ->
+            val name = rawName.trim()
+            val value = rawValue.trim()
+            when {
+                name.isEmpty() || value.isEmpty() -> null
+                !name.all {
+                    it.isLetterOrDigit() || it == '-' || it == '_'
+                } -> null
+                value.any { it == '\r' || it == '\n' } -> null
+                name.equals("host", ignoreCase = true) ||
+                    name.equals("range", ignoreCase = true) ||
+                    name.equals("accept-encoding", ignoreCase = true) -> null
+                !trusted && isCredentialHeader(name, value) -> null
+                else -> name to value
+            }
+        }
+    }
+
+    /**
+     * Fetch [url] under the SSRF/credential guard,
+     * following redirects BY HAND (max 5) so every hop
+     * re-runs the private-target block and the credential
+     * filter. A redirect FROM a credential-trusted host
+     * extends trust to the redirect target (the signed
+     * CDN the original host itself sent us to); a redirect
+     * from anywhere else grants nothing. Returns the final
+     * response (caller closes it), or null when a hop was
+     * blocked / unparseable / redirect-exhausted.
+     * Shared by the proxy fetch, the handoff preflight
+     * and subtitle download — one guard, every road.
+     */
+    internal fun executeGuarded(
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        originalHost: String?,
+        credentialHosts: MutableSet<String>,
+        range: String? = null,
+        headOnly: Boolean = false
+    ): OkResponse? {
+        val noFollow = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            // No inherited cookie jar: the shared client's
+            // jar would silently attach stored cookies to
+            // playlist-named hosts. The link's explicit
+            // headers, filtered per host, are the only
+            // credential channel on this road.
+            .cookieJar(CookieJar.NO_COOKIES)
+            .build()
+        var current = url.trim()
+        var rangeHeader = range
+        var hops = 0
+        while (true) {
+            val host = hostOf(current) ?: return null
+            if (isBlockedTarget(current, originalHost) ||
+                isBlockedByDns(noFollow, host, originalHost)
+            ) {
+                return null
+            }
+            val request = Request.Builder().url(current).apply {
+                for ((name, value) in headersForHost(
+                    headers, host, credentialHosts
+                )) {
+                    header(name, value)
+                }
+                rangeHeader?.let { header("Range", it) }
+                if (headOnly) head()
+            }.build()
+            val response = noFollow.newCall(request).execute()
+            if (response.code !in REDIRECT_CODES) return response
+            val location = response.header("Location")
+            runCatching { response.close() }
+            if (location.isNullOrBlank() || hops >= 5) return null
+            val next = resolve(current, location) ?: return null
+            val nextHost = hostOf(next) ?: return null
+            // Trust follows the chain only from a trusted
+            // host: original -> signed CDN keeps credentials;
+            // playlist-named host -> anywhere grants none.
+            if (host in credentialHosts) {
+                credentialHosts += nextHost
+            }
+            if (response.code == 303) rangeHeader = null
+            current = next
+            hops++
+        }
+    }
+
+    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+
+    /**
+     * Rewrite an HLS playlist so every URI it names —
+     * variant/segment lines and URI="…" attributes
+     * (EXT-X-KEY / EXT-X-MEDIA / EXT-X-MAP /
+     * EXT-X-I-FRAME-STREAM-INF) — resolves against the
+     * playlist's own URL and comes back through [proxyFor].
+     * Variant lines (after EXT-X-STREAM-INF) and rendition
+     * URIs (EXT-X-MEDIA / EXT-X-I-FRAME-STREAM-INF) are
+     * playlists by construction and route through
+     * [proxyForVariant] when given, so extension-less
+     * variants get the `stream.m3u8` name. Non-URI lines
+     * pass through untouched.
+     */
+    internal fun rewritePlaylist(
+        text: String,
+        playlistUrl: String,
+        proxyForVariant: ((String) -> String)? = null,
+        proxyFor: (String) -> String
+    ): String {
+        val uriAttr = Regex("""URI="([^"]+)"""")
+        var nextLineIsVariant = false
+        return text.lineSequence().joinToString("\n") { raw ->
+            val line = raw.trimEnd('\r')
+            when {
+                line.isBlank() -> line
+                line.startsWith("#") -> {
+                    if (line.startsWith("#EXT-X-STREAM-INF")) {
+                        nextLineIsVariant = true
+                    }
+                    val rendition = line.startsWith("#EXT-X-MEDIA") ||
+                        line.startsWith("#EXT-X-I-FRAME-STREAM-INF")
+                    uriAttr.replace(line) { m ->
+                        val resolved = resolve(playlistUrl, m.groupValues[1])
+                        if (resolved == null) {
+                            m.value
+                        } else if (rendition && proxyForVariant != null) {
+                            "URI=\"${proxyForVariant(resolved)}\""
+                        } else {
+                            "URI=\"${proxyFor(resolved)}\""
+                        }
+                    }
+                }
+                else -> {
+                    val variant = nextLineIsVariant
+                    nextLineIsVariant = false
+                    resolve(playlistUrl, line.trim())?.let {
+                        if (variant && proxyForVariant != null) {
+                            proxyForVariant(it)
+                        } else {
+                            proxyFor(it)
+                        }
+                    } ?: line
+                }
+            }
+        } + if (text.endsWith("\n")) "\n" else ""
+    }
+
+    internal fun resolve(base: String, ref: String): String? {
+        val r = ref.trim()
+        if (r.isEmpty()) return null
+        if (r.startsWith("http://", ignoreCase = true) ||
+            r.startsWith("https://", ignoreCase = true)
+        ) {
+            return r
+        }
+        if (r.startsWith("data:", ignoreCase = true)) return null
+        return try {
+            URI(base).resolve(r).toString().takeIf {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    // ── the server ─────────────────────────────────────────
+
+    private class ProxyServer(
+        private val token: String,
+        originalUrl: String,
+        private val headers: Map<String, String>
+    ) : NanoHTTPD("127.0.0.1", 0) {
+
+        private val originalHost: String? = hostOf(originalUrl)
+
+        // Hosts credentials may travel to: the original
+        // link's host, plus wherever ITS fetches redirect
+        // (executeGuarded extends the set along that chain
+        // only). Concurrent: NanoHTTPD serves in parallel.
+        private val credentialHosts: MutableSet<String> =
+            ConcurrentHashMap.newKeySet<String>().apply {
+                originalHost?.let { add(it) }
+            }
+
+        private val client by lazy {
+            eu.kanade.tachiyomi.network.NetworkHelper.get()
+                .client.newBuilder()
+                .cache(null)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
+
+        fun proxyUrl(
+            target: String,
+            fileName: String = proxyFileName(target)
+        ): String =
+            "http://127.0.0.1:$listeningPort/p/$token/" +
+                "$fileName?u=${encodeTarget(target)}"
+
+        override fun serve(session: IHTTPSession): Response {
+            // Token gate: only the app we handed the URL to
+            // knows it; anything else on loopback gets 404.
+            if (!session.uri.startsWith("/p/$token/")) {
+                return text(Response.Status.NOT_FOUND, "not found")
+            }
+            val target = session.parameters["u"]?.firstOrNull()
+                ?.let { decodeTarget(it) }
+                ?: return text(Response.Status.BAD_REQUEST, "bad request")
+            return try {
+                fetch(session, target)
+            } catch (t: Throwable) {
+                text(Response.Status.INTERNAL_ERROR, "proxy error")
+            }
+        }
+
+        private fun fetch(
+            session: IHTTPSession,
+            target: String
+        ): Response {
+            val headOnly = session.method == Method.HEAD
+            // A ranged answer to what turns out to be a
+            // playlist (extension-less variant: the Range
+            // rode because the URL never said playlist) is
+            // refetched whole — a partial playlist cannot
+            // be rewritten.
+            var suppressRange = false
+            while (true) {
+                val upstream = executeGuarded(
+                    client, target, headers,
+                    originalHost, credentialHosts,
+                    range = if (isPlaylistUrl(target) || suppressRange) {
+                        null
+                    } else {
+                        session.headers["range"]
+                    },
+                    headOnly = headOnly
+                ) ?: return text(
+                    Response.Status.FORBIDDEN, "blocked target"
+                )
+                val body = upstream.body
+                if (!upstream.isSuccessful || body == null) {
+                    val code = upstream.code
+                    runCatching { upstream.close() }
+                    return text(
+                        when (code) {
+                            403 -> Response.Status.FORBIDDEN
+                            404 -> Response.Status.NOT_FOUND
+                            416 -> Response.Status.RANGE_NOT_SATISFIABLE
+                            else -> Response.Status.BAD_GATEWAY
+                        },
+                        "upstream $code"
+                    )
+                }
+                val finalUrl = upstream.request.url.toString()
+                val contentType = upstream.header("Content-Type")
+                if (headOnly) {
+                    // No body to sniff; the declared type
+                    // still blocks a DASH manifest and types
+                    // a playlist truthfully.
+                    val kind = sniffKind(contentType, ByteArray(0))
+                    runCatching { upstream.close() }
+                    if (kind == SniffKind.DASH) {
+                        return text(
+                            Response.Status.BAD_GATEWAY,
+                            "dash manifest blocked"
+                        )
+                    }
+                    val mime = when {
+                        kind == SniffKind.HLS || isPlaylistUrl(target) ->
+                            "application/vnd.apple.mpegurl"
+                        else -> sanitizedMime(contentType)
+                    }
+                    // Empty body, zero length: a declared
+                    // length with no bytes can hang a player
+                    // probing with HEAD; it falls back to GET.
+                    return newFixedLengthResponse(
+                        Response.Status.OK, mime,
+                        ByteArrayInputStream(ByteArray(0)), 0L
+                    ).apply {
+                        addHeader("Accept-Ranges", "bytes")
+                        addHeader("Cache-Control", "no-cache")
+                    }
+                }
+                // Sniff the first bytes whatever the URL
+                // claims: extension-less variants serve
+                // playlists, extension-less manifests are
+                // DASH — the URL shape decides neither.
+                val stream = body.byteStream()
+                val prefix = readUpTo(stream, SNIFF_BYTES)
+                val kind = sniffKind(contentType, prefix)
+                if (kind == SniffKind.DASH) {
+                    runCatching { upstream.close() }
+                    return text(
+                        Response.Status.BAD_GATEWAY,
+                        "dash manifest blocked"
+                    )
+                }
+                val isHls = kind == SniffKind.HLS ||
+                    isPlaylistUrl(target)
+                if (isHls && upstream.code == 206 && !suppressRange) {
+                    runCatching { upstream.close() }
+                    suppressRange = true
+                    continue
+                }
+                if (isHls) {
+                    // Playlists are small; read, rewrite,
+                    // serve — capped, so a fake playlist
+                    // cannot buffer an episode in a 2 GB box.
+                    // Content-Type is OURS, not the hoster's —
+                    // the lying `image/jpeg` playlist (1.1.9)
+                    // must not reach the other player either.
+                    val rest = readUpTo(
+                        stream, MAX_PLAYLIST_BYTES - prefix.size + 1
+                    )
+                    runCatching { upstream.close() }
+                    if (prefix.size + rest.size > MAX_PLAYLIST_BYTES) {
+                        return text(
+                            Response.Status.BAD_GATEWAY,
+                            "playlist too large"
+                        )
+                    }
+                    val textBody = String(
+                        prefix + rest, Charsets.UTF_8
+                    )
+                    if (!textBody.trimStart(
+                            '\uFEFF', ' ', '\t', '\r', '\n'
+                        ).startsWith("#EXTM3U", ignoreCase = true)
+                    ) {
+                        return text(
+                            Response.Status.BAD_GATEWAY,
+                            "not a playlist"
+                        )
+                    }
+                    val rewritten = rewritePlaylist(
+                        textBody, finalUrl,
+                        proxyForVariant = {
+                            proxyUrl(it, proxyVariantFileName(it))
+                        }
+                    ) { proxyUrl(it) }
+                    val bytes = rewritten.toByteArray(Charsets.UTF_8)
+                    return newFixedLengthResponse(
+                        Response.Status.OK,
+                        "application/vnd.apple.mpegurl",
+                        ByteArrayInputStream(bytes),
+                        bytes.size.toLong()
+                    ).apply {
+                        addHeader("Cache-Control", "no-cache")
+                    }
+                }
+                // Stream the bytes through (sniffed prefix
+                // first); never buffer a whole episode in a
+                // 2 GB box. Closing the response stream
+                // closes the upstream call with it.
+                val combined: InputStream = SequenceInputStream(
+                    ByteArrayInputStream(prefix), stream
+                )
+                val length = body.contentLength()
+                val status = if (upstream.code == 206) {
+                    Response.Status.PARTIAL_CONTENT
+                } else {
+                    Response.Status.OK
+                }
+                val response = if (length >= 0L) {
+                    newFixedLengthResponse(
+                        status, sanitizedMime(contentType),
+                        combined, length
+                    )
+                } else {
+                    newChunkedResponse(
+                        status, sanitizedMime(contentType), combined
+                    )
+                }
+                upstream.header("Content-Range")?.let {
+                    response.addHeader("Content-Range", it)
+                }
+                response.addHeader("Accept-Ranges", "bytes")
+                response.addHeader("Cache-Control", "no-cache")
+                return response
+            }
+        }
+
+        private fun sanitizedMime(contentType: String?): String =
+            contentType?.substringBefore(';')?.trim()
+                ?.takeIf {
+                    it.isNotEmpty() &&
+                        !it.equals("text/html", ignoreCase = true)
+                }
+                ?: "video/mp4"
+
+        private fun readUpTo(stream: InputStream, max: Int): ByteArray {
+            if (max <= 0) return ByteArray(0)
+            val buffer = ByteArray(max)
+            var filled = 0
+            while (filled < max) {
+                val read = stream.read(buffer, filled, max - filled)
+                if (read <= 0) break
+                filled += read
+            }
+            return buffer.copyOf(filled)
+        }
+
+        private fun text(status: Response.Status, msg: String): Response =
+            newFixedLengthResponse(status, "text/plain", msg)
+
+        private companion object {
+            const val SNIFF_BYTES = 8 * 1024
+            const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
+        }
+    }
+}

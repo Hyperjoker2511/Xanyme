@@ -24,8 +24,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 79
-        versionName = "1.22.25"
+        versionCode = 80
+        versionName = "1.22.26"
         // ARM only (owner's ruling 2026-12-15: "Remove x86"):
         // arm64-v8a for phones, armeabi-v7a for the Jio box.
         // x86/x86_64 removed before the 1.18.0 build.
@@ -49,6 +49,13 @@ android {
             isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+
+    // Built-in bundle files are AES-GCM ciphertext (.apk.enc,
+    // 1.22.26) — incompressible by construction, so store them
+    // as-is instead of spending build time deflating them.
+    androidResources {
+        noCompress += "enc"
     }
 
     compileOptions {

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.border
@@ -305,6 +306,93 @@ internal fun tvDetailsBringIntoViewDistance(
     }
 }
 
+
+/**
+ * TV Overview synopsis chunks (owner proof: synopsis cut off,
+ * could not scroll). A LazyColumn on TV scrolls only when
+ * D-pad focus travels; the old single synopsis item held no
+ * focusable node, so Down from the tabs/genres found nothing
+ * below and the list never scrolled — the bottom of a long
+ * synopsis was unreachable. The synopsis now renders as
+ * sentence chunks (~300 chars, each well under one viewport
+ * tall), every chunk its own lazy item with a focus stop, so
+ * Down walks chunk to chunk and the bring-into-view spec
+ * scrolls each fully clear of the bottom margin; the last
+ * chunk + end spacer + bottom padding make the final line
+ * reachable and visible. Pure, contract-testable.
+ */
+internal fun tvSynopsisChunks(text: String): List<String> {
+    val clean = text.trim()
+    if (clean.isEmpty()) return listOf("No synopsis available.")
+    val max = 340
+    // Hard-split one sentence into <=max pieces: by words
+    // where words exist, by raw characters where a single
+    // token (URL, spaceless CJK run) exceeds the cap on
+    // its own — no chunk may exceed a viewport (P2).
+    fun piecesOf(sentence: String): List<String> {
+        if (sentence.length <= max) return listOf(sentence)
+        val out = mutableListOf<String>()
+        var piece = StringBuilder()
+        fun flush() {
+            if (piece.isNotEmpty()) {
+                out += piece.toString()
+                piece = StringBuilder()
+            }
+        }
+        for (word in sentence.split(" ")) {
+            if (word.isEmpty()) continue
+            var rest = word
+            while (rest.length > max) {
+                flush()
+                out += rest.take(max)
+                rest = rest.drop(max)
+            }
+            if (rest.isEmpty()) continue
+            if (piece.isNotEmpty() &&
+                piece.length + 1 + rest.length > max
+            ) {
+                flush()
+            }
+            if (piece.isNotEmpty()) piece.append(' ')
+            piece.append(rest)
+        }
+        flush()
+        return out.ifEmpty { listOf(sentence.take(max)) }
+    }
+    val chunks = mutableListOf<String>()
+    // Paragraphs stay paragraphs (P2): a paragraph break
+    // is always a chunk break, never joined away.
+    for (paragraph in clean.split(Regex("\n\\s*\n"))) {
+        val para = paragraph.replace(Regex("\\s*\n\\s*"), " ")
+            .trim()
+        if (para.isEmpty()) continue
+        val sentences = para
+            .split(Regex("(?<=[.!?])\\s+|(?<=[。！？])\\s*"))
+            .map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { listOf(para) }
+        var current = StringBuilder()
+        fun flushCurrent() {
+            if (current.isNotEmpty()) {
+                chunks += current.toString()
+                current = StringBuilder()
+            }
+        }
+        for (sentence in sentences) {
+            for (piece in piecesOf(sentence)) {
+                if (current.isNotEmpty() &&
+                    current.length + 1 + piece.length > max
+                ) {
+                    flushCurrent()
+                }
+                if (current.isNotEmpty()) current.append(' ')
+                current.append(piece)
+            }
+        }
+        flushCurrent()
+    }
+    return chunks.ifEmpty { listOf(clean) }
+}
+
 /** [tvDetailsBringIntoViewDistance] as the body list's spec. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private class TvDetailsBringIntoViewSpec(
@@ -449,7 +537,7 @@ fun DetailsScreen(
         }
     var trackingSheetOpen by remember { mutableStateOf(false) }
     var watchedEp by remember { mutableStateOf(0) }
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(mediaId) { mutableStateOf(false) }
     // Saved per-episode positions, for the "Left at mm:ss" rows.
     var epProgress by remember { mutableStateOf<Map<Int, com.xanyme.app.data.WatchProgress>>(emptyMap()) }
     // Long-press on the poster opens the actions dialog.
@@ -774,6 +862,16 @@ fun DetailsScreen(
         return
     }
     val m = media!!
+    // Synopsis, cleaned once per show (reviewer P2):
+    // remembered on mediaId + description, paragraphs
+    // preserved, shared by the TV chunks and the phone
+    // Overview — the phone road used to re-run the whole
+    // cleaner on every recomposition, and both faces
+    // flattened paragraph breaks away.
+    val cleanSynopsis = remember(mediaId, m.description) {
+        cleanSynopsisText(m.description, preserveParagraphs = true)
+            .takeIf { it.isNotBlank() }
+    }
 
     // A source whose health check failed (at match time or since)
     // keeps its live match and gains the warning flag (1.2.0,
@@ -1479,11 +1577,10 @@ fun DetailsScreen(
             nextEp = nextEp,
             nextPositionMs = epProgress[nextEp]?.positionMs ?: 0L
         )
-        val cleanSynopsis = remember(m.description) {
-            // Round 1: HTML *and* Markdown stripped (AniList
-            // descriptions carry both) — cleanSynopsisText is
-            // the one cleaner every synopsis surface reads.
-            cleanSynopsisText(m.description).takeIf { it.isNotBlank() }
+        val synopsisChunks = remember(mediaId, cleanSynopsis) {
+            tvSynopsisChunks(
+                cleanSynopsis ?: "No synopsis available."
+            )
         }
         // Auto's failover, when it happened: the sources Auto
         // passed over because they couldn't load. Shown on the
@@ -2130,15 +2227,38 @@ fun DetailsScreen(
                             }
                         }
                     }
-                    item {
-                        Column {
-                            TvDetailsSectionLabel("Synopsis")
+                    // Synopsis in focusable chunks (see
+                    // tvSynopsisChunks): Down from tabs/genres
+                    // lands on chunk 1 and walks to the last
+                    // line; normal scroll, poster untouched.
+                    item(key = "tv-overview-synopsis-label-$mediaId") {
+                        TvDetailsSectionLabel("Synopsis")
+                    }
+                    itemsIndexed(
+                        synopsisChunks,
+                        key = { index, _ ->
+                            "tv-overview-synopsis-$mediaId-$index"
+                        }
+                    ) { _, chunk ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(du(10f)))
+                                .tvBoxFocus(
+                                    RoundedCornerShape(du(10f)),
+                                    focusedScale = 1f
+                                )
+                                .focusable()
+                                .padding(
+                                    horizontal = du(8f),
+                                    vertical = du(4f)
+                                )
+                        ) {
                             Text(
-                                cleanSynopsis ?: "No synopsis available.",
+                                chunk,
                                 color = TvColors.Text.copy(alpha = 0.90f),
                                 fontSize = su(14f),
                                 lineHeight = su(20f),
-                                modifier = Modifier.fillMaxWidth().padding(top = du(6f))
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -3640,9 +3760,9 @@ fun DetailsScreen(
                 }
             }
         }
-        // Synopsis
-        m.description?.let { desc ->
-            val clean = cleanSynopsisText(desc)
+        // Synopsis (remembered + paragraph-preserving,
+        // hoisted above; keyed by mediaId in the item key)
+        cleanSynopsis?.let { clean ->
             if (clean.isNotBlank()) {
                 item(key = "phone-overview-synopsis-${m.id}") {
                     Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp)) {

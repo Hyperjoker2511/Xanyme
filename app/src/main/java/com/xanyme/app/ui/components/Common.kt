@@ -97,11 +97,24 @@ import com.xanyme.app.ui.theme.SurfaceFill
  * the words stay, whitespace collapses to single spaces. Pure, so
  * it is safe to call inside remember{} at any call site.
  */
-fun cleanSynopsisText(raw: String?): String {
+fun cleanSynopsisText(
+    raw: String?,
+    preserveParagraphs: Boolean = false
+): String {
     if (raw.isNullOrBlank()) return ""
     var text = raw
-    // HTML line breaks become spaces before tags are stripped.
-    text = text.replace(Regex("(?i)<br\\s*/?>"), " ")
+    // HTML line breaks / paragraph ends become spaces
+    // before tags are stripped — or real paragraph breaks
+    // when the surface renders paragraphs (Details
+    // synopsis; episode rows keep the single-line form).
+    text = text.replace(
+        Regex("(?i)<br\\s*/?>"),
+        if (preserveParagraphs) "\n" else " "
+    )
+    text = text.replace(
+        Regex("(?i)</(p|div|li)\\s*>"),
+        if (preserveParagraphs) "\n\n" else " "
+    )
     text = text.replace(Regex("<[^>]*>"), "")
     // Common entities the tag strip leaves behind.
     text = text
@@ -133,7 +146,14 @@ fun cleanSynopsisText(raw: String?): String {
     text = text.replace(Regex("(?m)^\\s*>\\s?"), "")
     text = text.replace(Regex("(?m)^\\s*[-*+]\\s+"), "")
     text = text.replace(Regex("(?m)^\\s*(-{3,}|\\*{3,}|_{3,})\\s*$"), " ")
-    return text.replace(Regex("\\s+"), " ").trim()
+    return if (preserveParagraphs) {
+        text.replace(Regex("[ \\t\\x0B\\f]+"), " ")
+            .replace(Regex(" *\n *"), "\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    } else {
+        text.replace(Regex("\\s+"), " ").trim()
+    }
 }
 
 /**
@@ -540,6 +560,122 @@ internal fun posterDecodeBucket(slotWidthPx: Int): Pair<Int, Int> = when {
 }
 
 /**
+ * Warm the poster cache for a row's first screenful-plus
+ * (poster-speed fix): a LazyRow only composes visible cards,
+ * so every D-pad Right / phone swipe used to start its
+ * poster's download from zero and the card sat on its
+ * placeholder. Rows call this once per item list; Coil
+ * enqueues at most [limit] covers at the SAME right-sized
+ * URL + decode bucket + memory key [ArtImageWithFallback]
+ * will request, so the card paints from cache the moment it
+ * composes. A failed prefetch is just the old cold load.
+ * Globally capped + deduped by cache key (see the gate
+ * below); the returned disposables cancel the warm-up
+ * when the row leaves composition.
+ */
+fun prefetchPosterArt(
+    context: android.content.Context,
+    urls: List<String?>,
+    decodeWidthPx: Int,
+    decodeHeightPx: Int,
+    limit: Int = 12
+): List<coil.request.Disposable> {
+    val loader = Coil.imageLoader(context)
+    val disposables = mutableListOf<coil.request.Disposable>()
+    val candidates = urls.asSequence()
+        .filterNotNull().filter { it.isNotBlank() }
+        .map { raw ->
+            com.xanyme.app.data.rightSizeAniListCoverUrl(
+                raw, decodeWidthPx
+            ) ?: raw
+        }
+        .distinct().take(limit)
+    for (url in candidates) {
+        val key = "$url@${decodeWidthPx}x$decodeHeightPx"
+        // Global cap + dedupe (reviewer P2): every row
+        // used to enqueue its own 12, so a screen of rows
+        // queued unbounded duplicate decodes of the same
+        // covers. One in-flight request per cache key
+        // process-wide, a bounded total in flight, and a
+        // bounded done-set so tab returns do not re-warm
+        // what the memory cache already holds.
+        val admitted = synchronized(PosterPrefetchGate) {
+            when {
+                key in PosterPrefetchGate.inFlight -> false
+                key in PosterPrefetchGate.done -> false
+                PosterPrefetchGate.inFlight.size >=
+                    PosterPrefetchGate.MAX_IN_FLIGHT -> false
+                else -> {
+                    PosterPrefetchGate.inFlight += key
+                    true
+                }
+            }
+        }
+        if (!admitted) continue
+        fun settle(success: Boolean) {
+            synchronized(PosterPrefetchGate) {
+                PosterPrefetchGate.inFlight -= key
+                if (success) {
+                    PosterPrefetchGate.done += key
+                    while (PosterPrefetchGate.done.size >
+                        PosterPrefetchGate.MAX_DONE
+                    ) {
+                        PosterPrefetchGate.done.remove(
+                            PosterPrefetchGate.done.first()
+                        )
+                    }
+                }
+            }
+        }
+        val inner = loader.enqueue(
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(decodeWidthPx, decodeHeightPx)
+                .precision(Precision.INEXACT)
+                .memoryCacheKey(key)
+                .crossfade(false)
+                .listener(object : ImageRequest.Listener {
+                    override fun onSuccess(
+                        request: ImageRequest,
+                        result: coil.request.SuccessResult
+                    ) = settle(true)
+
+                    override fun onError(
+                        request: ImageRequest,
+                        result: coil.request.ErrorResult
+                    ) = settle(false)
+
+                    override fun onCancel(
+                        request: ImageRequest
+                    ) = settle(false)
+                })
+                .build()
+        )
+        // Dispose cancels the request AND frees its gate
+        // slot at once (the row left composition; its
+        // warm-up no longer earns bandwidth).
+        disposables += object : coil.request.Disposable {
+            override val isDisposed: Boolean
+                get() = inner.isDisposed
+
+            override fun dispose() {
+                settle(false)
+                inner.dispose()
+            }
+        }
+    }
+    return disposables
+}
+
+/** Process-wide poster-prefetch gate: see [prefetchPosterArt]. */
+private object PosterPrefetchGate {
+    const val MAX_IN_FLIGHT = 24
+    const val MAX_DONE = 256
+    val inFlight = mutableSetOf<String>()
+    val done = LinkedHashSet<String>()
+}
+
+/**
  * Art that can never be silently blank (1.22.15, row 123):
  * tries [urls] in order (cover -> banner, or banner ->
  * cover for landscape slots), and under every attempt — and
@@ -577,8 +713,17 @@ fun ArtImageWithFallback(
     placeholderFontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
     imageModifier: @Composable (Boolean) -> Modifier = { Modifier }
 ) {
-    val candidates = remember(urls) {
-        urls.filterNotNull().filter { it.isNotBlank() }.distinct()
+    val candidates = remember(urls, decodeWidthPx) {
+        urls.filterNotNull().filter { it.isNotBlank() }
+            // Right-size AniList covers to the decode bucket:
+            // small slots download the medium variant, not the
+            // full large file (see rightSizeAniListCoverUrl).
+            .map {
+                com.xanyme.app.data.rightSizeAniListCoverUrl(
+                    it, decodeWidthPx
+                ) ?: it
+            }
+            .distinct()
     }
     var attempt by remember(candidates) { mutableStateOf(0) }
     val url = candidates.getOrNull(attempt)
@@ -823,8 +968,14 @@ fun PosterCard(
                 decodeWidthPx = decodeW,
                 decodeHeightPx = decodeH,
                 modifier = Modifier.fillMaxWidth().height(height),
+                // Placeholder carries the poster's own average
+                // colour (dimmed) so a loading card already
+                // reads as THIS show, not a grey box.
                 placeholderBackground =
-                    MaterialTheme.colorScheme.surfaceVariant,
+                    com.xanyme.app.ui.theme
+                        .dynamicPosterColor(media.coverImage?.color)
+                        ?.copy(alpha = 0.35f)
+                        ?: MaterialTheme.colorScheme.surfaceVariant,
                 placeholderText =
                     MaterialTheme.colorScheme.onSurfaceVariant
             )

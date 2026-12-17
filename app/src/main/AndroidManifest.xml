@@ -3,10 +3,66 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- External-player proxy guard (row 191): while VLC/MX
+         plays a stream Xanyme re-serves on loopback, a
+         mediaPlayback foreground service keeps the 2 GB TV
+         box's low-memory killer from reaping backgrounded
+         Xanyme mid-episode. FOREGROUND_SERVICE_MEDIA_PLAYBACK
+         is the Android 14+ type permission (ignored below);
+         no POST_NOTIFICATIONS — the guard notification may
+         stay out of the shade, the importance is the point. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!-- TV: leanback is supported but NOT required, so the app installs on phones too -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <!-- External player handoff (row 192): Android 11+ package
+         visibility hides other apps from handler lookups unless
+         the VIEW intents we resolve are declared here. Without
+         this, queryIntentActivities returned nothing even with
+         VLC/MX installed, so the TV handoff could neither find
+         a player nor degrade its MIME type — it launched blind,
+         threw, and fell back to internal playback. These are
+         lookup declarations only; no broad package access. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:mimeType="video/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:mimeType="application/x-mpegURL" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:mimeType="application/vnd.apple.mpegurl" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:mimeType="application/dash+xml" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:scheme="content" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"
@@ -61,6 +117,18 @@
              player app. Not exported; read grants are
              per-intent only, and @xml/file_paths bounds the
              provider to filesDir/downloads/ and nothing else. -->
+        <!-- Loopback-proxy guard for external handoffs (row
+             191): started immediately before launching the
+             other player for a PROXIED stream only, stopped
+             on return / blocked / player dispose. Not
+             exported; stopWithTask=false so swiping Xanyme
+             from recents cannot cut the other player's
+             stream. -->
+        <service
+            android:name=".data.ExternalProxyService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"
+            android:stopWithTask="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.xanyme.app.fileprovider"

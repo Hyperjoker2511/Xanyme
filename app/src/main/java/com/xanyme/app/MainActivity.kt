@@ -270,8 +270,26 @@ class MainActivity : ComponentActivity() {
                         .maxSizeBytes(24 * 1024 * 1024)
                         .build()
                 }
+                // Poster-speed: an explicit, roomy disk cache
+                // that CDN cache headers cannot defeat (a
+                // no-store header used to make every cold
+                // start re-download every poster), and 4
+                // parallel decodes now that decode buckets
+                // cap bitmaps at 240x360 for cards — the old
+                // 2-wide queue left rows painting one poster
+                // at a time. Memory cap unchanged (24 MB,
+                // the 2 GB box discipline above).
+                .diskCache {
+                    coil.disk.DiskCache.Builder()
+                        .directory(
+                            java.io.File(cacheDir, "image_cache")
+                        )
+                        .maxSizeBytes(256L * 1024 * 1024)
+                        .build()
+                }
+                .respectCacheHeaders(false)
                 .allowHardware(false)
-                .bitmapFactoryMaxParallelism(2)
+                .bitmapFactoryMaxParallelism(4)
                 .build()
         )
         // The Injekt registry (Step 0): extensions fetch Application,
@@ -517,60 +535,107 @@ fun XanymeApp(db: AppDatabase) {
     // the 2 GB tier stays light). Frosted-tier phones
     // (low devices) get a short plain fade instead.
     val springy = !com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+    // Ghosting fix (owner proof, phone + TV): ExitTransition.None
+    // does NOT remove the old destination at once. NavHost is an
+    // AnimatedContent: while the enter animation runs, the exiting
+    // destination stays composed at full opacity underneath, so a
+    // fading-in page printed its text over the old page's text
+    // (Details/Episodes/Related ghosting in the owner's video).
+    // The cure is fade-THROUGH sequencing, never overlap: the old
+    // page fades out in 90 ms FIRST, the new page's fade starts
+    // only after that (delay = exit length) over the opaque root
+    // background, while its spring rise/slide runs underneath the
+    // fade. No frame ever shows two readable pages. Reduced
+    // motion keeps the same sequencing at 60/90 ms with no
+    // slide/spring. TV stays Enter/Exit None (1.17.10 dual-tree
+    // focus rule); its single-tree wrapper below is opaque and
+    // overshoot-free, so TV cannot ghost either.
     val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
         if (isTv) ({ EnterTransition.None }) else ({
             if (springy) {
                 androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.spring(
-                        dampingRatio = 0.82f, stiffness = 380f
+                    androidx.compose.animation.core.tween(
+                        durationMillis = 220, delayMillis = 90,
+                        easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
                 ) + androidx.compose.animation.slideInVertically(
                     androidx.compose.animation.core.spring(
-                        dampingRatio = 0.82f, stiffness = 380f
+                        dampingRatio = 0.9f, stiffness = 380f
                     )
                 ) { it / 24 }
             } else {
-                // Reduced: short fade only, no slide/spring.
                 androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(120)
+                    androidx.compose.animation.core.tween(
+                        durationMillis = 90, delayMillis = 60
+                    )
                 )
             }
         })
-    // Phone overlap fix: the exit is INSTANT on both
-    // faces. A fading exit kept the old destination
-    // composed under the entering one (dual tree), so
-    // Details/Episodes/Related text ghosted over the new
-    // page in the owner's video. Exit None removes the
-    // old tree at once; only the entering page animates
-    // (fade + spring rise/slide above) — one tree, no
-    // overlap. Pop exits inherit this via the aliases.
     val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        ({ ExitTransition.None })
+        if (isTv) ({ ExitTransition.None }) else ({
+            androidx.compose.animation.fadeOut(
+                androidx.compose.animation.core.tween(
+                    durationMillis = if (springy) 90 else 60,
+                    easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+                )
+            )
+        })
     val tabPopEnterSpec = tabEnterSpec
     val tabPopExitSpec = tabExitSpec
     val drillEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
         if (isTv) ({ EnterTransition.None }) else ({
             if (springy) {
                 androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.spring(
-                        dampingRatio = 0.85f, stiffness = 420f
+                    androidx.compose.animation.core.tween(
+                        durationMillis = 220, delayMillis = 90,
+                        easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
                 ) + androidx.compose.animation.slideInHorizontally(
                     androidx.compose.animation.core.spring(
-                        dampingRatio = 0.85f, stiffness = 420f
+                        dampingRatio = 0.9f, stiffness = 420f
                     )
                 ) { it / 8 }
             } else {
                 androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(120)
+                    androidx.compose.animation.core.tween(
+                        durationMillis = 90, delayMillis = 60
+                    )
                 )
             }
         })
     val drillExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        ({ ExitTransition.None })
-    val drillPopEnterSpec = drillEnterSpec
+        if (isTv) ({ ExitTransition.None }) else ({
+            androidx.compose.animation.fadeOut(
+                androidx.compose.animation.core.tween(
+                    durationMillis = if (springy) 90 else 60,
+                    easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+                )
+            )
+        })
+    // Pop mirrors the drill: the returning page slides in from
+    // the left, still fade-through sequenced (never overlapped).
+    val drillPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
+        if (isTv) ({ EnterTransition.None }) else ({
+            if (springy) {
+                androidx.compose.animation.fadeIn(
+                    androidx.compose.animation.core.tween(
+                        durationMillis = 220, delayMillis = 90,
+                        easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                    )
+                ) + androidx.compose.animation.slideInHorizontally(
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = 0.9f, stiffness = 420f
+                    )
+                ) { -it / 8 }
+            } else {
+                androidx.compose.animation.fadeIn(
+                    androidx.compose.animation.core.tween(
+                        durationMillis = 90, delayMillis = 60
+                    )
+                )
+            }
+        })
     val drillPopExitSpec = drillExitSpec
-
     // No-source routing (1.1.1): any play attempt with no WORKING
     // source lands on Sources with its start-here guidance visible,
     // never on a bare player error.
@@ -736,13 +801,20 @@ fun XanymeApp(db: AppDatabase) {
                     }
                 }
             ) {
-            // 1.22.18 smooth transitions (owner: abrupt, no
-            // animations): TV NavHost specs stay None (1.17.10
-            // dual-tree focus-trap rule), so the incoming
-            // screen itself fades/rises/scales in on a spring
-            // — ONE tree at a time, transform only, focus
-            // claims untouched. Player route excluded (video
-            // must appear at once). Reduced motion snaps.
+            // 1.22.18 smooth transitions, ghosting-corrected:
+            // TV NavHost specs stay None (1.17.10 dual-tree
+            // focus-trap rule) — ONE tree at a time. The old
+            // wrapper then faded that tree from alpha 0.35 on
+            // an under-damped spring (overshoot past 1: the
+            // whole page bounced through its rest place,
+            // semi-transparent over backdrop art — the TV
+            // ghost/overlap the owner saw). Now the wrapper
+            // is OPAQUE (solid TvColors.Bg under the page, no
+            // alpha at all) and only rises 18px / settles
+            // 0.995->1 on a decelerate tween with no
+            // overshoot: premium arrival, nothing to ghost
+            // through, focus ring fully visible from frame
+            // one. Player excluded; reduced motion snaps.
             val tvRouteIn = androidx.compose.runtime.remember(currentRoute) {
                 Animatable(
                     if (!isTv || isPlayer ||
@@ -755,7 +827,11 @@ fun XanymeApp(db: AppDatabase) {
                 if (tvRouteIn.value < 1f) {
                     tvRouteIn.animateTo(
                         1f,
-                        spring(dampingRatio = 0.82f, stiffness = 380f)
+                        androidx.compose.animation.core.tween(
+                            durationMillis = 260,
+                            easing = androidx.compose.animation.core
+                                .CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                        )
                     )
                 }
             }
@@ -767,16 +843,26 @@ fun XanymeApp(db: AppDatabase) {
                 // every transition frame, churning the
                 // very tree the entry claim was landing
                 // focus in. At rest v=1 is the identity.
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    val v = tvRouteIn.value
-                    // Alpha floor: autofocus claims land
-                    // inside; focus ring must never be
-                    // invisible (review P1).
-                    alpha = (0.35f + 0.65f * v).coerceIn(0f, 1f)
-                    translationY = (1f - v) * 36f
-                    scaleX = 0.985f + 0.015f * v
-                    scaleY = 0.985f + 0.015f * v
-                }
+                modifier = Modifier.fillMaxSize()
+                    .then(
+                        if (isTv) {
+                            Modifier.background(
+                                com.xanyme.app.ui.tv.TvColors.Bg
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .graphicsLayer {
+                        // No alpha: the page is opaque from
+                        // the first frame (ghosting fix).
+                        // v is clamped so no spec can ever
+                        // overshoot the rest place.
+                        val v = tvRouteIn.value.coerceIn(0f, 1f)
+                        translationY = (1f - v) * 18f
+                        scaleX = 0.995f + 0.005f * v
+                        scaleY = 0.995f + 0.005f * v
+                    }
             ) {
             NavHost(navController = navController, startDestination = "home") {
                 composable(

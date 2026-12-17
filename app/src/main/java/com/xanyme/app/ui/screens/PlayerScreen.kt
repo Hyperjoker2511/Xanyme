@@ -172,6 +172,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import coil.size.Precision
 import kotlinx.coroutines.runBlocking
@@ -1782,6 +1783,11 @@ object VideoResolver {
                     links, source.name, source.id, dropped
                 )
             } catch (e: StageException) {
+                // No generation guard here: VideoResolver is
+                // a plain resolver with no screen state — the
+                // generation token lives in PlayerCore, and
+                // its Stage 2 catch is where a superseded
+                // load is dropped.
                 if ((stageRank[e.stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = e.stage
                 failures += "${source.name} — ${e.stage}: ${e.reason}"
                 failureDetails += "${source.name} — ${e.stage}: ${e.detail}"
@@ -3920,7 +3926,13 @@ private fun PlayerCore(
     // lease and release nothing.
     val videosNow by rememberUpdatedState(videos)
     DisposableEffect(Unit) {
-        onDispose { LocalProxyServers.releaseForLinks(videosNow) }
+        onDispose {
+            LocalProxyServers.releaseForLinks(videosNow)
+            // Row 191: leaving the player ends any external
+            // handoff proxy — it must not outlive the screen
+            // that handed its token out.
+            ExternalPlayer.stopStreamProxy(context)
+        }
     }
     // Links already played from the CURRENT link set
     // (1.22.9 fresh review): the failover ladder walks the
@@ -4323,6 +4335,61 @@ private fun PlayerCore(
     // Success replaces it.
     var sourcesOpen by remember { mutableStateOf(false) }
     var sourceSwitching by remember { mutableStateOf(false) }
+    // Source generation token (row 193): EVERY resolve road
+    // — Stage 2 first load, automatic cross-source failover,
+    // manual Source pick — captures ++generation when it
+    // starts and applies its result only while it is still
+    // the current generation. A manual pick during loading
+    // (or a second pick during a switch) therefore WINS:
+    // the older resolve landing later is dropped (its proxy
+    // claim released), never overwriting the viewer's pick,
+    // its loading/switching flags, or its error state.
+    var sourceGeneration by remember { mutableStateOf(0) }
+    // The generation whose resolve road is actually running
+    // (0 = none). A generation bump with no road behind it —
+    // re-picking the playing source to cancel a switch — or
+    // a newer road that already finished must not leave
+    // loading/sourceSwitching stranded true with nobody
+    // left to clear them (reviewer P1).
+    var currentResolveGeneration by remember { mutableStateOf(0) }
+    fun finishResolve(generation: Int) {
+        if (currentResolveGeneration == generation) {
+            currentResolveGeneration = 0
+        }
+    }
+    // A superseded road landing late: drop its result (the
+    // caller releases its proxy claim), and settle the
+    // flags ONLY when no current resolve owns them. With
+    // nothing playing and no error view up, re-run the
+    // first load instead of stranding a spinner.
+    fun settleSupersededResolve() {
+        if (currentResolveGeneration == sourceGeneration) return
+        sourceSwitching = false
+        loading = false
+        if (videos.isEmpty() && !localMode &&
+            loadError == null && streamError == null
+        ) {
+            retryTick++
+        }
+    }
+    // The current road died by cancellation while this
+    // screen's scope is still alive (a loader throwing
+    // CancellationException of its own): same settle, but
+    // this road WAS the owner, so clear unconditionally.
+    fun settleCancelledResolve(generation: Int) {
+        if (generation != sourceGeneration) {
+            settleSupersededResolve()
+            return
+        }
+        finishResolve(generation)
+        sourceSwitching = false
+        loading = false
+        if (videos.isEmpty() && !localMode &&
+            loadError == null && streamError == null
+        ) {
+            retryTick++
+        }
+    }
     // TV episodes panel + volume + the seek skip amount
     // (1.17.1: MegaSkip's replacement — see PlayerPrefs).
     var episodesOpen by remember { mutableStateOf(false) }
@@ -4913,7 +4980,12 @@ private fun PlayerCore(
         episodesOpen = false
         controlsVisible = true
         controlsTick++
-        scope.launch { seekGate.claim() }
+        // Row 193: while loading/switching there is no seek
+        // bar to claim — the loading Back/Source bar below
+        // reclaims focus itself when the panel closes.
+        if (!loading && !sourceSwitching) {
+            scope.launch { seekGate.claim() }
+        }
     }
 
     fun handlePlayerBack() {
@@ -5523,16 +5595,39 @@ private fun PlayerCore(
      */
     fun tryNextSource() {
         val loaderFn = nextSourceLoader ?: return
+        // Row 193: a manual pick in flight outranks automatic
+        // failover — the old stream erroring/stalling while
+        // the viewer's chosen source resolves must not bump
+        // the generation and drop their pick.
+        if (sourceSwitching) return
+        // Row 193: automatic failover is a generation too —
+        // a manual pick made while it resolves supersedes it.
+        val generation = ++sourceGeneration
+        currentResolveGeneration = generation
         loading = true
         scope.launch {
             val next = try {
                 loaderFn()
             } catch (e: CancellationException) {
+                // Scope itself cancelled = leaving the
+                // player; nothing to settle. A loader-side
+                // cancellation must not strand loading.
+                if (isActive) settleCancelledResolve(generation)
                 throw e
             } catch (t: Throwable) {
                 null
             }
-            if (next != null && next.videos.isNotEmpty()) {
+            if (generation != sourceGeneration) {
+                // Superseded by a manual pick: drop quietly,
+                // release this set's proxy claim, and settle
+                // the flags only if no current resolve owns
+                // them (a cancel bump owns nothing).
+                next?.videos?.let {
+                    LocalProxyServers.releaseForLinks(it)
+                }
+                settleSupersededResolve()
+            } else if (next != null && next.videos.isNotEmpty()) {
+                finishResolve(generation)
                 val from = activeSourceName
                 val nextName = next.sourceName ?: "the next source"
                 // Failover ranks by the show's manual intent
@@ -5592,6 +5687,7 @@ private fun PlayerCore(
                     }
                 }
             } else {
+                finishResolve(generation)
                 loading = false
                 streamError = "No other source could play this episode either."
                 showSourceOffer = false
@@ -5686,26 +5782,98 @@ private fun PlayerCore(
         // this in-player switcher on both faces.
         sourcesOpen = false
         settingsOpen = false
-        if (sourceSwitching) return
-        if (key == activeSourceKeyState) return
-        val capturedPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            .takeIf { it > 0L } ?: positionMs
+        // Row 193: a pick during loading / during another
+        // switch is honoured, not swallowed. The old
+        // `if (sourceSwitching) return` (plus chrome hidden
+        // while loading) made the Source door unreachable
+        // exactly when the viewer wanted it. Each pick is
+        // a new generation; only the latest applies.
+        if (key == activeSourceKeyState && !sourceSwitching &&
+            !loading
+        ) {
+            return
+        }
+        if (key == activeSourceKeyState && sourceSwitching) {
+            // Re-picking the playing source cancels the
+            // switch in flight: bump the generation so its
+            // result is dropped, keep playing here. The
+            // bump starts no road of its own, so it must
+            // settle loading itself: clear it when the old
+            // stream is playing, or re-run the first load
+            // when the cancelled pick had superseded it
+            // and nothing is playing yet (reviewer P1 —
+            // the old code stranded the spinner forever).
+            sourceGeneration++
+            currentResolveGeneration = 0
+            sourceSwitching = false
+            controlsVisible = true
+            if (videos.isEmpty() && !localMode) {
+                playerNote = "Staying on " +
+                    (activeSourceName ?: "this source") +
+                    ". Trying the first source again."
+                retryTick++
+            } else {
+                loading = false
+                playerNote = "Staying on " +
+                    (activeSourceName ?: "this source")
+            }
+            return
+        }
+        val generation = ++sourceGeneration
+        // During first loading there is no play head yet:
+        // the resume place rides pendingSeekMs/startAtMs.
+        val capturedPositionMs = maxOf(
+            exoPlayer.currentPosition.coerceAtLeast(0L),
+            positionMs,
+            pendingSeekMs,
+            startAtMs ?: 0L
+        )
         sourceSwitching = true
+        currentResolveGeneration = generation
         controlsVisible = true
         scope.launch {
             val outcome = try {
                 loaderFn(key)
             } catch (e: CancellationException) {
+                if (isActive) settleCancelledResolve(generation)
                 throw e
             } catch (t: Throwable) {
                 SourceSwitchOutcome.Failure(t.plainUserReason())
             }
+            if (generation != sourceGeneration) {
+                // A newer pick (or failover/retry) won while
+                // this resolved: drop it, release its proxy
+                // claim, and settle the flags only if no
+                // current resolve owns them (a cancel bump
+                // owns nothing — reviewer P1).
+                (outcome as? SourceSwitchOutcome.Success)
+                    ?.videos?.let {
+                        LocalProxyServers.releaseForLinks(it)
+                    }
+                settleSupersededResolve()
+                return@launch
+            }
+            finishResolve(generation)
             when (outcome) {
                 is SourceSwitchOutcome.Success -> {
                     if (outcome.videos.isEmpty()) {
                         sourceSwitching = false
-                        playerNote = "No playable videos came back from that source. Still playing the old source."
+                        // Failure settles loading too: the
+                        // pick may have superseded a failover
+                        // that set it, with the old stream
+                        // still playing underneath.
+                        loading = false
                         controlsVisible = true
+                        if (videos.isEmpty() && !localMode) {
+                            playerNote = "No playable videos " +
+                                "came back from that source. " +
+                                "Trying the first source again."
+                            retryTick++
+                        } else {
+                            playerNote = "No playable videos " +
+                                "came back from that source. " +
+                                "Still playing the old source."
+                        }
                     } else {
                         // Keep the place the viewer is at NOW (the
                         // old stream kept playing while resolving),
@@ -5754,6 +5922,10 @@ private fun PlayerCore(
                         prefetchLaunched = false
                         pendingSeekMs = resumeMs
                         sourceSwitching = false
+                        // A manual pick that beat the first
+                        // load ends loading too — the spinner
+                        // it replaces must not outlive it.
+                        loading = false
                         val baseNote = droppedHosterNote(
                             outcome.dropped, ranked[0]
                         ) ?: "Switched to ${outcome.sourceName}"
@@ -5767,8 +5939,26 @@ private fun PlayerCore(
                         // Resume playing automatically (owner
                         // rule): a deliberate switch is a watch
                         // intent, even if buffering had flipped
-                        // isPlaying false at tap time.
-                        prepare(ranked[0], resumeMs, true)
+                        // isPlaying false at tap time. The one
+                        // exception mirrors Stage 2 / failover:
+                        // an external-player choice still owed
+                        // (pick beat the first load) holds
+                        // paused and hands over instead.
+                        val holdForExternal =
+                            playerChoice !=
+                                ExternalPlayer.MODE_INTERNAL &&
+                                !externalDecisionMade
+                        prepare(ranked[0], resumeMs, !holdForExternal)
+                        if (holdForExternal) {
+                            externalDecisionMade = true
+                            if (playerChoice ==
+                                ExternalPlayer.MODE_ASK
+                            ) {
+                                externalAskOpen = true
+                            } else {
+                                externalLaunchPending = true
+                            }
+                        }
                         // The old source kept playing through
                         // the resolve; its proxy claim ends
                         // only now that the new set is prepared.
@@ -5777,8 +5967,22 @@ private fun PlayerCore(
                 }
                 is SourceSwitchOutcome.Failure -> {
                     sourceSwitching = false
-                    playerNote = outcome.plainReason + " Still playing the old source."
+                    loading = false
                     controlsVisible = true
+                    if (videos.isEmpty() && !localMode) {
+                        // The pick beat the first load and
+                        // failed, and the stale first load
+                        // was dropped by generation: nothing
+                        // is playing to fall back to, so
+                        // re-run the first load instead of
+                        // stranding the viewer on a spinner.
+                        playerNote = outcome.plainReason +
+                            " Trying the first source again."
+                        retryTick++
+                    } else {
+                        playerNote = outcome.plainReason +
+                            " Still playing the old source."
+                    }
                 }
             }
         }
@@ -6986,6 +7190,9 @@ private fun PlayerCore(
     fun handleExternalReturn(data: android.content.Intent?) {
         if (!externalAwaitingReturn) return
         externalAwaitingReturn = false
+        // The other player is done with the stream: the
+        // loopback proxy (row 191) stops here, not later.
+        ExternalPlayer.stopStreamProxy(context)
         // The external place supersedes the resume seek
         // still pending on the internal player (launched
         // before STATE_READY): without this, ready would
@@ -7092,6 +7299,9 @@ private fun PlayerCore(
             exoPlayer.currentPosition.coerceAtLeast(0L)
         }
         fun blocked(message: String) {
+            // No handoff is happening: a proxy started for
+            // it (row 191) stops now.
+            ExternalPlayer.stopStreamProxy(context)
             // Stopped for the handoff: re-prepare paused at
             // the resume place so "Play in Xanyme" works —
             // a stopped player ignores play/seek (row 184).
@@ -7120,6 +7330,20 @@ private fun PlayerCore(
                 "This server's dub audio is a separate file " +
                     "another player can't be given, so it " +
                     "will play here in Xanyme."
+            )
+            return
+        }
+        // Row 192 (TV): ask whether ANY other player exists
+        // BEFORE stopping the internal one. The old road
+        // stopped, prepared, launched blind, threw
+        // ActivityNotFound on the box, and the viewer got
+        // an error + internal playback. No player at all
+        // now answers plainly with playback untouched.
+        if (!ExternalPlayer.hasAnyVideoPlayer(context)) {
+            blocked(
+                "No other video player app found on this " +
+                    "device. Install one like VLC or MX " +
+                    "Player, or watch here in Xanyme."
             )
             return
         }
@@ -7157,9 +7381,11 @@ private fun PlayerCore(
         externalStoppedInternal = true
         settingsOpen = false
         controlsVisible = true
-        if (!localMode && externalLink.subtitleUrls.isNotEmpty()) {
-            playerNote =
-                "Preparing subtitles for the other player…"
+        if (!localMode && (externalLink.subtitleUrls.isNotEmpty() ||
+                com.xanyme.app.data.ExternalStreamProxy
+                    .needsProxy(externalLink))
+        ) {
+            playerNote = "Preparing for the other player…"
         }
         externalPreparing = true
         scope.launch {
@@ -7192,20 +7418,52 @@ private fun PlayerCore(
                 is ExternalPlayer.Launch.Blocked ->
                     blocked(launch.message)
                 is ExternalPlayer.Launch.Ready -> {
-                    externalDroppedHeaders =
-                        launch.droppedSensitiveHeaders
-                    externalLaunchedAtMs =
-                        android.os.SystemClock.elapsedRealtime()
-                    externalAwaitingReturn = true
-                    try {
-                        externalLauncher.launch(launch.intent)
-                    } catch (t: Throwable) {
-                        externalAwaitingReturn = false
+                    // Row 192 (TV): resolve a launchable form
+                    // first — exact type, then video/*, then
+                    // untyped; explicit chooser on TV so the
+                    // viewer picks VLC/MX instead of a silent
+                    // broken default or an error dialog.
+                    val launchable = ExternalPlayer
+                        .launchableIntent(context, launch.intent, isTv)
+                    if (launchable == null) {
                         blocked(
-                            "No other video player app found on " +
-                                "this device. It will play here " +
-                                "in Xanyme."
+                            "No other video player app on this " +
+                                "device can open this episode. " +
+                                "Install one like VLC or MX " +
+                                "Player, or watch here in Xanyme."
                         )
+                    } else {
+                        externalDroppedHeaders =
+                            launch.droppedSensitiveHeaders
+                        externalLaunchedAtMs =
+                            android.os.SystemClock
+                                .elapsedRealtime()
+                        externalAwaitingReturn = true
+                        // Row 191 guard: a proxied stream
+                        // lives in THIS process, so hold
+                        // foreground importance before the
+                        // other player takes the screen —
+                        // otherwise the 2 GB TV box can
+                        // LMK-kill backgrounded Xanyme
+                        // mid-episode and VLC's stream dies
+                        // with it. Best effort: a refused
+                        // FGS start still launches. Direct
+                        // handoffs need no guard (the other
+                        // player fetches for itself).
+                        if (launch.proxied) {
+                            ExternalPlayer
+                                .startStreamProxyGuard(context)
+                        }
+                        try {
+                            externalLauncher.launch(launchable)
+                        } catch (t: Throwable) {
+                            externalAwaitingReturn = false
+                            blocked(
+                                "No other video player app " +
+                                    "found on this device. It " +
+                                    "will play here in Xanyme."
+                            )
+                        }
                     }
                 }
             }
@@ -8056,6 +8314,15 @@ private fun PlayerCore(
     LaunchedEffect(retryTick, startAtMs) {
         val start = startAtMs ?: return@LaunchedEffect
         var failoverStarted = false
+        // Row 193: first load is a generation. A manual
+        // Source pick made while it resolves bumps the
+        // token and wins; this load landing later is
+        // dropped instead of overwriting the pick.
+        val generation = ++sourceGeneration
+        currentResolveGeneration = generation
+        // A (re)load supersedes any switch flag a dropped
+        // pick left behind; this road owns the spinner now.
+        sourceSwitching = false
         loading = true
         loadError = null
         streamError = null
@@ -8078,6 +8345,15 @@ private fun PlayerCore(
             // first (re-ranking prefetched links too, so a
             // Quality pick made after prefetch still wins),
             // else the global preferred type + resolution.
+            if (generation != sourceGeneration) {
+                // Manual pick won during loading: release
+                // this set's proxy claim and stand down —
+                // no prepare, no note. Flags settle only
+                // if no current resolve owns them.
+                LocalProxyServers.releaseForLinks(loaded.videos)
+                settleSupersededResolve()
+                return@LaunchedEffect
+            }
             val vids = rankedLinks(loaded.videos, loaded.sourceName)
             if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
             val replacedLinks = videos
@@ -8136,6 +8412,16 @@ private fun PlayerCore(
                 }
             }
         } catch (e: StageException) {
+            if (generation != sourceGeneration) {
+                // Superseded while resolving: the manual
+                // pick owns the screen; no failover, no
+                // error view, no Diagnostics row from the
+                // stale load. (This guard used to sit
+                // inside VideoResolver, where neither the
+                // token nor LaunchedEffect exists.)
+                settleSupersededResolve()
+                return@LaunchedEffect
+            }
             // The failure is saved with its full detail (1.1.9) —
             // the view shows the plain reason only.
             com.xanyme.app.data.Diagnostics.record(
@@ -8161,12 +8447,19 @@ private fun PlayerCore(
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
+            if (generation != sourceGeneration) {
+                settleSupersededResolve()
+                return@LaunchedEffect
+            }
             loadError = StageException("Loading videos", t.plainUserReason(), t.fullReason())
             com.xanyme.app.data.Diagnostics.record(
                 db, activeSourceName ?: "Unknown source", "", "Loading videos", t
             )
         }
-        if (!failoverStarted) loading = false
+        if (!failoverStarted && generation == sourceGeneration) {
+            finishResolve(generation)
+            loading = false
+        }
     }
 
     // Menus hide at 15 s (spec §3.7): an open panel left alone
@@ -10706,6 +10999,124 @@ private fun PlayerCore(
                         null
                     }
                 )
+            }
+        }
+        // Loading Back/Source bar (row 193, owner: cannot
+        // change source while loading on mobile). The full
+        // chrome is hidden while loading (chromeWanted
+        // carries !loading) and the phone's only Source
+        // door lived inside Settings — so a slow/hung first
+        // source left Back-by-gesture and nothing else.
+        // This bar is its own layer: Back and a labelled
+        // Source door stay visible and reachable for the
+        // whole resolve, phone tap and TV D-pad alike, and
+        // a pick here wins by generation (switchSource).
+        // It also covers a switch whose chrome auto-hid;
+        // while the chrome itself is up its own doors serve
+        // and this bar stands down (no double top bar, no
+        // focus fight with the seek claim).
+        if ((loading || sourceSwitching) && !chromeWanted &&
+            streamError == null && resumePrompt == null &&
+            !externalAskOpen && !externalReturnAskOpen &&
+            externalMessage == null && !screenLocked && !inPip
+        ) {
+            val canPickSource = switchLoader != null &&
+                sourceOptions.isNotEmpty()
+            val sourceDoorLabel = when {
+                sourceSwitching -> "Switching source…"
+                activeSourceName.isNullOrBlank() -> "Source"
+                else -> "Source: $activeSourceName"
+            }
+            // Claim TV focus only while the viewer is
+            // interacting (controls up / panel just closed);
+            // an auto-hide mid-switch must not steal focus
+            // from hidden-controls seeking.
+            val claimDoor = isTv && controlsVisible &&
+                !sourcesOpen && !settingsOpen && !episodesOpen
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(
+                        start = sidePad,
+                        top = if (isTv) du(28f) else 12.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isTv) {
+                    TvControlPill(
+                        label = "Back",
+                        icon = Icons.Filled.ArrowBack,
+                        onClick = { onBack() },
+                        isFirst = true,
+                        isLast = !canPickSource,
+                        claimFocus = claimDoor && !canPickSource
+                    )
+                    if (canPickSource) {
+                        TvControlPill(
+                            label = sourceDoorLabel,
+                            icon = Icons.Filled.SwapHoriz,
+                            onClick = { sourcesOpen = true },
+                            isFirst = false,
+                            isLast = true,
+                            claimFocus = claimDoor
+                        )
+                    }
+                } else {
+                    val door: @Composable (
+                        androidx.compose.ui.graphics.vector
+                            .ImageVector,
+                        String, () -> Unit
+                    ) -> Unit = { icon, label, onClick ->
+                        Row(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(
+                                    androidx.compose.foundation
+                                        .shape.RoundedCornerShape(
+                                            22.dp
+                                        )
+                                )
+                                .background(
+                                    Color.Black.copy(alpha = 0.62f)
+                                )
+                                .clickable(
+                                    onClickLabel = label
+                                ) { onClick() }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                icon,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(
+                                modifier = Modifier.width(8.dp)
+                            )
+                            Text(
+                                label,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = androidx.compose.ui
+                                    .text.font.FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    door(Icons.Filled.ArrowBack, "Back") {
+                        onBack()
+                    }
+                    if (canPickSource) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        door(
+                            Icons.Filled.SwapHoriz,
+                            sourceDoorLabel
+                        ) { sourcesOpen = true }
+                    }
+                }
             }
         }
         if (sourcesOpen) {

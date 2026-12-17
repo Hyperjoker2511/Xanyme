@@ -158,27 +158,180 @@ object ExtensionLoader {
                         out.flush()
                     }
                 }
-                val manifestPkg = apkPackageName(context, tmp)
-                if (manifestPkg != pkg) {
-                    throw java.io.IOException(
-                        "Extension package mismatch (index says $pkg, APK says ${manifestPkg ?: "unreadable"})"
-                    )
-                }
-                // Verified — now replace. A previously loaded APK is
-                // read-only (see loadApk); make it writable again
-                // before overwriting it.
-                if (file.exists()) file.setWritable(true)
-                if (!tmp.renameTo(file)) {
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
-                }
-                file.setReadOnly()
-                file
+                verifyAndReplace(context, pkg, tmp, file)
             } catch (t: Throwable) {
                 runCatching { tmp.setWritable(true); tmp.delete() }
                 throw t
             }
         }
+
+    /** Shared install tail for downloaded AND bundled APKs: the
+     *  staged file's manifest package must match the index before
+     *  it replaces any installed APK, then it lands read-only in
+     *  private storage exactly as a download does. */
+    private fun verifyAndReplace(
+        context: Context,
+        pkg: String,
+        tmp: File,
+        file: File
+    ): File {
+        val manifestPkg = apkPackageName(context, tmp)
+        if (manifestPkg != pkg) {
+            throw java.io.IOException(
+                "Extension package mismatch (index says $pkg, APK says ${manifestPkg ?: "unreadable"})"
+            )
+        }
+        // Verified — now replace. A previously loaded APK is
+        // read-only (see loadApk); make it writable again
+        // before overwriting it.
+        if (file.exists()) file.setWritable(true)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
+        file.setReadOnly()
+        return file
+    }
+
+    /** apkUrl scheme for the built-in repo (assets/builtin-repo):
+     *  `asset://builtin-repo/apk/<file>.apk.enc`. Only RepoIndex's
+     *  built-in rows produce it — a network index can never mint
+     *  one (its apk field is forced under the repo's https base
+     *  or refused), and the path is allowlist-checked below. */
+    const val ASSET_APK_PREFIX = "asset://"
+
+    private val BUNDLED_APK_PATH =
+        Regex("^builtin-repo/apk/[A-Za-z0-9._-]+\\.apk(\\.enc)?$")
+
+    // ---- Built-in bundle encryption (1.22.26) ----
+    // The built-in extensions are the owner's private builds.
+    // The app source must be pushed to a PUBLIC repo for CI, so
+    // the bundle ships as AES-256-GCM ciphertext (.apk.enc:
+    // 12-byte IV prepended, GCM tag appended) instead of plain
+    // APK files anyone browsing the repo could download and
+    // install. HONESTY: this is casual protection only. The
+    // key material below is split and masked so it is not a
+    // copy-paste string, but it IS in the app — anyone who
+    // decompiles the APK (or reads this public source) can
+    // reassemble it and decrypt the bundle. The point is only
+    // that the private APKs are not published in plain form;
+    // the bundle must still be removed before any public
+    // release while these extensions stay private-only.
+    private val bundledPartA = intArrayOf(0xA4, 0x47, 0x8A, 0x77, 0x71, 0xD6, 0x45, 0xF2)
+    private val bundledPartB = intArrayOf(0x4F, 0x66, 0xDD, 0x86, 0x77, 0x4C, 0x96, 0xE1)
+    private val bundledPartC = intArrayOf(0x64, 0x57, 0xCC, 0xB1, 0xC9, 0x1D, 0x18, 0xFF)
+    private val bundledPartD = intArrayOf(0x98, 0x04, 0xCC, 0x8C, 0x44, 0xB9, 0xE6, 0x88)
+    private val bundledMasks = intArrayOf(0x5A, 0xC3, 0x3F, 0x96)
+
+    private fun bundledKey(): ByteArray {
+        val parts = arrayOf(bundledPartA, bundledPartB, bundledPartC, bundledPartD)
+        val key = ByteArray(32)
+        for (p in parts.indices) {
+            for (i in parts[p].indices) {
+                key[p * 8 + i] = (parts[p][i] xor bundledMasks[p]).toByte()
+            }
+        }
+        return key
+    }
+
+    /** Decrypt one bundled .apk.enc blob (IV prepended, GCM tag
+     *  appended) back to the plain APK bytes. A tampered or
+     *  truncated blob fails the GCM tag check here, before any
+     *  of it reaches the manifest verification. */
+    private fun decryptBundled(blob: ByteArray): ByteArray {
+        if (blob.size <= 12 + 16) {
+            throw java.io.IOException("Bundled extension file is damaged")
+        }
+        val iv = blob.copyOfRange(0, 12)
+        val key = bundledKey()
+        try {
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                javax.crypto.Cipher.DECRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(key, "AES"),
+                javax.crypto.spec.GCMParameterSpec(128, iv)
+            )
+            return cipher.doFinal(blob, 12, blob.size - 12)
+        } catch (e: java.security.GeneralSecurityException) {
+            throw java.io.IOException("Bundled extension file is damaged", e)
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    /**
+     * Install one extension APK from wherever its row points:
+     * a bundled asset (built-in repo — no hosting, no link, works
+     * offline and on a box that cannot sideload) or an HTTPS
+     * download, through the same staging, size cap, manifest
+     * check and private-storage landing either way.
+     */
+    suspend fun obtainApk(context: Context, pkg: String, apkUrl: String): File =
+        if (apkUrl.startsWith(ASSET_APK_PREFIX)) {
+            installBundledApk(context, pkg, apkUrl.removePrefix(ASSET_APK_PREFIX))
+        } else {
+            downloadApk(context, pkg, apkUrl)
+        }
+
+    /** Decrypt a bundled extension APK out of assets into
+     *  private storage (DexClassLoader needs a real file, never
+     *  an asset stream), verified exactly like a download: same
+     *  staging file, same size cap, same manifest-package check
+     *  in [verifyAndReplace] before it replaces anything. */
+    suspend fun installBundledApk(
+        context: Context,
+        pkg: String,
+        assetPath: String
+    ): File = withContext(Dispatchers.IO) {
+        val file = apkFileFor(context, pkg)
+            ?: throw java.io.IOException("Invalid extension package name: $pkg")
+        if (!BUNDLED_APK_PATH.matches(assetPath) || assetPath.contains("..")) {
+            throw java.io.IOException("Invalid bundled extension path")
+        }
+        // Rows installed before 1.22.26 stored the plain
+        // `...apk` asset path in the database; the bundle is
+        // encrypted now, so a legacy path maps to its .enc twin
+        // instead of failing a reinstall/update.
+        val encPath = if (assetPath.endsWith(".enc")) assetPath else "$assetPath.enc"
+        val tmp = File(file.parentFile, "$pkg.apk.tmp")
+        var plain: ByteArray? = null
+        try {
+            // The whole blob is read (bundled extensions are
+            // well under a MB) because GCM authentication must
+            // pass over the complete ciphertext before any
+            // plaintext is staged. The cap is the APK cap plus
+            // IV/tag overhead, enforced while reading.
+            val blob = java.io.ByteArrayOutputStream()
+            context.assets.open(encPath).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_APK_BYTES + 12 + 16) {
+                        throw java.io.IOException("Extension APK too large")
+                    }
+                    blob.write(buffer, 0, read)
+                }
+            }
+            val decrypted = decryptBundled(blob.toByteArray())
+            plain = decrypted
+            if (decrypted.size > MAX_APK_BYTES) {
+                throw java.io.IOException("Extension APK too large")
+            }
+            tmp.outputStream().use { out ->
+                out.write(decrypted)
+                out.flush()
+            }
+            verifyAndReplace(context, pkg, tmp, file)
+        } catch (t: Throwable) {
+            runCatching { tmp.setWritable(true); tmp.delete() }
+            throw t
+        } finally {
+            plain?.fill(0)
+        }
+    }
 
     /**
      * The extension's declared entry class, from its manifest

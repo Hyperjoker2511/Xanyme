@@ -133,6 +133,7 @@ import com.xanyme.app.ui.components.ArtImageWithFallback
 import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.posterDecodeBucket
+import com.xanyme.app.ui.components.prefetchPosterArt
 import com.xanyme.app.ui.components.posterPlaceholderCacheKey
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.LoadingRow
@@ -3937,6 +3938,16 @@ internal fun TvPosterRow(
     // onFocused lambda is not — the px width is computed here, in
     // composition scope, and captured by the callback.
     val cardPx = with(density) { du(cardW).roundToPx() }
+    // Poster-speed: warm the first screenful-plus of this row
+    // so D-pad Right never waits on a cold download.
+    val prefetchContext = LocalContext.current
+    DisposableEffect(items, cardPx) {
+        val (dw, dh) = posterDecodeBucket(cardPx)
+        val prefetches = prefetchPosterArt(
+            prefetchContext, items.map { it.coverUrl() }, dw, dh
+        )
+        onDispose { prefetches.forEach { it.dispose() } }
+    }
     // The first row rides FIRST_ROW_TOP_PAD 18u under the
     // full-bleed hero (the mockup's 36px); every later row
     // keeps ROW_TOP_PAD (see TvHomeSpec).
@@ -5709,6 +5720,18 @@ fun HomeRow(
     onPosterFocused: (Media) -> Unit = {},
     onPosterLongClick: (Media) -> Unit = {}
 ) {
+    // Poster-speed: warm the first screenful-plus (see
+    // prefetchPosterArt) so swiping never waits cold.
+    val prefetchContext = LocalContext.current
+    val prefetchDensity = androidx.compose.ui.platform.LocalDensity.current
+    DisposableEffect(items, cardW) {
+        val slotPx = with(prefetchDensity) { cardW.roundToPx() }
+        val (dw, dh) = posterDecodeBucket(slotPx)
+        val prefetches = prefetchPosterArt(
+            prefetchContext, items.map { it.coverUrl() }, dw, dh
+        )
+        onDispose { prefetches.forEach { it.dispose() } }
+    }
     Column {
         SectionTitle(
             text = title,

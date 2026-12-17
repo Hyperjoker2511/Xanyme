@@ -168,6 +168,27 @@ fun upgradeAniListCoverUrl(url: String?): String? {
         .replace("/cover/small/", "/cover/large/")
 }
 
+/**
+ * Right-size an AniList cover for its slot (poster-speed fix):
+ * every card used to download the ~460x650 large file even for
+ * a 150px TV poster or a small phone row — the decode was
+ * capped, the NETWORK bytes were not, so rows of posters
+ * queued full-size downloads two decodes at a time. A decode
+ * bucket of 240px or less is served by the medium variant
+ * (~230x325, a quarter of the bytes, still at/above the
+ * slot's real pixels); bigger slots (hero, Details poster,
+ * large phone cards) keep large untouched. Non-AniList URLs
+ * (source thumbnails, banners) pass through.
+ */
+fun rightSizeAniListCoverUrl(url: String?, decodeWidthPx: Int): String? {
+    if (url == null || "anilistcdn" !in url) return url
+    return if (decodeWidthPx <= 240) {
+        url.replace("/cover/large/", "/cover/medium/")
+    } else {
+        url
+    }
+}
+
 // ---- Source (extension) model ----
 data class SourceInfo(
     val id: String,          // e.g. "example"
