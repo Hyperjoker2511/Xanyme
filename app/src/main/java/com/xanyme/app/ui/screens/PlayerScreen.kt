@@ -3277,6 +3277,41 @@ private object PlayerFullscreenOwner {
     @Volatile var token: Any? = null
 }
 
+/** True while a player core owns the activity orientation
+ *  (MainActivity's portrait return must not fight it). */
+internal fun playerOwnsOrientation(): Boolean =
+    PlayerFullscreenOwner.token != null
+
+/**
+ * The phone player's orientation truth, pure so the contract
+ * test can pin it: TV is never touched (null = leave the
+ * activity exactly as it is); fullscreen is sensor landscape
+ * (both landscape sides, the sensor picks the right one);
+ * anything else — exit-fullscreen, leaving the player, back
+ * from another player — is natural PORTRAIT.
+ *
+ * Portrait, deliberately NOT the old UNSPECIFIED restore:
+ * unspecified hands the choice back to the sensor and the
+ * system rotation lock, so with auto-rotate off (or the
+ * phone still held sideways / lying flat, no sensor event)
+ * the activity simply stayed landscape — Details and Home
+ * stranded sideways after the player or an external-player
+ * return, with no in-app way back. A portrait request
+ * rotates home regardless of the lock and the grip; the
+ * fullscreen button re-enters landscape every time. Natural
+ * portrait only (not sensor/user portrait): no upside-down
+ * return, and a locked user-rotation cannot veto it.
+ */
+internal fun playerOrientation(
+    isTv: Boolean,
+    fullScreen: Boolean
+): Int? = when {
+    isTv -> null
+    fullScreen ->
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+}
+
 @Composable
 fun PlayerScreen(
     mediaId: Int,
@@ -5349,30 +5384,30 @@ private fun PlayerCore(
     // the button and this effect never fires there): entering
     // asks the activity for sensor landscape and hides the
     // system bars (a swipe brings them back briefly); exiting
-    // restores UNSPECIFIED orientation — NOT a portrait lock —
-    // so portrait viewing stays possible, and shows the bars
-    // again. The button is the mechanism (owner's word):
-    // rotation alone was "very bad".
+    // returns to natural PORTRAIT and shows the bars again.
+    // The button is the mechanism (owner's word): rotation
+    // alone was "very bad".
+    // Portrait-return fix: exiting used to restore
+    // UNSPECIFIED, which is not a return at all — with
+    // auto-rotate off or no sensor event the phone stayed
+    // landscape and the whole app was stranded sideways
+    // (see playerOrientation). Portrait is the return; the
+    // fullscreen button is the way back to landscape.
     val view = LocalView.current
     val fullscreenToken = remember { Any() }
     LaunchedEffect(fullScreen) {
         if (isTv) return@LaunchedEffect
         PlayerFullscreenOwner.token = fullscreenToken
         val activity = context.findActivity() ?: return@LaunchedEffect
-        activity.requestedOrientation = if (fullScreen) {
-            // 1.18.3 (owner regression): 1.18.2's plain
-            // SENSOR never turned the phone — held in
-            // portrait it stayed portrait, the video a
-            // strip over the poster art, and the toggle
-            // could not fix it (both states were portrait).
-            // Restore the pre-1.18.2 working behaviour:
-            // fullscreen IS sensor landscape (both
-            // landscape sides); the exit button returns
-            // to portrait/unspecified, and entering again
-            // goes landscape again, every time.
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        // 1.18.3 (owner regression): 1.18.2's plain SENSOR
+        // never turned the phone — held in portrait it stayed
+        // portrait, the video a strip over the poster art,
+        // and the toggle could not fix it (both states were
+        // portrait). Fullscreen IS sensor landscape (both
+        // landscape sides); entering again goes landscape
+        // again, every time.
+        playerOrientation(isTv, fullScreen)?.let {
+            activity.requestedOrientation = it
         }
         val controller = WindowInsetsControllerCompat(activity.window, view)
         if (fullScreen) {
@@ -5387,7 +5422,10 @@ private fun PlayerCore(
     // (1.12.0): the OWNING core restores orientation + bars on
     // dispose, whatever state it leaves in (1.18.3: the old
     // fullScreen-only guard left a stale owner token behind
-    // after an exit-then-back).
+    // after an exit-then-back). The restore is natural
+    // PORTRAIT, not the old UNSPECIFIED: unspecified left
+    // Details/Home landscape whenever auto-rotate was off or
+    // the sensor never fired (portrait-return fix).
     // A non-owner (the next episode's core already took over)
     // touches nothing, so next-episode stays fullscreen.
     DisposableEffect(Unit) {
@@ -5398,8 +5436,9 @@ private fun PlayerCore(
                 PlayerFullscreenOwner.token = null
                 val activity = context.findActivity()
                 if (activity != null) {
-                    activity.requestedOrientation =
-                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    playerOrientation(
+                        isTv, fullScreen = false
+                    )?.let { activity.requestedOrientation = it }
                     WindowInsetsControllerCompat(activity.window, view)
                         .show(WindowInsetsCompat.Type.systemBars())
                 }
@@ -7842,6 +7881,41 @@ private fun PlayerCore(
         // returned place, and dispose would save it back.
         pendingSeekMs = 0L
         controlsVisible = true
+        // Portrait-return fix: re-assert THIS player's
+        // orientation on return. The other player ran
+        // landscape on its own terms (either side, its own
+        // rotation lock) and nothing re-ran the fullscreen
+        // effect while Xanyme was behind it, so the return
+        // could land on the wrong landscape side — and
+        // backing out then stranded the app sideways under
+        // the old UNSPECIFIED restore. Fullscreen returns to
+        // sensor landscape (the sensor picks the right side,
+        // press play continues where it left off);
+        // non-fullscreen returns to natural portrait. TV:
+        // playerOrientation is null, nothing is touched.
+        if (!isTv) {
+            val activity = context.findActivity()
+            if (activity != null) {
+                playerOrientation(isTv, fullScreen)?.let {
+                    activity.requestedOrientation = it
+                }
+                val controller = WindowInsetsControllerCompat(
+                    activity.window, view
+                )
+                if (fullScreen) {
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat
+                            .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(
+                        WindowInsetsCompat.Type.systemBars()
+                    )
+                } else {
+                    controller.show(
+                        WindowInsetsCompat.Type.systemBars()
+                    )
+                }
+            }
+        }
         val elapsedMs = android.os.SystemClock.elapsedRealtime() -
             externalLaunchedAtMs
         val returned = ExternalPlayer.parseReturned(data)

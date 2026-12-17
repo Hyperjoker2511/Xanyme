@@ -1,8 +1,8 @@
 package com.xanyme.app.ui.screens
 
-import com.xanyme.app.ui.theme.AccentStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,7 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -77,7 +79,13 @@ import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.PhoneAdaptiveScope
+import com.xanyme.app.ui.components.rememberPhoneAdaptive
+import com.xanyme.app.ui.components.rememberPhoneNavClearance
 import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.theme.Accent
+import com.xanyme.app.ui.theme.SurfaceFill
+import com.xanyme.app.ui.theme.SurfaceFillRaised
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import com.xanyme.app.ui.theme.TextPrimary
 import com.xanyme.app.ui.theme.TextSecondary
@@ -117,7 +125,13 @@ fun SourceDetailsScreen(
     // alone.
     BackHandler { onBack() }
     val entry = remember(token) { SourceShowStore.get(token) }
-    val sidePad = if (isTv) 64.dp else 16.dp
+    // Any-phone adaptive (owner design add): the phone gutter
+    // follows the shared PhoneAdaptive tiers (20 normal /
+    // 16 compact / 14 very compact) instead of one fixed pad,
+    // so a small or large-font phone gets the same easy page
+    // at its own size. TV keeps its 64dp overscan gutter.
+    val phoneAdaptive = rememberPhoneAdaptive()
+    val sidePad = if (isTv) 64.dp else phoneAdaptive.gutter
     val scope = rememberCoroutineScope()
 
     if (entry == null) {
@@ -489,6 +503,10 @@ fun SourceDetailsScreen(
     val downloadItems by com.xanyme.app.data.DownloadEngine.items
         .collectAsState()
     val downloadContext = androidx.compose.ui.platform.LocalContext.current
+    // Font-scale cap for small/large-font phones (shared
+    // PhoneAdaptiveScope; pass-through on TV). This route is
+    // not wrapped in MainActivity, so the screen wraps itself.
+    PhoneAdaptiveScope(isTv) {
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         // Header (restructured — screen-waste + focus-escape
         // investigation, 2026-12-02): poster + title + clamped
@@ -506,8 +524,11 @@ fun SourceDetailsScreen(
             SourceDetailsHeader(
                 title = fullAnime.title,
                 sourceName = source.name,
-                genre = fullAnime.genre,
-                description = fullAnime.description,
+                genre = fullAnime.genre?.takeIf { it.isNotBlank() }
+                    ?: pairedMedia?.genres?.joinToString(", "),
+                description = fullAnime.description
+                    ?.takeIf { it.isNotBlank() }
+                    ?: pairedMedia?.description,
                 detailsNote = detailsNote,
                 // 1.22.2 poster fallback chain: detailed ->
                 // handed-in -> paired AniList cover.
@@ -516,8 +537,26 @@ fun SourceDetailsScreen(
                     ?: pairedMedia?.coverUrl()
                     ?: fullAnime.background_url?.takeIf { it.isNotBlank() }
                     ?: anime.background_url?.takeIf { it.isNotBlank() },
-                status = fullAnime.status,
-                episodeCount = episodes.size,
+                status = if (fullAnime.status != SAnime.UNKNOWN) {
+                    fullAnime.status
+                } else {
+                    pairedStatusConstant(pairedMedia?.status)
+                },
+                episodeCount = episodes.size.takeIf { it > 0 }
+                    ?: pairedMedia?.episodes ?: 0,
+                // Rating/year are shown only when a real value
+                // exists: the confidently paired AniList entry
+                // (same association the filler labels use), else
+                // a labelled value in the source's own meta
+                // dump. Never guessed from the synopsis text.
+                rating = pairedMedia?.scoreText()
+                    ?: sourceMetaRating(fullAnime.description, fullAnime.genre),
+                year = pairedMedia?.let { it.startDate?.year ?: it.seasonYear }
+                    ?: sourceMetaYear(fullAnime.description, fullAnime.genre),
+                // The full story sits AFTER Play/Add (its own
+                // item below) so the buttons stay on the first
+                // screen however long the synopsis is.
+                synopsisInHeader = false,
                 author = fullAnime.author?.takeIf { it.isNotBlank() }
                     ?: fullAnime.artist?.takeIf { it.isNotBlank() },
                 isTv = isTv,
@@ -533,19 +572,28 @@ fun SourceDetailsScreen(
                 if (playTarget != null) {
                     Button(
                         onClick = { play(playTarget) },
-                        // Explicit accent pair — accent primary
-                        // can be white and washed the label out
-                        // white-on-white (owner photo, 1.22.2).
+                        // Owner design add: normal rounded
+                        // VIOLET Play on the AMOLED page, white
+                        // ink, white focus ring (a violet ring
+                        // on a violet fill would be invisible
+                        // on TV). Fixed pair, so no accent pick
+                        // can wash the label out (1.22.2 photo).
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentStore.current.color,
-                            contentColor = AccentStore.onColor
+                            containerColor = Accent,
+                            contentColor = Color.White
                         ),
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(24.dp),
                         modifier = buttonModifier
-                            .height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f, ringColor = AccentStore.onColor)
+                            .height(if (isTv) 56.dp else 54.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Color.White)
                             .focusGate(playGate)
                     ) {
+                        Icon(
+                            Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             if (watchedEp > 0) {
                                 "Continue Episode ${episodeLabel(playTarget.episode_number)}"
@@ -561,15 +609,30 @@ fun SourceDetailsScreen(
                 }
             }
             val libraryButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                // Frosted Add: translucent raised fill +
+                // violet edge on the AMOLED page; violet TV
+                // focus ring so the stop is unmistakable.
                 OutlinedButton(
                     onClick = { toggleLibrary() },
                     enabled = !adding,
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = SurfaceFillRaised,
+                        contentColor = TextPrimary
+                    ),
+                    border = BorderStroke(1.dp, Accent.copy(alpha = 0.55f)),
                     modifier = buttonModifier
                         .height(52.dp)
-                        .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
                 ) {
-                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 15.sp, maxLines = 1, softWrap = false)
+                    Icon(
+                        if (inLibrary) Icons.Filled.Check else Icons.Filled.Add,
+                        contentDescription = null,
+                        tint = Accent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
             // When this title resolved to a real AniList
@@ -581,21 +644,32 @@ fun SourceDetailsScreen(
                 if (fullId != null && fullId > 0) {
                     OutlinedButton(
                         onClick = { onOpenDetails(fullId) },
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = SurfaceFillRaised,
+                            contentColor = TextPrimary
+                        ),
+                        border = BorderStroke(1.dp, TextPrimary.copy(alpha = 0.22f)),
                         modifier = buttonModifier
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
                     ) {
                         Text("Full details", fontSize = 15.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
             val backButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-                TextButton(
+                OutlinedButton(
                     onClick = onBack,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = SurfaceFillRaised,
+                        contentColor = TextPrimary
+                    ),
+                    border = BorderStroke(1.dp, TextPrimary.copy(alpha = 0.22f)),
                     modifier = buttonModifier
                         .height(52.dp)
-                        .tvFocus(isTv, RoundedCornerShape(28.dp))
+                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
                 ) {
                     Text(
                         "Back",
@@ -642,6 +716,21 @@ fun SourceDetailsScreen(
                     }
                 }
             }
+        }
+        // Full story (owner design add): the complete
+        // synopsis, never clamped or cut — the page itself
+        // scrolls, on phone by touch and on TV as focus
+        // travels Play/Add -> episodes. Placed after the
+        // buttons so Play/Add are always on the first screen.
+        item {
+            SourceSynopsisBlock(
+                description = fullAnime.description
+                    ?.takeIf { it.isNotBlank() }
+                    ?: pairedMedia?.description,
+                detailsNote = detailsNote,
+                isTv = isTv,
+                sidePad = sidePad
+            )
         }
         // Episodes
         when {
@@ -776,7 +865,12 @@ fun SourceDetailsScreen(
                 }
             }
         }
-        item { Spacer(modifier = Modifier.height(48.dp)) }
+        item {
+            // Last row rests clear of the floating nav on any
+            // phone (shared clearance); TV keeps 48dp.
+            val navClearance = if (isTv) 48.dp else rememberPhoneNavClearance()
+            Spacer(modifier = Modifier.height(maxOf(48.dp, navClearance)))
+        }
     }
     // Episode actions dialog (1.2.0, R2).
     epActionFor?.let { ep ->
@@ -800,15 +894,15 @@ fun SourceDetailsScreen(
                             play(ep)
                         },
                         colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = AccentStore.current.color,
-                            contentColor = AccentStore.onColor
+                            containerColor = Accent,
+                            contentColor = Color.White
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
                             .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = AccentStore.onColor)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = Color.White)
                     ) {
                         Text("Play episode $n", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
@@ -845,12 +939,13 @@ fun SourceDetailsScreen(
             dismissButton = {}
         )
     }
+    }
 }
 
 /**
  * The SourceDetails header (restructured 2026-12-02): the show's
- * own poster beside its title, source line, genre and a synopsis
- * clamped to three lines — the main Details page's header shape,
+ * own poster beside its title, source line, genre and a full title,
+ * clean meta row and full synopsis — the main Details page's header shape,
  * fed with the data this page actually has (the source's own
  * SAnime). Replaces the 360dp banner item + separate synopsis
  * wall: the header now costs ~185dp instead of ~640dp, so the
@@ -870,27 +965,37 @@ internal fun SourceDetailsHeader(
     sidePad: Dp,
     status: Int = SAnime.UNKNOWN,
     episodeCount: Int = 0,
-    author: String? = null
+    author: String? = null,
+    rating: String? = null,
+    year: Int? = null,
+    // The screen renders the full story after Play/Add via
+    // [SourceSynopsisBlock]; direct callers (tests) keep the
+    // synopsis inside the header by default.
+    synopsisInHeader: Boolean = true
 ) {
+    val ad = rememberPhoneAdaptive()
     Row(
         modifier = Modifier.padding(start = sidePad, end = sidePad, top = 18.dp),
         verticalAlignment = Alignment.Top
     ) {
-        // The real poster, whole (Fit, never cropped), in a
-        // clean 2:3 frame. Sized + EXACT + size-keyed like
-        // every other poster slot.
-        val posterW = if (isTv) 120.dp else 96.dp
-        val posterH = if (isTv) 180.dp else 144.dp
+        // Poster LEFT, whole (Fit, never cropped), clean 2:3
+        // frame with a quiet violet edge on the AMOLED page.
+        // Phone size follows the adaptive tier so a small
+        // phone never gets an oversized poster crushing the
+        // title column. Sized + EXACT + size-keyed like every
+        // other poster slot.
+        val posterW = if (isTv) 132.dp else ad.dp(104f)
+        val posterH = if (isTv) 198.dp else ad.dp(156f)
         Box(
             modifier = Modifier
                 .width(posterW)
                 .height(posterH)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(SurfaceVariantDark)
                 .border(
                     1.dp,
-                    TextPrimary.copy(alpha = 0.14f),
-                    RoundedCornerShape(14.dp)
+                    Accent.copy(alpha = 0.35f),
+                    RoundedCornerShape(16.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -898,8 +1003,8 @@ internal fun SourceDetailsHeader(
                 .upgradeAniListCoverUrl(posterUrl)
             var posterFailed by remember(realPoster) { mutableStateOf(false) }
             if (!realPoster.isNullOrBlank() && !posterFailed) {
-                val reqW = if (isTv) 300 else 240
-                val reqH = if (isTv) 450 else 360
+                val reqW = if (isTv) 330 else 260
+                val reqH = if (isTv) 495 else 390
                 AsyncImage(
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
@@ -923,28 +1028,34 @@ internal fun SourceDetailsHeader(
                 )
             }
         }
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(if (isTv) 20.dp else 14.dp))
         Column(modifier = Modifier.weight(1f)) {
+            // Title FULL: wraps to as many lines as it needs,
+            // never cut, never ellipsised (owner design add).
             Text(
                 title,
                 color = TextPrimary,
-                fontSize = if (isTv) 30.sp else 25.sp,
+                fontSize = if (isTv) 32.sp else ad.sp(24f),
                 fontWeight = FontWeight.Bold,
-                lineHeight = if (isTv) 34.sp else 29.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                lineHeight = if (isTv) 37.sp else ad.sp(29f)
             )
             Text(
                 text = "From $sourceName",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = TextSecondary,
                 fontSize = if (isTv) 14.sp else 13.sp,
-                modifier = Modifier.padding(top = 4.dp)
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 5.dp)
             )
-            // Known facts only, as quiet chips: an unknown
-            // status / count / author simply isn't shown —
-            // no "UNKNOWN", no "?", no empty labels.
+            // One clean meta row: rating / status / year /
+            // episodes (then author). Known facts only — an
+            // unknown value simply isn't shown, no "UNKNOWN",
+            // no "?", no empty labels. Frosted chips: raised
+            // translucent fill, hairline edge; the rating
+            // chip carries the violet star.
             val chips = listOfNotNull(
+                rating?.takeIf { it.isNotBlank() }?.let { "★ $it" },
                 sourceStatusLabel(status),
+                year?.takeIf { it > 0 }?.toString(),
                 episodeCount.takeIf { it > 0 }
                     ?.let { if (it == 1) "1 episode" else "$it episodes" },
                 author?.let { cleanSourceMeta(it) }
@@ -952,63 +1063,181 @@ internal fun SourceDetailsHeader(
             )
             if (chips.isNotEmpty()) {
                 FlowRow(
-                    modifier = Modifier.padding(top = 10.dp),
+                    modifier = Modifier.padding(top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     for (chip in chips) {
+                        val isRating = chip.startsWith("★")
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(SurfaceVariantDark)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .background(SurfaceFillRaised)
+                                .border(
+                                    1.dp,
+                                    if (isRating) {
+                                        Accent.copy(alpha = 0.55f)
+                                    } else {
+                                        TextPrimary.copy(alpha = 0.14f)
+                                    },
+                                    RoundedCornerShape(50)
+                                )
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 chip,
-                                color = TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = if (isRating) Accent else TextPrimary,
+                                fontSize = if (isTv) 13.sp else 12.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
             }
             genre?.let { cleanSourceMeta(it) }?.takeIf { it.isNotBlank() }?.let { g ->
+                // Genres wrap in full too — a long list is
+                // information, not clutter to cut.
                 Text(
                     g,
                     color = TextSecondary,
                     fontSize = if (isTv) 14.sp else 13.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 8.dp)
+                    lineHeight = if (isTv) 20.sp else 18.sp,
+                    modifier = Modifier.padding(top = 10.dp)
                 )
             }
-            description?.let { raw ->
-                val clean = cleanSourceMeta(cleanSynopsisText(raw))
-                if (clean.isNotBlank()) {
+            if (synopsisInHeader) {
+                description?.let { raw ->
+                    val clean = cleanSourceMeta(cleanSynopsisText(raw))
+                    if (clean.isNotBlank()) {
+                        Text(
+                            text = clean,
+                            color = TextSecondary,
+                            fontSize = if (isTv) 15.sp else 14.sp,
+                            lineHeight = if (isTv) 22.sp else 20.sp,
+                            modifier = Modifier.padding(top = 10.dp)
+                        )
+                    }
+                }
+                detailsNote?.let { note ->
                     Text(
-                        text = clean,
-                        color = TextSecondary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
+                        note,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp,
                         modifier = Modifier.padding(top = 8.dp)
                     )
                 }
             }
-            detailsNote?.let { note ->
-                Text(
-                    note,
-                    color = MaterialTheme.colorScheme.error,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+        }
+    }
+}
+
+/**
+ * The full story under Play/Add (owner design add): the
+ * complete synopsis at a readable size, never clamped — the
+ * page scrolls. No synopsis from the source (and none from a
+ * paired entry) means no block at all, never an empty label.
+ */
+@Composable
+internal fun SourceSynopsisBlock(
+    description: String?,
+    detailsNote: String?,
+    isTv: Boolean,
+    sidePad: Dp
+) {
+    val clean = description
+        ?.let { cleanSourceMeta(cleanSynopsisText(it)) }
+        ?.takeIf { it.isNotBlank() }
+    if (clean == null && detailsNote == null) return
+    Column(
+        modifier = Modifier.padding(
+            start = sidePad, end = sidePad, top = 22.dp
+        )
+    ) {
+        if (clean != null) {
+            Text(
+                "About",
+                color = TextPrimary,
+                fontSize = if (isTv) 18.sp else 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = clean,
+                color = TextSecondary,
+                fontSize = if (isTv) 16.sp else 15.sp,
+                lineHeight = if (isTv) 24.sp else 22.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+        detailsNote?.let { note ->
+            Text(
+                note,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+    }
+}
+
+/** AniList status words -> the SAnime constant the chip
+ *  label reads; UNKNOWN (hidden chip) for anything else. */
+internal fun pairedStatusConstant(status: String?): Int = when (status) {
+    "RELEASING" -> SAnime.ONGOING
+    "FINISHED" -> SAnime.COMPLETED
+    "CANCELLED" -> SAnime.CANCELLED
+    "HIATUS" -> SAnime.ON_HIATUS
+    "NOT_YET_RELEASED" -> SAnime.UPCOMING
+    else -> SAnime.UNKNOWN
+}
+
+/**
+ * A labelled value from a source's own metadata dump
+ * ("Rating: 8.5 | Released: 2023"), or null. Only
+ * label-shaped segments count — a year or number that merely
+ * appears inside synopsis prose is never promoted to a fact.
+ */
+private fun sourceMetaValue(
+    labels: List<String>,
+    vararg raws: String?
+): String? {
+    for (raw in raws) {
+        if (raw.isNullOrBlank()) continue
+        for (segment in raw.split('|', '•', '\n')) {
+            val seg = segment.trim()
+            val colon = seg.indexOf(':')
+            if (colon <= 0) continue
+            val label = seg.substring(0, colon).trim().lowercase()
+            if (label in labels) {
+                val value = seg.substring(colon + 1).trim()
+                if (value.isNotBlank() &&
+                    value.lowercase() !in setOf("?", "unknown", "n/a", "-")
+                ) {
+                    return value
+                }
             }
         }
     }
+    return null
+}
+
+/** "8.5" from a labelled Rating/Score segment, else null. */
+internal fun sourceMetaRating(vararg raws: String?): String? {
+    val value = sourceMetaValue(
+        listOf("rating", "score", "mal score", "anilist score"), *raws
+    ) ?: return null
+    val number = Regex("""\d+(?:\.\d+)?""").find(value)?.value ?: return null
+    val parsed = number.toFloatOrNull() ?: return null
+    // A 0-100 score reads as 8.5-style, matching AniList.
+    val scaled = if (parsed > 10f) parsed / 10f else parsed
+    return if (scaled in 0.1f..10f) "%.1f".format(scaled) else null
+}
+
+/** A 4-digit year from a labelled Released/Year segment. */
+internal fun sourceMetaYear(vararg raws: String?): Int? {
+    val value = sourceMetaValue(
+        listOf("released", "release", "year", "aired", "premiered"), *raws
+    ) ?: return null
+    return Regex("""\b(19|20)\d{2}\b""").find(value)?.value?.toIntOrNull()
 }
 
 /** Plain status words for a source show; null (hidden) when
@@ -1099,10 +1328,11 @@ internal fun SourceEpisodeRow(
             .padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
+        val rowAdaptive = rememberPhoneAdaptive()
         Box(
             modifier = Modifier
-                .width(if (isTv) 112.dp else 96.dp)
-                .height(if (isTv) 63.dp else 54.dp)
+                .width(if (isTv) 96.dp else rowAdaptive.dp(84f))
+                .height(if (isTv) 54.dp else rowAdaptive.dp(47f))
                 .clip(RoundedCornerShape(10.dp))
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center
@@ -1146,9 +1376,9 @@ internal fun SourceEpisodeRow(
                     "Episode ${episodeLabel(ep.episode_number)}"
                 },
                 color = TextPrimary,
-                fontSize = if (isTv) 16.sp else 15.sp,
+                fontSize = if (isTv) 15.sp else 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = if (isTv) 1 else 2,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             ep.summary?.let { raw ->
@@ -1159,7 +1389,7 @@ internal fun SourceEpisodeRow(
             }
         }
         if (isNext) {
-            Text("Next", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("Next", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         if (isFiller) {
             // The "Filler" pill (1.7.0): the main Details page's
@@ -1178,7 +1408,7 @@ internal fun SourceEpisodeRow(
             }
         }
         if (epNum in 1..watchedEp) {
-            Text("✓", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
+            Text("✓", color = Accent, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
         }
       }
     }
@@ -1189,10 +1419,11 @@ internal fun SourceEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = sidePad, vertical = 2.dp)
+                .padding(horizontal = sidePad, vertical = 3.dp)
                 .clip(RoundedCornerShape(14.dp))
+                .background(SurfaceFill)
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -1211,9 +1442,10 @@ internal fun SourceEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = sidePad, vertical = 2.dp)
+                .padding(horizontal = sidePad, vertical = 3.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .background(SurfaceFill)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -1263,19 +1495,19 @@ internal fun SourceWatchedToggle(
         androidx.compose.material3.IconButton(
             onClick = onToggle,
             modifier = Modifier
-                .padding(start = 8.dp)
-                .size(40.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .padding(start = 6.dp)
+                .size(36.dp)
+                .clip(RoundedCornerShape(18.dp))
                 .background(
-                    if (isWatched) MaterialTheme.colorScheme.primary
-                    else SurfaceVariantDark
+                    if (isWatched) Accent
+                    else SurfaceFillRaised
                 )
         ) {
             Icon(
                 if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
                 contentDescription = if (isWatched) "Mark unwatched" else "Mark watched",
-                tint = if (isWatched) MaterialTheme.colorScheme.onPrimary else TextPrimary,
-                modifier = Modifier.size(20.dp)
+                tint = if (isWatched) Color.White else TextPrimary,
+                modifier = Modifier.size(18.dp)
             )
         }
         return
@@ -1286,23 +1518,24 @@ internal fun SourceWatchedToggle(
     androidx.compose.material3.IconButton(
         onClick = onToggle,
         modifier = Modifier
-            .padding(start = 12.dp)
-            .size(48.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .padding(start = 10.dp)
+            .size(44.dp)
+            .clip(RoundedCornerShape(22.dp))
             .background(
-                // Primary, not white: a white pill vanished
-                // on the Light page (fresh review); in Dark
-                // the default accent IS white, unchanged.
-                if (isWatched) MaterialTheme.colorScheme.primary
-                else SurfaceVariantDark
+                if (isWatched) Accent
+                else SurfaceFillRaised
             )
-            .tvFocus(isTv, RoundedCornerShape(24.dp))
+            // Violet ring: unmistakable on the frosted row,
+            // and on the violet watched fill the scale +
+            // ring still read (ring drawn outside the fill
+            // by tvFocus's border on the row card behind).
+            .tvFocus(isTv, RoundedCornerShape(22.dp), ringColor = Accent)
     ) {
         Icon(
             if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
             contentDescription = if (isWatched) "Mark unwatched" else "Mark watched",
-            tint = if (isWatched) MaterialTheme.colorScheme.onPrimary else TextPrimary,
-            modifier = Modifier.size(22.dp)
+            tint = if (isWatched) Color.White else TextPrimary,
+            modifier = Modifier.size(20.dp)
         )
     }
 }

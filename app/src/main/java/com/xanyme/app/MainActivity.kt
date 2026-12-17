@@ -2,6 +2,7 @@ package com.xanyme.app
 
 import android.app.UiModeManager
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -152,6 +153,32 @@ internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "so
 internal fun phoneBarVisible(routeBase: String, isPlayer: Boolean, isDetails: Boolean): Boolean =
     !isPlayer && !isDetails && routeBase in PHONE_BAR_ROUTES
 
+/**
+ * The portrait return (phone only), pure so the contract
+ * test can pin it: outside the player the phone app is a
+ * portrait app, so every return to it — cold start held
+ * sideways, back from the browser/sign-in, back from an
+ * external player whose player screen is already gone —
+ * requests natural PORTRAIT. Null = touch nothing: TV
+ * (its natural landscape must never be fought; the
+ * manifest stays "unspecified" for exactly this reason,
+ * one activity serves both faces) and while a player core
+ * owns orientation (fullscreen landscape, PiP, and the
+ * external-player return all belong to the player).
+ *
+ * This replaces relying on UNSPECIFIED anywhere on the
+ * phone road: unspecified + rotation lock / no sensor
+ * event left the app stranded landscape after the player.
+ */
+internal fun phoneReturnOrientation(
+    isTv: Boolean,
+    playerOwnsOrientation: Boolean
+): Int? = if (isTv || playerOwnsOrientation) {
+    null
+} else {
+    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+}
+
 class MainActivity : ComponentActivity() {
 
     /**
@@ -198,6 +225,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Portrait return (phone only): landing back in the
+        // app outside the player — cold start, browser /
+        // sign-in return, external-player return after the
+        // player screen is gone — is portrait, whatever
+        // orientation the other app or the grip left behind.
+        // While a player core owns orientation (fullscreen,
+        // PiP, external handoff still out) this touches
+        // nothing; TV is never touched. See
+        // phoneReturnOrientation.
+        phoneReturnOrientation(
+            isTv(),
+            com.xanyme.app.ui.screens.playerOwnsOrientation()
+        )?.let { requestedOrientation = it }
         // Foreground frequent pull (throttled + backoff-gated
         // inside the sync facades): returning to the app is
         // when the other device's watching should land.
