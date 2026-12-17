@@ -10,6 +10,68 @@ import java.util.concurrent.TimeUnit
 const val REPO_YUZONO = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
 const val REPO_SALMAN = "https://raw.githubusercontent.com/salmanbappi/extensions-repo/main/index.min.json"
 
+/** Owner-added extension repos (paste-link, like Yuzono): the
+ *  viewer pastes a repo index URL in Sources and its extensions
+ *  list/install exactly like the two built-in repos. Stored in
+ *  default prefs, one URL per line. HTTPS only — a repo index
+ *  is executable-code metadata (same rule as RepoIndex.fetch).
+ *  A pasted folder URL (ending /) or bare repo URL gets
+ *  index.min.json appended, so the link people share works. */
+object CustomRepos {
+    private const val KEY = "custom_extension_repos"
+    private fun prefs(context: android.content.Context) =
+        @Suppress("DEPRECATION")
+        android.preference.PreferenceManager.getDefaultSharedPreferences(context)
+
+    fun normalize(raw: String): String? {
+        var url = raw.trim()
+        if (!url.startsWith("https://", ignoreCase = true)) return null
+        if (url.any { it.isWhitespace() }) return null
+        // Canonical scheme; keep any query (a private repo
+        // link may carry one) AFTER the index filename.
+        url = "https://" + url.substring(8)
+        val query = url.substringAfter('?', "")
+        val path = url.substringBefore('?').substringBefore('#')
+        val withIndex = when {
+            path.endsWith("index.min.json", ignoreCase = true) -> path
+            path.endsWith("/") -> path + "index.min.json"
+            path.endsWith(".json", ignoreCase = true) -> path
+            else -> path + "/index.min.json"
+        }
+        // A bare host with no path is not a repo.
+        if (withIndex.removePrefix("https://").substringBefore('/')
+                .isBlank()
+        ) return null
+        return if (query.isBlank()) withIndex else "$withIndex?$query"
+    }
+
+    fun list(context: android.content.Context): List<String> =
+        prefs(context).getString(KEY, null)
+            ?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?.distinct() ?: emptyList()
+
+    /** Returns the normalized URL when added (or already
+     *  present), null when the link is not a usable HTTPS
+     *  repo URL. Built-in repos are never duplicated. */
+    fun add(context: android.content.Context, raw: String): String? {
+        val url = normalize(raw) ?: return null
+        if (url.equals(REPO_YUZONO, true) || url.equals(REPO_SALMAN, true)) return url
+        val cur = list(context)
+        if (cur.none { it.equals(url, true) }) {
+            prefs(context).edit()
+                .putString(KEY, (cur + url).joinToString("\n"))
+                .apply()
+        }
+        return url
+    }
+
+    fun remove(context: android.content.Context, url: String) {
+        prefs(context).edit()
+            .putString(KEY, list(context).filter { it != url }.joinToString("\n"))
+            .apply()
+    }
+}
+
 data class RepoExtension(
     val name: String = "",
     val pkg: String = "",
@@ -103,10 +165,10 @@ object RepoIndex {
     )
 
     /** All sources from both repos, as SourceInfo rows for the Sources screen. */
-    fun fetchAll(): FetchOutcome {
+    fun fetchAll(extraRepos: List<String> = emptyList()): FetchOutcome {
         val out = mutableListOf<SourceInfo>()
         var answered = 0
-        val repos = listOf(REPO_YUZONO, REPO_SALMAN)
+        val repos = (listOf(REPO_YUZONO, REPO_SALMAN) + extraRepos).distinct()
         for (repo in repos) {
             // The index's `apk` field is just a filename; the real file
             // lives under <repo-base>/apk/<filename> on both repos.

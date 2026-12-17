@@ -24,17 +24,21 @@ class Regression12211NavContractTest {
 
     @Test
     fun sourcesIsRailDoorAndTabRoute() {
+        // 1.22.24: Sources door = installed-only page;
+        // Manage ("sources") is full-screen, not a tab.
         val routes = TV_RAIL_ITEMS.map { it.route }
-        assertTrue("sources" in routes)
+        assertTrue("installed" in routes)
+        assertFalse("sources" in routes)
         assertTrue("home" in routes)
         // Settings stays last; Sources moved up to third
         // in 1.22.12 (owner: was way at the bottom).
         assertEquals("settings", routes.last())
-        assertEquals("sources", routes[2])
-        assertTrue("sources" in TV_TAB_ROUTES)
+        assertEquals("installed", routes[2])
+        assertTrue("installed" in TV_TAB_ROUTES)
+        assertFalse("sources" in TV_TAB_ROUTES)
         assertEquals(
             "Sources",
-            TV_RAIL_ITEMS.first { it.route == "sources" }.label
+            TV_RAIL_ITEMS.first { it.route == "installed" }.label
         )
     }
 

@@ -120,7 +120,20 @@ fun languageName(code: String): String = when (code.lowercase()) {
 fun repoDisplayName(repoUrl: String): String = when {
     repoUrl.contains("yuzono", ignoreCase = true) -> "Yuzono"
     repoUrl.contains("salmanbappi", ignoreCase = true) -> "Salman"
-    else -> "Repo"
+    else -> {
+        // Custom repo: host alone collides when two repos
+        // share a host — name owner/repo path parts too.
+        val clean = repoUrl.substringBefore('?').substringBefore('#')
+            .removePrefix("https://").removePrefix("http://")
+            .removeSuffix("index.min.json").trim('/')
+        val parts = clean.split('/').filter { it.isNotBlank() }
+        when {
+            parts.size >= 3 -> parts[1] + "/" + parts[2]
+            parts.size == 2 -> parts[0] + "/" + parts[1]
+            parts.isNotEmpty() -> parts[0]
+            else -> "Added repo"
+        }
+    }
 }
 
 /**
@@ -338,7 +351,11 @@ private fun SourcesScreenBody(
     // embedded-under-the-pill shape) squeezed the rows into
     // a narrow, tall column (owner photo: huge). In-shell
     // TV therefore adds no side pad; direct/phone keep theirs.
-    val inTvShell = isTv && LocalTvShellFocus.current != null
+    // 1.22.24: Manage is full-screen over the installed
+    // tab (no rail, no shell inset) — it owns SafeMargins.
+    val inTvShell = isTv &&
+        LocalTvShellFocus.current?.currentRoute in
+            com.xanyme.app.ui.tv.TV_TAB_ROUTES
     val sidePad = if (inTvShell) {
         0.dp
     } else {
@@ -436,7 +453,7 @@ private fun SourcesScreenBody(
     fun refresh() {
         scope.launch {
             loading = true
-            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll() }
+            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context)) }
             val fetched = outcome.rows
             // Show the V1 shortlist first, then the rest from the repos.
             // A shortlist entry only survives if the repo really has it —
@@ -644,6 +661,12 @@ private fun SourcesScreenBody(
         android.preference.PreferenceManager.getDefaultSharedPreferences(context)
     }
     var selectedRepo by remember { mutableStateOf(repoPrefs.getString("sources_last_repo", null)) }
+    // Add Repo (paste link): dialog state + the saved custom
+    // repo list, refreshed whenever the dialog changes it.
+    var showAddRepo by remember { mutableStateOf(false) }
+    var customRepos by remember {
+        mutableStateOf(com.xanyme.app.data.CustomRepos.list(context))
+    }
     val selectedRepoUrl = selectedRepo?.takeIf { url -> repoSections.any { it.first == url } }
         ?: repoSections.firstOrNull { it.first == REPO_YUZONO }?.first
         ?: repoSections.firstOrNull()?.first
@@ -800,7 +823,7 @@ private fun SourcesScreenBody(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("Manage Sources", color = MaterialTheme.colorScheme.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.weight(1f))
                     Button(
                         // Never disabled (1.22.8): this is the
@@ -855,8 +878,8 @@ private fun SourcesScreenBody(
                 ) {
                     Box(modifier = Modifier.weight(1f)) {
                         com.xanyme.app.ui.components.MobileHeader(
-                            title = "Sources",
-                            subtitle = "Where your episodes come from",
+                            title = "Manage Sources",
+                            subtitle = "Browse source lists and install",
                             chip = if (installedOrNull == null) "Loading sources…" else "${installed.size} installed"
                         )
                     }
@@ -903,6 +926,112 @@ private fun SourcesScreenBody(
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
+            // Add Repo: paste a repo link (like Yuzono's) and
+            // its extensions join the repo tabs below — the
+            // owner's own regional repo installs this way,
+            // no APK sideloading on the TV box.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = { showAddRepo = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.height(48.dp)
+                        .tvFocus(true, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                ) { Text("+ Add Repo — paste link", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                if (customRepos.isNotEmpty()) {
+                    Text(
+                        "  ${customRepos.size} added repo" +
+                            if (customRepos.size == 1) "" else "s",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.5.sp
+                    )
+                }
+            }
+            if (showAddRepo) {
+                var repoLink by remember { mutableStateOf("") }
+                var repoError by remember { mutableStateOf<String?>(null) }
+                AlertDialog(
+                    onDismissRequest = { showAddRepo = false },
+                    title = { Text("Add Repo") },
+                    text = {
+                        Column {
+                            Text(
+                                "Paste the repo link (https://). Its " +
+                                    "sources appear in a new repo tab " +
+                                    "below, ready to install — same as " +
+                                    "the built-in lists. A folder link " +
+                                    "works too; the index name is added.",
+                                fontSize = 14.sp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            androidx.compose.material3.OutlinedTextField(
+                                value = repoLink,
+                                onValueChange = { repoLink = it; repoError = null },
+                                placeholder = { Text("https://…/index.min.json") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            repoError?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.5.sp)
+                            }
+                            customRepos.forEach { url ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        url, fontSize = 11.5.sp,
+                                        modifier = Modifier.weight(1f), maxLines = 2
+                                    )
+                                    OutlinedButton(
+                                        modifier = Modifier.height(40.dp)
+                                            .tvFocus(isTv, RoundedCornerShape(20.dp)),
+                                        onClick = {
+                                        com.xanyme.app.data.CustomRepos.remove(context, url)
+                                        customRepos =
+                                            com.xanyme.app.data.CustomRepos.list(context)
+                                        if (selectedRepo == url) selectedRepo = null
+                                        refresh()
+                                    }) { Text("Remove") }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            modifier = Modifier.height(48.dp)
+                                .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary),
+                            onClick = {
+                            val added =
+                                com.xanyme.app.data.CustomRepos.add(context, repoLink)
+                            if (added == null) {
+                                repoError =
+                                    "That link doesn't look like a repo link — " +
+                                        "it must start with https://"
+                            } else {
+                                customRepos =
+                                    com.xanyme.app.data.CustomRepos.list(context)
+                                selectedRepo = added
+                                showAddRepo = false
+                                refresh()
+                            }
+                        }) { Text("Add Repo", fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = {
+                        OutlinedButton(
+                            onClick = { showAddRepo = false },
+                            modifier = Modifier.height(48.dp)
+                                .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        ) { Text("Cancel") }
+                    }
+                )
+            }
         // Catalogue search (1.2.0, item 6c): a standard text
         // field — tapping it opens the TV's own keyboard, the
         // way every Android TV app searches. Typing filters the
@@ -1377,6 +1506,13 @@ private fun SourcesScreenBody(
             } else {
             item(key = "repo-tabs") {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
+                    Text(
+                        "Browse & install — pick a source list",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 2.dp)
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

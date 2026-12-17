@@ -1099,7 +1099,24 @@ object ExtensionBridge {
             if (result.videos.isEmpty()) {
                 result.firstError?.let { throw it }
             }
-            result.videos
+            // Local proxy (HttpServer contract): a source that
+            // emitted PLACEHOLDER_URL video/subtitle/audio URLs
+            // gets its createHttpServer() started here — the one
+            // choke point every road (player, prefetch,
+            // downloads, self-test) resolves through — and the
+            // placeholder rewritten to the live server URL.
+            // No placeholder (every direct-URL source) or no
+            // server offered: the list passes through unchanged.
+            // The lease lives until the caller releases it by
+            // URL (player dispose / source switch / prefetch
+            // overwrite; downloads keep theirs — see
+            // LocalProxyServers).
+            LocalProxyServers.startAndRewrite(
+                createServer = {
+                    (source as? AnimeHttpSource)?.createHttpServer()
+                },
+                videos = result.videos
+            )
         }
 
     private class VideosResult(

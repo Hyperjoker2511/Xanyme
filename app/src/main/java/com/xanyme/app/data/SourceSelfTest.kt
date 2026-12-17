@@ -444,6 +444,11 @@ object SourceSelfTest {
             Leg(false, plainReason(t), t.fullReason())
         }
 
+        // The probe's local-proxy lease (if the source proxied
+        // its links) ends with the check that used it — the
+        // self-test must not leave a server running per source.
+        firstVideo?.let { LocalProxyServers.releaseForVideos(listOf(it)) }
+
         val result = SourceTestResult(
             sourceId = source.id,
             sourceName = source.name,

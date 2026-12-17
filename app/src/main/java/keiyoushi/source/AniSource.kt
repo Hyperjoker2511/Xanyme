@@ -30,8 +30,10 @@ import okhttp3.Response
 /**
  * Host-side lib-16 source base. New extensions extend this class and
  * implement the `fetch*` methods; the request/parse helpers are final.
- * Xanyme's version skips the Animiru local stream proxy (no
- * streamInterceptors support) — plain HTTP video URLs pass through.
+ * The Animiru local stream proxy is supported through
+ * [createHttpServer] (inherited open from [AniSourceBase]):
+ * placeholder URLs are rewritten to the started server at
+ * video resolution; plain HTTP video URLs pass through.
  */
 abstract class AniSource : AniSourceBase() {
 

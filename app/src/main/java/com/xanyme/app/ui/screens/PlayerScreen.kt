@@ -141,6 +141,7 @@ import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.LocalPlaybackStore
+import com.xanyme.app.data.LocalProxyServers
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.PlaybackSettings
 import com.xanyme.app.data.PlaybackStore
@@ -1770,7 +1771,13 @@ object VideoResolver {
                     (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
                     preferredSubType
                 )
-                if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
+                if (links.isEmpty()) {
+                    // These links never reach a session, so a
+                    // local-proxy lease started for them ends
+                    // here rather than leaking per failed source.
+                    LocalProxyServers.releaseForVideos(videos)
+                    throw StageException(stage, "No usable video links came back")
+                }
                 return@withContext ResolveOutcome.Success(
                     links, source.name, source.id, dropped
                 )
@@ -2382,6 +2389,13 @@ internal object NextLinkHolder {
 
     @Synchronized
     fun put(k: String, v: LoadedLinks) {
+        // An overwritten prefetch will never play: its
+        // local-proxy lease (if any) ends here instead of
+        // leaking a server per abandoned prefetch. The entry
+        // being replaced cannot be the playing one — playing
+        // takes it out of the holder first.
+        loaded?.takeIf { it !== v }
+            ?.let { LocalProxyServers.releaseForLinks(it.videos) }
         key = k
         loaded = v
     }
@@ -2400,6 +2414,7 @@ internal object NextLinkHolder {
 
     @Synchronized
     fun clear() {
+        loaded?.let { LocalProxyServers.releaseForLinks(it.videos) }
         key = null
         loaded = null
     }
@@ -3897,6 +3912,16 @@ private fun PlayerCore(
     }
     var videos by remember { mutableStateOf<List<VideoLink>>(emptyList()) }
     var currentIndex by remember { mutableStateOf(0) }
+    // Local-proxy session end: leaving this core (Back, next
+    // episode, episode pick) releases the CURRENT link set's
+    // proxy claim, stopping its server. A prefetched next
+    // episode holds its own claim/port, so advancing never
+    // stops the links about to play; direct-URL sets name no
+    // lease and release nothing.
+    val videosNow by rememberUpdatedState(videos)
+    DisposableEffect(Unit) {
+        onDispose { LocalProxyServers.releaseForLinks(videosNow) }
+    }
     // Links already played from the CURRENT link set
     // (1.22.9 fresh review): the failover ladder walks the
     // untried ones — forward first, then wrapping to the
@@ -5526,6 +5551,7 @@ private fun PlayerCore(
                     .getOrNull(currentIndex)
                     ?.audioUrls?.map { it.first }
                     ?.elementAtOrNull(audioPick)
+                val replacedLinks = videos
                 videos = ranked
                 currentIndex = 0
                 triedLinkIndices = emptySet()
@@ -5546,6 +5572,10 @@ private fun PlayerCore(
                     playerChoice != ExternalPlayer.MODE_INTERNAL &&
                         !externalDecisionMade
                 prepare(ranked[0], positionMs, !holdForExternal)
+                // The failed source's proxy claim ends once the
+                // new source is prepared (never before — the old
+                // stream is what is on screen until then).
+                LocalProxyServers.releaseForLinks(replacedLinks)
                 if (holdForExternal) {
                     externalDecisionMade = true
                     if (playerChoice == ExternalPlayer.MODE_ASK) {
@@ -5685,6 +5715,7 @@ private fun PlayerCore(
                             .getOrNull(currentIndex)
                             ?.audioUrls?.map { it.first }
                             ?.elementAtOrNull(audioPick)
+                        val replacedLinks = videos
                         // A manual source switch still ranks
                         // by the show's Quality intent (nearest
                         // first); it does not rewrite it.
@@ -5731,6 +5762,10 @@ private fun PlayerCore(
                         // intent, even if buffering had flipped
                         // isPlaying false at tap time.
                         prepare(ranked[0], resumeMs, true)
+                        // The old source kept playing through
+                        // the resolve; its proxy claim ends
+                        // only now that the new set is prepared.
+                        LocalProxyServers.releaseForLinks(replacedLinks)
                     }
                 }
                 is SourceSwitchOutcome.Failure -> {
@@ -7970,6 +8005,7 @@ private fun PlayerCore(
             // else the global preferred type + resolution.
             val vids = rankedLinks(loaded.videos, loaded.sourceName)
             if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
+            val replacedLinks = videos
             videos = vids
             currentIndex = 0
             triedLinkIndices = emptySet()
@@ -8013,6 +8049,9 @@ private fun PlayerCore(
                 playerChoice != ExternalPlayer.MODE_INTERNAL &&
                     !externalDecisionMade
             prepare(vids[0], 0L, !holdForExternal)
+            // A retry replaced the link set: the old set's
+            // proxy claim ends (first load replaces nothing).
+            LocalProxyServers.releaseForLinks(replacedLinks)
             if (holdForExternal) {
                 externalDecisionMade = true
                 if (playerChoice == ExternalPlayer.MODE_ASK) {

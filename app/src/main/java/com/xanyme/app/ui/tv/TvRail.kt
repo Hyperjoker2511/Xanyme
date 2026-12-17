@@ -66,9 +66,11 @@ import androidx.compose.ui.unit.dp
  *  on Home is removed, Sources is a nav door like every
  *  other section — Home is always one Left + Up away, and
  *  reopening the app can never strand the viewer on a
- *  restored Sources tab). Its route is the existing
- *  management catalogue ("sources"), the same surface the
- *  pill used to swap in. */
+ *  restored Sources tab). 1.22.24 (owner design): the
+ *  door opens INSTALLED sources only ("installed", same
+ *  as phone); browse/install is behind the big Manage
+ *  Sources option there; "sources" (Manage) is a
+ *  full-screen page, Back returns to installed. */
 data class TvRailItem(val route: String, val label: String, val icon: ImageVector)
 
 val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
@@ -77,7 +79,7 @@ val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
     // Sources up near the top (1.22.12, owner: icon was
     // way at the bottom) — third door, clear of the
     // bottom cluster; Settings stays last.
-    TvRailItem("sources", "Sources", Icons.Filled.Source),
+    TvRailItem("installed", "Sources", Icons.Filled.Source),
     TvRailItem("library", "My List", Icons.Filled.LibraryBooks),
     // History (1.17.9, owner's ruling): the full watched
     // record gets its own door on the bar — Continue Watching
@@ -90,9 +92,9 @@ val TV_RAIL_ITEMS: List<TvRailItem> = listOf(
 
 /** The routes the rail shells (spec correction C-B14,
  *  stated once there): every other route is a full screen over
- *  the shell — own Back, no rail, no shell inset. "sources"
- *  is a tab route since 1.22.11, so it gets the rail, the
- *  shell inset and Back-to-Home like every other door. */
+ *  the shell — own Back, no rail, no shell inset. "installed"
+ *  (Sources door) is a tab route: rail, shell inset and
+ *  Back-to-Home like every door; "sources" is full-screen. */
 val TV_TAB_ROUTES: Set<String> = TV_RAIL_ITEMS.map { it.route }.toSet()
 
 /** The bar's geometry (1.17.2 — the approved hero-fix

@@ -60,6 +60,9 @@ import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.tv.LocalTvFocusReporter
+import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceFill
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +81,7 @@ import kotlinx.coroutines.withContext
  * OWN page (its popular/latest lists and its own search).
  *
  * Install / update and the repos stay on the management screen
- * (the "Manage sources" row at the bottom). UNINSTALL also lives
+ * (the big Manage Sources option at the top, 1.22.24). UNINSTALL also lives
  * HERE: the original split stranded it — this page listed every
  * installed source with no remove action anywhere (the owner's
  * "Can't uninstall" standing on this very list), and the one
@@ -142,9 +145,12 @@ fun InstalledSourcesScreen(
     var collapsedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     // In-shell TV: the shell insets tab pages already —
     // no second SafeMargins pad (1.22.11 compact Sources).
-    val sidePad = if (isTv &&
-        com.xanyme.app.ui.tv.LocalTvShellFocus.current != null
-    ) {
+    // 1.22.24: this page is the TV Sources tab door now —
+    // shell inset applies only while it IS the tab route.
+    val shellFocus = LocalTvShellFocus.current
+    val manageGate = remember { com.xanyme.app.ui.components.FocusGate() }
+    val checkGate = remember { com.xanyme.app.ui.components.FocusGate() }
+    val sidePad = if (isTv && shellFocus?.currentRoute == "installed") {
         0.dp
     } else {
         com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
@@ -166,7 +172,7 @@ fun InstalledSourcesScreen(
         scope.launch {
             pullRefreshing = true
             pullStatus = "Checking for source updates…"
-            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll() }
+            val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context)) }
             val fetched = outcome.rows
             pullStatus = if (fetched.isEmpty()) {
                 "Couldn't check for updates — check the connection and pull down again"
@@ -324,6 +330,7 @@ fun InstalledSourcesScreen(
         }
     }
 
+    val installedBody: @Composable () -> Unit = {
     PhonePullToRefresh(
         isTv = isTv,
         isRefreshing = pullRefreshing,
@@ -394,7 +401,7 @@ fun InstalledSourcesScreen(
                     // strands the D-pad. Guarded in onClick
                     // instead, always focusable.
                     modifier = Modifier
-                        .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
+                        .focusGate(checkGate)
                         .tvFocus(isTv, RoundedCornerShape(24.dp))
                 ) {
                     Text(
@@ -410,6 +417,52 @@ fun InstalledSourcesScreen(
                         softWrap = false
                     )
                 }
+            }
+        }
+        // Manage Sources (1.22.24, owner design): this page
+        // shows ONLY installed sources; browsing repos,
+        // installing/updating and Add Repo live behind this
+        // one big, plainly labelled option at the TOP (it
+        // used to sit at the very bottom, past every row).
+        item {
+            val reporter = LocalTvFocusReporter.current
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 8.dp)
+                    .focusGate(manageGate)
+                    .onFocusChanged { state ->
+                        if (state.isFocused) reporter?.invoke(manageGate)
+                    }
+                    .tvRowFocus(isTv, RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+                    .clickable { onManageSources() }
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Manage Sources",
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Browse source lists, install or update sources, add a repo link",
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+                Text(
+                    "Open \u203a",
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
         // Pull-to-refresh status (1.22.8, row 79), phone
@@ -431,22 +484,10 @@ fun InstalledSourcesScreen(
             item {
                 Column(modifier = Modifier.padding(top = 24.dp)) {
                     Text(
-                        "No sources are installed yet. Sources are where the anime comes from — install one to start watching.",
+                        "No sources are installed yet. Sources are where the anime comes from — open Manage Sources above and install one to start watching.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp
                     )
-                    Button(
-                        onClick = onManageSources,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .padding(top = 16.dp)
-                            .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
-                    ) { Text("Install a source", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
                 }
             }
         }
@@ -503,9 +544,15 @@ fun InstalledSourcesScreen(
                 // 1.17.9: the wrapper reports the group's focus
                 // for the neighbour-focus memory, and the row
                 // registers its claim target with it.
+                val reporter = LocalTvFocusReporter.current
                 Box(
                     modifier = Modifier.onFocusChanged { state ->
-                        if (state.hasFocus) neighbourFocus.focusedKey = group.key
+                        if (state.hasFocus) {
+                            neighbourFocus.focusedKey = group.key
+                            if (isTv) reporter?.invoke(
+                                neighbourFocus.gateFor(group.key)
+                            )
+                        }
                     }
                 ) {
                 InstalledEntryRow(
@@ -576,54 +623,26 @@ fun InstalledSourcesScreen(
                 }
             }
         }
-        // The management door: install/update/uninstall + repos.
-        item {
-            Column(modifier = Modifier.padding(top = 28.dp, bottom = 48.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(com.xanyme.app.ui.theme.DividerDark)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 16.dp)
-                        .tvRowFocus(isTv, RoundedCornerShape(24.dp))
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            if (isTv) SurfaceFill
-                            else com.xanyme.app.ui.components.Pack.Card
-                        )
-                        .clickable { onManageSources() }
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Manage sources",
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            "Install, update or remove sources, and browse the source lists",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-                    }
-                    Text(
-                        "Open ›",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
     }
     } // PhonePullToRefresh
+    }
+    // TV tab door (1.22.24): page host owns entry/return
+    // focus like every tab page — entry lands on the first
+    // installed source (Manage Sources when none), Left
+    // exits to the rail Sources door, Right returns to the
+    // same row, Back goes Home (shell) / pops (own handler).
+    if (isTv && shellFocus != null) {
+        TvPageFocusHost(
+            route = "installed",
+            coordinator = shellFocus,
+            preferredTargetGate = groups.firstOrNull()
+                ?.let { neighbourFocus.gateFor(it.key) } ?: manageGate,
+            fallbackAnchorGate = if (groups.isEmpty()) checkGate else manageGate,
+            modifier = Modifier.fillMaxSize()
+        ) { _ -> installedBody() }
+    } else {
+        installedBody()
+    }
 
     // Uninstall confirmation: the same shape and the same
     // safety as the management screen's — focus starts on

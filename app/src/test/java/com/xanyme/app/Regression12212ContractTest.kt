@@ -55,7 +55,7 @@ class Regression12212ContractTest {
     fun sourcesThirdInTvRailSettingsLast() {
         val routes = TV_RAIL_ITEMS.map { it.route }
         assertEquals(
-            listOf("home", "search", "sources"),
+            listOf("home", "search", "installed"),
             routes.take(3)
         )
         assertEquals("settings", routes.last())

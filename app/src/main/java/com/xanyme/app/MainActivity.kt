@@ -576,7 +576,7 @@ fun XanymeApp(db: AppDatabase) {
     // Guided stays only for guardedPlay's no-enabled-source
     // route; every manual door opens Sources plainly.
     fun openSourcesPlain() {
-        navController.navigate("sources?highlight=false") { launchSingleTop = true }
+        navController.navigate("installed") { launchSingleTop = true } // 1.22.24 manual door = installed-only; guided no-source opens Manage
     }
 
     // Same-Details guard: a double tap (or a Related tap
