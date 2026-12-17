@@ -954,9 +954,9 @@ fun HomeScreen(
                     if (batch != null) {
                         batch(missing)
                     } else {
-                        kotlinx.coroutines.coroutineScope {
+                        coroutineScope {
                             missing.map { id ->
-                                kotlinx.coroutines.async {
+                                async {
                                     id to try {
                                         loadMediaById(id)
                                     } catch (e: CancellationException) {
