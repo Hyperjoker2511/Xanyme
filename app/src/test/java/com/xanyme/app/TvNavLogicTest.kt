@@ -4,6 +4,9 @@ import com.xanyme.app.ui.tv.TvEnterIntent
 import com.xanyme.app.ui.tv.TvRailAction
 import com.xanyme.app.ui.tv.TvRailKey
 import com.xanyme.app.ui.tv.tvIsDuplicateEnter
+import com.xanyme.app.ui.tv.tvPageFocusObserved
+import com.xanyme.app.ui.tv.tvShouldClaimHostLastResort
+import com.xanyme.app.ui.tv.tvShouldPreemptEnterOnRepress
 import com.xanyme.app.ui.tv.tvRailAction
 import com.xanyme.app.ui.tv.tvShouldRecoverFocus
 import org.junit.Assert.assertEquals
@@ -221,5 +224,123 @@ class TvNavLogicTest {
                 claimInFlight = false, tokenAgeMs = 0L
             )
         )
+    }
+
+    @Test
+    fun recoveryPreemptsSpentClaimButNotLiveClaim() {
+        // Live claim in flight IS the recovery: stand down.
+        assertFalse(
+            tvShouldRecoverFocus(
+                isTabRoute = true, railFocused = false,
+                pageFocused = false,
+                hostRegisteredForRoute = true,
+                claimInFlight = true, claimSpent = false
+            )
+        )
+        // Spent claim with focus still nowhere is the
+        // stuck state: the press preempts it.
+        assertTrue(
+            tvShouldRecoverFocus(
+                isTabRoute = true, railFocused = false,
+                pageFocused = false,
+                hostRegisteredForRoute = true,
+                claimInFlight = true, claimSpent = true
+            )
+        )
+        // Spent or not, focus somewhere / overlay route
+        // (non-tab: details, player) never recovers.
+        assertFalse(
+            tvShouldRecoverFocus(true, true, false, true, true, true)
+        )
+        assertFalse(
+            tvShouldRecoverFocus(true, false, true, true, true, true)
+        )
+        assertFalse(
+            tvShouldRecoverFocus(false, false, false, true, true, true)
+        )
+    }
+
+    @Test
+    fun pageFocusObservedRailOutranksStaleHostBoolean() {
+        // Genuine page focus, rail clear.
+        assertTrue(tvPageFocusObserved(true, false, false))
+        assertTrue(tvPageFocusObserved(false, true, false))
+        // The Home trap: host Boolean stale-true while a
+        // rail door observably holds focus — NOT in page,
+        // so the entry claim must run, not settle.
+        assertFalse(tvPageFocusObserved(true, true, true))
+        assertFalse(tvPageFocusObserved(true, false, true))
+        // Focus nowhere.
+        assertFalse(tvPageFocusObserved(false, false, false))
+    }
+
+    @Test
+    fun repressPreemptsOnlySpentUndeliveredClaim() {
+        // Duplicate behind a spent claim, focus not in
+        // page: the viewer's press is the recovery event.
+        assertTrue(
+            tvShouldPreemptEnterOnRepress(
+                duplicateEnter = true, claimSpent = true,
+                pageFocusObserved = false
+            )
+        )
+        // Live claim: same entry, duplicate-suppressed.
+        assertFalse(
+            tvShouldPreemptEnterOnRepress(true, false, false)
+        )
+        // Already landed in the page: never preempt.
+        assertFalse(
+            tvShouldPreemptEnterOnRepress(true, true, true)
+        )
+        // Not a duplicate: ordinary mint path, no preempt
+        // decision needed.
+        assertFalse(
+            tvShouldPreemptEnterOnRepress(false, true, false)
+        )
+    }
+
+    @Test
+    fun hostLastResortOnlyAfterNamedRungsExhausted() {
+        fun decide(
+            overlayOpen: Boolean = false,
+            externalFocusHeld: Boolean = false,
+            cancelledByUser: Boolean = false,
+            restorePending: Boolean = false,
+            namedRungAvailable: Boolean = false,
+            allNamedRungsSpentOrAbsent: Boolean = true,
+            graceExpired: Boolean = false
+        ) = tvShouldClaimHostLastResort(
+            overlayOpen, externalFocusHeld, cancelledByUser,
+            restorePending, namedRungAvailable,
+            allNamedRungsSpentOrAbsent, graceExpired
+        )
+        // Every named rung spent (Home's one hero gate):
+        // host rung now, no grace wait.
+        assertTrue(decide())
+        // Named rung detached but grace still running:
+        // a late-composing target gets its chance first.
+        assertFalse(
+            decide(
+                allNamedRungsSpentOrAbsent = false,
+                graceExpired = false
+            )
+        )
+        // Grace expired with named rungs still detached:
+        // host rung lands on what is composed.
+        assertTrue(
+            decide(
+                allNamedRungsSpentOrAbsent = false,
+                graceExpired = true
+            )
+        )
+        // A named rung is available: it wins, always.
+        assertFalse(decide(namedRungAvailable = true))
+        // Never steal: overlay, deliberate outside
+        // control, viewer rail cancel, deep-row restore
+        // still in flight.
+        assertFalse(decide(overlayOpen = true))
+        assertFalse(decide(externalFocusHeld = true))
+        assertFalse(decide(cancelledByUser = true))
+        assertFalse(decide(restorePending = true))
     }
 }

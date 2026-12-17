@@ -181,6 +181,91 @@ fun tvShouldRecoverFocus(
  * Anything settled, timed out, cancelled, or for a
  * different route/intent is a new entry.
  */
+/**
+ * Whether the page OBSERVABLY holds focus. The page
+ * host's hasFocus Boolean and the rail gates' focused
+ * flags are two witnesses to the ONE focus; when they
+ * contradict (host says page, a rail door says rail —
+ * the host Boolean went stale when its focused node
+ * was disposed by a data republish / hero rotation /
+ * idle recycle and the loss callback never arrived),
+ * the rail door's own node observation wins. The
+ * stale-true host Boolean was the Home-only trap:
+ * every entry claim read "focus already in page",
+ * marked its token delivered and never claimed, press
+ * after press, until leaving Home disposed the host
+ * and its Boolean with it — going to another page and
+ * back was the only fix. Biasing to "not in page"
+ * here is safe: the claim then re-requests the rung
+ * the viewer is entering to, which is the press's
+ * whole intent.
+ */
+fun tvPageFocusObserved(
+    pageHasFocus: Boolean,
+    hostGateFocused: Boolean,
+    railFocused: Boolean
+): Boolean =
+    (pageHasFocus || hostGateFocused) && !railFocused
+
+/**
+ * Whether a RE-PRESS of Right/Centre on the rail
+ * preempts the entry claim already running instead
+ * of being duplicate-suppressed behind it. A live
+ * claim is the same entry (duplicate, stand down);
+ * a SPENT claim (running past its threshold with
+ * focus still not observed in the page — waiting on
+ * a detached hero gate, a grace that will not land)
+ * is the stuck state itself, and the viewer's fresh
+ * press is the explicit recovery event: mint afresh
+ * and try the host same-frame again, rather than
+ * spending press after press until the claim's own
+ * deadline or another page resets things. Focus
+ * observed in the page never preempts — the entry
+ * already landed.
+ */
+fun tvShouldPreemptEnterOnRepress(
+    duplicateEnter: Boolean,
+    claimSpent: Boolean,
+    pageFocusObserved: Boolean
+): Boolean =
+    duplicateEnter && claimSpent && !pageFocusObserved
+
+/**
+ * Whether the entry claim may fall through to its
+ * LAST rung: the host group itself, whose Default
+ * enter lands on whatever focusable the page actually
+ * has composed. Home is the only page whose named
+ * rungs can all name ONE gate (preferred = fallback
+ * = fresh-top = hero Play, and its same-frame enter
+ * stays by design), so a poisoned or scrolled-out
+ * Play gate left the ladder with nowhere distinct to
+ * fall through to — every other page reaches the
+ * host rung, Home timed out and retried the same
+ * gate. The host rung is recovery only, never the
+ * entry road: it waits until no named rung is
+ * available (attached and unspent) AND either the
+ * preferred grace has expired (a late-composing
+ * target had its chance) or every named rung is
+ * already spent/absent, and it never runs behind an
+ * overlay, on the page's deliberate outside control,
+ * after the viewer's rail cancel, or while a
+ * deep-row restore is still in flight (that landing
+ * is the place the viewer asked to return to).
+ */
+fun tvShouldClaimHostLastResort(
+    overlayOpen: Boolean,
+    externalFocusHeld: Boolean,
+    cancelledByUser: Boolean,
+    restorePending: Boolean,
+    namedRungAvailable: Boolean,
+    allNamedRungsSpentOrAbsent: Boolean,
+    graceExpired: Boolean
+): Boolean =
+    !overlayOpen && !externalFocusHeld &&
+        !cancelledByUser && !restorePending &&
+        !namedRungAvailable &&
+        (allNamedRungsSpentOrAbsent || graceExpired)
+
 fun tvIsDuplicateEnter(
     entryToken: Int,
     entryRoute: String?,

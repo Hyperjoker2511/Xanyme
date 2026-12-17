@@ -3053,10 +3053,28 @@ private fun TvHomeScreen(
                         ?: animeContentGate
                     else -> animeContentGate
                 },
-                fallbackAnchorGate = if (error && !hasLocalContent) {
-                    errorRetryGate
-                } else {
-                    animeContentGate
+                // DISTINCT fallback (the Home stuck-nav
+                // shape): preferred, fallback and
+                // fresh-top all naming hero Play meant
+                // one poisoned/scrolled-out gate was the
+                // whole ladder — fallthrough had nowhere
+                // distinct to go, and only leaving Home
+                // (disposing its gates) fixed it. With
+                // the hero shown, My List is the fallback:
+                // attached exactly when Play is, a
+                // different node if Play alone will not
+                // land. A pending return poster's
+                // fallback stays the content gate (Play);
+                // hero off/absent keeps the content gate
+                // and the host's last-resort rung covers
+                // a stale first-row entry.
+                fallbackAnchorGate = when {
+                    error && !hasLocalContent -> errorRetryGate
+                    !returnResolved &&
+                        returnPosterGate != null ->
+                        animeContentGate
+                    heroShown -> heroTargets[1]
+                    else -> animeContentGate
                 },
                 // OK Home = hero/top fresh; Right = restore
                 // same row/item (host intent ladder).
@@ -3939,7 +3957,14 @@ internal fun TvPosterRow(
                     }
                 }
                 if (isFirstRow && index == 0) {
-                    LaunchedEffect(Unit) { onFirstRowEntry(cardTarget) }
+                    // Keyed on the gate, not Unit: a data
+                    // republish swapping the first card
+                    // must re-report its entry gate, or
+                    // the host keeps naming the disposed
+                    // card's detached gate.
+                    LaunchedEffect(cardTarget) {
+                        onFirstRowEntry(cardTarget)
+                    }
                 }
                 TvPosterCard(
                     media = media,
@@ -4281,7 +4306,14 @@ private fun TvContinueWatchingRow(
                     }
                 }
                 if (isFirstRow && index == 0) {
-                    LaunchedEffect(Unit) { onFirstRowEntry(cardTarget) }
+                    // Keyed on the gate, not Unit: a data
+                    // republish swapping the first card
+                    // must re-report its entry gate, or
+                    // the host keeps naming the disposed
+                    // card's detached gate.
+                    LaunchedEffect(cardTarget) {
+                        onFirstRowEntry(cardTarget)
+                    }
                 }
                 TvContinueWatchingCard(
                     media = media,
