@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FileProvider paths for the external-player handoff ONLY.
+  The single entry exposes filesDir/downloads/ so a direct
+  downloaded episode (and its subtitle files) can be granted
+  to another player app, one exact file at a time. Nothing
+  else in the app's private storage is reachable through
+  this provider: no manifest, no database, no preferences.
+  The grant itself is per-intent (FLAG_GRANT_READ_URI_PERMISSION
+  plus a ClipData naming the exact video/subtitle URIs);
+  this file only bounds what can ever be named.
+-->
+<paths>
+    <files-path name="downloads" path="downloads/" />
+</paths>

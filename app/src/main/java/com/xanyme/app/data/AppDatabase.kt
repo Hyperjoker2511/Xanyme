@@ -52,6 +52,14 @@ data class AniListSyncState(
      *  "REPEATING") — the REPEATING preservation rule (§5.2)
      *  reads this, never the mapped local status. */
     val remoteStatus: String? = null,
+    /** Last known remote progress baseline (migration 5→6):
+     *  the three-way merge compares local and remote against
+     *  this, so a deliberate untick (local below baseline,
+     *  remote still at baseline) wins instead of max-merge
+     *  resurrecting every tick. Null = legacy baseline built
+     *  before this column; progress then merges by stamp /
+     *  dirty hint until the next sync records it. */
+    val baselineProgress: Int? = null,
     /** The remote entry's updatedAt baseline, epoch SECONDS as
      *  AniList sends it — the only stamp comparable to a fresh
      *  pull's stamps (same clock, same unit; §5.4 clock model). */
@@ -425,7 +433,7 @@ interface SourceTestDao {
         RecentSearch::class, InstalledSource::class, AnimeSourcePick::class,
         SourceShowRef::class, DiagnosticEntry::class, SourceTestResult::class,
         AniListSyncState::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -605,13 +613,30 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 5 → 6: sync-state gains the remote progress
+         *  baseline for three-way merge. Additive nullable
+         *  column — legacy rows read null (unknown baseline
+         *  progress) and the next sync records the real one;
+         *  nothing existing moves. internal so the migration
+         *  contract test can run this exact object. */
+        internal val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE anilist_sync_state ADD COLUMN baselineProgress INTEGER"
+                )
+            }
+        }
+
         @Volatile private var INSTANCE: AppDatabase? = null
         fun get(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java, "xanyme.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                ).addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                    MIGRATION_4_5, MIGRATION_5_6
+                )
                     // No destructive fallback (2026-12-11 review):
                     // a migration gap must fail loudly in testing,
                     // never silently erase the viewer's library.

@@ -56,6 +56,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -360,16 +362,91 @@ fun DetailsScreen(
     // TV Details sheets (1.15.0): the My List status sheet and
     // the Tracking (AniList) sheet, opened from the left pane.
     var statusSheetOpen by remember { mutableStateOf(false) }
-    // When the status sheet opened (1.22.21): the OK press
-    // that opens it must not also click the sheet's
-    // initially-focused row on key-UP — that closed the
-    // sheet instantly with the same status, so the
-    // Watching (4th) button looked dead on TV.
-    var statusSheetOpenedAtMs by remember { mutableStateOf(0L) }
-    fun openStatusSheet() {
-        statusSheetOpenedAtMs = android.os.SystemClock.uptimeMillis()
+    // The opening press, by IDENTITY (its native downTime),
+    // never by elapsed time. The Watching (4th) button
+    // looked dead on TV: the OK press that opened the
+    // sheet also clicked the sheet's initially-focused
+    // row on key-UP, closing it instantly with the same
+    // status. The 1.22.21 guard was a 400 ms window on
+    // the status rows only — a slow opening press still
+    // closed the sheet, a fast legitimate press was
+    // eaten, and Remove / Tracking / Cancel / dismiss
+    // were unguarded entirely. Now the button consumes
+    // Centre Down AND Up and opens on the Up, so the
+    // whole opening press is spent before the sheet
+    // exists; the sheet additionally consumes any event
+    // carrying the opening press's identity and guards
+    // every action + dismiss while that press is still
+    // in flight (the held-press path), so no road lets
+    // one press both open and act.
+    var statusSheetOpeningPressDownTime by remember {
+        mutableStateOf(-1L)
+    }
+    var statusSheetOpeningPressInFlight by remember {
+        mutableStateOf(false)
+    }
+    // Centre Down seen on the status button, awaiting
+    // its Up (the press that will open the sheet).
+    var statusSheetArmedPressDownTime by remember {
+        mutableStateOf(-1L)
+    }
+    fun openStatusSheet(pressDownTime: Long = -1L) {
+        statusSheetOpeningPressDownTime = pressDownTime
+        // Opened on the Up (or by touch): that press is
+        // already spent. It only becomes in-flight if
+        // the sheet itself sees the press still held.
+        statusSheetOpeningPressInFlight = false
         statusSheetOpen = true
     }
+    fun closeStatusSheet() {
+        statusSheetOpen = false
+        statusSheetOpeningPressDownTime = -1L
+        statusSheetOpeningPressInFlight = false
+        statusSheetArmedPressDownTime = -1L
+    }
+    // The status button's key road (TV): consume Centre
+    // Down (arm, by identity; repeats stay armed) and
+    // Centre Up (open, only for the armed press), so
+    // clickable never fires for keys and no half of the
+    // opening press can reach the sheet. Touch still
+    // opens through clickable, with no press identity.
+    fun statusSheetOpenKeyModifier(): Modifier =
+        if (!isTv) {
+            Modifier
+        } else {
+            Modifier.onPreviewKeyEvent { event ->
+                val isCentre = event.key == Key.DirectionCenter ||
+                    event.key == Key.Enter ||
+                    event.key == Key.NumPadEnter
+                if (!isCentre) {
+                    false
+                } else {
+                    when (event.type) {
+                        KeyEventType.KeyDown -> {
+                            if (event.nativeKeyEvent
+                                    .repeatCount == 0
+                            ) {
+                                statusSheetArmedPressDownTime =
+                                    event.nativeKeyEvent.downTime
+                            }
+                            true
+                        }
+                        KeyEventType.KeyUp -> {
+                            val armed =
+                                statusSheetArmedPressDownTime
+                            statusSheetArmedPressDownTime = -1L
+                            if (armed != -1L && armed ==
+                                event.nativeKeyEvent.downTime
+                            ) {
+                                openStatusSheet(armed)
+                            }
+                            true
+                        }
+                        else -> true
+                    }
+                }
+            }
+        }
     var trackingSheetOpen by remember { mutableStateOf(false) }
     var watchedEp by remember { mutableStateOf(0) }
     var expanded by remember { mutableStateOf(false) }
@@ -802,6 +879,17 @@ fun DetailsScreen(
     }
     val hasRelated = related.isNotEmpty()
 
+    // A selected Related/Recommendations tab whose data
+    // disappears (refresh landing empty) must fall back
+    // to Episodes, never leave an empty body with no tab
+    // shown selected.
+    LaunchedEffect(tab, hasRelated, m.recommendations) {
+        val recEmpty = m.recommendations?.nodes.isNullOrEmpty()
+        if ((tab == 3 && !hasRelated) || (tab == 4 && recEmpty)) {
+            tab = 1
+        }
+    }
+
     // AniList per-episode titles + thumbnails (1.1.7), mapped by
     // episode number. AniList's titles arrive as "Episode 12 - The
     // Real Title"; the number is parsed out and the prefix stripped
@@ -1049,7 +1137,13 @@ fun DetailsScreen(
                 it > 0 && m.nextAiringEpisode?.episode == null
             }
             if (watched) {
-                val newWatched = maxOf(watchedEp, n)
+                // Base on the DB row just read, not the
+                // possibly stale UI count: a sync landing
+                // between composition and tap must not be
+                // regressed by marking a lower episode.
+                val newWatched = maxOf(
+                    entry?.watchedEpisode ?: watchedEp, n
+                )
                 val base = entry ?: LibraryEntry(
                     mediaId = mediaId,
                     title = m.titleText(),
@@ -1893,6 +1987,7 @@ fun DetailsScreen(
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(percent = 50))
+                                    .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
                                     .padding(horizontal = du(16f)),
                                 horizontalArrangement = Arrangement.Center,
@@ -3080,7 +3175,7 @@ fun DetailsScreen(
         // Crop cut the poster's bottom (and sides on tall
         // art) and the title sat on what was left. Title/meta
         // now sit BELOW the poster, covering none of it.
-        item {
+        item(key = "phone-details-hero-${m.id}") {
             Column(modifier = Modifier.fillMaxWidth()
                 .background(com.xanyme.app.ui.components.Pack.Bg)) {
                 Box(
@@ -3284,7 +3379,7 @@ fun DetailsScreen(
             }
         }
         // Actions
-        item {
+        item(key = "phone-details-actions-${m.id}") {
             val nextEp = (watchedEp + 1).coerceAtLeast(1)
             // Re-check fix (1.21.0): Library + Trailer are
             // built once here so the phone face can put them
@@ -3307,7 +3402,9 @@ fun DetailsScreen(
                     // the label names the current status.
                     onClick = { openStatusSheet() },
                     shape = RoundedCornerShape(28.dp),
-                    modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                    modifier = buttonModifier.height(56.dp)
+                        .then(statusSheetOpenKeyModifier())
+                        .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
                 ) {
                     Text(
                         if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to Library",
@@ -3407,43 +3504,86 @@ fun DetailsScreen(
                 }
             }
         }
-        // Tabs: Overview / Episodes / Sources / Related — one
-        // segmented bar on the sheet (1.1.8): equal-width segments,
-        // big D-pad targets, the selected segment filled with the
-        // accent. Sources has its own tab since 1.1.7 (the picker
-        // used to sit inside Episodes). Related exists only when
-        // relations data came back.
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 16.dp)
+        // Tabs: Overview / Episodes / Sources / Related /
+        // Recommendations — scrollable pills on the sheet
+        // (see the item below). Sources has its own tab
+        // since 1.1.7 (the picker used to sit inside
+        // Episodes). Related exists only when relations
+        // data came back.
+        item(key = "phone-details-tabs-${m.id}") {
+            // Phone tabs: a SCROLLABLE pill row, never five
+            // labels squeezed into one phone width (owner:
+            // very small, Overview cut). Each pill keeps
+            // its natural readable width; the row scrolls,
+            // and the selected pill auto-centres so
+            // Recommendations (and any tab) lands in the
+            // middle, fully readable, on selection.
+            val phoneTabs = buildList {
+                add(0 to "Overview")
+                add(1 to "Episodes")
+                add(2 to "Sources")
+                if (hasRelated) add(3 to "Related")
+                if (recommendationList.isNotEmpty()) {
+                    add(4 to "Recommendations")
+                }
+            }
+            val phoneTabRowState =
+                androidx.compose.foundation.lazy
+                    .rememberLazyListState()
+            val selectedPhoneTabIndex = phoneTabs
+                .indexOfFirst { it.first == tab }
+                .coerceAtLeast(0)
+            LaunchedEffect(
+                selectedPhoneTabIndex,
+                phoneTabs.size
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(50))
-                        .background(com.xanyme.app.ui.components.Pack.Card)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // Phone tab fit (1.22.21 reviewer P1):
-                    // Recommendations gets 1.85 weight (the
-                    // TV tab's 1.45 is not enough at phone
-                    // width) and, with all five tabs up,
-                    // every label compacts a step — equal
-                    // weights cut "Recommendations" and
-                    // squeezed the rest. Weights/font are
-                    // the pure phoneDetailsTab* helpers.
-                    val phoneTabsCompact = hasRelated &&
-                        recommendationList.isNotEmpty()
-                    DetailsTabButton("Overview", tab == 0, isTv, Modifier.weight(phoneDetailsTabWeight("Overview")), compact = phoneTabsCompact) { tab = 0 }
-                    DetailsTabButton("Episodes", tab == 1, isTv, Modifier.weight(phoneDetailsTabWeight("Episodes")), compact = phoneTabsCompact) { tab = 1 }
-                    DetailsTabButton("Sources", tab == 2, isTv, Modifier.weight(phoneDetailsTabWeight("Sources")), compact = phoneTabsCompact) { tab = 2 }
-                    if (hasRelated) {
-                        DetailsTabButton("Related", tab == 3, isTv, Modifier.weight(phoneDetailsTabWeight("Related")), compact = phoneTabsCompact) { tab = 3 }
-                    }
-                    if (recommendationList.isNotEmpty()) {
-                        DetailsTabButton("Recommendations", tab == 4, isTv, Modifier.weight(phoneDetailsTabWeight("Recommendations")), compact = phoneTabsCompact) { tab = 4 }
-                    }
+                // Wait for the row's first layout: on the
+                // opening frame the viewport is still 0
+                // and centring would silently do nothing.
+                val viewportWidth = snapshotFlow {
+                    phoneTabRowState.layoutInfo
+                        .viewportSize.width
+                }.first { it > 0 }
+                run {
+                    val pillWidth = phoneTabRowState
+                        .layoutInfo.visibleItemsInfo
+                        .firstOrNull {
+                            it.index == selectedPhoneTabIndex
+                        }?.size ?: (viewportWidth / 3)
+                    // Negative offset pulls the pill right
+                    // of the row start by half the spare
+                    // width: its centre meets the row's
+                    // centre (clamped at the row ends by
+                    // the lazy list itself).
+                    phoneTabRowState.animateScrollToItem(
+                        selectedPhoneTabIndex,
+                        -((viewportWidth - pillWidth) / 2)
+                    )
+                }
+            }
+            LazyRow(
+                state = phoneTabRowState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .detailsSheet()
+                    .padding(top = 16.dp),
+                contentPadding = androidx.compose.foundation
+                    .layout.PaddingValues(
+                        start = sidePad, end = sidePad
+                    ),
+                horizontalArrangement =
+                    Arrangement.spacedBy(8.dp)
+            ) {
+                items(
+                    phoneTabs,
+                    key = { it.second }
+                ) { (tabIndex, label) ->
+                    DetailsTabButton(
+                        label,
+                        tab == tabIndex,
+                        isTv,
+                        Modifier
+                    ) { tab = tabIndex }
                 }
             }
         }
@@ -3454,12 +3594,12 @@ fun DetailsScreen(
         // the viewer landed on it. (Home's genre chips DO navigate;
         // they live on Home's hero, not here.)
         if (!m.genres.isNullOrEmpty()) {
-            item {
+            item(key = "phone-overview-genres-${m.id}") {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(m.genres) { g ->
+                    items(m.genres, key = { it }) { g ->
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -3477,12 +3617,12 @@ fun DetailsScreen(
         // agreement rank; spoiler tags hidden. Same sheet
         // pills as the genres above.
         if (visibleTags.isNotEmpty()) {
-            item {
+            item(key = "phone-overview-tags-${m.id}") {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(visibleTags) { tag ->
+                    items(visibleTags, key = { it.name.orEmpty() }) { tag ->
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -3504,7 +3644,7 @@ fun DetailsScreen(
         m.description?.let { desc ->
             val clean = cleanSynopsisText(desc)
             if (clean.isNotBlank()) {
-                item {
+                item(key = "phone-overview-synopsis-${m.id}") {
                     Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp)) {
                         DetailsSectionTitle("Synopsis", isTv)
                         Text(
@@ -3540,10 +3680,10 @@ fun DetailsScreen(
         // same as TV; phone design otherwise untouched).
         }
         if (tab == 4 && recommendationList.isNotEmpty()) {
-            item {
+            item(key = "phone-rec-header-${m.id}") {
                 DetailsSectionTitle("Recommendations", isTv, modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp))
             }
-            items(recommendationList.chunked(3), key = { row -> "phonerec-${row.first().id}" }) { rowRecs ->
+            items(recommendationList.chunked(3), key = { row -> "phonerec-" + row.joinToString("-") { it.id.toString() } }) { rowRecs ->
                 // Glow room (1.22.21 P2), as Related above.
                 val recGlow =
                     com.xanyme.app.ui.theme.AppearanceStore.cardGlow
@@ -3580,7 +3720,7 @@ fun DetailsScreen(
         }
         if (tab == 2) {
         // "Watch from" picker — one row per installed source (Step 1).
-        item {
+        item(key = "phone-sources-header-${m.id}") {
             DetailsSectionTitle(
                 "Watch from",
                 isTv,
@@ -3588,7 +3728,7 @@ fun DetailsScreen(
             )
         }
         if (LoadedExtensions.all().isEmpty()) {
-            item {
+            item(key = "phone-sources-empty-${m.id}") {
                 Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 4.dp)) {
                     Text(
                         "No sources are installed yet. Install a source from the Sources screen to play this anime.",
@@ -3617,7 +3757,7 @@ fun DetailsScreen(
             // "the first source that returns episodes for this title,
             // else the next" — and the row names the source Auto
             // currently resolves to, so he can see what it picked.
-            item {
+            item(key = "phone-sources-auto-${m.id}") {
                 val autoSelected = pickChoice == "auto" || pickChoice == null
                 val autoResolved = autoResolvedMatch
                 Row(
@@ -3669,7 +3809,7 @@ fun DetailsScreen(
                     }
                 }
             }
-            itemsIndexed(displayMatches, key = { i, it -> "match-${it.source.id}-$i" }) { _, match ->
+            itemsIndexed(displayMatches, key = { _, it -> "phone-match-${it.source.id}" }) { _, match ->
                 val isSelected = pickChoice == match.source.id.toString()
                 // Card = a Column (1.2.0 sweep): the pick area is
                 // its own clickable Row and the pairing buttons
@@ -3875,14 +4015,13 @@ fun DetailsScreen(
         // picker state rides above the rows; the section no
         // longer vanishes behind `selected != null`.
         if (anchoredEps.isNotEmpty()) {
-            item {
+            item(key = "phone-episodes-header-${m.id}") {
                 DetailsSectionTitle(
                     if (selected != null) {
-                        if (pickChoice == "auto" || pickChoice == null) {
-                            "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}  •  via Auto (${selected.source.name})"
-                        } else {
-                            "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}  •  ${selected.source.name}"
-                        }
+                        // No source name in the Episodes
+                        // header (owner): the Sources tab
+                        // is where the source is named.
+                        "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}"
                     } else if (LoadedExtensions.all().isEmpty()) {
                         "Episodes  •  ${anchoredEps.size} from AniList — install a source to watch"
                     } else {
@@ -3897,7 +4036,7 @@ fun DetailsScreen(
             // belongs to (the TV pane shows the same note
             // under its streaming line).
             if (epTapNote != null) {
-                item {
+                item(key = "phone-episodes-note-${m.id}") {
                     Text(
                         epTapNote!!,
                         color = Color(0xFFFCD34D),
@@ -3910,7 +4049,7 @@ fun DetailsScreen(
                 }
             }
             if (selected == null) {
-                item {
+                item(key = "phone-episodes-picker-${m.id}") {
                     PhoneEpisodesEmptyState(
                         displayMatches = displayMatches,
                         autoResolvedMatch = autoResolvedMatch,
@@ -3929,7 +4068,7 @@ fun DetailsScreen(
             // it (more than one block of 50 — the blocks themselves
             // are the two-pane block's left rail, below).
             if (epChunks.size > 1) {
-                item {
+                item(key = "phone-episodes-jump-${m.id}") {
                     Column(
                         modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 12.dp)
                     ) {
@@ -4084,7 +4223,7 @@ fun DetailsScreen(
             // changed, which is the price of rows-as-items in a
             // single LazyColumn.
             if (epChunks.size > 1) {
-                item {
+                item(key = "phone-episodes-range-top-${m.id}") {
                     EpisodeRangeRail(
                         ranges = epRanges,
                         activeIndex = activeChunkIdx,
@@ -4112,8 +4251,8 @@ fun DetailsScreen(
             // hairline between rows.
             itemsIndexed(
                 activeChunk,
-                key = { rowI, aep ->
-                    "ep-$rowI-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                key = { _, aep ->
+                    "phone-ep-${m.id}-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
                 }
             ) { rowIdx, aep ->
                 Column(
@@ -4226,7 +4365,7 @@ fun DetailsScreen(
             // selection the scroll carries the view to the top
             // rail, whose entries are the same stops.
             if (epChunks.size > 1) {
-                item {
+                item(key = "phone-episodes-range-bottom-${m.id}") {
                     EpisodeRangeRail(
                         ranges = epRanges,
                         activeIndex = activeChunkIdx,
@@ -4258,7 +4397,7 @@ fun DetailsScreen(
             // reachable on an unaired show too. (Before 1.17.7
             // this branch also swallowed every no-source show,
             // aired or not, hiding its whole episode list.)
-            item {
+            item(key = "phone-episodes-not-aired-${m.id}") {
                 Text(
                     "Not aired yet — episodes will show up here once the first one airs.",
                     color = TextSecondary,
@@ -4267,7 +4406,7 @@ fun DetailsScreen(
                 )
             }
             if (selected == null) {
-                item {
+                item(key = "phone-episodes-empty-picker-${m.id}") {
                     PhoneEpisodesEmptyState(
                         displayMatches = displayMatches,
                         autoResolvedMatch = autoResolvedMatch,
@@ -4287,14 +4426,14 @@ fun DetailsScreen(
         // Related tab content (1.1.5): AniList relations as poster
         // cards; a tap opens that title's Details.
         if (tab == 3 && hasRelated) {
-            item {
+            item(key = "phone-related-header-${m.id}") {
                 DetailsSectionTitle(
                     "Related",
                     isTv,
                     modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
-            item {
+            item(key = "phone-related-row-${m.id}") {
                 // Glow room (1.22.21 P2): the poster glow
                 // shadow was clipped by the row's bounds
                 // (no top/bottom/end padding). Content
@@ -4315,7 +4454,7 @@ fun DetailsScreen(
                         if (relatedGlow) 18.dp else 14.dp
                     )
                 ) {
-                    itemsIndexed(related, key = { i, it -> "rel-${it.second.id}-$i" }) { _, (edge, node) ->
+                    itemsIndexed(related, key = { _, it -> "phone-rel-${it.second.id}-${it.first.relationType}" }) { _, (edge, node) ->
                         Column {
                             com.xanyme.app.ui.components.PosterCard(
                                 media = node,
@@ -4336,7 +4475,7 @@ fun DetailsScreen(
                 }
             }
         }
-        item { Spacer(modifier = Modifier.fillMaxWidth().detailsSheet().height(48.dp)) }
+        item(key = "phone-details-end-${m.id}") { Spacer(modifier = Modifier.fillMaxWidth().detailsSheet().height(48.dp)) }
     }
     }
     // Episode actions (1.2.0, R2): Play, or mark this episode
@@ -4414,7 +4553,16 @@ fun DetailsScreen(
     // sync engine picks the change up on its own schedule.
     if (statusSheetOpen) {
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { statusSheetOpen = false },
+            // Dismiss is guarded by the same press
+            // identity as every action below: while the
+            // opening press is still in flight inside the
+            // sheet, nothing it generates — action or
+            // dismiss — may close the sheet it just opened.
+            onDismissRequest = {
+                if (!statusSheetOpeningPressInFlight) {
+                    closeStatusSheet()
+                }
+            },
             containerColor = SurfaceDark,
             title = {
                 Text(
@@ -4425,7 +4573,37 @@ fun DetailsScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.onPreviewKeyEvent { event ->
+                        // Press-identity guard for EVERY
+                        // action in the sheet (status rows,
+                        // Remove, Tracking, Cancel — all
+                        // live under this Column, so preview
+                        // sees the press before any of their
+                        // clickables): an event carrying the
+                        // opening press's downTime is that
+                        // press still finishing, and is
+                        // consumed whole. Any other press —
+                        // however fast after opening — is a
+                        // new press and passes untouched.
+                        val isCentre =
+                            event.key == Key.DirectionCenter ||
+                                event.key == Key.Enter ||
+                                event.key == Key.NumPadEnter
+                        if (!isCentre ||
+                            statusSheetOpeningPressDownTime == -1L ||
+                            event.nativeKeyEvent.downTime !=
+                                statusSheetOpeningPressDownTime
+                        ) {
+                            false
+                        } else {
+                            statusSheetOpeningPressInFlight =
+                                event.type == KeyEventType.KeyDown
+                            true
+                        }
+                    }
+                ) {
                     val options = listOf(
                         "WATCHING" to "Watching",
                         "PLANNING" to "Plan to Watch",
@@ -4455,16 +4633,16 @@ fun DetailsScreen(
                                 .background(if (isCurrent) SurfaceVariantDark else Color.Transparent)
                                 .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                                 .clickable {
-                                    // Ignore the opening
-                                    // press's key-up (TV) —
-                                    // see statusSheetOpenedAtMs.
-                                    if (isTv && android.os.SystemClock
-                                            .uptimeMillis() -
-                                        statusSheetOpenedAtMs < 400L
-                                    ) {
+                                    // The opening press can
+                                    // never act (press
+                                    // identity, guarded at the
+                                    // sheet's Column preview
+                                    // and here for any click
+                                    // generated without a key).
+                                    if (statusSheetOpeningPressInFlight) {
                                         return@clickable
                                     }
-                                    statusSheetOpen = false
+                                    closeStatusSheet()
                                     setLibraryStatus(value)
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -4490,7 +4668,10 @@ fun DetailsScreen(
                     if (inLibrary) {
                         TextButton(
                             onClick = {
-                                statusSheetOpen = false
+                                if (statusSheetOpeningPressInFlight) {
+                                    return@TextButton
+                                }
+                                closeStatusSheet()
                                 setLibraryStatus(null)
                             },
                             modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
@@ -4513,7 +4694,10 @@ fun DetailsScreen(
                     if (AniListAuth.isSignedIn(statusSheetContext)) {
                         TextButton(
                             onClick = {
-                                statusSheetOpen = false
+                                if (statusSheetOpeningPressInFlight) {
+                                    return@TextButton
+                                }
+                                closeStatusSheet()
                                 trackingSheetOpen = true
                             },
                             modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
@@ -4522,7 +4706,12 @@ fun DetailsScreen(
                         }
                     }
                     TextButton(
-                        onClick = { statusSheetOpen = false },
+                        onClick = {
+                            if (statusSheetOpeningPressInFlight) {
+                                return@TextButton
+                            }
+                            closeStatusSheet()
+                        },
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
@@ -5160,7 +5349,14 @@ internal fun DetailsTabButton(
         targetValue = if (selected) {
             if (isTv) MaterialTheme.colorScheme.primary
             else com.xanyme.app.ui.components.Pack.Card2
-        } else Color.Transparent,
+        } else if (isTv) {
+            Color.Transparent
+        } else {
+            // Phone scrollable pills: each pill carries
+            // its own fill now that the shared segmented
+            // container is gone.
+            com.xanyme.app.ui.components.Pack.Card
+        },
         animationSpec = if (com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations) {
             tween(0)
         } else {
@@ -5187,6 +5383,12 @@ internal fun DetailsTabButton(
                         if (selected) AccentStore.onColor else MaterialTheme.colorScheme.primary,
                         shape
                     )
+                } else if (!isTv && selected) {
+                    Modifier.border(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary,
+                        shape
+                    )
                 } else {
                     Modifier
                 }
@@ -5199,15 +5401,27 @@ internal fun DetailsTabButton(
                 if (isTv) MaterialTheme.colorScheme.onPrimary else com.xanyme.app.ui.components.Pack.Text
             } else if (isTv) TvColors.Text
             else com.xanyme.app.ui.components.Pack.Muted,
+            // Phone pills are natural-width in a
+            // scrollable row, so every label — including
+            // Recommendations — reads at one full size;
+            // no compact squeeze step any more.
             fontSize = if (isTv) {
                 if (label.length > 12) 13.sp else 17.sp
             } else {
-                phoneDetailsTabFontSp(label, compact).sp
+                14.5.sp
             },
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            // Pill breathing room on phone (natural
+            // width); TV segments keep filling their
+            // weighted slot exactly as before.
+            modifier = if (isTv) {
+                Modifier
+            } else {
+                Modifier.padding(horizontal = 18.dp)
+            }
         )
     }
 }
@@ -5751,12 +5965,18 @@ internal fun EpisodeSynopsis(
 ) {
     var expanded by remember(text) { mutableStateOf(false) }
     val longEnough = text.length > 90
-    // Spring expand/fold on phone (1.20.0 redesign motion);
-    // TV never expands, so its layout is untouched.
+    // No animateContentSize on phone: it animated the
+    // lazy item's size over the rows below (overlap).
+    // Phone expand/fold is instant; TV focus expansion
+    // keeps its shipped spring.
     Column(
-        modifier = Modifier.animateContentSize(
-            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
-        )
+        modifier = if (isTv) {
+            Modifier.animateContentSize(
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+            )
+        } else {
+            Modifier
+        }
     ) {
         Text(
             text,

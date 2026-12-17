@@ -114,4 +114,51 @@ class Migration45ContractTest {
         }
         db.close()
     }
+
+    @Test
+    fun migration56_addsBaselineProgress_preservingRows() {
+        // Manufacture the v5 sync-state table with a real
+        // baseline row, run the shipped 5 -> 6 migration,
+        // and pin: column exists, row intact, baseline
+        // progress reads null (legacy unknown) until the
+        // next sync records it.
+        val callback = object : SupportSQLiteOpenHelper.Callback(5) {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE anilist_sync_state (" +
+                        "mediaId INTEGER NOT NULL, anilistEntryId INTEGER, " +
+                        "remoteStatus TEXT, remoteUpdatedAt INTEGER NOT NULL, " +
+                        "lastSyncedAt INTEGER NOT NULL, dirty INTEGER NOT NULL, " +
+                        "deletedLocally INTEGER NOT NULL, deletedAt INTEGER, " +
+                        "PRIMARY KEY(mediaId))"
+                )
+                db.execSQL(
+                    "INSERT INTO anilist_sync_state VALUES " +
+                        "(42, 9042, 'CURRENT', 1000, 2000, 0, 0, NULL)"
+                )
+            }
+            override fun onUpgrade(
+                db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int
+            ) = Unit
+        }
+        val config = SupportSQLiteOpenHelper.Configuration
+            .builder(RuntimeEnvironment.getApplication())
+            .name(null)
+            .callback(callback)
+            .build()
+        val db = FrameworkSQLiteOpenHelperFactory()
+            .create(config).writableDatabase
+
+        AppDatabase.MIGRATION_5_6.migrate(db)
+
+        db.query(
+            "SELECT remoteStatus, baselineProgress FROM anilist_sync_state " +
+                "WHERE mediaId = 42"
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("CURRENT", c.getString(0))
+            assertTrue("legacy baseline progress is null", c.isNull(1))
+        }
+        db.close()
+    }
 }

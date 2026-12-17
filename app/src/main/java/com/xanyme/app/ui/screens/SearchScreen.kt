@@ -264,6 +264,12 @@ fun SearchScreen(
     var sourceResults by remember { mutableStateOf<List<Pair<AnimeCatalogueSource, List<SAnime>>>>(emptyList()) }
     var sourceErrors by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    // The query whose PRIMARY search has actually
+    // completed. "No results" may only show for this
+    // exact query — never for a query still debouncing
+    // or in flight (owner: "No AniList results" showed,
+    // then results arrived late under it).
+    var completedQuery by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf(false) }
     // Search honesty (1.17.11, audit D6): true when the
     // AniList search itself FAILED, as opposed to succeeding
@@ -337,6 +343,7 @@ fun SearchScreen(
     // "search searches sources, not AniList/MAL").
     LaunchedEffect(query) {
         if (query.isBlank()) {
+            completedQuery = null
             results = emptyList()
             sourceResults = emptyList()
             sourceErrors = emptyList()
@@ -347,12 +354,24 @@ fun SearchScreen(
             primaryFailureLine = null
             return@LaunchedEffect
         }
-        delay(300)
+        // Searching IMMEDIATELY, before the debounce: the
+        // old order waited 300 ms with the previous
+        // query's empty/error state still on screen, so a
+        // fresh query flashed "No AniList results" before
+        // its search even started.
         searching = true; error = false; searchFailed = false
         primaryFailureLine = null
+        sourcesSearching = false
         sourceResults = emptyList()
         sourceErrors = emptyList()
         val q = query.trim()
+        delay(300)
+        // A newer query cancels this run (LaunchedEffect
+        // key); if a call below swallowed that
+        // cancellation, ensureActive rethrows it here and
+        // after every publish point, so stale results
+        // never land under the new query.
+        currentCoroutineContext().ensureActive()
         val primaryIsMal =
             MalAuth.primaryTracker(context) == MalAuth.TRACKER_MAL
         primaryLabel = if (primaryIsMal) "MyAnimeList" else "AniList"
@@ -394,7 +413,9 @@ fun SearchScreen(
             }
             (detailed?.first ?: emptyList()).distinctBy { it.id }
         }
+        currentCoroutineContext().ensureActive()
         results = list
+        completedQuery = q
         // Primary results show now, under their heading;
         // sources stream into their own section after.
         searching = false
@@ -469,6 +490,7 @@ fun SearchScreen(
                 query = query,
                 onQueryChange = { query = it },
                 searching = searching,
+                completedQuery = completedQuery,
                 error = error,
                 searchFailed = searchFailed,
                 primaryLabel = primaryLabel,
@@ -629,7 +651,7 @@ fun SearchScreen(
             return@Column
         }
 
-        if (searching) {
+        if (searching || completedQuery != query.trim()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
@@ -807,7 +829,8 @@ fun SearchScreen(
                             fontSize = 14.sp,
                             modifier = Modifier.padding(top = 4.dp)
                         )
-                        results.isEmpty() -> Text(
+                        results.isEmpty() &&
+                            completedQuery == query.trim() -> Text(
                             "No $primaryLabel results for '$query'" +
                                 if (sourcesSearching) {
                                     " — checking your sources…"
@@ -1015,6 +1038,7 @@ private fun TvSearchContent(
     query: String,
     onQueryChange: (String) -> Unit,
     searching: Boolean,
+    completedQuery: String? = null,
     error: Boolean,
     searchFailed: Boolean = false,
     primaryLabel: String = "AniList",
@@ -1295,7 +1319,9 @@ private fun TvSearchContent(
                 val columns = tvGridColumns(posterSizeSettingCount(context), zoneWidthU)
                 val cellWidthU = (zoneWidthU - (columns - 1) * 18f) / columns
                 when {
-                    searching -> {
+                    searching ||
+                        (query.isNotBlank() &&
+                            completedQuery != query.trim()) -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = accent)
                         }
@@ -1476,7 +1502,9 @@ private fun TvSearchContent(
                                             fontSize = su(14f),
                                             modifier = Modifier.padding(top = du(4f))
                                         )
-                                        results.isEmpty() -> Text(
+                                        results.isEmpty() &&
+                                            completedQuery ==
+                                            query.trim() -> Text(
                                             "No $primaryLabel results for '$query'" +
                                                 if (sourcesSearching) {
                                                     " — checking your sources…"

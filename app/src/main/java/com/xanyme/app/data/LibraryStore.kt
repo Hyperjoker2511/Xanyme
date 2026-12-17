@@ -23,6 +23,20 @@ import androidx.room.withTransaction
  *    with null baselines. Re-adding an entry also clears any
  *    tombstone its sync-state row carried: the entry exists
  *    locally again, so it is no longer deleted.
+ *    Dirty is judged against the AniList baseline when one is
+ *    recorded: a write that lands exactly back on the
+ *    baseline (untick, then re-tick to the synced count) is
+ *    NOT dirty — there is nothing to push, and marking it
+ *    dirty only invites a pull-before-push to second-guess
+ *    it. With no baseline recorded the write is dirty.
+ *  - [upsertRemote] is the remote-apply road (the other
+ *    tracker's pull landing locally): the row is written
+ *    with its own stamps untouched, and AniList dirty is set
+ *    only when the applied state actually differs from the
+ *    AniList baseline. Applying a remote change that AniList
+ *    already holds must not bounce back as a fresh local
+ *    change for AniList to push (and for the next pull to
+ *    merge against itself).
  *  - [delete] removes the library row and, for `mediaId > 0`,
  *    leaves a timestamped tombstone in sync-state instead of
  *    vanishing without a trace (spec §5.4 rule 6). An existing
@@ -37,6 +51,28 @@ import androidx.room.withTransaction
  */
 class LibraryStore(private val db: AppDatabase) {
 
+    /** Does [entry] differ from the recorded AniList
+     *  baseline in a field sync pushes? Unknown baseline
+     *  (no row, or legacy row without baseline progress /
+     *  remote status) counts as differing: the change may
+     *  be real and AniList has not seen it. The status
+     *  compared is the pushable one, so a partial /
+     *  unverified COMPLETED still differs from a COMPLETED
+     *  baseline and stays dirty for the heal push. */
+    private fun differsFromAniListBaseline(
+        entry: LibraryEntry,
+        state: AniListSyncState?
+    ): Boolean {
+        if (state == null) return true
+        val baselineProgress = state.baselineProgress ?: return true
+        val baselineStatus = state.remoteStatus
+            ?.let { mapRemoteStatusToLocal(it) } ?: return true
+        return entry.watchedEpisode != baselineProgress ||
+            pushableStatus(
+                entry.status, entry.watchedEpisode, entry.totalEpisodes
+            ) != baselineStatus
+    }
+
     suspend fun upsert(entry: LibraryEntry) {
         val now = System.currentTimeMillis()
         db.withTransaction {
@@ -45,9 +81,34 @@ class LibraryStore(private val db: AppDatabase) {
                 val existing = db.anilistSync().get(entry.mediaId)
                 db.anilistSync().upsert(
                     existing?.copy(
-                        dirty = true,
+                        dirty = differsFromAniListBaseline(entry, existing),
                         deletedLocally = false,
                         deletedAt = null
+                    ) ?: AniListSyncState(
+                        mediaId = entry.mediaId,
+                        dirty = true
+                    )
+                )
+            }
+        }
+    }
+
+    /** Remote-apply write: stamps pass through untouched
+     *  (the caller owns the merged row's ordering stamps),
+     *  baselines are preserved, and dirty reflects only a
+     *  real difference from the AniList baseline — no
+     *  bounce, no re-dirtying the source tracker through
+     *  this row. A tombstone is NOT cleared here: a remote
+     *  apply must never resurrect a locally deleted show;
+     *  callers check the tombstone before applying. */
+    suspend fun upsertRemote(entry: LibraryEntry) {
+        db.withTransaction {
+            db.library().upsert(entry)
+            if (entry.mediaId > 0) {
+                val existing = db.anilistSync().get(entry.mediaId)
+                db.anilistSync().upsert(
+                    existing?.copy(
+                        dirty = differsFromAniListBaseline(entry, existing)
                     ) ?: AniListSyncState(
                         mediaId = entry.mediaId,
                         dirty = true

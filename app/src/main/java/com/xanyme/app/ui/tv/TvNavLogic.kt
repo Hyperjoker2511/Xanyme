@@ -141,9 +141,16 @@ fun tvRailAction(
  * input is an observed fact at the event, not a
  * remembered flag: the route is a tab route, neither
  * rail nor page holds focus, the showing route has a
- * registered host to claim into, and no entry claim
- * is already running for it (that claim IS the
- * recovery; a duplicate mint would restart it).
+ * registered host to claim into, and no LIVE entry
+ * claim is already running for it (that claim IS the
+ * recovery; a duplicate mint would restart it). A
+ * claim that has run past its spent threshold with
+ * focus still nowhere is not live recovery any more —
+ * it is the stuck state itself (a ladder waiting on
+ * an unlandable rung, a grace that will not land) —
+ * so recovery PREEMPTS it with a fresh token instead
+ * of standing down and being spent by it, press after
+ * press, until another page happened to reset things.
  * Overlay state is deliberately NOT an input: a
  * dialog-window overlay never delivers its keys to
  * the shell, and a same-window overlay's claim stands
@@ -156,10 +163,12 @@ fun tvShouldRecoverFocus(
     railFocused: Boolean,
     pageFocused: Boolean,
     hostRegisteredForRoute: Boolean,
-    claimInFlight: Boolean
+    claimInFlight: Boolean,
+    claimSpent: Boolean = false
 ): Boolean =
     isTabRoute && !railFocused && !pageFocused &&
-        hostRegisteredForRoute && !claimInFlight
+        hostRegisteredForRoute &&
+        (!claimInFlight || claimSpent)
 
 /**
  * Whether an enter request is the SAME entry as the

@@ -124,8 +124,17 @@ fun deriveContinueWatching(
         val effectiveStatus = effectiveWatchStatus(
             entry.status, entry.watchedEpisode, entry.totalEpisodes
         )
+        // PLANNING with real progress is a partial watch
+        // whose status never caught up (started on the
+        // other device / tracker-side edit): it belongs
+        // here when recent (checked below), never as an
+        // old imported planning row. ON_HOLD / DROPPED /
+        // COMPLETED stay out — those are decisions.
+        val planningPartial = effectiveStatus == "PLANNING" &&
+            entry.watchedEpisode > 0
         if (effectiveStatus != "WATCHING" &&
-            effectiveStatus != "REPEATING"
+            effectiveStatus != "REPEATING" &&
+            !planningPartial
         ) continue
         val rowsByEpisode = progressByMedia[entry.mediaId]
             .orEmpty().associateBy { it.episode }
@@ -181,10 +190,17 @@ fun deriveContinueWatching(
         // (touched on the other device inside the window);
         // an old imported watching-at-0 list must not
         // flood the row.
-        val recentWatching = effectiveStatus == "WATCHING" &&
+        val recentWatching = (effectiveStatus == "WATCHING" ||
+            effectiveStatus == "REPEATING") &&
             entry.lastWatched > 0L &&
             nowMs - entry.lastWatched in 0..CW_RECENT_WINDOW_MS
         if (exact == null && watched == 0 && !recentWatching) continue
+        // Planning-partial needs recency too: an old
+        // planning row carrying stale progress is not
+        // something the viewer is in the middle of.
+        val recentPartial = entry.lastWatched > 0L &&
+            nowMs - entry.lastWatched in 0..CW_RECENT_WINDOW_MS
+        if (planningPartial && exact == null && !recentPartial) continue
         val episode = exact?.episode ?: (watched + 1)
         if (total != null && total > 0 && episode > total) continue
         // An exact card's dismissal is keyed by the exact

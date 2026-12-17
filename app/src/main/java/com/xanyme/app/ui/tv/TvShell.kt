@@ -182,9 +182,12 @@ fun TvShell(
                 // a RESTORE entry immediately. No settled/
                 // token-age/overlay gates: those sticky
                 // witnesses were the trap (one stuck flag
-                // blocked every recovery road). A claim
-                // already in flight IS the recovery, so
-                // the pure decision stands down then; a
+                // blocked every recovery road). A LIVE
+                // claim already in flight IS the recovery,
+                // so the pure decision stands down then; a
+                // SPENT claim (running past its threshold
+                // with focus still nowhere) is preempted
+                // by this press instead of spending it; a
                 // dialog-window overlay never delivers
                 // its keys here, and a same-window
                 // overlay's claim stands down inside the
@@ -213,6 +216,10 @@ fun TvShell(
                                     claimInFlight =
                                         coordinator.claimInFlight(
                                             currentRoute
+                                        ),
+                                    claimSpent =
+                                        coordinator.claimSpent(
+                                            currentRoute
                                         )
                                 )
                             ) {
@@ -227,9 +234,8 @@ fun TvShell(
                                         "rail; minting a RESTORE " +
                                         "entry token."
                                 )
-                                coordinator.requestEnter(
-                                    currentRoute,
-                                    TvEnterIntent.RESTORE
+                                coordinator.requestRecoveryEnter(
+                                    currentRoute
                                 )
                             }
                         }

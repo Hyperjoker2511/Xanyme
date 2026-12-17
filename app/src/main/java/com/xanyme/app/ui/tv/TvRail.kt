@@ -33,6 +33,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,11 @@ import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.navGlass
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -214,7 +220,15 @@ fun TvRail(
     // hero/top, others restore) or navigates to the
     // focused door (Home armed fresh). No geometric
     // search ever leaves the rail.
+    // A door claim still retrying (below): the next
+    // rail key cancels it, so a refused-then-late
+    // landing can never yank focus back to a door the
+    // viewer has already driven past.
+    val doorClaimScope = rememberCoroutineScope()
+    val doorClaimJob = remember { arrayOfNulls<Job>(1) }
     fun handleKey(index: Int, key: TvRailKey) {
+        doorClaimJob[0]?.cancel()
+        doorClaimJob[0] = null
         val item = TV_RAIL_ITEMS[index]
         when (val action = tvRailAction(
             routes = TV_RAIL_ITEMS.map { it.route },
@@ -222,9 +236,21 @@ fun TvRail(
             focusedIndex = index,
             key = key
         )) {
-            is TvRailAction.FocusRail ->
-                coordinator.railGateAt(action.index)
-                    .tryRequestFocus()
+            is TvRailAction.FocusRail -> {
+                // Honour the Boolean: a refused request
+                // (attached but unlandable this frame)
+                // used to read as success and the press
+                // was simply lost — nav stuck on the
+                // same door. Retry as a claim until the
+                // landing is OBSERVED, bounded, and
+                // cancelled by the next rail key above.
+                val gate = coordinator.railGateAt(action.index)
+                if (!gate.tryRequestFocus()) {
+                    doorClaimJob[0] = doorClaimScope.launch {
+                        gate.claim(600L)
+                    }
+                }
+            }
             TvRailAction.Stay -> Unit
             is TvRailAction.EnterPage -> {
                 coordinator.probeDeduped(
@@ -351,6 +377,23 @@ fun TvRail(
                 }
                 Row(
                     modifier = Modifier
+                        // Selected is the CURRENT ROUTE's
+                        // truth, stated on the door itself:
+                        // the label names this door, and
+                        // only the showing route's door
+                        // reads selected / "current page" —
+                        // focus landing on another door can
+                        // never make its label read as the
+                        // page showing (the History/Search
+                        // mismatch class).
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = if (selected) {
+                                "${item.label}, current page"
+                            } else {
+                                item.label
+                            }
+                            this.selected = selected
+                        }
                         .focusGate(coordinator.railGateAt(index))
                         .onFocusChanged { state ->
                             val nowFocused =

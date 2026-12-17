@@ -107,6 +107,7 @@ import androidx.compose.ui.window.Dialog
 import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.ExternalPlayer
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.MalSync
@@ -426,6 +427,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var preferredSubType by remember {
         mutableStateOf(PlaybackSettings.preferredSubType(context))
     }
+    // Player choice (external player): where episodes play —
+    // Xanyme's own player, another player app, or ask every
+    // time. PlayerCore reads this same key (ExternalPlayer)
+    // when an episode opens, on both faces; the TV hub keeps
+    // its own state over the same store, like default speed.
+    var playerChoice by remember {
+        mutableStateOf(ExternalPlayer.mode(playerPrefs))
+    }
 
     // Entry focus: the TV hub owns it (hubGate inside
     // TvSettingsHub, hosted by TvPageFocusHost). The phone list
@@ -688,7 +697,22 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             )
         }
-        if (settingsMatches("playback autoplay auto-skip buffer cache audio") && sectionVisible("playback")) item { SettingGroup("Playback") }
+        if (settingsMatches("playback autoplay auto-skip buffer cache audio player external") && sectionVisible("playback")) item { SettingGroup("Playback") }
+        if (settingsMatches("player external mx vlc ask another app") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Player",
+                "Where episodes play. Another player (like MX Player or VLC) is given the stream, subtitles and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there, and it may not report where you stopped. Downloads saved in pieces (HLS) always play in Xanyme.",
+                options = listOf(
+                    ExternalPlayer.MODE_INTERNAL to "Xanyme player",
+                    ExternalPlayer.MODE_EXTERNAL to "Another player",
+                    ExternalPlayer.MODE_ASK to "Ask every time"
+                ),
+                selected = playerChoice
+            ) {
+                playerChoice = it
+                ExternalPlayer.setMode(playerPrefs, it)
+            }
+        }
         if (settingsMatches("autoplay next episode") && sectionVisible("playback")) item {
             SettingSwitch(
                 "Autoplay next episode", "Start the next episode automatically", autoplay,
@@ -2749,6 +2773,16 @@ private fun TvSettingsHub(
     var tvPreferredSubType by remember {
         mutableStateOf(PlaybackSettings.preferredSubType(context))
     }
+    // Player choice (external player): same store the phone
+    // row writes and PlayerCore reads when an episode opens.
+    @Suppress("DEPRECATION")
+    val tvPlayerPrefs = remember {
+        android.preference.PreferenceManager
+            .getDefaultSharedPreferences(context)
+    }
+    var tvPlayerChoice by remember {
+        mutableStateOf(ExternalPlayer.mode(tvPlayerPrefs))
+    }
     var selfTestStatus by remember { mutableStateOf<String?>(null) }
     var updateAvailable by remember { mutableStateOf<String?>(null) }
     var updateChecked by remember { mutableStateOf(false) }
@@ -3281,14 +3315,37 @@ private fun TvSettingsHub(
                             item { TvGroupLabel("Playback") }
                             item {
                                 TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.PlayArrow,
+                                        title = "Player",
+                                        subtitle = "Where episodes play. Another player (like MX Player or VLC) is given the stream, subtitles and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there. Downloads saved in pieces (HLS) always play in Xanyme.",
+                                        value = ExternalPlayer.label(tvPlayerChoice),
+                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
+                                    if (state.isFocused) focusReporter?.invoke(pageGate)
+                                }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Player",
+                                                options = listOf(
+                                                    ExternalPlayer.MODE_INTERNAL to "Xanyme player",
+                                                    ExternalPlayer.MODE_EXTERNAL to "Another player",
+                                                    ExternalPlayer.MODE_ASK to "Ask every time"
+                                                ),
+                                                current = tvPlayerChoice,
+                                                onPick = {
+                                                    tvPlayerChoice = it
+                                                    ExternalPlayer.setMode(tvPlayerPrefs, it)
+                                                }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.PlayArrow,
                                         title = "Autoplay next episode",
                                         subtitle = "Start the next episode automatically",
-                                        checked = autoplay,
-                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                    if (state.isFocused) focusReporter?.invoke(pageGate)
-                                }
+                                        checked = autoplay
                                     ) { onAutoplayChange(it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(

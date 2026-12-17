@@ -1,6 +1,10 @@
 package com.xanyme.app
 
+import com.xanyme.app.data.MalBaseline
 import com.xanyme.app.data.absenceDeletionSane
+import com.xanyme.app.data.isDeliberateDecrease
+import com.xanyme.app.data.mergeField
+import com.xanyme.app.data.pushableStatus
 import com.xanyme.app.data.parseMalListPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -81,6 +85,111 @@ class MalSyncSafetyTest {
         val continued = """{"data":[${row(1)},${row(2)}],""" +
             """"paging":{"next":"https://api.myanimelist.net/v2/users/@me/animelist?offset=2"}}"""
         assertNotNull(parseMalListPage(continued, pageLimit = 2))
+    }
+
+    @Test
+    fun threeWayMerge_deliberateDecreaseWins_remoteUnchanged() {
+        // Untick all: baseline 12, local 0, remote still 12.
+        val merged = mergeField(
+            baseline = 12, local = 0, remote = 12,
+            localStampMs = 2_000L, remoteStampMs = 1_000L,
+            localDirty = true
+        )
+        assertEquals(0, merged.value)
+        assertFalse(merged.conflict)
+        assertTrue(isDeliberateDecrease(12, 0))
+        assertFalse(isDeliberateDecrease(12, 12))
+        assertFalse(isDeliberateDecrease(null, 0))
+    }
+
+    @Test
+    fun threeWayMerge_remoteDecreaseLands_localUnchanged() {
+        val merged = mergeField(
+            baseline = 12, local = 12, remote = 4,
+            localStampMs = 1_000L, remoteStampMs = 2_000L,
+            localDirty = false
+        )
+        assertEquals(4, merged.value)
+        assertFalse(merged.conflict)
+    }
+
+    @Test
+    fun threeWayMerge_bothChanged_newerWins_neverMax() {
+        val remoteNewer = mergeField(
+            baseline = 3, local = 8, remote = 5,
+            localStampMs = 1_000L, remoteStampMs = 2_000L,
+            localDirty = true
+        )
+        assertEquals(5, remoteNewer.value)
+        assertTrue(remoteNewer.conflict)
+        val localNewer = mergeField(
+            baseline = 12, local = 0, remote = 13,
+            localStampMs = 3_000L, remoteStampMs = 2_000L,
+            localDirty = true
+        )
+        assertEquals(0, localNewer.value)
+        assertTrue(localNewer.conflict)
+    }
+
+    @Test
+    fun threeWayMerge_noBaseline_dirtyLocalWinsUnstampedRemote() {
+        // MAL updated_at absent (0 = unknown, never invented):
+        // a dirty deliberate edit wins; a clean local row
+        // takes the remote.
+        assertEquals(
+            0,
+            mergeField(
+                baseline = null, local = 0, remote = 12,
+                localStampMs = 2_000L, remoteStampMs = 0L,
+                localDirty = true
+            ).value
+        )
+        assertEquals(
+            12,
+            mergeField(
+                baseline = null, local = 0, remote = 12,
+                localStampMs = 2_000L, remoteStampMs = 0L,
+                localDirty = false
+            ).value
+        )
+    }
+
+    @Test
+    fun pushableStatus_completedOnlyAgainstVerifiedTotal() {
+        assertEquals("WATCHING", pushableStatus("COMPLETED", 21, null))
+        assertEquals("WATCHING", pushableStatus("COMPLETED", 21, 0))
+        assertEquals("WATCHING", pushableStatus("COMPLETED", 21, 24))
+        assertEquals("WATCHING", pushableStatus("COMPLETED", 24, 21))
+        assertEquals("COMPLETED", pushableStatus("COMPLETED", 21, 21))
+        assertEquals("WATCHING", pushableStatus("WATCHING", 21, null))
+        assertEquals("REPEATING", pushableStatus("REPEATING", 3, 12))
+    }
+
+    @Test
+    fun malBaseline_roundTrips_andLegacyFormParses() {
+        val baseline = MalBaseline("WATCHING", 5, 1_700_000_000_000L, 12)
+        assertEquals(baseline, MalBaseline.parse(baseline.format()))
+        val legacy = MalBaseline.parse("COMPLETED:24")
+        assertEquals("COMPLETED", legacy?.status)
+        assertEquals(24, legacy?.progress)
+        assertEquals(0L, legacy?.stampMs)
+        assertNull(legacy?.totalEpisodes)
+        assertNull(MalBaseline.parse("garbage"))
+        assertNull(MalBaseline.parse(null))
+        assertNull(MalBaseline.parse("WATCHING:-1"))
+    }
+
+    @Test
+    fun validPage_parsesNumEpisodesTotal() {
+        val body = """{"data":[{"node":{"id":7,"num_episodes":24},""" +
+            """"list_status":{"status":"watching","num_episodes_watched":21,""" +
+            """"is_rewatching":false,"updated_at":"2026-12-17T10:00:00+00:00"}}]}"""
+        val page = parseMalListPage(body, pageLimit = 1000)
+        assertEquals(24, page?.entries?.get(7)?.totalEpisodes)
+        val unknown = parseMalListPage(
+            body.replace("24", "0"), pageLimit = 1000
+        )
+        assertNull(unknown?.entries?.get(7)?.totalEpisodes)
     }
 
     @Test

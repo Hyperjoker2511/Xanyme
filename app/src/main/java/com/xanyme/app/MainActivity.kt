@@ -527,12 +527,16 @@ fun XanymeApp(db: AppDatabase) {
                 )
             }
         })
+    // Phone overlap fix: the exit is INSTANT on both
+    // faces. A fading exit kept the old destination
+    // composed under the entering one (dual tree), so
+    // Details/Episodes/Related text ghosted over the new
+    // page in the owner's video. Exit None removes the
+    // old tree at once; only the entering page animates
+    // (fade + spring rise/slide above) — one tree, no
+    // overlap. Pop exits inherit this via the aliases.
     val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ ExitTransition.None }) else ({
-            androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(120)
-            )
-        })
+        ({ ExitTransition.None })
     val tabPopEnterSpec = tabEnterSpec
     val tabPopExitSpec = tabExitSpec
     val drillEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
@@ -554,11 +558,7 @@ fun XanymeApp(db: AppDatabase) {
             }
         })
     val drillExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ ExitTransition.None }) else ({
-            androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(120)
-            )
-        })
+        ({ ExitTransition.None })
     val drillPopEnterSpec = drillEnterSpec
     val drillPopExitSpec = drillExitSpec
 
@@ -577,6 +577,41 @@ fun XanymeApp(db: AppDatabase) {
     // route; every manual door opens Sources plainly.
     fun openSourcesPlain() {
         navController.navigate("sources?highlight=false") { launchSingleTop = true }
+    }
+
+    // Same-Details guard: a double tap (or a Related tap
+    // on the title already open) must not push a second
+    // copy of the same Details — the duplicate pushed
+    // page transitioning over itself was part of the
+    // owner's overlap video. launchSingleTop alone is
+    // NOT used for a different id: it would replace the
+    // current Details instead of pushing, and Back would
+    // skip the title the viewer came from. So: same id
+    // already on top = no-op (singleTop semantics);
+    // different id = a normal push.
+    fun openDetails(id: Int) {
+        val top = navController.currentBackStackEntry
+        if (top?.destination?.route == "details/{id}" &&
+            top.arguments?.getInt("id") == id
+        ) {
+            return
+        }
+        com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
+        navController.navigate("details/$id") {
+            launchSingleTop =
+                top?.destination?.route == "details/{id}" &&
+                    top.arguments?.getInt("id") == id
+        }
+    }
+
+    fun openSourceDetails(token: String) {
+        val top = navController.currentBackStackEntry
+        if (top?.destination?.route == "sdetails/{token}" &&
+            top.arguments?.getString("token") == token
+        ) {
+            return
+        }
+        navController.navigate("sdetails/$token")
     }
 
     fun guardedPlay(route: String) {
@@ -744,8 +779,7 @@ fun XanymeApp(db: AppDatabase) {
                         isTv = isTv,
                         db = db,
                         onOpenDetails = { id ->
-                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
-                            navController.navigate("details/$id")
+                            openDetails(id)
                         },
                         onPlay = { id, ep ->
                             // 1.17.1 (Defect 4): Home's Play
@@ -815,8 +849,7 @@ fun XanymeApp(db: AppDatabase) {
                         onBack = { navController.popBackStack() },
                         initialGenre = entry.arguments?.getString("genre"),
                         onOpenDetails = { id ->
-                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
-                            navController.navigate("details/$id")
+                            openDetails(id)
                         }
                     )
                 }
@@ -829,10 +862,9 @@ fun XanymeApp(db: AppDatabase) {
                         isTv = isTv,
                         db = db,
                         onOpenDetails = { id ->
-                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
-                            navController.navigate("details/$id")
+                            openDetails(id)
                         },
-                        onOpenSourceShow = { token -> navController.navigate("sdetails/$token") }
+                        onOpenSourceShow = { token -> openSourceDetails(token) }
                     )
                 }
                 composable(
@@ -844,8 +876,7 @@ fun XanymeApp(db: AppDatabase) {
                         isTv = isTv,
                         db = db,
                         onOpenDetails = { id ->
-                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
-                            navController.navigate("details/$id")
+                            openDetails(id)
                         },
                         onBrowse = {
                             navController.navigate("browse") {
@@ -853,7 +884,7 @@ fun XanymeApp(db: AppDatabase) {
                                 launchSingleTop = true
                             }
                         },
-                        onOpenSourceShow = { token -> navController.navigate("sdetails/$token") },
+                        onOpenSourceShow = { token -> openSourceDetails(token) },
                         onPlay = { id, ep -> navController.navigate("player/$id/$ep") },
                         onOpenSchedule = { navController.navigate("schedule") }
                     )
@@ -870,8 +901,7 @@ fun XanymeApp(db: AppDatabase) {
                         isTv = isTv,
                         db = db,
                         onOpenDetails = { id ->
-                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
-                            navController.navigate("details/$id")
+                            openDetails(id)
                         },
                         // The empty page's way out (1.17.10):
                         // its anchor button goes to Search.
@@ -893,8 +923,7 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onBack = { navController.popBackStack() },
                         onOpenDetails = { media ->
-                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = media.id
-                            navController.navigate("details/${media.id}")
+                            openDetails(media.id)
                         }
                     )
                 }
@@ -986,7 +1015,7 @@ fun XanymeApp(db: AppDatabase) {
                         sourceId = sourceId,
                         isTv = isTv,
                         db = db,
-                        onOpenShow = { token -> navController.navigate("sdetails/$token") },
+                        onOpenShow = { token -> openSourceDetails(token) },
                         onPlaySession = { t, ep -> navController.navigate("playerx/$t/$ep") },
                         onBack = { navController.popBackStack() },
                         onOpenSources = { openSourcesPlain() }
@@ -1007,8 +1036,7 @@ fun XanymeApp(db: AppDatabase) {
                         onBack = { navController.popBackStack() },
                         onOpenSources = { openSourcesPlain() },
                         onOpenDetails = { id ->
-                            com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
-                            navController.navigate("details/$id")
+                            openDetails(id)
                         }
                     )
                 }
@@ -1025,7 +1053,7 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onPlay = { ep -> guardedPlay("player/$id/$ep") },
                         onPlaySession = { token, ep -> navController.navigate("playerx/$token/$ep") },
-                        onOpenDetails = { other -> navController.navigate("details/$other") },
+                        onOpenDetails = { other -> openDetails(other) },
                         onBack = { navController.popBackStack() },
                         onOpenSources = { openSourcesPlain() },
                         onBrowseGenre = { genre ->

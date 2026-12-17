@@ -288,6 +288,56 @@ class ContinueWatchingTest {
     }
 
     @Test
+    fun planningPartial_recentEntersCw_oldDoesNot() {
+        val now = 100L * 24 * 3600 * 1000
+        val recent = deriveContinueWatching(
+            listOf(
+                entry(
+                    1, status = "PLANNING", watched = 5,
+                    lastWatched = now - 1000
+                )
+            ),
+            emptyList(), nowMs = now
+        )
+        assertEquals(1, recent.size)
+        assertEquals(6, recent[0].episode)
+        val old = deriveContinueWatching(
+            listOf(
+                entry(1, status = "PLANNING", watched = 5, lastWatched = 1_000L)
+            ),
+            emptyList(), nowMs = now
+        )
+        assertTrue(old.isEmpty())
+        // Planning with no progress never enters.
+        val zero = deriveContinueWatching(
+            listOf(
+                entry(
+                    1, status = "PLANNING", watched = 0,
+                    lastWatched = now - 1000
+                )
+            ),
+            emptyList(), nowMs = now
+        )
+        assertTrue(zero.isEmpty())
+    }
+
+    @Test
+    fun recentRepeatingZero_earnsUpNext() {
+        val now = 100L * 24 * 3600 * 1000
+        val out = deriveContinueWatching(
+            listOf(
+                entry(
+                    1, status = "REPEATING", watched = 0,
+                    lastWatched = now - 1000
+                )
+            ),
+            emptyList(), nowMs = now
+        )
+        assertEquals(1, out.size)
+        assertEquals(1, out[0].episode)
+    }
+
+    @Test
     fun detailsBringIntoView_visibleChildAsksNoScroll() {
         // Play fully visible in the header: no scroll, so
         // the poster is never dragged off the top on open.

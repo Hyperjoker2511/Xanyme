@@ -9,6 +9,7 @@ import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.AniListSyncState
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.SoftwareAniListKeyProvider
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -251,7 +252,9 @@ class AniListSyncEngineTest {
     @Test
     fun import_mapsAllSixStatuses_andImportFieldSemantics() = runBlocking {
         val statuses = listOf("CURRENT", "PLANNING", "COMPLETED", "PAUSED", "DROPPED", "REPEATING")
-        serveCollection(collectionBody(statuses.mapIndexed { i, s -> entryJson(i + 1, s) }))
+        serveCollection(collectionBody(statuses.mapIndexed { i, s ->
+            entryJson(i + 1, s, progress = if (s == "COMPLETED") 12 else 3)
+        }))
         AniListSync.syncNow(context, full = true)
 
         // REPEATING is preserved as its own local status.
@@ -365,22 +368,118 @@ class AniListSyncEngineTest {
     // ---------- Conflicts ----------
 
     @Test
-    fun conflict_bothChanged_progressMax_remoteStatusWins_counted() = runBlocking {
+    fun conflict_bothChanged_newerWins_neverMax_counted() = runBlocking {
+        // Baseline WATCHING ep3. Local changed to COMPLETED
+        // ep8 (stamp 1_699_999_000_000); remote changed to
+        // PLANNING ep5 with a NEWER stamp. Both changed:
+        // the newer side wins both fields — progress is
+        // 5, never max(8, 5).
         db.library().upsert(localEntry(9, "COMPLETED", ep = 8))
         db.anilistSync().upsert(
             AniListSyncState(9, anilistEntryId = 909, remoteStatus = "CURRENT",
+                baselineProgress = 3,
                 remoteUpdatedAt = 1000L, lastSyncedAt = 1L, dirty = true)
         )
         serveCollection(collectionBody(listOf(
-            entryJson(9, "PLANNING", progress = 5, entryId = 909, updatedAt = 2000L)
+            entryJson(9, "PLANNING", progress = 5, entryId = 909,
+                updatedAt = 1_700_000_000L)
         )))
         val summary = AniListSync.syncNow(context, full = true)
 
         val local = db.library().get(9)!!
         assertEquals("PLANNING", local.status)
-        assertEquals(8, local.watchedEpisode)
+        assertEquals(5, local.watchedEpisode)
         assertTrue("summary counts the conflict: $summary",
             summary.contains("status was set on AniList and here"))
+    }
+
+    @Test
+    fun untickAll_deliberateDecreaseWins_remoteUnchanged() = runBlocking {
+        // Owner bug: untick all (12 -> 0) self-ticked back
+        // on the next sync. Baseline ep12, remote still
+        // ep12, local dirty ep0: the decrease wins and is
+        // pushed; the pull must not resurrect the ticks.
+        db.library().upsert(localEntry(15, "WATCHING", ep = 0))
+        db.anilistSync().upsert(
+            AniListSyncState(15, anilistEntryId = 915, remoteStatus = "CURRENT",
+                baselineProgress = 12,
+                remoteUpdatedAt = 1_700_000_000L, lastSyncedAt = 1L,
+                dirty = true)
+        )
+        serveCollection(collectionBody(listOf(
+            entryJson(15, "CURRENT", progress = 12, entryId = 915,
+                updatedAt = 1_700_000_000L)
+        )))
+        AniListSync.syncNow(context, full = true)
+
+        assertEquals(0, db.library().get(15)?.watchedEpisode)
+        assertEquals(1, fake.saves().size)
+        assertEquals(
+            0, fake.saves()[0].getJSONObject("variables").getInt("progress")
+        )
+        val state = db.anilistSync().get(15)!!
+        assertFalse(state.dirty)
+        assertEquals(0, state.baselineProgress)
+    }
+
+    @Test
+    fun completed_unknownTotal_neverPushedCompleted() = runBlocking {
+        // Watched 21, total unknown locally and refresh
+        // cannot verify it: COMPLETED must not go out
+        // (AniList would inflate progress to its total).
+        // CURRENT ep21 goes out and the local row heals.
+        AniListSync.totalRefresherOverride = { null }
+        try {
+            db.library().upsert(
+                localEntry(16, "COMPLETED", ep = 21)
+                    .copy(totalEpisodes = null)
+            )
+            db.anilistSync().upsert(
+                AniListSyncState(16, anilistEntryId = 916,
+                    remoteStatus = "CURRENT", baselineProgress = 21,
+                    remoteUpdatedAt = 100L, lastSyncedAt = 1L,
+                    dirty = true)
+            )
+            serveCollection(collectionBody(emptyList()))
+            AniListSync.syncNow(context, full = false)
+
+            assertEquals(1, fake.saves().size)
+            val vars = fake.saves()[0].getJSONObject("variables")
+            assertEquals("CURRENT", vars.getString("status"))
+            assertEquals(21, vars.getInt("progress"))
+            assertEquals("WATCHING", db.library().get(16)?.status)
+            assertEquals(21, db.library().get(16)?.watchedEpisode)
+        } finally {
+            AniListSync.totalRefresherOverride = null
+        }
+    }
+
+    @Test
+    fun completed_totalRefreshedAndVerified_pushesCompleted() = runBlocking {
+        AniListSync.totalRefresherOverride = { 21 }
+        try {
+            db.library().upsert(
+                localEntry(17, "COMPLETED", ep = 21)
+                    .copy(totalEpisodes = null)
+            )
+            db.anilistSync().upsert(
+                AniListSyncState(17, anilistEntryId = 917,
+                    remoteStatus = "CURRENT", baselineProgress = 20,
+                    remoteUpdatedAt = 100L, lastSyncedAt = 1L,
+                    dirty = true)
+            )
+            serveCollection(collectionBody(emptyList()))
+            AniListSync.syncNow(context, full = false)
+
+            assertEquals(1, fake.saves().size)
+            val vars = fake.saves()[0].getJSONObject("variables")
+            assertEquals("COMPLETED", vars.getString("status"))
+            assertEquals(21, vars.getInt("progress"))
+            assertEquals(21, db.library().get(17)?.totalEpisodes)
+            assertEquals("COMPLETED", db.library().get(17)?.status)
+        } finally {
+            AniListSync.totalRefresherOverride = null
+        }
     }
 
     // ---------- Rule 6 ----------
@@ -418,6 +517,39 @@ class AniListSyncEngineTest {
         assertEquals(1, fake.deletes().size)
         assertEquals(912, fake.deletes()[0].getJSONObject("variables").getInt("id"))
         assertNull("sync-state row dropped after a confirmed delete", db.anilistSync().get(12))
+    }
+
+    @Test
+    fun tombstone_malBaselineExists_tombstoneKeptAfterAniListDelete() = runBlocking {
+        // Cross-tracker delete: MAL still carries the show
+        // (its delete is unverified), so consuming the
+        // tombstone here would let the next MAL pull
+        // re-import the removed show. The tombstone stays,
+        // entry id cleared and stamp null (no supervisor
+        // re-trigger), until MAL's baseline is gone.
+        MalAuth.savePushedSnapshotJson(
+            context, "{\"14\":\"WATCHING:3:1000:12\"}"
+        )
+        try {
+            db.anilistSync().upsert(
+                AniListSyncState(14, anilistEntryId = 914,
+                    remoteStatus = "CURRENT", baselineProgress = 3,
+                    remoteUpdatedAt = 1000L, lastSyncedAt = 1L,
+                    dirty = false, deletedLocally = true,
+                    deletedAt = System.currentTimeMillis())
+            )
+            serveCollection(collectionBody(emptyList()))
+            AniListSync.syncNow(context, full = true)
+
+            assertEquals(1, fake.deletes().size)
+            val kept = db.anilistSync().get(14)
+            assertNotNull("tombstone kept while MAL delete pending", kept)
+            assertTrue(kept!!.deletedLocally)
+            assertNull(kept.anilistEntryId)
+            assertNull(kept.deletedAt)
+        } finally {
+            MalAuth.savePushedSnapshotJson(context, "{}")
+        }
     }
 
     @Test

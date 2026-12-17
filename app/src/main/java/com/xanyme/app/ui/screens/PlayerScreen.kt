@@ -7,6 +7,8 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -94,6 +96,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -131,6 +134,7 @@ import androidx.media3.ui.PlayerView
 import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.ExternalPlayer
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.HistoryEntry
 import com.xanyme.app.data.LibraryEntry
@@ -1487,6 +1491,11 @@ internal object PlayerPrefs {
     const val KEY_BRIGHTNESS = "player_brightness" // -1 system, else 25/50/75/100
     const val KEY_DECODER_SOFTWARE = "player_decoder_software" // Boolean
     const val KEY_BACKGROUND_PLAY = "player_background_play" // Boolean, absent = true (shipped behaviour)
+    // Player choice (external player): "internal" (default) |
+    // "external" | "ask" — Settings writes it, PlayerCore
+    // reads it when an episode opens. The values and the
+    // intent building live in ExternalPlayer (data package).
+    const val KEY_PLAYER_CHOICE = ExternalPlayer.KEY_MODE
     val SUB_DELAY_CHOICES = listOf(0, 500, 1000, 2000)
     val BOOST_CHOICES_MB = listOf(0, 300, 600, 1000)
 
@@ -3514,6 +3523,40 @@ private fun PlayerCore(
     var pendingSeekMs by remember { mutableLongStateOf(0L) }
     var historyLogged by remember { mutableStateOf(false) }
     var watchedMarked by remember { mutableStateOf(false) }
+    // External player: the Settings choice, read once when
+    // this episode's core opens (each episode gets a fresh
+    // core, so "ask" asks every episode and "external"
+    // hands every episode over). The decision flag keeps a
+    // Retry or a return from the other player from asking /
+    // launching again for the SAME episode; the settings
+    // panel's "Open in external player" row stays available
+    // either way.
+    val playerChoice = remember { ExternalPlayer.mode(prefs) }
+    // Saveable: if the process dies while the other player
+    // is in front (a real risk on a 2 GB TV box), the return
+    // must still land — and Stage 2 must not launch the
+    // other player again in a loop.
+    var externalDecisionMade by rememberSaveable {
+        mutableStateOf(false)
+    }
+    var externalAskOpen by rememberSaveable { mutableStateOf(false) }
+    var externalReturnAskOpen by remember { mutableStateOf(false) }
+    var externalMessage by remember { mutableStateOf<String?>(null) }
+    var externalMessagePlaysInternal by remember {
+        mutableStateOf(false)
+    }
+    var externalAwaitingReturn by rememberSaveable {
+        mutableStateOf(false)
+    }
+    // Set by the resolve-stage failover (which runs before
+    // launchExternalPlayer is declared) when the first
+    // source fails and the external choice is still owed;
+    // an effect below performs the launch.
+    var externalLaunchPending by remember { mutableStateOf(false) }
+    var externalLaunchedAtMs by rememberSaveable {
+        mutableLongStateOf(0L)
+    }
+    var externalDroppedHeaders by remember { mutableStateOf(false) }
     // Buffered-ahead position for the seek bar's middle segment
     // (1.15.0, C-B8): the ticker keeps it beside positionMs.
     var bufferedMs by remember { mutableLongStateOf(0L) }
@@ -3917,6 +3960,23 @@ private fun PlayerCore(
             // Explicit branch (was fall-through to EXIT):
             // same as the prompt's own visible Back door.
             onBack()
+            return
+        }
+        // External-player dialogs carry their own BackHandlers
+        // (registered later, so they win); these branches are
+        // the same answers if focus/back routing lands here.
+        if (externalAskOpen) {
+            onBack()
+            return
+        }
+        if (externalReturnAskOpen) {
+            externalReturnAskOpen = false
+            controlsVisible = true
+            return
+        }
+        if (externalMessage != null) {
+            externalMessage = null
+            controlsVisible = true
             return
         }
         if (nextCardVisible) {
@@ -4522,7 +4582,22 @@ private fun PlayerCore(
                 showSourceOffer = false
                 loading = false
                 recordLinkList(next.videos, next.dropped, next.sourceName)
-                prepare(next.videos[0], positionMs, true)
+                // External player choice still owed (the first
+                // source failed at resolve, before any link
+                // existed to hand over): hold paused and owe
+                // the ask/launch, exactly as Stage 2 does.
+                val holdForExternal =
+                    playerChoice != ExternalPlayer.MODE_INTERNAL &&
+                        !externalDecisionMade
+                prepare(next.videos[0], positionMs, !holdForExternal)
+                if (holdForExternal) {
+                    externalDecisionMade = true
+                    if (playerChoice == ExternalPlayer.MODE_ASK) {
+                        externalAskOpen = true
+                    } else {
+                        externalLaunchPending = true
+                    }
+                }
             } else {
                 loading = false
                 streamError = "No other source could play this episode either."
@@ -5441,6 +5516,237 @@ private fun PlayerCore(
         if (dur > 0 && pos.toDouble() / dur.toDouble() >= 0.92) markWatched()
     }
 
+    // ---- External player ----
+    // Hand this episode to another player app and take the
+    // result back. The intent building (headers filtered,
+    // subtitles, resume place, FileProvider grants for
+    // downloads, HLS refusal) lives in ExternalPlayer; here
+    // is only the wiring: launch, return, progress/watched
+    // through the SAME persist()/markWatched() the internal
+    // player uses, so the 92% watched threshold and the
+    // history/library writes are identical on both roads.
+
+    /** Duration as best known right now, for threshold math. */
+    fun externalKnownDurationMs(): Long =
+        durationMs.takeIf { it > 0L }
+            ?: exoPlayer.duration
+                .takeIf { it != C.TIME_UNSET && it > 0L }
+            ?: 0L
+
+    /**
+     * Mark watched from an external finish. With a known
+     * duration the place is saved at the end through
+     * persist() (which marks watched at its threshold and
+     * logs history); without one, markWatched() plus the
+     * history row persist() would have written.
+     */
+    suspend fun markWatchedFromExternal() {
+        val dur = externalKnownDurationMs()
+        if (dur > 0L) {
+            persist(dur, dur)
+        } else {
+            markWatched()
+            val mid = mediaId
+            if (!historyLogged && mid != null) {
+                historyLogged = true
+                db.history().insert(
+                    HistoryEntry(
+                        mediaId = mid, title = title,
+                        coverUrl = coverUrl, episode = episodeNumber
+                    )
+                )
+            }
+        }
+        // Park the internal play head at the end (paused) so
+        // leaving now does not save the old place back over
+        // the finish, and Play does not replay mid-episode.
+        if (dur > 1_000L) {
+            exoPlayer.seekTo(dur - 1_000L)
+            positionMs = dur - 1_000L
+        }
+    }
+
+    /**
+     * The other player came back. A reported place is saved
+     * through persist() (92%+ marks watched, exactly like
+     * watching here) and the internal player is parked
+     * there, paused. A reported finish marks watched. No
+     * usable report after a real watch asks the viewer;
+     * a quick bounce back (chooser cancelled, wrong app)
+     * just says so and keeps the saved place.
+     */
+    fun handleExternalReturn(data: android.content.Intent?) {
+        if (!externalAwaitingReturn) return
+        externalAwaitingReturn = false
+        // The external place supersedes the resume seek
+        // still pending on the internal player (launched
+        // before STATE_READY): without this, ready would
+        // seek back to the old resume point over the
+        // returned place, and dispose would save it back.
+        pendingSeekMs = 0L
+        controlsVisible = true
+        val elapsedMs = android.os.SystemClock.elapsedRealtime() -
+            externalLaunchedAtMs
+        val returned = ExternalPlayer.parseReturned(data)
+        val headerNote = if (externalDroppedHeaders) {
+            " Sign-in headers weren't shared with the other " +
+                "player, so some streams may refuse there."
+        } else {
+            ""
+        }
+        when {
+            returned?.completed == true -> {
+                scope.launch { markWatchedFromExternal() }
+                playerNote =
+                    "Finished in the other player — marked watched."
+            }
+            (returned?.positionMs ?: 0L) > 0L -> {
+                val pos = returned?.positionMs ?: 0L
+                val dur = returned?.durationMs
+                    ?: externalKnownDurationMs()
+                // Park here, paused, at the reported place.
+                // Clamped off the exact end so the internal
+                // player does not trip its ended handling.
+                val parkMs = if (dur > 1_000L) {
+                    pos.coerceAtMost(dur - 1_000L)
+                } else {
+                    pos
+                }
+                exoPlayer.seekTo(parkMs)
+                positionMs = parkMs
+                scope.launch { persist(pos, dur) }
+                playerNote = if (
+                    dur > 0L && pos.toDouble() / dur.toDouble() >= 0.92
+                ) {
+                    "Back from the other player at " +
+                        "${ExternalPlayer.clock(pos)} — marked watched."
+                } else {
+                    "Back from the other player — your place " +
+                        "at ${ExternalPlayer.clock(pos)} is saved. " +
+                        "Press play to continue here.$headerNote"
+                }
+            }
+            returned != null -> {
+                // The other player reported the start (or a
+                // duration only): the saved place stands.
+                playerNote = "The other player reported the " +
+                    "start, so your saved place was kept.$headerNote"
+            }
+            elapsedMs >= 30_000L -> {
+                // Watched a while, but the other player told
+                // Xanyme nothing — ask, never guess.
+                externalReturnAskOpen = true
+            }
+            else -> {
+                playerNote = "Back in Xanyme — press play to " +
+                    "watch here.$headerNote"
+            }
+        }
+    }
+
+    val externalLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        // Result code is deliberately ignored: several
+        // players report CANCELED even after a full watch,
+        // and some report OK with no place. The extras are
+        // the evidence; no extras takes the ask path.
+        handleExternalReturn(result.data)
+    }
+
+    /**
+     * Launch the other player for the current link.
+     * [fromStart] is the episode-open road (Settings choice
+     * external, or "another player" picked in the ask
+     * dialog): the resume place is the saved position the
+     * internal player was about to start from. The panel
+     * row passes false and hands over the live play head.
+     * A blocked handoff (HLS download, non-http link, no
+     * player app) shows a plain message and plays here
+     * instead of leaving a dead paused screen.
+     */
+    fun launchExternalPlayer(fromStart: Boolean) {
+        val link = videos.getOrNull(currentIndex)
+        val wasPlaying = exoPlayer.playWhenReady
+        fun blocked(message: String) {
+            exoPlayer.pause()
+            settingsOpen = false
+            externalMessage = message
+            externalMessagePlaysInternal = fromStart || wasPlaying
+        }
+        if (link == null) {
+            blocked("This episode can't be opened in another player.")
+            return
+        }
+        // Separate-file dub audio cannot ride a plain
+        // ACTION_VIEW: handing over the video alone would
+        // silently play the original audio under a Dub
+        // pick. Say so and play here instead.
+        if (!localMode && audioPick >= 0 &&
+            link.audioUrls.getOrNull(audioPick) != null
+        ) {
+            blocked(
+                "This server's dub audio is a separate file " +
+                    "another player can't be given, so it " +
+                    "will play here in Xanyme."
+            )
+            return
+        }
+        val resumeMs = if (fromStart) {
+            maxOf(pendingSeekMs, startAtMs ?: 0L)
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        }
+        val displayTitle = if (title.isNotBlank()) {
+            "$title — $episodeLabel"
+        } else {
+            episodeLabel
+        }
+        val launch = if (localMode) {
+            ExternalPlayer.localIntent(
+                context, link, displayTitle, resumeMs, prefSubLang
+            )
+        } else {
+            ExternalPlayer.streamIntent(
+                link, displayTitle, resumeMs, prefSubLang
+            )
+        }
+        when (launch) {
+            is ExternalPlayer.Launch.Blocked ->
+                blocked(launch.message)
+            is ExternalPlayer.Launch.Ready -> {
+                externalDroppedHeaders =
+                    launch.droppedSensitiveHeaders
+                externalLaunchedAtMs =
+                    android.os.SystemClock.elapsedRealtime()
+                externalAwaitingReturn = true
+                exoPlayer.pause()
+                settingsOpen = false
+                controlsVisible = true
+                try {
+                    externalLauncher.launch(launch.intent)
+                } catch (t: Throwable) {
+                    externalAwaitingReturn = false
+                    blocked(
+                        "No other video player app found on " +
+                            "this device. It will play here " +
+                            "in Xanyme."
+                    )
+                }
+            }
+        }
+    }
+
+    // Resolve-stage failover owed an external launch (see
+    // tryNextSource): perform it now that the launcher and
+    // the new link set both exist.
+    LaunchedEffect(externalLaunchPending) {
+        if (externalLaunchPending) {
+            externalLaunchPending = false
+            launchExternalPlayer(fromStart = true)
+        }
+    }
+
     // The caller's source name arrives asynchronously (the AniList
     // road learns it when the loader resolves); adopt it until a
     // failover replaces it locally.
@@ -6277,7 +6583,26 @@ private fun PlayerCore(
                     playerNote = it
                 }
             }
-            prepare(vids[0], 0L, true)
+            // External player choice: the internal player is
+            // prepared PAUSED (so duration/place are real and
+            // "play here" is instant), then the episode is
+            // handed over or the ask dialog opens. Internal
+            // choice prepares playing exactly as before. The
+            // decision is once per episode core: a Retry, a
+            // source failover or a return from the other
+            // player never re-asks or re-launches on its own.
+            val holdForExternal =
+                playerChoice != ExternalPlayer.MODE_INTERNAL &&
+                    !externalDecisionMade
+            prepare(vids[0], 0L, !holdForExternal)
+            if (holdForExternal) {
+                externalDecisionMade = true
+                if (playerChoice == ExternalPlayer.MODE_ASK) {
+                    externalAskOpen = true
+                } else {
+                    launchExternalPlayer(fromStart = true)
+                }
+            }
         } catch (e: StageException) {
             // The failure is saved with its full detail (1.1.9) —
             // the view shows the plain reason only.
@@ -6932,28 +7257,14 @@ private fun PlayerCore(
         }
     }
 
-    // External player: hand the stream URL to another app.
-    // Headers cannot ride a plain VIEW intent, so a source that
-    // needs them may refuse there — said plainly, never silent.
+    // External player (settings panel row): hand the current
+    // episode to another app at the live play head — stream
+    // with filtered headers/subtitles, or a direct download
+    // through FileProvider; an HLS download gets the plain
+    // cannot-open message. Same launch/return wiring as the
+    // Settings player choice (launchExternalPlayer above).
     fun openExternalPlayer() {
-        val link = videos.getOrNull(currentIndex)
-        if (link == null || !link.url.startsWith("http")) {
-            playerNote = "This episode can't be opened in another player."
-            return
-        }
-        val intent = android.content.Intent(
-            android.content.Intent.ACTION_VIEW
-        ).apply {
-            setDataAndType(android.net.Uri.parse(link.url), "video/*")
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            context.startActivity(intent)
-            exoPlayer.pause()
-            settingsOpen = false
-        } catch (t: Throwable) {
-            playerNote = "No other video player app found on this device."
-        }
+        launchExternalPlayer(fromStart = false)
     }
 
     // Download this episode through the real engine (AniList
@@ -7120,7 +7431,7 @@ private fun PlayerCore(
     // rides the transitions pack's TvPlayerChrome instead
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
-    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null
+    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalAskOpen && !externalReturnAskOpen && externalMessage == null
     // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this
@@ -7782,6 +8093,106 @@ private fun PlayerCore(
                     }
                 }
             }
+        }
+
+        // External player: ask every time. The internal
+        // player is prepared paused behind this; "Play in
+        // Xanyme" starts it, "Another player" hands the
+        // episode over with subtitles and the saved place.
+        if (externalAskOpen) {
+            ExternalPlayerDialog(
+                isTv = isTv,
+                title = if (title.isNotBlank()) {
+                    "$title — $episodeLabel"
+                } else {
+                    episodeLabel
+                },
+                message = "Where do you want to watch this " +
+                    "episode? Another player is given the " +
+                    "stream, subtitles and your place when it " +
+                    "accepts them.",
+                primaryLabel = "Play in Xanyme",
+                onPrimary = {
+                    externalAskOpen = false
+                    exoPlayer.play()
+                },
+                secondaryLabel = "Another player",
+                onSecondary = {
+                    externalAskOpen = false
+                    launchExternalPlayer(fromStart = true)
+                },
+                onBack = onBack
+            )
+        }
+
+        // External player: came back with no reported place
+        // after a real watch. Ask — never guess watched.
+        if (externalReturnAskOpen) {
+            ExternalPlayerDialog(
+                isTv = isTv,
+                title = if (title.isNotBlank()) {
+                    "$title — $episodeLabel"
+                } else {
+                    episodeLabel
+                },
+                message = "The other player didn't tell " +
+                    "Xanyme where you stopped. Did you finish " +
+                    "this episode?",
+                primaryLabel = "Yes — mark watched",
+                onPrimary = {
+                    externalReturnAskOpen = false
+                    scope.launch { markWatchedFromExternal() }
+                    playerNote = "Marked watched."
+                    controlsVisible = true
+                },
+                secondaryLabel = "Not yet",
+                onSecondary = {
+                    externalReturnAskOpen = false
+                    playerNote = "Your saved place was kept. " +
+                        "Press play to continue here."
+                    controlsVisible = true
+                },
+                onBack = {
+                    externalReturnAskOpen = false
+                    controlsVisible = true
+                }
+            )
+        }
+
+        // External player: the handoff cannot happen (HLS
+        // download, no player app, unshareable file). Plain
+        // message, then play here — never a dead screen.
+        externalMessage?.let { message ->
+            ExternalPlayerDialog(
+                isTv = isTv,
+                title = if (title.isNotBlank()) {
+                    "$title — $episodeLabel"
+                } else {
+                    episodeLabel
+                },
+                message = message,
+                primaryLabel = if (externalMessagePlaysInternal) {
+                    "Play in Xanyme"
+                } else {
+                    "OK"
+                },
+                onPrimary = {
+                    externalMessage = null
+                    controlsVisible = true
+                    if (externalMessagePlaysInternal) {
+                        exoPlayer.play()
+                    }
+                },
+                secondaryLabel = null,
+                onSecondary = null,
+                onBack = {
+                    externalMessage = null
+                    controlsVisible = true
+                    if (externalMessagePlaysInternal) {
+                        exoPlayer.play()
+                    }
+                }
+            )
         }
 
         // Prev/Next live IN the phone bottom bar now
@@ -8660,11 +9071,13 @@ private fun PlayerCore(
                     } else {
                         null
                     },
-                    onExternalPlayer = if (localMode) {
-                        null
-                    } else {
-                        { openExternalPlayer() }
-                    },
+                    // Always offered: streams hand over with
+                    // headers/subtitles, direct downloads
+                    // through FileProvider, and an HLS
+                    // download answers with the plain
+                    // cannot-open message instead of a
+                    // missing row.
+                    onExternalPlayer = { openExternalPlayer() },
                     onEpisodeList = if (episodeNumbers.isNotEmpty() && onSelectEpisode != null) {
                         {
                             settingsOpen = false
@@ -9066,6 +9479,116 @@ private fun PlayerCore(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = lightsAlpha))
             )
+        }
+    }
+}
+
+/**
+ * External-player dialog (ask every time / did you finish /
+ * cannot hand off): the resume prompt's overlay shape — dim
+ * full screen, episode title, plain message, big focusable
+ * choices, primary takes first focus on TV. Back answers
+ * [onBack], same as the visible Back door.
+ */
+@Composable
+private fun ExternalPlayerDialog(
+    isTv: Boolean,
+    title: String,
+    message: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String?,
+    onSecondary: (() -> Unit)?,
+    onBack: () -> Unit
+) {
+    BackHandler { onBack() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.78f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(32.dp)
+        ) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = androidx.compose.ui.text.font
+                    .FontWeight.Medium
+            )
+            Text(
+                message,
+                color = Color(0xFFCCCCCC),
+                fontSize = 16.sp,
+                modifier = Modifier.padding(top = 8.dp, bottom = 24.dp)
+            )
+            Button(
+                onClick = onPrimary,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor =
+                        MaterialTheme.colorScheme.primary,
+                    contentColor =
+                        MaterialTheme.colorScheme.onPrimary
+                ),
+                shape = androidx.compose.foundation.shape
+                    .RoundedCornerShape(28.dp),
+                modifier = Modifier
+                    .height(56.dp)
+                    .then(
+                        if (isTv) {
+                            Modifier.tvClaimFocusUntilDelivered(true)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .tvFocus(
+                        isTv,
+                        androidx.compose.foundation.shape
+                            .RoundedCornerShape(28.dp),
+                        focusedScale = 1.05f,
+                        ringColor =
+                            MaterialTheme.colorScheme.onPrimary
+                    )
+            ) {
+                Text(
+                    primaryLabel,
+                    fontSize = 18.sp,
+                    fontWeight = androidx.compose.ui.text.font
+                        .FontWeight.Bold
+                )
+            }
+            if (secondaryLabel != null && onSecondary != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onSecondary,
+                    shape = androidx.compose.foundation.shape
+                        .RoundedCornerShape(28.dp),
+                    modifier = Modifier
+                        .height(56.dp)
+                        .tvFocus(
+                            isTv,
+                            androidx.compose.foundation.shape
+                                .RoundedCornerShape(28.dp),
+                            focusedScale = 1.05f
+                        )
+                ) {
+                    Text(
+                        secondaryLabel,
+                        fontSize = 18.sp,
+                        color = Color.White
+                    )
+                }
+            }
+            TextButton(onClick = onBack) {
+                Text(
+                    "Back",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 16.sp
+                )
+            }
         }
     }
 }

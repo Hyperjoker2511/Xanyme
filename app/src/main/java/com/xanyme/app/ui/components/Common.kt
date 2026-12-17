@@ -1211,25 +1211,78 @@ class FocusGate {
 
     /**
      * The one synchronous focus request: false (never a
-     * throw) while unattached; otherwise the request is
-     * issued and any framework refusal is swallowed into
-     * the return value.
+     * throw) while unattached; otherwise the framework's
+     * OWN answer is the return value. requestFocus()
+     * returns whether focus was granted — that Boolean
+     * used to be discarded (runCatching.isSuccess), so a
+     * REFUSED request on an attached-but-unlandable node
+     * (canFocus off, a Cancel link, a clipped/disabled
+     * stop) read as success everywhere: claims settled
+     * "delivered" with focus nowhere, and the nav ladder
+     * never fell through to its next rung. A throw is
+     * still swallowed into false.
      */
     fun tryRequestFocus(): Boolean {
         if (!isAttached) return false
-        return runCatching { requester.requestFocus() }.isSuccess
+        return runCatching { requester.requestFocus() }
+            .getOrDefault(false)
     }
 
     /**
      * The one legal claim (the 1.17.5 discipline, on the
      * counted gate): wait for the target's own attachment,
-     * then request. Returns true when the request was
-     * issued; false when the target never attached within
-     * [timeoutMs] — the caller decides whether that
-     * deserves a Diagnostics note.
+     * then request UNTIL THE LANDING IS OBSERVED — the
+     * gate's own focused flag, never the request's say-so.
+     * A refused request (tryRequestFocus false) or an
+     * issued one that never lands gets the same bounded
+     * recovery claimNewPlacement carries: at most
+     * [MAX_CLAIM_ATTEMPTS] requests, each observed for
+     * 150 ms, all inside [timeoutMs]. Returns true only
+     * when focus was observed on this gate; false when
+     * the target never attached, or attached but never
+     * took focus — the caller decides whether that
+     * deserves a Diagnostics note or a fallthrough.
      */
-    suspend fun claim(timeoutMs: Long = 10_000L): Boolean =
-        awaitAttached(timeoutMs) && tryRequestFocus()
+    suspend fun claim(timeoutMs: Long = 10_000L): Boolean {
+        if (focusedFlow.value) return true
+        val deadlineNanos =
+            System.nanoTime() + timeoutMs * 1_000_000L
+        fun remainingMs(): Long =
+            ((deadlineNanos - System.nanoTime()) / 1_000_000L)
+                .coerceAtLeast(0L)
+        if (!isAttached) {
+            if (!awaitAttached(remainingMs())) return false
+            if (focusedFlow.value) return true
+        }
+        repeat(MAX_CLAIM_ATTEMPTS) { attempt ->
+            if (focusedFlow.value) return true
+            if (remainingMs() <= 0L) return focusedFlow.value
+            if (!isAttached) {
+                // Detached between attempts (placement
+                // swap): wait for the next placement,
+                // bounded by what is left of the claim.
+                if (!awaitAttached(remainingMs())) {
+                    return focusedFlow.value
+                }
+            }
+            // Issue, then OBSERVE — regardless of the
+            // Boolean: a false can still land async (the
+            // search redirecting into a child), and a true
+            // is only believed once this gate reports it.
+            tryRequestFocus()
+            val landed = withTimeoutOrNull(
+                minOf(150L, remainingMs())
+            ) {
+                focusedFlow.first { it }
+                true
+            } ?: false
+            if (landed || focusedFlow.value) return true
+            if (attempt < MAX_CLAIM_ATTEMPTS - 1) {
+                delay(minOf(60L, remainingMs()))
+            }
+        }
+        return focusedFlow.value
+    }
 
     /**
      * Claim this gate (1.22.9, replacing the 1.22.5
@@ -1283,13 +1336,15 @@ class FocusGate {
                 } ?: false
                 if (!arrived) return focusedFlow.value
             }
-            if (tryRequestFocus()) {
-                val landed = withTimeoutOrNull(150L) {
-                    focusedFlow.first { it }
-                    true
-                } ?: false
-                if (landed || focusedFlow.value) return true
-            }
+            // Observe regardless of the Boolean (see
+            // claim): false can land async, true is only
+            // believed once this gate reports focus.
+            tryRequestFocus()
+            val landed = withTimeoutOrNull(150L) {
+                focusedFlow.first { it }
+                true
+            } ?: false
+            if (landed || focusedFlow.value) return true
             if (attempt < MAX_CLAIM_ATTEMPTS - 1) delay(60L)
         }
         return focusedFlow.value

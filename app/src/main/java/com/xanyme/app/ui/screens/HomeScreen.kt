@@ -564,6 +564,40 @@ fun HomeScreen(
     val tv = isTv || remember {
         context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
     }
+    // Wanted rows first (phone frame-0 fix): the initial
+    // loading/error below must know whether the cache is
+    // FRESH for the rows actually wanted, before the
+    // first frame paints. Hidden rows do not load
+    // (Appearance audit): the load set is the visible
+    // rows, plus trending+airing while the hero is on
+    // (the hero is built from them). Read in composition,
+    // so a Settings toggle recomposes Home and re-keys
+    // the load effect below.
+    val wantedRows: Set<String> = run {
+        val store = com.xanyme.app.ui.theme.AppearanceStore
+        val keys = listOf(
+            "trending", "airing", "season",
+            HomeLoads.KEY_UPCOMING, HomeLoads.KEY_RECOMMEND
+        ) + HOME_GENRES.map { HomeLoads.genreRowKey(it) }
+        val visible = keys.filter { store.homeRowVisible(it) }.toMutableSet()
+        if (store.heroEnabled) {
+            visible += "trending"
+            visible += "airing"
+        }
+        visible
+    }
+    // Frame-0 fresh snapshot (phone): a fresh cache
+    // paints its rows (or its settled error) at once; a
+    // stale/absent cache paints the loading skeleton at
+    // once. Before, initial loading/error ignored
+    // freshness — a stale all-empty cache showed
+    // "Couldn't load / Retry" for a frame, then the load
+    // effect flipped to loading (owner flicker), and
+    // stale rows painted then vanished into the skeleton.
+    // TV keeps its shipped initial values exactly.
+    val homeCacheFreshAtEntry = remember {
+        !tv && HomeStateCache.fresh(wantedRows)
+    }
     // 1.17.9: every list initialises from HomeStateCache —
     // on a return visit the rows are on screen from the
     // first frame, exactly as they were left (see the
@@ -589,9 +623,22 @@ fun HomeScreen(
     // (1.14.0): TvHomeScreen needs it to tell a still-loading
     // CW row (skeleton) from a genuinely empty one.
     var cwLoaded by remember { mutableStateOf(HomeStateCache.cwLoaded) }
-    var loading by remember { mutableStateOf(!HomeStateCache.primariesLoaded) }
+    var loading by remember {
+        mutableStateOf(
+            if (tv) !HomeStateCache.primariesLoaded
+            else !homeCacheFreshAtEntry
+        )
+    }
     var error by remember {
-        mutableStateOf(HomeStateCache.primariesLoaded && HomeStateCache.allPrimaryEmpty)
+        mutableStateOf(
+            if (tv) {
+                HomeStateCache.primariesLoaded &&
+                    HomeStateCache.allPrimaryEmpty
+            } else {
+                homeCacheFreshAtEntry &&
+                    HomeStateCache.allPrimaryEmpty
+            }
+        )
     }
     // Bumped by the error retry so the load effect actually reloads.
     var reloadKey by remember { mutableStateOf(0) }
@@ -641,24 +688,6 @@ fun HomeScreen(
     // on landing, so the screen settles early and the work
     // (and the image burst) spreads out. The error flag
     // keeps its meaning: all three primaries empty.
-    // Hidden rows do not load (Appearance audit): the load
-    // set is the visible rows, plus trending+airing while
-    // the hero is on (the hero is built from them). Read in
-    // composition, so a Settings toggle recomposes Home and
-    // re-keys the load effect below.
-    val wantedRows: Set<String> = run {
-        val store = com.xanyme.app.ui.theme.AppearanceStore
-        val keys = listOf(
-            "trending", "airing", "season",
-            HomeLoads.KEY_UPCOMING, HomeLoads.KEY_RECOMMEND
-        ) + HOME_GENRES.map { HomeLoads.genreRowKey(it) }
-        val visible = keys.filter { store.homeRowVisible(it) }.toMutableSet()
-        if (store.heroEnabled) {
-            visible += "trending"
-            visible += "airing"
-        }
-        visible
-    }
     val wantedKey = wantedRows.sorted().joinToString(",")
     // Continue Watching loads only while its row shows
     // (appearance review P1): the hero used to keep the
