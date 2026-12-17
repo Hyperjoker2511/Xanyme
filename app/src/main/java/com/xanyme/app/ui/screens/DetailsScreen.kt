@@ -1724,7 +1724,7 @@ fun DetailsScreen(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(du(12f)))
+                        Spacer(modifier = Modifier.height(du(8f)))
                         // ---- Actions: THREE only ----
                         Row(
                             modifier = Modifier.fillMaxWidth(),
