@@ -655,6 +655,10 @@ fun prefetchPosterArt(
         // slot at once (the row left composition; its
         // warm-up no longer earns bandwidth).
         disposables += object : coil.request.Disposable {
+            override val job:
+                kotlinx.coroutines.Deferred<coil.request.ImageResult>
+                get() = inner.job
+
             override val isDisposed: Boolean
                 get() = inner.isDisposed
 

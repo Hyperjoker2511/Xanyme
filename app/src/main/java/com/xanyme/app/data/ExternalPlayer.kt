@@ -209,7 +209,7 @@ object ExternalPlayer {
         // loopback proxy — the direct handoff is the known
         // black-cone shape (VLC ignores the MX headers
         // extra, credential headers never ride the intent,
-        // path-only typing called a playlist video/*).
+        // path-only typing called a playlist video-wildcard).
         // Preflight proves the upstream answers OUR fetch
         // (all headers applied) before anyone is handed a
         // screen; if it does not, refuse plainly and play
@@ -446,7 +446,7 @@ object ExternalPlayer {
      * installed (the manifest now declares the video
      * VIEW queries this reads).
      *
-     * Ladder: exact type -> video/* -> untyped data
+     * Ladder: exact type -> video wildcard -> untyped data
      * (content grants only; untyped http/https would
      * match browsers). The
      * first rung with a real handler (never Xanyme itself)
@@ -858,7 +858,7 @@ object ExternalPlayer {
      * MIME for a stream URL (row 191): [StreamTyping] first
      * — it reads the format declared in the QUERY too
      * (`?t.m3u8`, the MKissa/ReANIME shape the old
-     * path-only guess typed `video/*`, one leg of the VLC
+     * path-only guess typed video-wildcard, one leg of the VLC
      * black cone) — then the path extension.
      */
     internal fun mimeForStream(url: String): String =

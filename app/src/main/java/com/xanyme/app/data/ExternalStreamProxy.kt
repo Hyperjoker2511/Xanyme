@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
  * Why the direct handoff goes black on those streams, all
  * three legs at once:
  *  1. The HLS marker lives only in the QUERY (`?t.m3u8`),
- *     so the old path-only MIME guess handed VLC `video/*`
+ *     so the old path-only MIME guess handed VLC a video wildcard
  *     for a playlist. (ExternalPlayer now reuses
  *     [StreamTyping], which reads the query too.)
  *  2. The hoster refuses without the source's Referer /
