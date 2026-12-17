@@ -6920,6 +6920,27 @@ private fun PlayerCore(
             ?: 0L
 
     /**
+     * Park the internal player paused at [ms] after an
+     * external handoff. The internal player was STOPPED for
+     * the handoff (row 184: pause kept it buffering behind
+     * VLC), and a stopped player ignores seek/play — so the
+     * current link is re-prepared at the place, paused.
+     * Without a stop this is the plain seek it always was.
+     */
+    fun parkInternalAt(ms: Long) {
+        positionMs = ms
+        if (externalStoppedInternal) {
+            externalStoppedInternal = false
+            val link = videos.getOrNull(currentIndex)
+            if (link != null) {
+                prepare(link, ms.coerceAtLeast(0L), play = false)
+                return
+            }
+        }
+        exoPlayer.seekTo(ms)
+    }
+
+    /**
      * Mark watched from an external finish. With a known
      * duration the place is saved at the end through
      * persist() (which marks watched at its threshold and
@@ -6951,27 +6972,6 @@ private fun PlayerCore(
         } else if (externalStoppedInternal) {
             parkInternalAt(positionMs.coerceAtLeast(0L))
         }
-    }
-
-    /**
-     * Park the internal player paused at [ms] after an
-     * external handoff. The internal player was STOPPED for
-     * the handoff (row 184: pause kept it buffering behind
-     * VLC), and a stopped player ignores seek/play — so the
-     * current link is re-prepared at the place, paused.
-     * Without a stop this is the plain seek it always was.
-     */
-    fun parkInternalAt(ms: Long) {
-        positionMs = ms
-        if (externalStoppedInternal) {
-            externalStoppedInternal = false
-            val link = videos.getOrNull(currentIndex)
-            if (link != null) {
-                prepare(link, ms.coerceAtLeast(0L), play = false)
-                return
-            }
-        }
-        exoPlayer.seekTo(ms)
     }
 
     /**
