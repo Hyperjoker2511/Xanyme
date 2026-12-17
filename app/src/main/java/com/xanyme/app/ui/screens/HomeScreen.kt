@@ -1265,11 +1265,11 @@ internal object TvHomeSpec {
     /** Hero buttons (mockup: ~76px tall = du(38), text
      *  30px = su(15), radius 16px = du(8), gap 20px =
      *  du(10), side padding 40px = du(20)). */
-    const val HERO_BTN_H = 38f
+    const val HERO_BTN_H = 34f
     const val HERO_BTN_GAP = 10f
-    const val HERO_BTN_RADIUS = 8f
-    const val PLAY_PAD_H = 20f
-    const val OTHER_PAD_H = 20f
+    const val HERO_BTN_RADIUS = 17f
+    const val PLAY_PAD_H = 16f
+    const val OTHER_PAD_H = 16f
     /** Prev/Next round glass buttons + dots (mockup:
      *  rounds 62px = du(31); dots 11px = du(5.5), the
      *  active dot a 34px = du(17) pill; cluster gap 22px
@@ -3550,7 +3550,7 @@ private fun TvHeroButton(
                     Modifier.border(1.dp, TvColors.Text.copy(alpha = 0.28f), shape)
                 }
             )
-            .tvBoxFocus()
+            .tvBoxFocus(shape, focusedScale = 1.14f)
             .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
             .focusLink(
                 upTarget = upTarget,
@@ -3577,14 +3577,14 @@ private fun TvHeroButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (primary) onAccentColor else TvColors.Text,
-                modifier = Modifier.size(du(19f))
+                modifier = Modifier.size(du(17f))
             )
             Text(
                 text = label,
                 color = if (primary) onAccentColor else TvColors.Text,
                 // The mockup's buttons all speak at 30px =
                 // su(15); Play is bold, the ghosts semibold.
-                fontSize = su(15f),
+                fontSize = su(14f),
                 fontWeight = if (primary) FontWeight.W700 else FontWeight.W600,
                 maxLines = 1
             )
@@ -5109,7 +5109,7 @@ fun HeroBanner(
                 val heroAccent = com.xanyme.app.ui.theme
                     .heroAccentColor(media.coverImage?.color)
                 Box(
-                    modifier = Modifier.weight(1.25f).height(54.dp)
+                    modifier = Modifier.weight(1.25f).height(46.dp)
                         .clip(RoundedCornerShape(50))
                         .background(heroAccent)
                         .clickable { onPlay() },
@@ -5117,31 +5117,31 @@ fun HeroBanner(
                 ) {
                     Text("▶  Play",
                         color = com.xanyme.app.ui.theme.onColorFor(heroAccent),
-                        fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, softWrap = false)
                 }
                 if (onToggleList != null) {
                     Box(
-                        modifier = Modifier.weight(1f).height(54.dp)
+                        modifier = Modifier.weight(1f).height(46.dp)
                             .clip(RoundedCornerShape(50))
                             .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                             .clickable { onToggleList() },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(if (inList) "✓ My List" else "+ My List",
-                            color = com.xanyme.app.ui.components.Pack.Text, fontSize = 14.5.sp,
+                            color = com.xanyme.app.ui.components.Pack.Text, fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1, softWrap = false)
                     }
                 }
                 Box(
-                    modifier = Modifier.weight(1f).height(54.dp)
+                    modifier = Modifier.weight(1f).height(46.dp)
                         .clip(RoundedCornerShape(50))
                         .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                         .clickable { onMoreInfo() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("More Info", color = com.xanyme.app.ui.components.Pack.Text, fontSize = 14.5.sp,
+                    Text("More Info", color = com.xanyme.app.ui.components.Pack.Text, fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1, softWrap = false)
                 }

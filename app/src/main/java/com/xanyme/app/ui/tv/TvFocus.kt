@@ -271,11 +271,12 @@ fun Modifier.tvBoxFocus(
     // white 8% fill on a white button washed its text out
     // and hid focus entirely (owner TV photo).
     focusedBorder: Color = TvColors.FocusRing,
-    focusedFill: Color = TvColors.FocusRing.copy(alpha = 0.08f)
+    focusedFill: Color = TvColors.FocusRing.copy(alpha = 0.08f),
+    focusedScale: Float = 1.08f
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
-        targetValue = if (focused) 1.08f else 1f,
+        targetValue = if (focused) focusedScale else 1f,
         animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvBoxScale"
     )
