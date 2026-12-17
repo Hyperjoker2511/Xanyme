@@ -1839,6 +1839,106 @@ internal fun subtitleMime(url: String): String {
  * recognisable in the head that was read; the caller must
  * not invent a format from that.
  */
+/** Head of one subtitle file (first 8 KB), with the
+ *  link's headers carried exactly as playback carries
+ *  them. Local files read from disk. Null on any fetch
+ *  failure — that proves nothing about the file. */
+internal fun fetchSubtitleHead(
+    subUrl: String,
+    headers: Map<String, String>
+): Triple<String, Int, String?>? {
+    if (subUrl.startsWith("file:", ignoreCase = true)) {
+        val path = Uri.parse(subUrl).path ?: return null
+        val file = java.io.File(path)
+        if (!file.isFile) return Triple("", 404, null)
+        val bytes = file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            var read = 0
+            while (read < buffer.size) {
+                val n = input.read(
+                    buffer, read, buffer.size - read
+                )
+                if (n <= 0) break
+                read += n
+            }
+            buffer.copyOf(read)
+        }
+        return Triple(
+            String(bytes, Charsets.UTF_8), 200, null
+        )
+    }
+    if (!subUrl.startsWith("http://", ignoreCase = true) &&
+        !subUrl.startsWith("https://", ignoreCase = true)
+    ) {
+        return null
+    }
+    val client = eu.kanade.tachiyomi.network.NetworkHelper
+        .get().client.newBuilder()
+        .connectTimeout(
+            8, java.util.concurrent.TimeUnit.SECONDS
+        )
+        .readTimeout(
+            8, java.util.concurrent.TimeUnit.SECONDS
+        )
+        .build()
+    fun request(withRange: Boolean): Triple<String, Int, String?> {
+        val builder = okhttp3.Request.Builder().url(subUrl)
+        headers.forEach { (name, value) ->
+            if (!name.equals("Host", ignoreCase = true) &&
+                !name.equals(
+                    "Content-Length", ignoreCase = true
+                ) &&
+                !name.equals("Connection", ignoreCase = true)
+            ) {
+                runCatching { builder.header(name, value) }
+            }
+        }
+        builder.header(
+            "Accept",
+            "text/vtt, application/x-subrip, text/plain, */*"
+        )
+        if (withRange) {
+            builder.header("Range", "bytes=0-8191")
+        }
+        return client.newCall(builder.build()).execute()
+            .use { response ->
+                val body = response.body
+                val head = if (body == null) {
+                    ""
+                } else {
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(8192)
+                        var read = 0
+                        while (read < buffer.size) {
+                            val n = input.read(
+                                buffer, read,
+                                buffer.size - read
+                            )
+                            if (n <= 0) break
+                            read += n
+                        }
+                        String(
+                            buffer.copyOf(read),
+                            Charsets.UTF_8
+                        )
+                    }
+                }
+                Triple(
+                    head, response.code,
+                    response.header("Content-Type")
+                )
+            }
+    }
+    val first = request(withRange = true)
+    // A server that refuses ranges still gets one plain
+    // chance before any verdict is read from it.
+    return if (first.second == 416) {
+        request(withRange = false)
+    } else {
+        first
+    }
+}
+
 internal fun sniffSubtitleMime(
     contentHead: String,
     contentType: String? = null
@@ -6329,105 +6429,6 @@ private fun PlayerCore(
         }
     }
 
-    /** Head of one subtitle file (first 8 KB), with the
-     *  link's headers carried exactly as playback carries
-     *  them. Local files read from disk. Null on any fetch
-     *  failure — that proves nothing about the file. */
-    fun fetchSubtitleHead(
-        subUrl: String,
-        headers: Map<String, String>
-    ): Triple<String, Int, String?>? {
-        if (subUrl.startsWith("file:", ignoreCase = true)) {
-            val path = Uri.parse(subUrl).path ?: return null
-            val file = java.io.File(path)
-            if (!file.isFile) return Triple("", 404, null)
-            val bytes = file.inputStream().use { input ->
-                val buffer = ByteArray(8192)
-                var read = 0
-                while (read < buffer.size) {
-                    val n = input.read(
-                        buffer, read, buffer.size - read
-                    )
-                    if (n <= 0) break
-                    read += n
-                }
-                buffer.copyOf(read)
-            }
-            return Triple(
-                String(bytes, Charsets.UTF_8), 200, null
-            )
-        }
-        if (!subUrl.startsWith("http://", ignoreCase = true) &&
-            !subUrl.startsWith("https://", ignoreCase = true)
-        ) {
-            return null
-        }
-        val client = eu.kanade.tachiyomi.network.NetworkHelper
-            .get().client.newBuilder()
-            .connectTimeout(
-                8, java.util.concurrent.TimeUnit.SECONDS
-            )
-            .readTimeout(
-                8, java.util.concurrent.TimeUnit.SECONDS
-            )
-            .build()
-        fun request(withRange: Boolean): Triple<String, Int, String?> {
-            val builder = okhttp3.Request.Builder().url(subUrl)
-            headers.forEach { (name, value) ->
-                if (!name.equals("Host", ignoreCase = true) &&
-                    !name.equals(
-                        "Content-Length", ignoreCase = true
-                    ) &&
-                    !name.equals("Connection", ignoreCase = true)
-                ) {
-                    runCatching { builder.header(name, value) }
-                }
-            }
-            builder.header(
-                "Accept",
-                "text/vtt, application/x-subrip, text/plain, */*"
-            )
-            if (withRange) {
-                builder.header("Range", "bytes=0-8191")
-            }
-            return client.newCall(builder.build()).execute()
-                .use { response ->
-                    val body = response.body
-                    val head = if (body == null) {
-                        ""
-                    } else {
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(8192)
-                            var read = 0
-                            while (read < buffer.size) {
-                                val n = input.read(
-                                    buffer, read,
-                                    buffer.size - read
-                                )
-                                if (n <= 0) break
-                                read += n
-                            }
-                            String(
-                                buffer.copyOf(read),
-                                Charsets.UTF_8
-                            )
-                        }
-                    }
-                    Triple(
-                        head, response.code,
-                        response.header("Content-Type")
-                    )
-                }
-        }
-        val first = request(withRange = true)
-        // A server that refuses ranges still gets one plain
-        // chance before any verdict is read from it.
-        return if (first.second == 416) {
-            request(withRange = false)
-        } else {
-            first
-        }
-    }
 
     /**
      * Cue heal (1.22.15, row 128; reviewer P1-2), checked
