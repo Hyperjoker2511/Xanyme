@@ -354,8 +354,9 @@ private fun SourcesScreenBody(
     // 1.22.24: Manage is full-screen over the installed
     // tab (no rail, no shell inset) — it owns SafeMargins.
     val inTvShell = isTv &&
-        LocalTvShellFocus.current?.currentRoute in
-            com.xanyme.app.ui.tv.TV_TAB_ROUTES
+        (LocalTvShellFocus.current?.currentRoute
+            ?.let { it in com.xanyme.app.ui.tv.TV_TAB_ROUTES }
+            ?: false)
     val sidePad = if (inTvShell) {
         0.dp
     } else {
