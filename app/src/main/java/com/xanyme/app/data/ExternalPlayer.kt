@@ -455,7 +455,7 @@ object ExternalPlayer {
      * MIME rungs for one handoff, most specific first:
      * exact type, its known spelling variants (HLS has two
      * spellings in the wild, Matroska/MP4 likewise — VLC
-     * declares the application/* forms), then video/*,
+     * declares the application/-wildcard forms), then video/-wildcard,
      * then untyped for content grants only (untyped
      * http/https would match browsers).
      */
@@ -580,7 +580,7 @@ object ExternalPlayer {
      * the one retry if an explicit TV launch is refused.
      * The chooser rides the rung with the MOST handlers, so
      * a lone exact-type handler cannot hide the real
-     * players that only declare video/*. Null = no handler
+     * players that only declare video/-wildcard. Null = no handler
      * on any rung — a real failure, plainly reported.
      */
     fun launchableIntent(
@@ -633,7 +633,7 @@ object ExternalPlayer {
      *  with no player gets the plain message without a
      *  teardown/re-prepare cycle. Probes every scheme/MIME
      *  shape a handoff can take — the old https+content
-     *  video/* pair false-negatived players that only
+     *  video/-wildcard pair false-negatived players that only
      *  declare HLS types or the file scheme, and the
      *  viewer got "no player found" with VLC installed. */
     fun hasAnyVideoPlayer(context: Context): Boolean {
