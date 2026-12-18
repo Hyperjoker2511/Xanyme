@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -77,7 +76,9 @@ import kotlinx.coroutines.withContext
  * OWN page (its popular/latest lists and its own search).
  *
  * Install / update and the repos stay on the management screen
- * (the big Manage Sources option at the top, 1.22.24). UNINSTALL also lives
+ * (the Manage sources card at the BOTTOM of this page — the
+ * previous design the owner restored 2026-12-18; the 1.22.24
+ * huge primary card at the top is gone). UNINSTALL also lives
  * HERE: the original split stranded it — this page listed every
  * installed source with no remove action anywhere (the owner's
  * "Can't uninstall" standing on this very list), and the one
@@ -98,8 +99,9 @@ import kotlinx.coroutines.withContext
  * [ExtensionGroup.uninstallTarget]). The rows now follow the
  * management row's proven structure instead: no clickable
  * container, the content is its own stop (browse / fold), and
- * Uninstall is a real button beside it — always visible, its
- * own focus stop, reached by pressing Right. The remote Menu
+ * Uninstall is a real button below it, right-aligned —
+ * always visible, its own focus stop, reached by pressing
+ * Down. The remote Menu
  * key still opens the same confirmation on remotes that have
  * the key, as a courtesy; nothing depends on it. Removal runs
  * through the management screen's own routine
@@ -429,55 +431,6 @@ fun InstalledSourcesScreen(
                 }
             }
         }
-        // Manage Sources (1.22.24, owner design): this page
-        // shows ONLY installed sources; browsing repos,
-        // installing/updating and Add Repo live behind this
-        // one big, plainly labelled option at the TOP (it
-        // used to sit at the very bottom, past every row).
-        item {
-            val reporter = LocalTvFocusReporter.current
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 8.dp)
-                    .focusGate(manageGate)
-                    .onFocusChanged { state ->
-                        if (state.isFocused) reporter?.invoke(manageGate)
-                    }
-                    .tvRowFocus(isTv, RoundedCornerShape(24.dp))
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(MaterialTheme.colorScheme.primary)
-                    .clickable { onManageSources() }
-                    .padding(
-                        horizontal = if (isTv) 18.dp else ad.dp(18f),
-                        vertical = if (isTv) 12.dp else ad.dp(12f)
-                    ),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "Manage Sources",
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        fontSize = if (isTv) 19.sp else ad.sp(19f),
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        "Browse source lists, install or update sources, add a repo link",
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
-                        fontSize = if (isTv) 14.sp else ad.sp(14f),
-                        modifier = Modifier.padding(top = 3.dp)
-                    )
-                }
-                Text(
-                    "Open \u203a",
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
         // Pull-to-refresh status (1.22.8, row 79), phone
         // only: the gesture's own hint until first pulled,
         // then checking / updates / up to date / failed —
@@ -497,7 +450,7 @@ fun InstalledSourcesScreen(
             item {
                 Column(modifier = Modifier.padding(top = 24.dp)) {
                     Text(
-                        "No sources are installed yet. Sources are where the anime comes from — open Manage Sources above and install one to start watching.",
+                        "No sources are installed yet. Sources are where the anime comes from — open Manage sources below and install one to start watching.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp
                     )
@@ -526,12 +479,12 @@ fun InstalledSourcesScreen(
                 val healthColor: Color
                 if (single != null) {
                     val (source, row) = single
-                    subLine = "${languageName(row?.language ?: source.lang)}  •  v${row?.version ?: "?"}"
+                    subLine = "${languageName(row?.language ?: source.lang)}  \u00b7  v${row?.version ?: "?"}"
                     val h = sectionHealth(source)
                     healthText = h.first
                     healthColor = h.second
                 } else {
-                    subLine = "v${firstRow?.version ?: "?"}  •  ${group.sections.size} sections"
+                    subLine = "v${firstRow?.version ?: "?"}  \u00b7  ${group.sections.size} sections"
                     var working = 0
                     var failed = 0
                     for ((s, _) in group.sections) {
@@ -632,7 +585,7 @@ fun InstalledSourcesScreen(
                             row?.repoUrl, group.pkg
                         ),
                         title = if (sectionName == group.name) langName
-                        else "$sectionName  •  $langName",
+                        else "$sectionName  \u00b7  $langName",
                         healthText = healthText,
                         healthColor = healthColor,
                         isTv = isTv,
@@ -645,21 +598,100 @@ fun InstalledSourcesScreen(
                 }
             }
         }
+        // The management door (previous design restored,
+        // owner 2026-12-18): install/update/remove + repos,
+        // a dark card at the very BOTTOM, past every installed
+        // row — never a huge primary card at the top. Its box
+        // shares the rows' card line (sidePad both sides) and
+        // "Open \u203a" sits on the same trailing line as
+        // Browse \u203a / Uninstall (card right edge - 12dp).
+        // TV D-pad order is the list order: rows first, this
+        // card last.
+        item {
+            val reporter = LocalTvFocusReporter.current
+            Column(
+                modifier = Modifier.padding(
+                    top = if (isTv) 28.dp else ad.dp(28f),
+                    bottom = if (isTv) 24.dp else ad.dp(24f)
+                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(com.xanyme.app.ui.theme.DividerDark)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (isTv) 16.dp else ad.dp(16f))
+                        .focusGate(manageGate)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                reporter?.invoke(manageGate)
+                            }
+                        }
+                        .tvRowFocus(isTv, RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(manageCardColor(false))
+                        .clickable { onManageSources() }
+                        .padding(if (isTv) 12.dp else ad.dp(12f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f)
+                            .padding(
+                                end = if (isTv) 12.dp else ad.dp(12f)
+                            )
+                    ) {
+                        Text(
+                            "Manage sources",
+                            color = MaterialTheme.colorScheme
+                                .onBackground,
+                            fontSize = if (isTv) 17.sp else ad.sp(17f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Install, update or remove sources, and browse the source lists",
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            fontSize = if (isTv) 14.sp else ad.sp(14f),
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Text(
+                        "Open \u203a",
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        fontSize = if (isTv) 15.sp else ad.sp(15f),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
     }
     } // PhonePullToRefresh
     }
     // TV tab door (1.22.24): page host owns entry/return
     // focus like every tab page — entry lands on the first
-    // installed source (Manage Sources when none), Left
+    // installed source (Manage sources when none), Left
     // exits to the rail Sources door, Right returns to the
     // same row, Back goes Home (shell) / pops (own handler).
     if (isTv && shellFocus != null) {
         TvPageFocusHost(
             route = "installed",
             coordinator = shellFocus,
+            // Entry lands on the first installed row (Manage
+            // sources when none — then it sits right under the
+            // header and is composed). The fallback anchor must
+            // be ALWAYS composed: Manage now lives at the list
+            // bottom and may be off-screen/uncomposed, so the
+            // header's Check all anchors instead.
             preferredTargetGate = groups.firstOrNull()
                 ?.let { neighbourFocus.gateFor(it.key) } ?: manageGate,
-            fallbackAnchorGate = if (groups.isEmpty()) checkGate else manageGate,
+            fallbackAnchorGate = checkGate,
             modifier = Modifier.fillMaxSize()
         ) { _ -> installedBody() }
     } else {
@@ -808,28 +840,43 @@ internal fun InstalledEntryRow(
     isOurSource: Boolean = false
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
-    // Clean row (both faces one Row):
-    // health dot merges into the meta line (one reserved
-    // line, no height jump), opaque fill (ghosting fix),
-    // Uninstall a compact visible button at the end —
-    // never below, never buried. Content is the primary
-    // stop; Right reaches Uninstall; Left exits (host).
-    Row(
+    // Previous design restored (owner, 2026-12-18), both
+    // faces one shape. Gridlines (normal phone tier; the
+    // ad scale shrinks every value together on smaller
+    // phones, TV uses the same dp inside its safe frame):
+    //   page text / card box   sidePad (20dp normal)
+    //   card inner padding     12dp
+    //   icon column            44dp, centre sidePad + 34dp
+    //   label line             sidePad + 12 + 44 + 16dp
+    //   trailing line          card right edge - 12dp,
+    //     shared by Browse \u203a and Uninstall below it.
+    // Three full lines, never cut: name (17sp), language
+    // \u00b7 version (14sp), health (13sp) — each wraps in
+    // full, no ellipsis, no merged meta line. Uninstall
+    // sits BELOW, right-aligned on the trailing line; it
+    // never squeezes the text lines. TV D-pad: Down from
+    // the content stop reaches Uninstall, Down again the
+    // next row, Manage sources last at the page bottom.
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 3.dp)
-            .heightIn(min = if (isTv) 60.dp else ad.dp(60f))
-            .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp))
-            .background(manageCardColor(isOurSource))
             .padding(
-                horizontal = if (isTv) 12.dp else ad.dp(12f),
-                vertical = if (isTv) 8.dp else ad.dp(8f)
-            ),
-        verticalAlignment = Alignment.CenterVertically
+                top = if (isTv) 20.dp else ad.dp(14f),
+                bottom = 4.dp
+            )
+            .tvRowFocus(
+                isTv,
+                RoundedCornerShape(if (isTv) 12.dp else 28.dp)
+            )
+            .clip(
+                RoundedCornerShape(if (isTv) 12.dp else 28.dp)
+            )
+            .background(manageCardColor(isOurSource))
+            .padding(if (isTv) 12.dp else ad.dp(12f))
     ) {
         Row(
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .then(
                     if (claimGate != null) {
@@ -845,14 +892,15 @@ internal fun InstalledEntryRow(
                         Modifier
                     }
                 )
-                .clickable { onContentClick() }
-                .padding(end = 4.dp),
+                .clickable { onContentClick() },
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // The extension's own icon (Aniyomi shows it
+            // too); a letter tile when it can't be read.
             Box(
                 modifier = Modifier
-                    .size(if (isTv) 36.dp else ad.dp(36f))
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(if (isTv) 44.dp else ad.dp(44f))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(
                         MaterialTheme.colorScheme.onBackground
                             .copy(alpha = 0.10f)
@@ -863,118 +911,99 @@ internal fun InstalledEntryRow(
                     androidx.compose.foundation.Image(
                         bitmap = iconBitmap,
                         contentDescription = null,
-                        modifier = Modifier.size(if (isTv) 34.dp else ad.dp(34f))
+                        modifier = Modifier.size(
+                            if (isTv) 40.dp else ad.dp(40f)
+                        )
                     )
                 } else {
                     Text(
-                        name.trim().firstOrNull()?.uppercase() ?: "?",
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = if (isTv) 17.sp else ad.sp(17f),
+                        name.trim().firstOrNull()
+                            ?.uppercase() ?: "?",
+                        color = MaterialTheme.colorScheme
+                            .onBackground,
+                        fontSize = if (isTv) 20.sp else ad.sp(20f),
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
             Column(
                 modifier = Modifier.weight(1f)
-                    .padding(start = 11.dp)
+                    .padding(
+                        start = if (isTv) 16.dp else ad.dp(16f)
+                    )
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Full name, never cut: wraps to 2 lines.
-                    Text(
-                        name,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = if (isTv) 15.sp else ad.sp(15f),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isOurSource) {
-                        OurSourceChip(Modifier.padding(start = 8.dp))
-                    }
-                }
-                if (isTv) {
-                    // TV (reviewer P2): health reason on its
-                    // own line wrapping to 2 — squeezed
-                    // beside Browse/Uninstall + sub-line it
-                    // ellipsised unreadable. Meta under it.
-                    Text(
-                        "● $healthText",
-                        color = healthColor,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = androidx.compose.ui.text
-                            .style.TextOverflow.Ellipsis
-                    )
+                // Full name on its own line, wraps whole.
+                Text(
+                    name,
+                    color = MaterialTheme.colorScheme
+                        .onBackground,
+                    fontSize = if (isTv) 17.sp else ad.sp(17f),
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    // Language \u00b7 version in full; the
+                    // small Ours mark rides this short line
+                    // so it never squeezes the name.
                     Text(
                         subLine,
                         color = MaterialTheme.colorScheme
                             .onSurfaceVariant,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text
-                            .style.TextOverflow.Ellipsis
+                        fontSize = if (isTv) 14.sp else ad.sp(14f),
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "● $healthText",
-                            color = healthColor,
-                            fontSize = ad.sp(11.5f),
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text
-                                .style.TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Text(
-                            "  •  $subLine",
-                            color = MaterialTheme.colorScheme
-                                .onSurfaceVariant,
-                            fontSize = ad.sp(11.5f),
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text
-                                .style.TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                    if (isOurSource) {
+                        OurSourceChip(
+                            Modifier.padding(start = 8.dp)
                         )
                     }
                 }
+                // Health on its own third line, wraps in
+                // full — "Working \u2014 passed its check"
+                // / the failure reason, never ellipsised.
+                Text(
+                    healthText,
+                    color = healthColor,
+                    fontSize = if (isTv) 13.sp else ad.sp(13f),
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
             if (browseLabel != null) {
                 Text(
                     browseLabel,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    fontSize = if (isTv) 15.sp else ad.sp(15f),
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.padding(start = 10.dp)
+                    modifier = Modifier.padding(
+                        start = if (isTv) 12.dp else ad.dp(12f)
+                    )
                 )
             }
         }
         if (onUninstallRequest != null) {
-            OutlinedButton(
-                onClick = onUninstallRequest,
-                shape = RoundedCornerShape(24.dp),
-                contentPadding = androidx.compose.foundation.layout
-                    .PaddingValues(
-                        horizontal = if (isTv) 11.dp else ad.dp(11f),
-                        vertical = 0.dp
-                    ),
+            Box(
                 modifier = Modifier
-                    .padding(start = 8.dp)
-                    .height(if (isTv) 34.dp else ad.dp(34f))
-                    .tvFocus(
-                        isTv, RoundedCornerShape(24.dp),
-                        focusedScale = 1f
-                    )
+                    .fillMaxWidth()
+                    .padding(top = if (isTv) 8.dp else ad.dp(8f)),
+                contentAlignment = Alignment.CenterEnd
             ) {
-                Text(
-                    "Uninstall",
-                    fontSize = if (isTv) 13.sp else ad.sp(13f),
-                    maxLines = 1,
-                    softWrap = false
-                )
+                OutlinedButton(
+                    onClick = onUninstallRequest,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                ) {
+                    Text(
+                        "Uninstall",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }
@@ -985,14 +1014,11 @@ internal fun InstalledEntryRow(
  * seam with [InstalledEntryRow], next-patch fix). Same focus
  * structure, same reasoning: the content is its own clickable
  * stop (it browses THIS section — the row's primary press), and
- * the Uninstall button beside it removes the WHOLE extension —
+ * the Uninstall button below it removes the WHOLE extension —
  * a section is one file with its siblings, and the
- * confirmation it opens says exactly that. The row's leading
- * geometry is untouched from the 1.4.0 gridlines pass: the
- * card's leading edge stays on the 64dp line (sidePad + the
- * 16dp start step); the button was added on the TRAILING side,
- * where the row had slack, and the content stop absorbs the
- * width.
+ * confirmation it opens says exactly that. The row shares
+ * the entry row's gridlines exactly (card box, icon column,
+ * label line, trailing line) — see InstalledSectionRow.
  */
 @Composable
 internal fun InstalledSectionRow(
@@ -1005,27 +1031,25 @@ internal fun InstalledSectionRow(
     isOurSource: Boolean = false
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
-    // Section row: title + merged health
-    // line, Browse + compact Uninstall at the end, opaque.
-    Row(
+    // Same gridlines as the entry row (owner, 2026-12-18):
+    // the card box shares the entry's left/right lines (no
+    // indent step), a centred dot holds the 44dp icon
+    // column so the label line matches the entry's exactly,
+    // Browse \u203a and Uninstall below it share the
+    // trailing line (card right edge - 12dp). Title and
+    // health wrap in full, never cut.
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                start = if (isTv) 16.dp else ad.dp(16f),
-                top = 3.dp, bottom = 3.dp
-            )
-            .heightIn(min = if (isTv) 48.dp else ad.dp(48f))
+            .padding(top = 4.dp, bottom = 4.dp)
             .tvRowFocus(isTv, RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
             .background(manageCardColor(isOurSource))
-            .padding(
-                horizontal = if (isTv) 12.dp else ad.dp(12f),
-                vertical = if (isTv) 8.dp else ad.dp(8f)
-            ),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(if (isTv) 12.dp else ad.dp(12f))
     ) {
-        Column(
-            modifier = Modifier.weight(1f)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .then(
                     if (onUninstallRequest != null) {
@@ -1034,66 +1058,84 @@ internal fun InstalledSectionRow(
                         Modifier
                     }
                 )
-                .clickable { onBrowse() }
-                .padding(end = 4.dp)
+                .clickable { onBrowse() },
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Full name, never cut: wraps to 2 lines.
-                Text(
-                    title,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = if (isTv) 14.sp else ad.sp(14f),
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (isOurSource) {
-                    OurSourceChip(Modifier.padding(start = 8.dp))
-                }
-            }
-            Text(
-                "● $healthText",
-                color = healthColor,
-                fontSize = if (isTv) 11.5.sp else ad.sp(11.5f),
-                // TV: reason wraps to 2 lines, readable
-                // beside Browse/Uninstall (reviewer P2).
-                maxLines = if (isTv) 2 else 1,
-                overflow = androidx.compose.ui.text
-                    .style.TextOverflow.Ellipsis
-            )
-        }
-        Text(
-            "Browse ›",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(start = 10.dp)
-        )
-        if (onUninstallRequest != null) {
-            OutlinedButton(
-                onClick = onUninstallRequest,
-                shape = RoundedCornerShape(24.dp),
-                contentPadding = androidx.compose.foundation.layout
-                    .PaddingValues(
-                        horizontal = if (isTv) 11.dp else ad.dp(11f),
-                        vertical = 0.dp
-                    ),
+            Box(
                 modifier = Modifier
-                    .padding(start = 8.dp)
-                    .height(if (isTv) 34.dp else ad.dp(34f))
-                    .tvFocus(
-                        isTv, RoundedCornerShape(24.dp),
-                        focusedScale = 1f
+                    .size(if (isTv) 44.dp else ad.dp(44f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (isTv) 8.dp else ad.dp(8f))
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            MaterialTheme.colorScheme
+                                .onSurfaceVariant
+                        )
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f)
+                    .padding(
+                        start = if (isTv) 16.dp else ad.dp(16f)
                     )
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title,
+                        color = MaterialTheme.colorScheme
+                            .onBackground,
+                        fontSize = if (isTv) 16.sp else ad.sp(16f),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isOurSource) {
+                        OurSourceChip(
+                            Modifier.padding(start = 8.dp)
+                        )
+                    }
+                }
                 Text(
-                    "Uninstall",
+                    healthText,
+                    color = healthColor,
                     fontSize = if (isTv) 13.sp else ad.sp(13f),
-                    maxLines = 1,
-                    softWrap = false
+                    modifier = Modifier.padding(top = 4.dp)
                 )
+            }
+            Text(
+                "Browse \u203a",
+                color = MaterialTheme.colorScheme
+                    .onSurfaceVariant,
+                fontSize = if (isTv) 15.sp else ad.sp(15f),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(
+                    start = if (isTv) 12.dp else ad.dp(12f)
+                )
+            )
+        }
+        if (onUninstallRequest != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (isTv) 8.dp else ad.dp(8f)),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                OutlinedButton(
+                    onClick = onUninstallRequest,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                ) {
+                    Text(
+                        "Uninstall",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }
