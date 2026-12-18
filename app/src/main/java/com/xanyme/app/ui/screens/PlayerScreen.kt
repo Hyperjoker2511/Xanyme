@@ -1874,7 +1874,7 @@ object VideoResolver {
                 // extension (115 s + 30 s) so the resolver
                 // never cuts a proven-slow hoster the
                 // bridge is still honestly waiting on.
-                val attemptTimeout = if (manual) 160_000L else 45_000L
+                val attemptTimeout = if (manual) 50_000L else 40_000L // fail-fast 1.22.34
                 val match = when (val out = withTimeoutOrNull(attemptTimeout) {
                     com.xanyme.app.data.TitleMatcher.match(source, media, db, manual = manual)
                 } ?: throw java.util.concurrent.TimeoutException()) {
@@ -2220,21 +2220,14 @@ internal fun buildVideoMediaItem(
             // the name, never a bare code. Nothing is invented:
             // an unrecognised key displays as itself.
             .setLabel(cleanSubtitleLabel(lang))
-            // English file DEFAULT (owner 2026-12-18: soft
-            // sub Japanese needed manual selection): the
-            // selector shows it from the first frame;
-            // applySubtitlePref still pins the exact
-            // preferred track and Off/hard still disable.
-            .setSelectionFlags(
-                if (lang.trim().lowercase() in
-                    setOf("en", "eng", "english") ||
-                    lang.contains("english", ignoreCase = true)
-                ) {
-                    C.SELECTION_FLAG_DEFAULT
-                } else {
-                    0
-                }
-            )
+            // NO DEFAULT flag (1.22.34 revert): flagging
+            // the English file DEFAULT fought the explicit
+            // auto-English selection override in
+            // applySubtitlePref (and Off). The override is
+            // the one selection truth: soft-sub Japanese
+            // audio gets English pinned by language, Off
+            // and hard-sub still disable.
+            .setSelectionFlags(0)
             .build()
     }
     val builder = MediaItem.Builder()
@@ -6729,6 +6722,10 @@ private fun PlayerCore(
         // stale the moment the viewer picks another source.
         externalPrepareToken++
         externalPreparing = false
+        // This switch supersedes any external handoff:
+        // its proxy is ours to stop here (the stale
+        // prepare itself must not, see prepareAndLaunch).
+        ExternalPlayer.stopStreamProxy(context)
         // Cancel the superseded resolve outright (first load,
         // failover or an earlier pick) — generation guard is
         // the backstop, not the mechanism.
@@ -8505,7 +8502,22 @@ private fun PlayerCore(
                         context, link, displayTitle,
                         resumeMs, subLang,
                         targetPackage = choice.packageName,
-                        durationMs = externalHandoffDurationMs()
+                        durationMs = externalHandoffDurationMs(),
+                        // Dub pick must not play original
+                        // audio in VLC (1.22.34): the dub
+                        // language rides so the proxied
+                        // master promotes that audio
+                        // rendition to DEFAULT.
+                        preferredAudioLang =
+                            if (effectiveTypeForLink(link) ==
+                                "dub"
+                            ) {
+                                manualAudioLang
+                                    ?.takeIf { it != "orig" }
+                                    ?: prefAudioLang
+                            } else {
+                                ""
+                            }
                     )
                 }
             } catch (e: CancellationException) {
@@ -8520,7 +8532,12 @@ private fun PlayerCore(
                 )
             }
             if (prepareToken != externalPrepareToken) {
-                ExternalPlayer.stopStreamProxy(context)
+                // Stale prepare (1.22.34): a NEWER prepare
+                // (or a source switch) owns the proxy now.
+                // Stopping it here killed the newer
+                // handoff's stream. Ownership: only the
+                // current token may stop the proxy; the
+                // superseding road stops/replaces it itself.
                 return@launch
             }
             externalPreparing = false
@@ -10754,6 +10771,12 @@ private fun PlayerCore(
     LaunchedEffect(chromeWanted) {
         if (chromeWanted) {
             chromeMounted = true
+        } else if (!isTv) {
+            // Phone one-visibility truth (1.22.34): no
+            // lingering invisible-but-tappable chrome —
+            // Back/Source/Settings/transport show and
+            // hide together with the tap, stable shape.
+            chromeMounted = false
         } else {
             delay(240)
             chromeMounted = false
@@ -11251,18 +11274,28 @@ private fun PlayerCore(
         // modifier eating touches before either saw them
         // (hold never boosted). One detector here owns tap /
         // double-tap / hold, so nothing can swallow them.
-        if (!isTv && !loading && streamError == null && !screenLocked &&
+        if (!isTv && streamError == null && !screenLocked &&
             !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible && resumePrompt == null
         ) {
             PlayerGestureOverlay(
                 onTap = { controlsVisible = !controlsVisible },
                 onDoubleTapSeek = { forward ->
-                    val delta = skipAmountSec * 1000L * if (forward) 1 else -1
-                    val target = (positionMs + delta)
-                        .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
-                    exoPlayer.seekTo(target); positionMs = target
-                    controlsVisible = true
+                    if (loading) {
+                        controlsVisible = true
+                    } else {
+                        val delta = skipAmountSec * 1000L *
+                            if (forward) 1 else -1
+                        val target = (positionMs + delta)
+                            .coerceIn(
+                                0L,
+                                if (durationMs > 0) durationMs
+                                else Long.MAX_VALUE
+                            )
+                        exoPlayer.seekTo(target)
+                        positionMs = target
+                        controlsVisible = true
+                    }
                 },
                 onHoldBoost = { boosting ->
                     exoPlayer.setPlaybackSpeed(if (boosting) 2f else speed)
@@ -12693,7 +12726,15 @@ private fun PlayerCore(
         // while the chrome itself is up its own doors serve
         // and this bar stands down (no double top bar, no
         // focus fight with the seek claim).
-        if ((loading || sourceSwitching || buffering) && !chromeWanted &&
+        // Phone: door bar only while loading/switching
+        // AND controls are wanted — buffering during
+        // playback must not stick Back/Source on a
+        // fullscreen picture with controls hidden
+        // (1.22.34 owner proof). TV keeps the buffering
+        // door (D-pad reach). One visibility truth.
+        if (((loading || sourceSwitching) ||
+                (isTv && buffering)) &&
+            !chromeWanted && (isTv || controlsVisible) &&
             streamError == null && resumePrompt == null &&
             !externalAskOpen && !externalReturnAskOpen && !externalBounceOpen &&
             externalMessage == null &&

@@ -345,10 +345,14 @@ fun SourceDetailsScreen(
                     return@launch
                 }
                 val (results, _) = AniListApi.search(fullAnime.title, 1, 10)
+                // Exact match only (1.22.34): a first-hit
+                // guess stored as the pairing is the
+                // wrong-anime defect. No exact title =
+                // plain note below, nothing stored.
                 val best = results.firstOrNull {
                     it.title?.english.equals(fullAnime.title, ignoreCase = true) ||
                         it.title?.romaji.equals(fullAnime.title, ignoreCase = true)
-                } ?: results.firstOrNull()
+                }
                 if (best != null) {
                     // Store the pairing (not a library add):
                     // filler labels, banner art and the next
@@ -395,21 +399,37 @@ fun SourceDetailsScreen(
                     if (id != null) {
                         // Already linked to a library id before: re-add
                         // with the source's own data.
+                        // Re-add preserves progress
+                        // (1.22.34): the old upsert reset
+                        // watched/score/status to zero.
+                        val existing = db.library().get(id)
                         LibraryStore(db).upsert(
                             LibraryEntry(
                                 mediaId = id,
                                 title = fullAnime.title,
                                 coverUrl = fullAnime.thumbnail_url,
-                                status = "PLANNING",
-                                totalEpisodes = episodes.size
+                                status = existing?.status
+                                    ?: "PLANNING",
+                                watchedEpisode =
+                                    existing?.watchedEpisode ?: 0,
+                                totalEpisodes = episodes.size,
+                                score = existing?.score,
+                                lastWatched =
+                                    existing?.lastWatched ?: 0L
                             )
                         )
+                        watchedEp =
+                            existing?.watchedEpisode ?: 0
                     } else {
                         val (results, _) = AniListApi.search(anime.title, 1, 10)
+                        // Exact only (1.22.34, see above):
+                        // no exact title falls to the
+                        // synthetic source-only entry,
+                        // never a guessed AniList show.
                         val best = results.firstOrNull {
                             it.title?.english.equals(anime.title, ignoreCase = true) ||
                                 it.title?.romaji.equals(anime.title, ignoreCase = true)
-                        } ?: results.firstOrNull()
+                        }
                         if (best != null) {
                             val existing = db.library().get(best.id)
                             LibraryStore(db).upsert(

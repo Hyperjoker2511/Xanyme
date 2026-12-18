@@ -232,9 +232,11 @@ internal fun ManagePill(
     Box(
         modifier = Modifier
             .height(
-                // TV pill 32dp (was 36): cleaner row,
-                // phone keeps its 36dp pill exactly.
-                if (isTv) 32.dp else ad.dp(heightDp.toFloat())
+                // TV pill honours heightDp (1.22.34
+                // breathing: Manage passes 42 on TV);
+                // phone keeps its adaptive pill exactly.
+                if (isTv) heightDp.dp
+                else ad.dp(heightDp.toFloat())
             )
             .clip(RoundedCornerShape(50))
             .background(
@@ -1265,14 +1267,19 @@ private fun SourcesScreenBody(
     // is no second repo row under it.
     val manageFilterRow: @Composable () -> Unit = {
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+            // TV breathing (1.22.34): pills/rows were
+            // cramped on the box; phone spacing untouched.
+            horizontalArrangement = Arrangement.spacedBy(
+                if (isTv) 12.dp else 8.dp
+            ),
+            modifier = Modifier.fillMaxWidth()
+                .padding(top = if (isTv) 14.dp else 8.dp)
         ) {
             item(key = "filter-all") {
                 ManagePill(
                     "All", dedupeSources(availableShown).size + installed.size,
                     manageFilter == ManageFilter.All, isTv,
-                    heightDp = 36
+                    heightDp = if (isTv) 42 else 36
                 ) { manageFilter = ManageFilter.All }
             }
             // No Ours pill at all in a public release build —
@@ -1287,7 +1294,7 @@ private fun SourcesScreenBody(
                             isOurSource(it.repoUrl, it.pkg)
                         },
                     manageFilter == ManageFilter.Our, isTv,
-                    heightDp = 36
+                    heightDp = if (isTv) 42 else 36
                 ) { manageFilter = ManageFilter.Our }
             }
             }
@@ -1295,7 +1302,7 @@ private fun SourcesScreenBody(
                 ManagePill(
                     "Installed", installed.size,
                     manageFilter == ManageFilter.Installed, isTv,
-                    heightDp = 36
+                    heightDp = if (isTv) 42 else 36
                 ) { manageFilter = ManageFilter.Installed }
             }
             for ((repoUrl, repoSources) in repoSections) {
@@ -1307,7 +1314,7 @@ private fun SourcesScreenBody(
                         selected = manageFilter == ManageFilter.Repo &&
                             repoUrl == selectedRepoUrl,
                         isTv = isTv,
-                        heightDp = 36
+                        heightDp = if (isTv) 42 else 36
                     ) {
                         selectedRepo = repoUrl
                         repoPrefs.edit()
@@ -1357,7 +1364,8 @@ private fun SourcesScreenBody(
     ) {
             if (isTv) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Title takes the leftover width and
@@ -1388,7 +1396,7 @@ private fun SourcesScreenBody(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.height(34.dp)
+                        modifier = Modifier.height(40.dp)
                             .focusGate(addRepoGate)
                             .then(addRepoOpenKeyModifier())
                             .focusProperties {
@@ -1417,7 +1425,7 @@ private fun SourcesScreenBody(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.height(34.dp)
+                        modifier = Modifier.height(40.dp)
                             .focusGate(refreshGate)
                             .onFocusChanged { state ->
                                 if (state.isFocused) {
@@ -1754,10 +1762,12 @@ private fun SourcesScreenBody(
                 }
             ),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            top = if (isTv) 8.dp else 0.dp,
-            bottom = if (isTv) 24.dp else navClearance
+            top = if (isTv) 14.dp else 0.dp,
+            bottom = if (isTv) 32.dp else navClearance
         ),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 0.dp)
+        verticalArrangement = Arrangement.spacedBy(
+            if (isTv) 14.dp else 0.dp
+        )
     ) {
         // Sources that are on disk but failed to load at startup.
         if (loadErrors.isNotEmpty()) {
@@ -3010,7 +3020,7 @@ fun InstalledSourceRow(
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
-                    .height(if (isTv) 30.dp else ad.dp(34f))
+                    .height(if (isTv) 36.dp else ad.dp(34f))
                     .tvFocus(
                         isTv, RoundedCornerShape(24.dp),
                         focusedScale = 1f,
@@ -3039,7 +3049,7 @@ fun InstalledSourceRow(
             contentPadding = smallPadding,
             modifier = Modifier
                 .padding(end = 6.dp)
-                .height(if (isTv) 30.dp else ad.dp(34f))
+                .height(if (isTv) 36.dp else ad.dp(34f))
                 .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
         ) {
             Text(
@@ -3066,7 +3076,7 @@ fun InstalledSourceRow(
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
-                    .height(if (isTv) 30.dp else ad.dp(34f))
+                    .height(if (isTv) 36.dp else ad.dp(34f))
                     .tvFocus(
                         isTv, RoundedCornerShape(24.dp),
                         focusedScale = 1f
@@ -3110,7 +3120,7 @@ fun InstalledSourceRow(
             contentPadding = smallPadding,
             modifier = Modifier
                 .padding(start = 6.dp)
-                .height(if (isTv) 30.dp else ad.dp(34f))
+                .height(if (isTv) 36.dp else ad.dp(34f))
                 .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
         ) {
             Text(

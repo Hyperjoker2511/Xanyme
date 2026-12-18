@@ -100,6 +100,7 @@ fun BrowseScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    val browseScope = rememberCoroutineScope()
 
     suspend fun loadPage(p: Int, reset: Boolean) {
         if (reset) { loading = true; error = false } else loadingMore = true
@@ -165,7 +166,7 @@ fun BrowseScreen(
         onGenreChange = { genre = it },
         onSortChange = { sort = it },
         onClearFilters = { genre = null; sort = "TRENDING_DESC" },
-        onRetry = { genre = genre },
+        onRetry = { browseScope.launch { loadPage(1, true) } },
         onOpenDetails = onOpenDetails,
         onActionMedia = { actionMedia = it },
         onDismissAction = { actionMedia = null }

@@ -38,6 +38,34 @@ val publicRelease: Boolean =
         System.getenv("XANYME_PUBLIC_RELEASE")
     ).any { it?.trim().equals("true", ignoreCase = true) }
 
+// Fail-closed (1.22.34): assembleRelease with NEITHER an
+// explicit public flag NOR an explicit proof flag refuses
+// to build — a release can never silently carry the
+// private built-ins because a flag was forgotten. CI
+// proof passes -Pxanyme.proofBuild=true explicitly.
+val proofBuild: Boolean =
+    listOf(
+        providers.gradleProperty("xanyme.proofBuild").orNull,
+        System.getenv("XANYME_PROOF_BUILD")
+    ).any { it?.trim().equals("true", ignoreCase = true) }
+val releaseTasks = setOf(
+    "assembleRelease", "packageRelease", "bundleRelease",
+    "assemble", "build"
+)
+if (!publicRelease && !proofBuild &&
+    gradle.startParameter.taskNames.any {
+        it.substringAfterLast(':') in releaseTasks
+    }
+) {
+    throw GradleException(
+        "Refusing release build with no explicit mode: " +
+            "pass -Pxanyme.publicRelease=true for a public " +
+            "release (built-ins stripped) or " +
+            "-Pxanyme.proofBuild=true for the owner's " +
+            "private proof build."
+    )
+}
+
 println(
     if (publicRelease) {
         "Xanyme build mode: PUBLIC RELEASE — private built-in " +
@@ -70,8 +98,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 87
-        versionName = "1.22.33"
+        versionCode = 88
+        versionName = "1.22.34"
         // ARM only (owner's ruling 2026-12-15: "Remove x86"):
         // arm64-v8a for phones, armeabi-v7a for the Jio box.
         // x86/x86_64 removed before the 1.18.0 build.

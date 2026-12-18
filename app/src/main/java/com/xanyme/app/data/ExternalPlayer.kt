@@ -345,7 +345,8 @@ object ExternalPlayer {
         resumeMs: Long,
         preferredSubLang: String,
         targetPackage: String? = null,
-        durationMs: Long = 0L
+        durationMs: Long = 0L,
+        preferredAudioLang: String = ""
     ): Launch {
         val url = link.url.trim()
         if (!url.startsWith("http://", ignoreCase = true) &&
@@ -399,7 +400,10 @@ object ExternalPlayer {
         var subtitleLocation: String? = null
         if (shouldProxy(link, targetPackage)) {
             val proxyUrl = withContext(Dispatchers.IO) {
-                ExternalStreamProxy.start(link, isHlsStream(link))
+                ExternalStreamProxy.start(
+                    link, isHlsStream(link),
+                    preferredAudioLang
+                )
             }
             if (proxyUrl == null) {
                 return Launch.Blocked(
@@ -407,6 +411,18 @@ object ExternalPlayer {
                         "another player, so it will play here " +
                         "instead of showing a black screen there."
                 )
+            }
+            // Register the chosen subtitle BEFORE preflight
+            // (1.22.34): preflight caches the rewritten
+            // master playlist, and a master cached before
+            // registration carries no subtitle rendition —
+            // VLC then plays soft/dub with no text.
+            downloaded.firstOrNull()?.let { sub ->
+                val vlcFile = withContext(Dispatchers.IO) {
+                    vlcSubtitleFile(context, sub.file)
+                }
+                subtitleLocation =
+                    ExternalStreamProxy.registerSubtitle(vlcFile)
             }
             // Prove the exact road the player will use.
             val kind = preflightThroughProxy(proxyUrl)
@@ -440,19 +456,8 @@ object ExternalPlayer {
             } else {
                 dataUri = Uri.parse(proxyUrl)
             }
-            // Loopback subtitle for VLC (content URI still
-            // rides in subs for MX-family). Converted to
-            // SRT first when the source file is WebVTT:
-            // SRT is the external-subtitle shape every VLC
-            // build (TV included) renders; VTT slaves over
-            // http are the ones that load invisibly.
-            downloaded.firstOrNull()?.let { sub ->
-                val vlcFile = withContext(Dispatchers.IO) {
-                    vlcSubtitleFile(context, sub.file)
-                }
-                subtitleLocation =
-                    ExternalStreamProxy.registerSubtitle(vlcFile)
-            }
+            // Subtitle already registered above, before
+            // preflight (converted to SRT for VLC there).
             // Headers are applied by the proxy itself; none
             // ride the intent, sensitive or otherwise.
         } else {
@@ -1949,12 +1954,13 @@ object ExternalPlayer {
         val text = raw.trimStart('\uFEFF')
             .replace("\r\n", "\n").replace('\r', '\n')
         val cueTime = Regex(
-            """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*""" +
-                """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})"""
+            """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*""" +
+                """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})"""
         )
         fun stamp(h: String, m: String, sec: String, ms: String) =
             "%02d:%s:%s,%s".format(
-                h.toIntOrNull() ?: 0, m, sec, ms
+                h.toIntOrNull() ?: 0, m, sec,
+                ms.padEnd(3, '0')
             )
         val blocks = text.split(Regex("\n\\s*\n"))
         val out = StringBuilder()
@@ -2029,7 +2035,16 @@ object ExternalPlayer {
                     wanted.contains(lang, ignoreCase = true)
                 )
         }
-        return if (match >= 0) match else 0
+        // No index-0 wrong-language fallback (1.22.34):
+        // when several languages are offered and none is
+        // the wanted one, handing VLC the first (wrong)
+        // language is worse than none. A single offered
+        // file still rides — it is the only choice.
+        return when {
+            match >= 0 -> match
+            langs.size == 1 -> 0
+            else -> -1
+        }
     }
 
     internal class HeaderSplit(

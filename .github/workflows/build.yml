@@ -26,7 +26,7 @@ jobs:
       - name: Build release APK
         env:
           ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
-        run: gradle assembleRelease --stacktrace
+        run: gradle assembleRelease -Pxanyme.proofBuild=true --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

@@ -52,6 +52,17 @@ import java.lang.reflect.Modifier
  * a parent-first retry if child-first loading hits a LinkageError.
  */
 object ExtensionLoader {
+    /** Private built-in packages (keep in step with the
+     *  bundled index + SourcesScreen BUILTIN_PACKAGES). */
+    private val BUILTIN_EXTENSION_PACKAGES = setOf(
+        "eu.kanade.tachiyomi.animeextension.all.animetadka",
+        "eu.kanade.tachiyomi.animeextension.all.anihub",
+        "eu.kanade.tachiyomi.animeextension.all.watchanimeworld",
+        "eu.kanade.tachiyomi.animeextension.all.toonplay",
+        "eu.kanade.tachiyomi.animeextension.all.animex",
+        "eu.kanade.tachiyomi.animeextension.all.miruro"
+    )
+
 
     data class InstalledExtension(
         val pkg: String,
@@ -133,7 +144,10 @@ object ExtensionLoader {
             // Download to a temp file first: the installed APK is
             // only replaced after the new file passes the size cap
             // and its manifest package matches the index.
-            val tmp = File(file.parentFile, "$pkg.apk.tmp")
+            val tmp = File(
+                file.parentFile,
+                "$pkg.apk.${System.nanoTime()}.tmp"
+            )
             try {
                 val req = Request.Builder().url(url).build()
                 http.newCall(req).execute().use { res ->
@@ -189,6 +203,45 @@ object ExtensionLoader {
                 "Extension package mismatch (index says $pkg, APK says ${manifestPkg ?: "unreadable"})"
             )
         }
+        if (file.exists()) {
+            // Signer continuity (1.22.34): an update signed
+            // by a DIFFERENT key than the installed APK is
+            // refused — a repo/index compromise must not
+            // silently swap in code from another signer.
+            // First install has nothing to compare (TOFU,
+            // named plainly).
+            val oldSigners = apkSignerDigests(context, file)
+            val newSigners = apkSignerDigests(context, tmp)
+            if (oldSigners.isNotEmpty() &&
+                newSigners.isNotEmpty() &&
+                oldSigners != newSigners
+            ) {
+                throw java.io.IOException(
+                    "Extension update refused: signing " +
+                        "key changed for $pkg. Uninstall " +
+                        "it first if you trust the new one."
+                )
+            }
+            // Stage-load rollback (1.22.34): the staged
+            // update must actually produce sources BEFORE
+            // it replaces the working APK; a broken update
+            // leaves the old version installed and playing.
+            val staged = try {
+                loadApk(context, tmp)
+            } catch (t: Throwable) {
+                throw java.io.IOException(
+                    "Extension update didn't load, " +
+                        "keeping the working version: " +
+                        t.userReason(), t
+                )
+            }
+            if (staged.isEmpty()) {
+                throw java.io.IOException(
+                    "Extension update produced no sources, " +
+                        "keeping the working version."
+                )
+            }
+        }
         // Verified — now replace. A previously loaded APK is
         // read-only (see loadApk); make it writable again
         // before overwriting it.
@@ -200,6 +253,42 @@ object ExtensionLoader {
         file.setReadOnly()
         return file
     }
+
+    /** SHA-256 digests of an APK's signing certificates
+     *  (empty when unreadable — caller treats that as
+     *  no evidence, never as a match). */
+    private fun apkSignerDigests(
+        context: Context,
+        apkFile: File
+    ): Set<String> = runCatching {
+        val pm = context.packageManager
+        val certs: List<ByteArray> =
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    android.content.pm.PackageManager
+                        .GET_SIGNING_CERTIFICATES
+                )
+                info?.signingInfo?.apkContentsSigners
+                    ?.map { it.toByteArray() }.orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    android.content.pm.PackageManager
+                        .GET_SIGNATURES
+                )
+                @Suppress("DEPRECATION")
+                info?.signatures?.map { it.toByteArray() }
+                    .orEmpty()
+            }
+        certs.map { bytes ->
+            java.security.MessageDigest
+                .getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }.getOrDefault(emptySet())
 
     /** apkUrl scheme for the built-in repo (assets/builtin-repo):
      *  `asset://builtin-repo/apk/<file>.apk.enc`. Only RepoIndex's
@@ -312,7 +401,10 @@ object ExtensionLoader {
         // encrypted now, so a legacy path maps to its .enc twin
         // instead of failing a reinstall/update.
         val encPath = if (assetPath.endsWith(".enc")) assetPath else "$assetPath.enc"
-        val tmp = File(file.parentFile, "$pkg.apk.tmp")
+        val tmp = File(
+            file.parentFile,
+            "$pkg.apk.${System.nanoTime()}.tmp"
+        )
         var plain: ByteArray? = null
         try {
             // The whole blob is read (bundled extensions are
@@ -483,6 +575,22 @@ object ExtensionLoader {
         return dir.listFiles { f -> f.name.endsWith(".apk") }.orEmpty().mapNotNull { apk ->
             val pkg = apk.nameWithoutExtension
             if (!isValidPackageName(pkg)) return@mapNotNull null
+            // Public-build quarantine (1.22.34): private
+            // built-ins installed under a proof build must
+            // NOT load after upgrading to a public build.
+            // The file stays on disk (a proof reinstall
+            // restores it); it simply never runs here.
+            if (!com.xanyme.app.BuildConfig
+                    .BUILTIN_SOURCES_INCLUDED &&
+                pkg in BUILTIN_EXTENSION_PACKAGES
+            ) {
+                LoadedExtensions.recordLoadError(
+                    pkg,
+                    "Built-in source not included in this build",
+                    "Private built-in quarantined in public build."
+                )
+                return@mapNotNull null
+            }
             val sources = try {
                 loadApk(context, apk)
             } catch (t: Throwable) {
@@ -1486,7 +1594,7 @@ object ExtensionBridge {
      *  generous (a proven-slow server answers ~35 s) but
      *  serial, so one dead server delays only the rows
      *  behind it, never playback. */
-    private const val REMAINING_HOSTER_BUDGET_MS = 40_000L
+    private const val REMAINING_HOSTER_BUDGET_MS = 15_000L
 
     private fun storePending(
         source: AnimeCatalogueSource,
@@ -1529,9 +1637,10 @@ object ExtensionBridge {
     private suspend fun fetchHosterGuarded(
         source: AnimeCatalogueSource,
         hoster: Hoster,
-        budgetMs: Long
+        budgetMs: Long,
+        expandAuto: Boolean = false
     ): HosterOutcome = try {
-        fetchHoster(source, hoster, budgetMs)
+        fetchHoster(source, hoster, budgetMs, expandAuto)
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
@@ -1568,7 +1677,8 @@ object ExtensionBridge {
                     ) {
                         fetchHosterGuarded(
                             pending.source, hoster,
-                            REMAINING_HOSTER_BUDGET_MS
+                            REMAINING_HOSTER_BUDGET_MS,
+                            expandAuto = true
                         )
                     }
                     parkLate(
@@ -1683,9 +1793,9 @@ object ExtensionBridge {
         // downloads pass manual = false and yield.
         bounded(
             manual,
-            manualMs = probeBudgetMs?.plus(15_000L) ?: 155_000L,
+            manualMs = probeBudgetMs?.plus(15_000L) ?: 50_000L,
             backgroundMs = probeBudgetMs?.plus(15_000L)
-                ?: if (extendedBudget) 155_000L else 45_000L
+                ?: if (extendedBudget) 50_000L else 40_000L
         ) {
         SourceRateGate.run(source, manual) {
             val result = withContext(Dispatchers.IO) {
@@ -1706,9 +1816,15 @@ object ExtensionBridge {
             val lateDropped = parked?.dropped.orEmpty()
             val allVideos = (result.videos + late)
                 .distinctBy { videoDedupeKey(it) }
+                // Source order is the truth (1.22.34 fast
+                // restore): only the source's own preferred
+                // flag leads; resolution must not reorder
+                // what the source handed out. Preferred
+                // type/language is a tie-break among these
+                // EXTRACTED videos in the player, never a
+                // reason to extract a later server first.
                 .sortedWith(
                     compareByDescending<Video> { it.preferred }
-                        .thenByDescending { it.resolution ?: 0 }
                 )
             val allDropped = (result.dropped + lateDropped)
                 .distinctBy { it.hosterName + "|" + it.detail }
@@ -1810,40 +1926,15 @@ object ExtensionBridge {
         preferredType: String?,
         preferredLanguage: String?
     ): List<Hoster> {
-        val wantType = preferredType?.lowercase()
-            ?.takeIf { it.isNotBlank() }
-        val wantLang = preferredLanguage?.lowercase()
-            ?.takeIf { it.isNotBlank() }
-        fun score(hoster: Hoster): Int {
-            var score = 0
-            if (hoster.videoList?.any { it.preferred } == true) {
-                score -= 40
-            }
-            val hay = hoster.hosterName + " " +
-                hoster.videoList.orEmpty()
-                    .joinToString(" ") { it.videoTitle }
-            if (wantType != null) {
-                val type = typeOfText(hay)
-                score += when {
-                    type == wantType -> -20
-                    type.isNotBlank() -> 10
-                    else -> 0
-                }
-            }
-            if (wantLang != null) {
-                val lang = languageOfText(hay)
-                score += when {
-                    lang == wantLang -> -15
-                    lang != null -> 5
-                    else -> 0
-                }
-            }
-            if (hoster.lazy) score += 8
-            return score
-        }
-        return hosters.withIndex()
-            .sortedWith(compareBy({ score(it.value) }, { it.index }))
-            .map { it.value }
+        // 1.22.34 fast stable restore: extraction walks the
+        // SOURCE's own order, first server first — exactly
+        // the stable shape. Reordering by guessed type/
+        // language/lazy put dead servers ahead of the
+        // working first server and every source felt slow.
+        // preferredType/preferredLanguage stay accepted for
+        // callers but only break ties among videos already
+        // extracted (player side), never extraction order.
+        return hosters
     }
 
     /**
@@ -1898,21 +1989,17 @@ object ExtensionBridge {
         // (next-episode prefetch) stays short; the
         // self-test probe carries its own short budget and
         // continues one server at a time afterwards.
-        var deadlineMs = probeBudgetMs
-            ?: if (extended) 115_000L else 40_000L
-        var deadlineExtended = false
+        // Fail-fast (1.22.34): ~40 s total walk. A dead
+        // first server must not eat minutes before the
+        // plain error / next server.
+        val deadlineMs = probeBudgetMs
+            ?: if (extended) 40_000L else 30_000L
         fun remainingMs(): Long =
             deadlineMs - (System.currentTimeMillis() - startedAt)
         val hosters = try {
             withTimeoutOrNull(
-                minOf(
-                    if (extended || probeBudgetMs != null) {
-                        30_000L
-                    } else {
-                        20_000L
-                    },
-                    remainingMs()
-                ).coerceAtLeast(1_000L)
+                minOf(15_000L, remainingMs())
+                    .coerceAtLeast(1_000L)
             ) {
                 source.getHosterList(episode)
             } ?: throw java.util.concurrent.TimeoutException(
@@ -1948,18 +2035,14 @@ object ExtensionBridge {
          *  The probe is short by design — it continues
          *  one server at a time past this walk. */
         fun budgetFor(index: Int, hoster: Hoster): Long {
-            val firstOrPreferred = index == 0 ||
-                ordered.size == 1 ||
-                hoster.videoList?.any { it.preferred } == true
+            // Fail-fast budgets (1.22.34): first server
+            // ~15 s, later servers ~10 s, ~40 s total.
+            // The self-test probe keeps its own short shape.
             val cap = when {
                 probeBudgetMs != null ->
-                    if (firstOrPreferred) 30_000L else 12_000L
-                extended -> when {
-                    firstOrPreferred -> 45_000L
-                    remainingMs() > 60_000L -> 35_000L
-                    else -> 25_000L
-                }
-                else -> if (firstOrPreferred) 20_000L else 12_000L
+                    if (index == 0) 15_000L else 10_000L
+                index == 0 -> 15_000L
+                else -> 10_000L
             }
             return minOf(cap, remainingMs()).coerceAtLeast(1_000L)
         }
@@ -1967,20 +2050,7 @@ object ExtensionBridge {
         val outcomes = mutableListOf<HosterOutcome>()
         var untried: List<Hoster> = ordered
         for ((index, hoster) in ordered.withIndex()) {
-            if (remainingMs() <= 1_000L) {
-                if (extended && probeBudgetMs == null &&
-                    !deadlineExtended &&
-                    outcomes.none { it.videos.isNotEmpty() }
-                ) {
-                    // One extension instead of failing the
-                    // episode while untried servers remain
-                    // (the proven-slow shape).
-                    deadlineMs += 30_000L
-                    deadlineExtended = true
-                } else {
-                    break
-                }
-            }
+            if (remainingMs() <= 1_000L) break
             val outcome = fetchHosterGuarded(
                 source, hoster, budgetFor(index, hoster)
             )
@@ -2040,7 +2110,11 @@ object ExtensionBridge {
     private suspend fun fetchHoster(
         source: AnimeCatalogueSource,
         hoster: eu.kanade.tachiyomi.animesource.model.Hoster,
-        budgetMs: Long
+        budgetMs: Long,
+        // Auto-rendition expansion fetches the master again;
+        // it must NEVER sit on the play path (1.22.34).
+        // Only the Quality drain (fetchRemaining) asks.
+        expandAuto: Boolean = false
     ): HosterOutcome {
         val startedAt = System.currentTimeMillis()
         fun remainingMs(): Long =
@@ -2098,13 +2172,11 @@ object ExtensionBridge {
             // gets one resolve grace for its first video —
             // answering at 35 s then dying unresolved is
             // the same failure as never answering.
-            val share = if (remainingMs() < 10_000L &&
-                out.isEmpty() && resolveFailures.isEmpty()
-            ) {
-                15_000L
-            } else {
-                minOf(15_000L, remainingMs())
-            }
+            // Resolver cap lower (1.22.34): 8 s per video.
+            // A resolve that cannot answer in 8 s keeps
+            // the original link below instead of dying.
+            val share = minOf(8_000L, remainingMs())
+                .coerceAtLeast(0L)
             var resolveThrew = false
             val resolved: Video? = try {
                 if (share <= 0L) {
@@ -2126,6 +2198,15 @@ object ExtensionBridge {
                 null
             }
             when {
+                // Keep the original link (1.22.34, stable
+                // shape): resolve fail / null / timeout /
+                // blank must not drop a video the source
+                // already handed out playable. Only a
+                // video with NO original address can die
+                // here.
+                (resolved == null ||
+                    resolved.videoUrl.isBlank()) &&
+                    v.videoUrl.isNotBlank() -> out += v
                 resolved == null && !resolveThrew -> {
                     // resolveVideo answered null: the source
                     // itself says this video is not playable.
@@ -2159,7 +2240,11 @@ object ExtensionBridge {
         }
         return HosterOutcome(
             hoster.hosterName,
-            expandAutoRenditions(hoster.hosterName, out),
+            if (expandAuto) {
+                expandAutoRenditions(hoster.hosterName, out)
+            } else {
+                out
+            },
             dropped, errors
         )
     }
@@ -2226,7 +2311,10 @@ object ExtensionBridge {
         if (!masterUrl.encodedPath.endsWith(".m3u8", ignoreCase = true)) {
             return null
         }
-        val client = OkHttpClient.Builder()
+        // DoH client (same resolver as extension HTTP),
+        // never a bare system-DNS client.
+        val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
+            .client.newBuilder()
             .callTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
             .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)

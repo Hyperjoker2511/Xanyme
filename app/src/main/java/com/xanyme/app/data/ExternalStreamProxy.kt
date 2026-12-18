@@ -175,10 +175,17 @@ object ExternalStreamProxy {
      * handed-over name says `stream.m3u8`.
      */
     @Synchronized
-    fun start(link: VideoLink, playlistHint: Boolean = false): String? {
+    fun start(
+        link: VideoLink,
+        playlistHint: Boolean = false,
+        preferredAudioLang: String = ""
+    ): String? {
         stopLocked()
         val token = UUID.randomUUID().toString().replace("-", "")
-        val srv = ProxyServer(token, link.url, link.headers)
+        val srv = ProxyServer(
+            token, link.url, link.headers,
+            preferredAudioLang = preferredAudioLang
+        )
         // Bounded threads (low-end box): NanoHTTPD's default
         // runner is an unbounded cached pool — a player
         // opening many parallel segment connections could
@@ -702,6 +709,7 @@ object ExternalStreamProxy {
         playlistUrl: String,
         proxyForVariant: ((String) -> String)? = null,
         subtitleRenditionUrl: String? = null,
+        preferredAudioLang: String = "",
         proxyFor: (String) -> String
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
@@ -725,6 +733,62 @@ object ExternalStreamProxy {
                     // chosen subtitle slave still wins in VLC
                     // when one rides the intent.
                     val mediaLine = if (
+                        line.startsWith("#EXT-X-MEDIA") &&
+                        line.contains("TYPE=AUDIO") &&
+                        preferredAudioLang.isNotBlank()
+                    ) {
+                        // Dub pick (1.22.34): promote the
+                        // chosen audio language to DEFAULT,
+                        // demote the rest — VLC otherwise
+                        // plays the original-audio default
+                        // on a dub handoff.
+                        val wanted = preferredAudioLang
+                            .trim().lowercase()
+                        val name = Regex(
+                            """NAME="([^"]+)""""
+                        ).find(line)?.groupValues?.get(1)
+                            ?.lowercase().orEmpty()
+                        val lang = Regex(
+                            """LANGUAGE="([^"]+)""""
+                        ).find(line)?.groupValues?.get(1)
+                            ?.lowercase().orEmpty()
+                        val match = name == wanted ||
+                            lang == wanted ||
+                            name.contains(wanted) ||
+                            wanted.contains(name) &&
+                            name.isNotBlank()
+                        var out = line.replace(
+                            Regex("""DEFAULT=(YES|NO)"""),
+                            if (match) "DEFAULT=YES"
+                            else "DEFAULT=NO"
+                        ).replace(
+                            Regex("""AUTOSELECT=(YES|NO)"""),
+                            if (match) "AUTOSELECT=YES"
+                            else "AUTOSELECT=NO"
+                        )
+                        if (!out.contains("DEFAULT=")) {
+                            out += if (match) ",DEFAULT=YES"
+                            else ",DEFAULT=NO"
+                        }
+                        if (!out.contains("AUTOSELECT=")) {
+                            out += if (match) ",AUTOSELECT=YES"
+                            else ",AUTOSELECT=NO"
+                        }
+                        out
+                    } else if (
+                        line.startsWith("#EXT-X-MEDIA") &&
+                        line.contains("TYPE=SUBTITLES") &&
+                        subtitleRenditionUrl != null
+                    ) {
+                        // Chosen subtitle rendition (injected
+                        // below) is the DEFAULT; embedded
+                        // renditions demote so VLC does not
+                        // pick a different language.
+                        line.replace(
+                            Regex("""DEFAULT=(YES|NO)"""),
+                            "DEFAULT=NO"
+                        )
+                    } else if (
                         line.startsWith("#EXT-X-MEDIA") &&
                         line.contains("TYPE=SUBTITLES") &&
                         !subtitleRenditionSeen
@@ -789,8 +853,20 @@ object ExternalStreamProxy {
             out.contains("#EXT-X-STREAM-INF") &&
             !out.contains("xanyme-subs")
         ) {
+            // Attach to the group the variants ALREADY name
+            // (1.22.34, ChatGPT defect verified): when a
+            // variant carries SUBTITLES="existing", an
+            // injected "xanyme-subs" group is referenced by
+            // NO variant and VLC shows nothing. Inject
+            // into the existing group instead; only a
+            // master with no subtitle group gets ours,
+            // attached to every variant below.
+            val existingGroup = Regex(
+                """SUBTITLES="([^"]+)""""
+            ).find(out)?.groupValues?.get(1)
+            val groupId = existingGroup ?: "xanyme-subs"
             val media = "#EXT-X-MEDIA:TYPE=SUBTITLES," +
-                "GROUP-ID=\"xanyme-subs\",NAME=\"Subtitles\"," +
+                "GROUP-ID=\"$groupId\",NAME=\"Xanyme Subtitles\"," +
                 "DEFAULT=YES,AUTOSELECT=YES," +
                 "URI=\"$subtitleRenditionUrl\""
             out = out.lineSequence().joinToString("\n") { line ->
@@ -799,7 +875,7 @@ object ExternalStreamProxy {
                         line + "\n" + media
                     line.startsWith("#EXT-X-STREAM-INF") &&
                         !line.contains("SUBTITLES=") ->
-                        line + ",SUBTITLES=\"xanyme-subs\""
+                        line + ",SUBTITLES=\"$groupId\""
                     else -> line
                 }
             }
@@ -930,7 +1006,8 @@ object ExternalStreamProxy {
         private val token: String,
         originalUrl: String,
         private val headers: Map<String, String>,
-        private val subtitleOnly: Boolean = false
+        private val subtitleOnly: Boolean = false,
+        private val preferredAudioLang: String = ""
     ) : NanoHTTPD("127.0.0.1", 0) {
 
         private val originalHost: String? = hostOf(originalUrl)
@@ -966,8 +1043,18 @@ object ExternalStreamProxy {
             LinkedHashMap<String, Pair<Long, ByteArray>>()
         private var playlistCacheBytes = 0
 
+        // Cache key carries the subtitle/audio choice
+        // (1.22.34): a master cached before the subtitle
+        // registered (or for another audio language) must
+        // never serve as this handoff's playlist.
+        private fun playlistCacheKey(target: String): String =
+            target + "|sub:" +
+                (subtitleFile?.absolutePath ?: "") +
+                "|aud:" + preferredAudioLang.lowercase()
+
         @Synchronized
-        private fun cachedPlaylist(target: String): ByteArray? {
+        private fun cachedPlaylist(rawTarget: String): ByteArray? {
+            val target = playlistCacheKey(rawTarget)
             val hit = playlistCache[target] ?: return null
             if (System.currentTimeMillis() - hit.first >
                 PLAYLIST_CACHE_TTL_MS
@@ -980,7 +1067,8 @@ object ExternalStreamProxy {
         }
 
         @Synchronized
-        private fun cachePlaylist(target: String, bytes: ByteArray) {
+        private fun cachePlaylist(rawTarget: String, bytes: ByteArray) {
+            val target = playlistCacheKey(rawTarget)
             if (bytes.size > MAX_PLAYLIST_CACHE_BYTES) return
             playlistCache.remove(target)?.let {
                 playlistCacheBytes -= it.second.size
@@ -1376,7 +1464,8 @@ object ExternalStreamProxy {
                         subtitleRenditionUrl = subtitleFile?.let {
                             "http://127.0.0.1:$listeningPort" +
                                 "/s/$token/subtitle.m3u8"
-                        }
+                        },
+                        preferredAudioLang = preferredAudioLang
                     ) { proxyUrl(it) }
                     val bytes = rewritten.toByteArray(Charsets.UTF_8)
                     cachePlaylist(target, bytes)

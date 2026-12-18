@@ -1203,6 +1203,16 @@ fun DetailsScreen(
 
     fun playEpisode(epNum: Int) {
         if (selected != null) {
+            // Cap to an episode the source actually has
+            // (1.22.34): Play with watched == aired asked
+            // for aired+1, a nonexistent episode.
+            val maxEp = selected.episodes
+                .maxOfOrNull { it.episode_number.toInt() }
+            val cappedEp = if (maxEp != null && maxEp > 0) {
+                epNum.coerceIn(1, maxEp)
+            } else {
+                epNum
+            }
             // Play through the effective source — the one he picked,
             // or the one Auto resolved to.
             val token = PlaybackStore.put(
@@ -1215,7 +1225,7 @@ fun DetailsScreen(
                     coverUrl = m.coverUrl()
                 )
             )
-            onPlaySession(token, epNum)
+            onPlaySession(token, cappedEp)
         } else if (LoadedExtensions.all().isEmpty()) {
             // Nothing is installed at all: route to Sources with
             // the start-here guidance instead of ending on a bare
@@ -1752,7 +1762,7 @@ fun DetailsScreen(
                             maxOf(du(72f), safeFrame.insetVDp.dp)
                         }
                     ),
-                    verticalArrangement = Arrangement.spacedBy(du(14f))
+                    verticalArrangement = Arrangement.spacedBy(du(18f)) // README breathing 1.22.34
                 ) {
                 // Header, actions and tabs are SEPARATE
                 // lazy items (1.22.21): one giant item made
@@ -1761,7 +1771,7 @@ fun DetailsScreen(
                 item(key = "tv-details-header") {
                 Column(modifier = Modifier.fillMaxWidth()) {
                         // ---- Header (full, at body top) ----
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(28f))) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(34f))) {
                             // Poster 150x225: README-size pass
                             // but poster less shrink (README
                             // ~120x180, ours was 190x285).
@@ -1924,7 +1934,7 @@ fun DetailsScreen(
                                         .clip(RoundedCornerShape(du(12f)))
                                         .background(TvColors.Text.copy(alpha = 0.07f))
                                         .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(12f)))
-                                        .padding(vertical = du(10f)),
+                                        .padding(vertical = du(13f)),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     statCells.forEachIndexed { idx, (label, value) ->
@@ -2028,7 +2038,7 @@ fun DetailsScreen(
                             // resume-aware logic (detailsPlayLabel).
                             Row(
                                 modifier = Modifier
-                                    .height(du(34f))
+                                    .height(du(38f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
@@ -2067,7 +2077,7 @@ fun DetailsScreen(
                             if (trailerId != null) {
                                 Row(
                                     modifier = Modifier
-                                        .height(du(34f))
+                                        .height(du(38f))
                                         .clip(RoundedCornerShape(percent = 50))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
                                         .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
@@ -2100,7 +2110,7 @@ fun DetailsScreen(
                             // why in plain words.
                             Row(
                                 modifier = Modifier
-                                    .height(du(34f))
+                                    .height(du(38f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
@@ -2157,7 +2167,7 @@ fun DetailsScreen(
                             // setLibraryStatus).
                             Row(
                                 modifier = Modifier
-                                    .height(du(34f))
+                                    .height(du(38f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
@@ -3383,7 +3393,7 @@ fun DetailsScreen(
                         0f to Color.Transparent,
                         0.30f to BackgroundDark.copy(alpha = 0.35f),
                         0.65f to BackgroundDark.copy(alpha = 0.78f),
-                        1f to BackgroundDark.copy(alpha = 0.94f)
+                        1f to BackgroundDark.copy(alpha = 1f)
                     )
                 )
             )
@@ -3418,6 +3428,19 @@ fun DetailsScreen(
             runCatching { listState.scrollToItem(1) }
         }
     }
+    // Opaque art-tinted sheet (1.22.34): the sheet below
+    // the header is ONE solid colour — cover art tint
+    // blended into the page background — never
+    // transparent over the fixed wash (that was the
+    // scrolling ghosting/overlap). The header gradient
+    // ends in this exact colour: one theme, no line.
+    val sheetColor = androidx.compose.ui.graphics.lerp(
+        BackgroundDark,
+        com.xanyme.app.ui.theme.dynamicPosterColor(
+            m.coverImage?.color
+        ) ?: BackgroundDark,
+        0.18f
+    ).copy(alpha = 1f)
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
         // Pack Details hero (phone, 1.22.13 poster fit):
@@ -3430,7 +3453,17 @@ fun DetailsScreen(
             // No opaque hero column/box: the blurry glow
             // wash behind shows around the sharp poster
             // (owner 2026-12-18, quite black now).
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            1f to sheetColor
+                        )
+                    )
+                )
+            ) {
                 Box(
                     modifier = Modifier.fillMaxWidth().height(372.dp),
                     contentAlignment = Alignment.Center
@@ -3714,7 +3747,7 @@ fun DetailsScreen(
             // now keep their natural width and wrap whole onto
             // the next line; every label is single-line no-wrap.
             androidx.compose.foundation.layout.FlowRow(
-                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -3848,7 +3881,7 @@ fun DetailsScreen(
                 state = phoneTabRowState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .detailsSheet()
+                    .detailsSheet(sheetColor)
                     .padding(top = 16.dp),
                 contentPadding = androidx.compose.foundation
                     .layout.PaddingValues(
@@ -3879,7 +3912,7 @@ fun DetailsScreen(
         if (!m.genres.isNullOrEmpty()) {
             item(key = "phone-overview-genres-${m.id}") {
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 20.dp),
+                    modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, top = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(
@@ -3905,7 +3938,7 @@ fun DetailsScreen(
         if (visibleTags.isNotEmpty()) {
             item(key = "phone-overview-tags-${m.id}") {
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, top = 12.dp),
+                    modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(
@@ -3934,7 +3967,7 @@ fun DetailsScreen(
         cleanSynopsis?.let { clean ->
             if (clean.isNotBlank()) {
                 item(key = "phone-overview-synopsis-${m.id}") {
-                    Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp)) {
                         DetailsSectionTitle("Synopsis", isTv)
                         Text(
                             text = clean,
@@ -3970,7 +4003,7 @@ fun DetailsScreen(
         }
         if (tab == 4 && recommendationList.isNotEmpty()) {
             item(key = "phone-rec-header-${m.id}") {
-                DetailsSectionTitle("Recommendations", isTv, modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp))
+                DetailsSectionTitle("Recommendations", isTv, modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp))
             }
             itemsIndexed(recommendationList.chunked(3), key = { i, row -> "phonerec-$i-" + row.joinToString("-") { it.id.toString() } }) { _, rowRecs ->
                 // Glow room (1.22.21 P2), as Related above.
@@ -3988,7 +4021,7 @@ fun DetailsScreen(
                 // the 2:3 poster ratio. A short last row
                 // keeps the same card size, left-aligned.
                 BoxWithConstraints(
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(
+                    modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(
                         start = sidePad, end = sidePad,
                         top = if (recGlow) 12.dp else 0.dp,
                         bottom = if (recGlow) 20.dp else 12.dp
@@ -4013,12 +4046,12 @@ fun DetailsScreen(
             DetailsSectionTitle(
                 "Watch from",
                 isTv,
-                modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
             )
         }
         if (LoadedExtensions.all().isEmpty()) {
             item(key = "phone-sources-empty-${m.id}") {
-                Column(modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 4.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 4.dp)) {
                     Text(
                         "No sources are installed yet. Install a source from the Sources screen to play this anime.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4052,7 +4085,7 @@ fun DetailsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .detailsSheet()
+                        .detailsSheet(sheetColor)
                         .padding(horizontal = sidePad, vertical = 4.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(SurfaceVariantDark)
@@ -4109,7 +4142,7 @@ fun DetailsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .detailsSheet()
+                        .detailsSheet(sheetColor)
                         .padding(horizontal = sidePad, vertical = 4.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(SurfaceVariantDark)
@@ -4317,7 +4350,7 @@ fun DetailsScreen(
                         "Episodes  •  ${anchoredEps.size} from AniList — no installed source has this anime"
                     },
                     isTv,
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                    modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
             // 1.17.1 (Defect 6): the unavailable-episode
@@ -4332,7 +4365,7 @@ fun DetailsScreen(
                         fontSize = 13.sp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .detailsSheet()
+                            .detailsSheet(sheetColor)
                             .padding(start = sidePad, end = sidePad, bottom = 8.dp)
                     )
                 }
@@ -4349,7 +4382,7 @@ fun DetailsScreen(
                                 db.source().setPick(AnimeSourcePick(mediaId, choice))
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
+                        modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 8.dp)
                     )
                 }
             }
@@ -4359,7 +4392,7 @@ fun DetailsScreen(
             if (epChunks.size > 1) {
                 item(key = "phone-episodes-jump-${m.id}") {
                     Column(
-                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 12.dp)
+                        modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 12.dp)
                     ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -4520,7 +4553,7 @@ fun DetailsScreen(
                         onSelect = { epRangeIdx = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .detailsSheet()
+                            .detailsSheet(sheetColor)
                             .padding(start = sidePad, end = sidePad, top = 8.dp)
                     )
                 }
@@ -4547,7 +4580,7 @@ fun DetailsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .detailsSheet()
+                        .detailsSheet(sheetColor)
                         .padding(start = sidePad, end = sidePad)
                         .then(
                             if (rowIdx == 0 && epChunks.size <= 1) {
@@ -4674,7 +4707,7 @@ fun DetailsScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .detailsSheet()
+                            .detailsSheet(sheetColor)
                             .padding(start = sidePad, end = sidePad, top = 8.dp)
                     )
                 }
@@ -4691,7 +4724,7 @@ fun DetailsScreen(
                     "Not aired yet — episodes will show up here once the first one airs.",
                     color = TextSecondary,
                     fontSize = 14.sp,
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                    modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
             if (selected == null) {
@@ -4706,7 +4739,7 @@ fun DetailsScreen(
                                 db.source().setPick(AnimeSourcePick(mediaId, choice))
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 8.dp)
+                        modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 8.dp)
                     )
                 }
             }
@@ -4719,7 +4752,7 @@ fun DetailsScreen(
                 DetailsSectionTitle(
                     "Related",
                     isTv,
-                    modifier = Modifier.fillMaxWidth().detailsSheet().padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
+                    modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
             item(key = "phone-related-row-${m.id}") {
@@ -4732,7 +4765,7 @@ fun DetailsScreen(
                 val relatedGlow =
                     com.xanyme.app.ui.theme.AppearanceStore.cardGlow
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().detailsSheet(),
+                    modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = sidePad,
                         end = sidePad,
@@ -4764,7 +4797,7 @@ fun DetailsScreen(
                 }
             }
         }
-        item(key = "phone-details-end-${m.id}") { Spacer(modifier = Modifier.fillMaxWidth().detailsSheet().height(48.dp)) }
+        item(key = "phone-details-end-${m.id}") { Spacer(modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).height(48.dp)) }
     }
     }
     // Episode actions (1.2.0, R2): Play, or mark this episode
@@ -5126,12 +5159,13 @@ fun DetailsScreen(
  * BEFORE the item's own padding so the surface is full-bleed;
  * the item's cards then inset inside it.
  */
-private fun Modifier.detailsSheet(): Modifier =
-    // One-theme page (owner 2026-12-18): no opaque black
-    // sheet from Play onwards — the same blurry art wash
-    // behind the header continues behind buttons/tabs/
-    // episodes, deepening gradually. Cards keep own fills.
-    background(Color.Transparent)
+private fun Modifier.detailsSheet(sheetColor: Color = BackgroundDark): Modifier =
+    // OPAQUE art-tinted sheet (1.22.34): transparent over
+    // the fixed wash ghosted/overlapped while scrolling
+    // and read as two themes. Solid sheet, header
+    // gradient ends in this exact colour, cards keep
+    // their own fills on top.
+    background(sheetColor.copy(alpha = 1f))
 
 private val MONTH_NAMES = arrayOf(
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
