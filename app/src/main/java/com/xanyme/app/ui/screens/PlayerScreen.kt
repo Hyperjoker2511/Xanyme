@@ -3451,6 +3451,12 @@ fun PlayerScreen(
     var coverUrl by remember { mutableStateOf<String?>(null) }
     var totalEpisodes by remember { mutableStateOf<Int?>(null) }
     var airedEpisodes by remember { mutableStateOf<Int?>(null) }
+    // AniList per-episode duration (minutes): the external-
+    // player handoff's duration fallback when neither the
+    // internal player nor saved progress knows it yet.
+    var episodeDurationMins by remember {
+        mutableStateOf<Int?>(null)
+    }
     // Cross-source failover session (1.1.9): the sources this play
     // attempt has already tried, and the one currently playing.
     // The loader marks its winner; the failover loader excludes the
@@ -3473,6 +3479,7 @@ fun PlayerScreen(
             title = m.titleText()
             coverUrl = m.coverUrl()
             totalEpisodes = m.episodes
+            episodeDurationMins = m.duration
             airedEpisodes = m.nextAiringEpisode?.episode
                 ?.minus(1)?.takeIf { it > 0 }
         }
@@ -3661,7 +3668,8 @@ fun PlayerScreen(
             totalEpisodes ?: 0, airedEpisodes ?: 0, episode
         )).toList(),
         onSelectEpisode = { onPlayEpisode(it) },
-        intentIdentityOverride = "anilist:$mediaId"
+        intentIdentityOverride = "anilist:$mediaId",
+        episodeDurationMins = episodeDurationMins
     )
 }
 
@@ -3787,6 +3795,9 @@ fun SessionPlayerScreen(
     var sessionActiveKey by remember {
         mutableStateOf<String?>(req.source.id.toString())
     }
+    var sessionEpisodeDurationMins by remember {
+        mutableStateOf<Int?>(null)
+    }
     var sessionTriedIds by remember {
         mutableStateOf(setOf(req.source.id))
     }
@@ -3795,6 +3806,7 @@ fun SessionPlayerScreen(
         runCatching { db.source().pick(mid)?.sourceId }.getOrNull()
             ?.let { sessionActiveKey = it }
         val m = AniListApi.mediaById(mid) ?: return@LaunchedEffect
+        sessionEpisodeDurationMins = m.duration
         coroutineScope {
             LoadedExtensions.enabled().map { source ->
                 async {
@@ -4133,7 +4145,8 @@ fun SessionPlayerScreen(
         // source+show even when a pairing later supplies an
         // AniList id for tracking/skip times.
         intentIdentityOverride = req.mediaId?.let { "anilist:$it" }
-            ?: "source:${req.source.id}:${req.anime.url}"
+            ?: "source:${req.source.id}:${req.anime.url}",
+        episodeDurationMins = sessionEpisodeDurationMins
     )
 }
 
@@ -4462,7 +4475,11 @@ private fun PlayerCore(
     // "anilist:<id>", or "source:<source id>:<show url>" for
     // source-only plays with no AniList identity. Null falls
     // back to mediaId/title inside the core.
-    intentIdentityOverride: String? = null
+    intentIdentityOverride: String? = null,
+    // AniList per-episode duration in minutes, when the
+    // road knows it: ONLY a handoff metadata fallback
+    // (VLC/external duration extra) — never threshold math.
+    episodeDurationMins: Int? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -4515,6 +4532,10 @@ private fun PlayerCore(
     var buffering by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    // Exact duration from saved progress (a previous watch
+    // of this episode), when the live player has not
+    // reported one yet — external handoff fallback.
+    var savedDurationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
     val inPip by PipState.inPip.collectAsState()
     // 1.22.2: any remote key is interaction — it restarts
@@ -8004,6 +8025,29 @@ private fun PlayerCore(
         durationMs.takeIf { it > 0L }
             ?: exoPlayer.duration
                 .takeIf { it != C.TIME_UNSET && it > 0L }
+            ?: savedDurationMs.takeIf { it > 0L }
+            ?: 0L
+
+    /**
+     * Duration metadata handed to the other player. Exact
+     * sources first (live player, saved progress); AniList's
+     * per-episode minutes are the last fallback — a handoff
+     * made before the internal player ever reported a
+     * duration (external-from-start, the usual TV road)
+     * previously passed NO duration at all, and a live-
+     * shaped HLS playlist left VLC showing only the few
+     * buffered minutes of a ~23-minute episode. The proxy
+     * now closes VOD playlists with ENDLIST so VLC can
+     * compute the true total itself; this metadata covers
+     * the direct/local roads and players that read it.
+     * Approximate by design — never used for watched
+     * thresholds (externalKnownDurationMs stays exact).
+     */
+    fun externalHandoffDurationMs(): Long =
+        externalKnownDurationMs().takeIf { it > 0L }
+            ?: episodeDurationMins
+                ?.takeIf { it > 0 }
+                ?.let { it.toLong() * 60_000L }
             ?: 0L
 
     /**
@@ -8436,14 +8480,14 @@ private fun PlayerCore(
                         context, link, displayTitle,
                         resumeMs, subLang,
                         targetPackage = choice.packageName,
-                        durationMs = externalKnownDurationMs()
+                        durationMs = externalHandoffDurationMs()
                     )
                 } else {
                     ExternalPlayer.prepareStreamIntent(
                         context, link, displayTitle,
                         resumeMs, subLang,
                         targetPackage = choice.packageName,
-                        durationMs = externalKnownDurationMs()
+                        durationMs = externalHandoffDurationMs()
                     )
                 }
             } catch (e: CancellationException) {
@@ -9506,6 +9550,7 @@ private fun PlayerCore(
         } catch (t: Throwable) {
             null
         }
+        savedDurationMs = saved?.durationMs?.takeIf { it > 0L } ?: 0L
         val worthAsking = saved != null && saved.positionMs > 10_000 &&
             (saved.durationMs <= 0 || saved.positionMs < saved.durationMs - 30_000)
         if (worthAsking) {

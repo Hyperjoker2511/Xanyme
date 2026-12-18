@@ -63,6 +63,7 @@ import com.xanyme.app.data.AniListApi
 import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.Diagnostics
+import com.xanyme.app.data.episodeSeasonOf
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.FillerGuide
 import com.xanyme.app.data.LibraryEntry
@@ -137,7 +138,7 @@ fun SourceDetailsScreen(
 
     if (entry == null) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
+            modifier = Modifier.fillMaxSize().background(BackgroundDark).padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -200,72 +201,103 @@ fun SourceDetailsScreen(
     }
 
     LaunchedEffect(token, retryKey) {
-        // Full details through the source itself; on failure keep the
-        // show we were handed and say so plainly.
-        val detailed = try {
-            ExtensionBridge.details(source, anime, manual = true)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Diagnostics.record(db, source.name, source.id.toString(), "Full details", t)
-            detailsNote = "Full details couldn't load: ${t.userReason()}"
-            anime
-        }
-        fullAnime = detailed
-
-        // Which library entry (if any) is this show already linked to?
-        val ref = db.sourceShow().refByShow(source.id, anime.url)
-        val candidateIds = listOfNotNull(
-            ref?.mediaId,
-            syntheticMediaId(source.id, anime.url).takeIf { it != ref?.mediaId }
-        )
-        for (candidate in candidateIds) {
-            val libEntry = db.library().get(candidate)
-            if (libEntry != null) {
-                resolvedId = candidate
-                inLibrary = true
-                watchedEp = libEntry.watchedEpisode
-                break
-            }
-        }
-        if (!inLibrary && ref != null) resolvedId = ref.mediaId
-
-        // The filler association (1.7.0): ONLY the stored
-        // pairing/link record for this exact source show counts
-        // (see pairedMedia's declaration). A synthetic (negative)
-        // id is a source-only show — no AniList entry exists.
-        pairedMedia = if (ref != null && ref.mediaId > 0) {
-            AniListApi.mediaById(ref.mediaId)
-        } else {
-            null
-        }
-
+        // Parallel, not serial (owner long-loading proof):
+        // episodes, full details and the paired-AniList lookup
+        // used to queue behind each other, so a slow details
+        // fetch (Miruro mirror walk) left the episode list
+        // spinning long after the source could answer. Each
+        // road now runs on its own; episodes use the handed-in
+        // show (same URL) and never wait for details/AniList.
         epsLoading = true
         epsError = null
-        try {
-            episodes = ExtensionBridge.episodes(source, detailed, manual = true)
-                // Exact-duplicate rows some sources repeat
-                // (same number + same URL) show once; distinct
-                // parts sharing a number keep their own rows.
-                .distinctBy { it.episode_number to it.url }
-                .sortedBy { it.episode_number }
-            epsLoading = false
-            // Manual open listed episodes: Working,
-            // whatever an older check said (owner
-            // 2026-12-18, status must not lie).
-            if (episodes.isNotEmpty()) {
-                com.xanyme.app.data.SourceHealth
-                    .markProvenWorking(
-                        source.id, source.name, db,
-                        "opened on this device"
-                    )
+        detailsNote = null
+        launch {
+            try {
+                val detailed = ExtensionBridge.details(
+                    source, anime, manual = true
+                )
+                // Keep the handed-in title/poster if the
+                // detailed answer lost them.
+                fullAnime = detailed.apply {
+                    if (title.isBlank()) title = anime.title
+                    if (thumbnail_url.isNullOrBlank()) {
+                        thumbnail_url = anime.thumbnail_url
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Diagnostics.record(
+                    db, source.name, source.id.toString(),
+                    "Full details", t
+                )
+                // Short, muted, no red banner and no mirror
+                // URL (owner: ugly red error text). The page
+                // still shows everything it was handed.
+                detailsNote =
+                    "Details didn't load — showing what we have."
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Diagnostics.record(db, source.name, source.id.toString(), "Episodes", t)
-            epsLoading = false
-            epsError = t.userReason()
+        }
+        launch {
+            // Library link + paired AniList entry: enrichment
+            // only, never in the episodes' way.
+            val ref = db.sourceShow().refByShow(source.id, anime.url)
+            val candidateIds = listOfNotNull(
+                ref?.mediaId,
+                syntheticMediaId(source.id, anime.url)
+                    .takeIf { it != ref?.mediaId }
+            )
+            for (candidate in candidateIds) {
+                val libEntry = db.library().get(candidate)
+                if (libEntry != null) {
+                    resolvedId = candidate
+                    inLibrary = true
+                    watchedEp = libEntry.watchedEpisode
+                    break
+                }
+            }
+            if (!inLibrary && ref != null) resolvedId = ref.mediaId
+            pairedMedia = if (ref != null && ref.mediaId > 0) {
+                AniListApi.mediaById(ref.mediaId)
+            } else {
+                null
+            }
+        }
+        launch {
+            try {
+                episodes = ExtensionBridge.episodes(
+                    source, anime, manual = true
+                )
+                    // Exact-duplicate rows show once; distinct
+                    // parts/languages keep their own rows.
+                    .distinctBy { it.url.trimEnd('/').lowercase() }
+                    // Season first, then number: sorting by
+                    // number alone interleaved S1E1, S2E1,
+                    // S1E2, S2E2 — the owner's "duplicate
+                    // Bleach E1" rows. Unstated season = 1.
+                    .sortedWith(
+                        compareBy<SEpisode> {
+                            episodeSeasonOf(it) ?: 1
+                        }.thenBy { it.episode_number }
+                    )
+                epsLoading = false
+                if (episodes.isNotEmpty()) {
+                    com.xanyme.app.data.SourceHealth
+                        .markProvenWorking(
+                            source.id, source.name, db,
+                            "opened on this device"
+                        )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Diagnostics.record(
+                    db, source.name, source.id.toString(),
+                    "Episodes", t
+                )
+                epsLoading = false
+                epsError = t.userReason()
+            }
         }
     }
 
@@ -781,7 +813,7 @@ fun SourceDetailsScreen(
             item {
                 Text(
                     note,
-                    color = MaterialTheme.colorScheme.error,
+                    color = TextSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(
                         start = sidePad, end = sidePad, top = 10.dp
@@ -812,7 +844,15 @@ fun SourceDetailsScreen(
                         modifier = Modifier.fillMaxWidth().padding(32.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "Loading episodes…",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 12.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1312,7 +1352,7 @@ internal fun SourceDetailsHeader(
                 detailsNote?.let { note ->
                     Text(
                         note,
-                        color = MaterialTheme.colorScheme.error,
+                        color = TextSecondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 8.dp)
                     )
@@ -1367,7 +1407,7 @@ internal fun SourceSynopsisBlock(
         detailsNote?.let { note ->
             Text(
                 note,
-                color = MaterialTheme.colorScheme.error,
+                color = TextSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 8.dp)
             )
@@ -1782,7 +1822,7 @@ internal fun cleanSourceMeta(raw: String): String {
  */
 internal fun episodeSeasonLabel(name: String): String? {
     val m = Regex(
-        "(?i)\\b(?:season\\s*(\\d+)|s(\\d{1,2})e\\d+)\\b"
+        "(?i)\\b(?:season\\s*(\\d+)|s(\\d{1,2})\\s*e\\d+)\\b"
     ).find(name) ?: return null
     val n = (m.groupValues[1].ifBlank { m.groupValues[2] })
         .toIntOrNull() ?: return null

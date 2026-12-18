@@ -676,7 +676,7 @@ fun XanymeApp(db: AppDatabase) {
         phoneSeenEntry[0] = entryId
         phoneTransitionBlock = true
         try {
-            kotlinx.coroutines.delay(if (springy) 310L else 150L)
+            kotlinx.coroutines.delay(if (springy) 220L else 150L)
         } finally {
             phoneTransitionBlock = false
         }
@@ -704,7 +704,7 @@ fun XanymeApp(db: AppDatabase) {
             if (springy) {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 220, delayMillis = 90,
+                        durationMillis = 140, delayMillis = 70,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
                 )
@@ -720,7 +720,7 @@ fun XanymeApp(db: AppDatabase) {
         if (isTv) ({ ExitTransition.None }) else ({
             androidx.compose.animation.fadeOut(
                 androidx.compose.animation.core.tween(
-                    durationMillis = if (springy) 90 else 60,
+                    durationMillis = if (springy) 70 else 60,
                     easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
                 )
             )
@@ -732,7 +732,7 @@ fun XanymeApp(db: AppDatabase) {
             if (springy) {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 220, delayMillis = 90,
+                        durationMillis = 140, delayMillis = 70,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
                 )
@@ -748,7 +748,7 @@ fun XanymeApp(db: AppDatabase) {
         if (isTv) ({ ExitTransition.None }) else ({
             androidx.compose.animation.fadeOut(
                 androidx.compose.animation.core.tween(
-                    durationMillis = if (springy) 90 else 60,
+                    durationMillis = if (springy) 70 else 60,
                     easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
                 )
             )
@@ -760,7 +760,7 @@ fun XanymeApp(db: AppDatabase) {
             if (springy) {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 220, delayMillis = 90,
+                        durationMillis = 140, delayMillis = 70,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
                 )

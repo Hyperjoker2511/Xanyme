@@ -232,7 +232,9 @@ internal fun ManagePill(
     Box(
         modifier = Modifier
             .height(
-                if (isTv) heightDp.dp else ad.dp(heightDp.toFloat())
+                // TV pill 32dp (was 36): cleaner row,
+                // phone keeps its 36dp pill exactly.
+                if (isTv) 32.dp else ad.dp(heightDp.toFloat())
             )
             .clip(RoundedCornerShape(50))
             .background(
@@ -260,7 +262,7 @@ internal fun ManagePill(
                 } else {
                     MaterialTheme.colorScheme.onBackground
                 },
-                fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
+                fontSize = if (isTv) 12.5.sp else ad.sp(13.5f),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false
@@ -1365,7 +1367,7 @@ private fun SourcesScreenBody(
                     Text(
                         "Manage Sources",
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 24.sp,
+                        fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text
@@ -1386,18 +1388,18 @@ private fun SourcesScreenBody(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.height(40.dp)
+                        modifier = Modifier.height(34.dp)
                             .focusGate(addRepoGate)
                             .then(addRepoOpenKeyModifier())
                             .focusProperties {
                                 down = searchGate.requester
                                 up = FocusRequester.Cancel
                             }
-                            .tvFocus(true, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(24.dp), focusedScale = 1f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "+ Add Repo",
-                            fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold, fontSize = 13.5.sp,
                             maxLines = 1, softWrap = false
                         )
                     }
@@ -1415,7 +1417,7 @@ private fun SourcesScreenBody(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.height(40.dp)
+                        modifier = Modifier.height(34.dp)
                             .focusGate(refreshGate)
                             .onFocusChanged { state ->
                                 if (state.isFocused) {
@@ -1438,11 +1440,11 @@ private fun SourcesScreenBody(
                                 up = FocusRequester.Cancel
                             }
                             .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus && !inTvShell)
-                            .tvFocus(true, RoundedCornerShape(24.dp))
+                            .tvFocus(true, RoundedCornerShape(24.dp), focusedScale = 1f)
                     ) {
                         Text(
                             if (loading) "Checking…" else "↻ Refresh",
-                            fontWeight = FontWeight.Bold, fontSize = 15.sp
+                            fontWeight = FontWeight.Bold, fontSize = 13.5.sp
                         )
                     }
                 }
@@ -1764,7 +1766,7 @@ private fun SourcesScreenBody(
                     "Some installed sources couldn't load — ${first.key}: ${first.value}" +
                         if (more > 0) " (+$more more)" else "",
                     color = MaterialTheme.colorScheme.error,
-                    fontSize = if (isTv) 13.sp else ad.sp(13f),
+                    fontSize = if (isTv) 12.sp else ad.sp(13f),
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
@@ -1869,13 +1871,13 @@ private fun SourcesScreenBody(
                             ),
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
-                                .height(40.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                                .height(if (isTv) 34.dp else 40.dp)
+                                .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f, ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text(
                                 "Update all (${updatePkgs.size})",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                                fontSize = if (isTv) 13.5.sp else 15.sp
                             )
                         }
                     }
@@ -2401,7 +2403,7 @@ private fun SourcesScreenBody(
                                             src.name,
                                             color = MaterialTheme
                                                 .colorScheme.onBackground,
-                                            fontSize = if (isTv) 14.5.sp else ad.sp(14.5f),
+                                            fontSize = if (isTv) 13.5.sp else ad.sp(14.5f),
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 2,
                                             modifier = Modifier
@@ -2514,12 +2516,12 @@ private fun SourcesScreenBody(
                                 contentPadding =
                                     androidx.compose.foundation.layout
                                         .PaddingValues(
-                                            horizontal = 14.dp,
+                                            horizontal = if (isTv) 11.dp else 14.dp,
                                             vertical = 0.dp
                                         ),
                                 modifier = Modifier
                                     .height(
-                                        if (isTv) 36.dp else ad.dp(36f)
+                                        if (isTv) 30.dp else ad.dp(36f)
                                     )
                                     .focusGate(availGate)
                                     .onFocusChanged { state ->
@@ -2534,7 +2536,7 @@ private fun SourcesScreenBody(
                                         }
                                     }
                                     .tvInitialFocusIf(isTv && installClaimsFocus && src.id == firstStartHereId)
-                                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                    .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
                             ) {
                                 if (rowInstalling) {
                                     CircularProgressIndicator(
@@ -2545,7 +2547,7 @@ private fun SourcesScreenBody(
                                     Text(
                                         "Installing…",
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
+                                        fontSize = if (isTv) 12.5.sp else ad.sp(13.5f),
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier.padding(start = 6.dp)
@@ -2558,7 +2560,7 @@ private fun SourcesScreenBody(
                                             else -> "Install"
                                         },
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
+                                        fontSize = if (isTv) 12.5.sp else ad.sp(13.5f),
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -2574,14 +2576,14 @@ private fun SourcesScreenBody(
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
                                 .heightIn(
-                                    min = if (isTv) 56.dp else ad.dp(56f)
+                                    min = if (isTv) 48.dp else ad.dp(56f)
                                 )
                                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(manageCardColor(isOur))
                                 .padding(
                                     horizontal = if (isTv) 12.dp else ad.dp(12f),
-                                    vertical = if (isTv) 8.dp else ad.dp(8f)
+                                    vertical = if (isTv) 6.dp else ad.dp(8f)
                                 ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -2597,7 +2599,7 @@ private fun SourcesScreenBody(
                 Text(lastChecked, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 TextButton(
                     onClick = { refresh() },
-                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
                 ) { Text("Check for source updates", color = MaterialTheme.colorScheme.onBackground) }
             }
         }
@@ -2869,7 +2871,7 @@ fun InstalledSourceRow(
                         Text(
                             name,
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = if (isTv) 14.5.sp else ad.sp(14.5f),
+                            fontSize = if (isTv) 13.5.sp else ad.sp(14.5f),
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 2,
                             modifier = Modifier.weight(1f, fill = false)
@@ -2990,7 +2992,7 @@ fun InstalledSourceRow(
     // still focusable (the Refresh/Install rule).
     val smallPadding = androidx.compose.foundation.layout
         .PaddingValues(
-            horizontal = if (isTv) 11.dp else ad.dp(11f),
+            horizontal = if (isTv) 8.dp else ad.dp(11f),
             vertical = 0.dp
         )
     val actions: @Composable () -> Unit = {
@@ -3006,7 +3008,7 @@ fun InstalledSourceRow(
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
-                    .height(if (isTv) 34.dp else ad.dp(34f))
+                    .height(if (isTv) 30.dp else ad.dp(34f))
                     .tvFocus(
                         isTv, RoundedCornerShape(24.dp),
                         focusedScale = 1f,
@@ -3016,7 +3018,7 @@ fun InstalledSourceRow(
                 Text(
                     if (updating) "Updating…" else "Update",
                     fontWeight = FontWeight.Bold,
-                    fontSize = if (isTv) 13.sp else ad.sp(13f),
+                    fontSize = if (isTv) 12.sp else ad.sp(13f),
                     maxLines = 1,
                     softWrap = false
                 )
@@ -3035,12 +3037,12 @@ fun InstalledSourceRow(
             contentPadding = smallPadding,
             modifier = Modifier
                 .padding(end = 6.dp)
-                .height(if (isTv) 34.dp else ad.dp(34f))
+                .height(if (isTv) 30.dp else ad.dp(34f))
                 .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
         ) {
             Text(
                 if (testing) "Testing…" else "Test again",
-                fontSize = if (isTv) 13.sp else ad.sp(13f),
+                fontSize = if (isTv) 12.sp else ad.sp(13f),
                 maxLines = 1,
                 softWrap = false
             )
@@ -3062,7 +3064,7 @@ fun InstalledSourceRow(
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
-                    .height(if (isTv) 34.dp else ad.dp(34f))
+                    .height(if (isTv) 30.dp else ad.dp(34f))
                     .tvFocus(
                         isTv, RoundedCornerShape(24.dp),
                         focusedScale = 1f
@@ -3070,7 +3072,7 @@ fun InstalledSourceRow(
             ) {
                 Text(
                     "Unlock site",
-                    fontSize = if (isTv) 13.sp else ad.sp(13f),
+                    fontSize = if (isTv) 12.sp else ad.sp(13f),
                     maxLines = 1,
                     softWrap = false
                 )
@@ -3106,12 +3108,12 @@ fun InstalledSourceRow(
             contentPadding = smallPadding,
             modifier = Modifier
                 .padding(start = 6.dp)
-                .height(if (isTv) 34.dp else ad.dp(34f))
+                .height(if (isTv) 30.dp else ad.dp(34f))
                 .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
         ) {
             Text(
                 "Uninstall",
-                fontSize = if (isTv) 13.sp else ad.sp(13f),
+                fontSize = if (isTv) 12.sp else ad.sp(13f),
                 maxLines = 1,
                 softWrap = false
             )
@@ -3125,11 +3127,11 @@ fun InstalledSourceRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 3.dp)
-                .heightIn(min = 64.dp)
+                .heightIn(min = 56.dp)
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(manageCardColor(isOurSource))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             textBlock(Modifier.weight(1f))

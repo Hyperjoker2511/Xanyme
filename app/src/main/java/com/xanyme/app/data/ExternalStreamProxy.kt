@@ -223,12 +223,54 @@ object ExternalStreamProxy {
 
     /** Serve [file] (the chosen subtitle) on loopback and
      *  return its URL, or null when no proxy is running.
-     *  VLC honours an http subtitles_location far more
-     *  reliably than a content URI on some builds; the
-     *  content-URI grant still rides for MX-family. */
+     *  VLC's subtitles_location is a plain String path/URL
+     *  handed to libVLC's slave loader: a content:// URI
+     *  string carries no grant libVLC can use (the grant
+     *  rides ClipData, which VLC never reads for this
+     *  extra), so the subtitle silently never appears —
+     *  picture plays, no text, soft sub and dub alike.
+     *  A loopback http URL is the one shape every VLC
+     *  build opens; the content-URI grant still rides
+     *  in "subs" for MX-family. */
     @Synchronized
     fun registerSubtitle(file: File): String? =
         server?.subtitleUrl(file)
+
+    /**
+     * Start a subtitle-only loopback server for [file]
+     * and return its URL, or null when it cannot start.
+     * The direct-video road (clean MP4/MKV, DASH, a local
+     * download) runs no stream proxy, but VLC still needs
+     * its chosen subtitle over http (see above) — before
+     * this, those roads handed VLC the content URI string
+     * and subtitles were invisible while the picture
+     * played. The server serves ONLY that one file: the
+     * /p/ stream road is closed in this mode. Same
+     * lifecycle as the stream proxy (stop on return /
+     * blocked / dispose via [stop]).
+     */
+    @Synchronized
+    fun startSubtitleOnly(file: File): String? {
+        stopLocked()
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val srv = ProxyServer(
+            token, "", emptyMap(), subtitleOnly = true
+        )
+        srv.setAsyncRunner(BoundedRunner())
+        return try {
+            srv.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
+            if (srv.listeningPort <= 0) {
+                runCatching { srv.stop() }
+                null
+            } else {
+                server = srv
+                srv.subtitleUrl(file)
+            }
+        } catch (t: Throwable) {
+            runCatching { srv.stop() }
+            null
+        }
+    }
 
     /** Sanitized proxy diagnostics for the return note:
      *  request count + last status/kind ONLY — never a
@@ -663,7 +705,8 @@ object ExternalStreamProxy {
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
         var nextLineIsVariant = false
-        return text.lineSequence().joinToString("\n") { raw ->
+        var subtitleRenditionSeen = false
+        val rewritten = text.lineSequence().joinToString("\n") { raw ->
             val line = raw.trimEnd('\r')
             when {
                 line.isBlank() -> line
@@ -671,9 +714,46 @@ object ExternalStreamProxy {
                     if (line.startsWith("#EXT-X-STREAM-INF")) {
                         nextLineIsVariant = true
                     }
+                    // Embedded subtitle rendition (the dub /
+                    // soft road where subs live in the master
+                    // playlist, not a side file): VLC leaves a
+                    // DEFAULT=NO rendition unselected, so the
+                    // episode plays with no text at all. The
+                    // FIRST subtitle rendition is made the
+                    // default+autoselect one; an external
+                    // chosen subtitle slave still wins in VLC
+                    // when one rides the intent.
+                    val mediaLine = if (
+                        line.startsWith("#EXT-X-MEDIA") &&
+                        line.contains("TYPE=SUBTITLES") &&
+                        !subtitleRenditionSeen
+                    ) {
+                        subtitleRenditionSeen = true
+                        line
+                            .replace(
+                                Regex("""DEFAULT=(YES|NO)"""),
+                                "DEFAULT=YES"
+                            )
+                            .replace(
+                                Regex("""AUTOSELECT=(YES|NO)"""),
+                                "AUTOSELECT=YES"
+                            )
+                            .let {
+                                var out = it
+                                if (!out.contains("DEFAULT=")) {
+                                    out += ",DEFAULT=YES"
+                                }
+                                if (!out.contains("AUTOSELECT=")) {
+                                    out += ",AUTOSELECT=YES"
+                                }
+                                out
+                            }
+                    } else {
+                        line
+                    }
                     val rendition = line.startsWith("#EXT-X-MEDIA") ||
                         line.startsWith("#EXT-X-I-FRAME-STREAM-INF")
-                    uriAttr.replace(line) { m ->
+                    uriAttr.replace(mediaLine) { m ->
                         val resolved = resolve(playlistUrl, m.groupValues[1])
                         if (resolved == null) {
                             m.value
@@ -697,6 +777,68 @@ object ExternalStreamProxy {
                 }
             }
         } + if (text.endsWith("\n")) "\n" else ""
+        return ensureVodEndlist(rewritten)
+    }
+
+    /**
+     * A media playlist (EXTINF segments, no variant lines)
+     * with no #EXT-X-ENDLIST is LIVE to every player: VLC
+     * shows only the few minutes it has buffered as the
+     * "duration", keeps reloading the playlist, and the
+     * seek bar never learns the episode is ~23 minutes.
+     * Anime episode hosters routinely serve the complete
+     * VOD segment list without ENDLIST (or with
+     * PLAYLIST-TYPE:EVENT and no end). The handoff is one
+     * finished episode, never a live broadcast, so the
+     * proxied copy is completed honestly: PLAYLIST-TYPE
+     * becomes VOD and ENDLIST closes it, making the total
+     * duration the sum of EXTINF — known up front, fully
+     * seekable. Master playlists and already-closed media
+     * playlists pass through untouched. Pure,
+     * contract-tested.
+     */
+    internal fun ensureVodEndlist(text: String): String {
+        val lines = text.lineSequence().map { it.trimEnd('\r') }
+            .toList()
+        val isMedia = lines.any { it.startsWith("#EXTINF") } &&
+            lines.none { it.startsWith("#EXT-X-STREAM-INF") }
+        if (!isMedia ||
+            lines.any { it.startsWith("#EXT-X-ENDLIST") }
+        ) {
+            return text
+        }
+        val out = mutableListOf<String>()
+        var typeWritten = false
+        for (line in lines) {
+            when {
+                line.startsWith("#EXT-X-PLAYLIST-TYPE") -> {
+                    out += "#EXT-X-PLAYLIST-TYPE:VOD"
+                    typeWritten = true
+                }
+                else -> out += line
+            }
+            if (!typeWritten &&
+                (line.startsWith("#EXTM3U") ||
+                    line.startsWith("#EXT-X-VERSION"))
+            ) {
+                // Insert after the header block; a later
+                // PLAYLIST-TYPE line is rewritten above and
+                // would duplicate — so only insert when the
+                // playlist declares no type at all.
+                if (lines.none {
+                        it.startsWith("#EXT-X-PLAYLIST-TYPE")
+                    }
+                ) {
+                    out += "#EXT-X-PLAYLIST-TYPE:VOD"
+                    typeWritten = true
+                }
+            }
+        }
+        while (out.isNotEmpty() && out.last().isBlank()) {
+            out.removeAt(out.lastIndex)
+        }
+        out += "#EXT-X-ENDLIST"
+        return out.joinToString("\n") + "\n"
     }
 
     internal fun resolve(base: String, ref: String): String? {
@@ -760,7 +902,8 @@ object ExternalStreamProxy {
     private class ProxyServer(
         private val token: String,
         originalUrl: String,
-        private val headers: Map<String, String>
+        private val headers: Map<String, String>,
+        private val subtitleOnly: Boolean = false
     ) : NanoHTTPD("127.0.0.1", 0) {
 
         private val originalHost: String? = hostOf(originalUrl)
@@ -879,10 +1022,57 @@ object ExternalStreamProxy {
                     )
                 }
                 val mime = when (file.extension.lowercase()) {
-                    "srt" -> "application/x-subrip"
-                    "ass", "ssa" -> "text/x-ssa"
+                    "srt" -> "application/x-subrip; charset=utf-8"
+                    "ass", "ssa" -> "text/x-ssa; charset=utf-8"
                     "ttml", "dfxp" -> "application/ttml+xml"
-                    else -> "text/vtt"
+                    else -> "text/vtt; charset=utf-8"
+                }
+                // libVLC's http access probes subtitles with
+                // HEAD and ranged GETs on some builds; answer
+                // both truthfully instead of a body it may
+                // discard (a discarded slave = no subtitles
+                // with a perfect picture).
+                if (session.method == Method.HEAD) {
+                    return newFixedLengthResponse(
+                        Response.Status.OK, mime,
+                        ByteArrayInputStream(ByteArray(0)), 0L
+                    ).apply {
+                        addHeader(
+                            "Content-Length",
+                            file.length().toString()
+                        )
+                        addHeader("Accept-Ranges", "bytes")
+                        addHeader("Connection", "close")
+                        addHeader("Cache-Control", "no-cache")
+                    }
+                }
+                val range = session.headers["range"]
+                    ?.let { parseByteRange(it, file.length()) }
+                if (range != null) {
+                    val (from, to) = range
+                    val stream = FileInputStream(file).apply {
+                        var skipped = 0L
+                        while (skipped < from) {
+                            val n = skip(from - skipped)
+                            if (n <= 0L) break
+                            skipped += n
+                        }
+                    }
+                    return newFixedLengthResponse(
+                        Response.Status.PARTIAL_CONTENT, mime,
+                        BufferedInputStream(
+                            stream, STREAM_BUFFER_BYTES
+                        ),
+                        to - from + 1
+                    ).apply {
+                        addHeader(
+                            "Content-Range",
+                            "bytes $from-$to/${file.length()}"
+                        )
+                        addHeader("Accept-Ranges", "bytes")
+                        addHeader("Connection", "close")
+                        addHeader("Cache-Control", "no-cache")
+                    }
                 }
                 return newFixedLengthResponse(
                     Response.Status.OK, mime,
@@ -891,13 +1081,17 @@ object ExternalStreamProxy {
                     ),
                     file.length()
                 ).apply {
+                    addHeader("Accept-Ranges", "bytes")
                     addHeader("Connection", "close")
                     addHeader("Cache-Control", "no-cache")
                 }
             }
             // Token gate: only the app we handed the URL to
             // knows it; anything else on loopback gets 404.
-            if (!session.uri.startsWith("/p/$token/")) {
+            // Subtitle-only mode serves nothing else at all.
+            if (subtitleOnly ||
+                !session.uri.startsWith("/p/$token/")
+            ) {
                 lastKind = "error"
                 return text(Response.Status.NOT_FOUND, "not found")
             }
@@ -916,6 +1110,29 @@ object ExternalStreamProxy {
                 lastKind = "error"
                 text(Response.Status.INTERNAL_ERROR, "proxy error")
             }
+        }
+
+        /** "bytes=a-b" / "bytes=a-" against [length], or
+         *  null (serve whole). Suffix ranges are not
+         *  answered partially — whole body is always safe. */
+        private fun parseByteRange(
+            header: String,
+            length: Long
+        ): Pair<Long, Long>? {
+            val spec = header.trim().lowercase()
+                .removePrefix("bytes=")
+            if (!header.trim().lowercase()
+                    .startsWith("bytes=")
+            ) {
+                return null
+            }
+            val from = spec.substringBefore('-')
+                .trim().toLongOrNull() ?: return null
+            if (from < 0L || from >= length) return null
+            val to = spec.substringAfter('-', "")
+                .trim().toLongOrNull()
+                ?.coerceAtMost(length - 1) ?: (length - 1)
+            return if (to >= from) from to to else null
         }
 
         /** Coarse request kind for diagnostics — shape

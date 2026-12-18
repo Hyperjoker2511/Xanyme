@@ -361,7 +361,11 @@ fun SourceBrowseScreen(
         scope.launch {
             try {
                 val eps = com.xanyme.app.data.ExtensionBridge.episodes(source, anime, manual = true)
-                    .sortedBy { it.episode_number }
+                    .sortedWith(
+                        compareBy<eu.kanade.tachiyomi.animesource.model.SEpisode> {
+                            com.xanyme.app.data.episodeSeasonOf(it) ?: 1
+                        }.thenBy { it.episode_number }
+                    )
                 if (eps.isEmpty()) {
                     actionNote = "${source.name} lists no episodes for ${anime.title}."
                     return@launch
@@ -561,7 +565,10 @@ fun SourceBrowseScreen(
     // from a show, the remembered poster takes focus instead.
     val searchFocus = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.fillMaxSize()
+            .background(com.xanyme.app.ui.theme.BackgroundDark)
+    ) {
         SourceBrowseHeader(
             sourceName = source.name,
             health = health,

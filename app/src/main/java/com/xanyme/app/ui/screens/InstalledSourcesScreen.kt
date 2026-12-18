@@ -426,7 +426,7 @@ fun InstalledSourcesScreen(
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(
-                    top = if (isTv) 18.dp else 10.dp, bottom = 4.dp
+                    top = if (isTv) 12.dp else 10.dp, bottom = 4.dp
                 ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -434,7 +434,7 @@ fun InstalledSourcesScreen(
                     Text(
                         "Sources",
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = if (isTv) 32.sp else ad.sp(26f),
+                        fontSize = if (isTv) 26.sp else ad.sp(26f),
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -448,8 +448,8 @@ fun InstalledSourcesScreen(
                             "${installedCountText(groups.size, rows.size)} — tap one to browse what it carries"
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = if (isTv) 16.sp else ad.sp(15f),
-                        modifier = Modifier.padding(top = 4.dp)
+                        fontSize = if (isTv) 13.5.sp else ad.sp(15f),
+                        modifier = Modifier.padding(top = if (isTv) 2.dp else 4.dp)
                     )
                 }
                 OutlinedButton(
@@ -489,7 +489,7 @@ fun InstalledSourcesScreen(
                     // instead, always focusable.
                     modifier = Modifier
                         .focusGate(checkGate)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
                 ) {
                     Text(
                         if (healthStatuses.values.any {
@@ -692,7 +692,7 @@ fun InstalledSourcesScreen(
             val reporter = LocalTvFocusReporter.current
             Column(
                 modifier = Modifier.padding(
-                    top = if (isTv) 28.dp else ad.dp(28f),
+                    top = if (isTv) 18.dp else ad.dp(28f),
                     bottom = if (isTv) 24.dp else ad.dp(24f)
                 )
             ) {
@@ -716,7 +716,7 @@ fun InstalledSourcesScreen(
                         .clip(RoundedCornerShape(24.dp))
                         .background(manageCardColor(false))
                         .clickable { onManageSources() }
-                        .padding(if (isTv) 20.dp else ad.dp(12f)),
+                        .padding(if (isTv) 14.dp else ad.dp(12f)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
@@ -729,7 +729,7 @@ fun InstalledSourcesScreen(
                             "Manage sources",
                             color = MaterialTheme.colorScheme
                                 .onBackground,
-                            fontSize = if (isTv) 21.sp else ad.sp(17f),
+                            fontSize = if (isTv) 17.sp else ad.sp(17f),
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
@@ -740,18 +740,23 @@ fun InstalledSourcesScreen(
                             },
                             color = MaterialTheme.colorScheme
                                 .onSurfaceVariant,
-                            fontSize = if (isTv) 16.sp else ad.sp(14f),
+                            fontSize = if (isTv) 13.5.sp else ad.sp(14f),
                             modifier = Modifier.padding(top = 2.dp)
                         )
                     }
                     Text(
                         "Open \u203a",
+                        // TV: small neutral chip, never white
+                        // text on the primary pill (default
+                        // accent is white = invisible, owner
+                        // 1.22.31). No forced colour; the
+                        // Settings accent is not spent here.
                         color = if (isTv) {
-                            Color.White
+                            MaterialTheme.colorScheme.onBackground
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        fontSize = if (isTv) 16.sp else ad.sp(15f),
+                        fontSize = if (isTv) 14.sp else ad.sp(15f),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false,
@@ -759,11 +764,13 @@ fun InstalledSourcesScreen(
                             Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(
-                                    MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme
+                                        .onBackground
+                                        .copy(alpha = 0.10f)
                                 )
                                 .padding(
-                                    horizontal = 18.dp,
-                                    vertical = 9.dp
+                                    horizontal = 10.dp,
+                                    vertical = 5.dp
                                 )
                         } else {
                             Modifier
@@ -962,7 +969,7 @@ internal fun InstalledEntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                top = if (isTv) 16.dp else ad.dp(14f),
+                top = if (isTv) 10.dp else ad.dp(14f),
                 bottom = 4.dp
             )
             .tvRowFocus(
@@ -973,7 +980,7 @@ internal fun InstalledEntryRow(
                 RoundedCornerShape(if (isTv) 20.dp else 28.dp)
             )
             .background(manageCardColor(isOurSource))
-            .padding(if (isTv) 20.dp else ad.dp(12f))
+            .padding(if (isTv) 14.dp else ad.dp(12f))
     ) {
         Row(
             modifier = Modifier
@@ -1000,7 +1007,7 @@ internal fun InstalledEntryRow(
             // too); a letter tile when it can't be read.
             Box(
                 modifier = Modifier
-                    .size(if (isTv) 56.dp else ad.dp(44f))
+                    .size(if (isTv) 44.dp else ad.dp(44f))
                     .clip(RoundedCornerShape(16.dp))
                     .background(
                         MaterialTheme.colorScheme.onBackground
@@ -1013,7 +1020,7 @@ internal fun InstalledEntryRow(
                         bitmap = iconBitmap,
                         contentDescription = null,
                         modifier = Modifier.size(
-                            if (isTv) 52.dp else ad.dp(40f)
+                            if (isTv) 40.dp else ad.dp(40f)
                         )
                     )
                 } else {
@@ -1022,7 +1029,7 @@ internal fun InstalledEntryRow(
                             ?.uppercase() ?: "?",
                         color = MaterialTheme.colorScheme
                             .onBackground,
-                        fontSize = if (isTv) 24.sp else ad.sp(20f),
+                        fontSize = if (isTv) 20.sp else ad.sp(20f),
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -1030,7 +1037,7 @@ internal fun InstalledEntryRow(
             Column(
                 modifier = Modifier.weight(1f)
                     .padding(
-                        start = if (isTv) 18.dp else ad.dp(16f)
+                        start = if (isTv) 14.dp else ad.dp(16f)
                     )
             ) {
                 // Full name on its own line, wraps whole.
@@ -1038,7 +1045,7 @@ internal fun InstalledEntryRow(
                     name,
                     color = MaterialTheme.colorScheme
                         .onBackground,
-                    fontSize = if (isTv) 21.sp else ad.sp(17f),
+                    fontSize = if (isTv) 17.sp else ad.sp(17f),
                     fontWeight = FontWeight.SemiBold
                 )
                 Row(
@@ -1052,7 +1059,7 @@ internal fun InstalledEntryRow(
                         subLine,
                         color = MaterialTheme.colorScheme
                             .onSurfaceVariant,
-                        fontSize = if (isTv) 15.5.sp else ad.sp(14f),
+                        fontSize = if (isTv) 13.sp else ad.sp(14f),
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (isOurSource) {
@@ -1067,7 +1074,7 @@ internal fun InstalledEntryRow(
                 Text(
                     healthText,
                     color = healthColor,
-                    fontSize = if (isTv) 15.sp else ad.sp(13f),
+                    fontSize = if (isTv) 13.sp else ad.sp(13f),
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
@@ -1075,11 +1082,11 @@ internal fun InstalledEntryRow(
                 Text(
                     browseLabel,
                     color = if (isTv) {
-                        Color.White
+                        MaterialTheme.colorScheme.onBackground
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    fontSize = if (isTv) 16.sp else ad.sp(15f),
+                    fontSize = if (isTv) 14.sp else ad.sp(15f),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
@@ -1089,15 +1096,19 @@ internal fun InstalledEntryRow(
                         )
                         .then(
                             if (isTv) {
+                                // Small neutral chip (see
+                                // Open above): no white-on-
+                                // white primary pill.
                                 Modifier
                                     .clip(RoundedCornerShape(50))
                                     .background(
                                         MaterialTheme.colorScheme
-                                            .primary
+                                            .onBackground
+                                            .copy(alpha = 0.10f)
                                     )
                                     .padding(
-                                        horizontal = 18.dp,
-                                        vertical = 9.dp
+                                        horizontal = 10.dp,
+                                        vertical = 5.dp
                                     )
                             } else {
                                 Modifier
@@ -1117,7 +1128,7 @@ internal fun InstalledEntryRow(
                     onClick = onUninstallRequest,
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
                 ) {
                     Text(
                         "Uninstall",
@@ -1171,7 +1182,7 @@ internal fun InstalledSectionRow(
                 RoundedCornerShape(if (isTv) 20.dp else 12.dp)
             )
             .background(manageCardColor(isOurSource))
-            .padding(if (isTv) 20.dp else ad.dp(12f))
+            .padding(if (isTv) 14.dp else ad.dp(12f))
     ) {
         Row(
             modifier = Modifier
@@ -1189,7 +1200,7 @@ internal fun InstalledSectionRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (isTv) 56.dp else ad.dp(44f)),
+                    .size(if (isTv) 44.dp else ad.dp(44f)),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -1205,7 +1216,7 @@ internal fun InstalledSectionRow(
             Column(
                 modifier = Modifier.weight(1f)
                     .padding(
-                        start = if (isTv) 18.dp else ad.dp(16f)
+                        start = if (isTv) 14.dp else ad.dp(16f)
                     )
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1213,7 +1224,7 @@ internal fun InstalledSectionRow(
                         title,
                         color = MaterialTheme.colorScheme
                             .onBackground,
-                        fontSize = if (isTv) 19.sp else ad.sp(16f),
+                        fontSize = if (isTv) 16.sp else ad.sp(16f),
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f, fill = false)
                     )
@@ -1226,18 +1237,18 @@ internal fun InstalledSectionRow(
                 Text(
                     healthText,
                     color = healthColor,
-                    fontSize = if (isTv) 15.sp else ad.sp(13f),
+                    fontSize = if (isTv) 13.sp else ad.sp(13f),
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
             Text(
                 "Browse \u203a",
                 color = if (isTv) {
-                    Color.White
+                    MaterialTheme.colorScheme.onBackground
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                fontSize = if (isTv) 16.sp else ad.sp(15f),
+                fontSize = if (isTv) 14.sp else ad.sp(15f),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -1250,11 +1261,13 @@ internal fun InstalledSectionRow(
                             Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(
-                                    MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme
+                                        .onBackground
+                                        .copy(alpha = 0.10f)
                                 )
                                 .padding(
-                                    horizontal = 18.dp,
-                                    vertical = 9.dp
+                                    horizontal = 10.dp,
+                                    vertical = 5.dp
                                 )
                         } else {
                             Modifier
@@ -1273,7 +1286,7 @@ internal fun InstalledSectionRow(
                     onClick = onUninstallRequest,
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
                 ) {
                     Text(
                         "Uninstall",

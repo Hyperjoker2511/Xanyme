@@ -73,6 +73,10 @@ object ExternalPlayer {
     /** Must match the provider authority in the manifest. */
     const val AUTHORITY = "com.xanyme.app.fileprovider"
 
+    /** VLC: the one player whose subtitle extra is a plain
+     *  String path/URL for libVLC (see prepareStreamIntent). */
+    const val VLC_PACKAGE = "org.videolan.vlc"
+
     val MODES = listOf(MODE_INTERNAL, MODE_EXTERNAL, MODE_ASK)
 
     fun mode(prefs: SharedPreferences): String =
@@ -273,12 +277,13 @@ object ExternalPlayer {
             .distinctBy { it.second }
             .map { (lang, subUrl) -> lang to Uri.parse(subUrl) }
         // Chosen subtitle only (see prepareStreamIntent).
-        val subs = listOfNotNull(
-            allSubs.getOrNull(
-                preferredSubtitleIndex(
-                    allSubs.map { it.first }, preferredSubLang
-                )
+        val chosenSub = allSubs.getOrNull(
+            preferredSubtitleIndex(
+                allSubs.map { it.first }, preferredSubLang
             )
+        )
+        val subs = listOfNotNull(
+            chosenSub?.let { it.first to it.second }
         )
         val headers = shareableHeaders(link.headers)
         val intent = baseIntent(
@@ -436,10 +441,17 @@ object ExternalPlayer {
                 dataUri = Uri.parse(proxyUrl)
             }
             // Loopback subtitle for VLC (content URI still
-            // rides in subs for MX-family).
+            // rides in subs for MX-family). Converted to
+            // SRT first when the source file is WebVTT:
+            // SRT is the external-subtitle shape every VLC
+            // build (TV included) renders; VTT slaves over
+            // http are the ones that load invisibly.
             downloaded.firstOrNull()?.let { sub ->
+                val vlcFile = withContext(Dispatchers.IO) {
+                    vlcSubtitleFile(context, sub.file)
+                }
                 subtitleLocation =
-                    ExternalStreamProxy.registerSubtitle(sub.file)
+                    ExternalStreamProxy.registerSubtitle(vlcFile)
             }
             // Headers are applied by the proxy itself; none
             // ride the intent, sensitive or otherwise.
@@ -447,6 +459,30 @@ object ExternalPlayer {
             val headers = shareableHeaders(link.headers)
             droppedSensitive = headers.droppedSensitive
             keptHeaders = headers.kept
+            // Direct video (clean MP4/MKV, DASH) to VLC:
+            // the video needs no proxy, but VLC's
+            // subtitles_location must STILL be a loopback
+            // http URL. The old road handed it the granted
+            // content:// URI as a String — libVLC cannot
+            // open that (the grant rides ClipData, which
+            // VLC never reads for this extra), so soft-sub
+            // and dub episodes played picture with NO
+            // subtitles on TV. A subtitle-only loopback
+            // server serves the one chosen file; proxied=
+            // true below gives it the same guard + stop-on-
+            // return lifecycle as the stream proxy. When
+            // the subtitle download itself failed, the
+            // remote URL string remains the last resort.
+            if (targetPackage == VLC_PACKAGE) {
+                downloaded.firstOrNull()?.let { sub ->
+                    subtitleLocation = withContext(Dispatchers.IO) {
+                        ExternalStreamProxy.startSubtitleOnly(
+                            vlcSubtitleFile(context, sub.file)
+                        )
+                    }
+                    if (subtitleLocation != null) proxied = true
+                }
+            }
         }
         val intent = baseIntent(
             data = dataUri,
@@ -1405,6 +1441,21 @@ object ExternalPlayer {
         val originalHost = ExternalStreamProxy.hostOf(linkUrl)
         val credentialHosts = mutableSetOf<String>()
         originalHost?.let { credentialHosts += it }
+        // The SOURCE named these subtitle URLs itself, and
+        // the internal player fetches them with the link's
+        // full headers — subtitle CDNs are routinely a
+        // different host than the video and refuse without
+        // the Cookie/Referer. Trusting only the video host
+        // dropped credential headers cross-host, the
+        // download 403'd, and VLC fell back to the bare
+        // remote URL it also cannot fetch: no subtitles.
+        // Each subtitle's own host is therefore trusted
+        // for the link headers, exactly as internal play.
+        subs.forEach { (_, subUrl) ->
+            ExternalStreamProxy.hostOf(subUrl)?.let {
+                credentialHosts += it
+            }
+        }
         val out = mutableListOf<DownloadedSubtitle>()
         for ((index, pair) in subs.withIndex()) {
             val (lang, subUrl) = pair
@@ -1578,15 +1629,36 @@ object ExternalPlayer {
             } catch (t: Throwable) {
                 return@mapNotNull null
             }
-            lang to uri
+            Triple(lang, uri, subFile)
         }.distinctBy { it.second }
-        val subs = listOfNotNull(
-            allSubs.getOrNull(
-                preferredSubtitleIndex(
-                    allSubs.map { it.first }, preferredSubLang
-                )
+        val chosenSub = allSubs.getOrNull(
+            preferredSubtitleIndex(
+                allSubs.map { it.first }, preferredSubLang
             )
         )
+        val subs = listOfNotNull(
+            chosenSub?.let { it.first to it.second }
+        )
+        // VLC + a downloaded subtitle: same loopback rule
+        // as the stream road — a content:// string in
+        // subtitles_location is invisible in VLC. The one
+        // chosen subtitle file is served on loopback
+        // (SRT-converted when WebVTT); proxied=true gives
+        // it the guard + stop-on-return lifecycle. The
+        // probe call passes no target package, so no
+        // server starts while the picker is open.
+        var subtitleLocation: String? = null
+        var subtitleProxied = false
+        if (targetPackage == VLC_PACKAGE && chosenSub != null) {
+            val chosenFile = chosenSub.third
+            if (chosenFile.isFile) {
+                subtitleLocation =
+                    ExternalStreamProxy.startSubtitleOnly(
+                        vlcSubtitleFile(context, chosenFile)
+                    )
+                subtitleProxied = subtitleLocation != null
+            }
+        }
         val intent = baseIntent(
             data = videoUri,
             mime = mimeForName(canonicalVideo.name),
@@ -1598,7 +1670,8 @@ object ExternalPlayer {
             ),
             headers = emptyList(),
             targetPackage = targetPackage,
-            durationMs = durationMs
+            durationMs = durationMs,
+            subtitleLocationOverride = subtitleLocation
         )
         // The grant must name every URI the other app may
         // read — the video plus each subtitle — or a chooser
@@ -1623,7 +1696,7 @@ object ExternalPlayer {
                     }
                 }
         }
-        return Launch.Ready(intent)
+        return Launch.Ready(intent, proxied = subtitleProxied)
     }
 
     /**
@@ -1778,6 +1851,154 @@ object ExternalPlayer {
         }
     }
 
+    /**
+     * The file VLC's loopback subtitle URL serves: the
+     * chosen subtitle converted to UTF-8 SRT when it is
+     * WebVTT (or an SRT needing charset repair), the
+     * original file otherwise (ASS/SSA are VLC-native;
+     * a clean SRT passes through). Conversion failure
+     * returns the original — a maybe-subtitle beats none.
+     * Written beside the download in cache/external-subs,
+     * never over a downloaded episode's own subtitle file.
+     */
+    internal fun vlcSubtitleFile(
+        context: Context,
+        file: File
+    ): File {
+        val ext = file.extension.lowercase()
+        if (ext !in setOf("vtt", "srt", "ttml", "dfxp", "sub")) {
+            return file
+        }
+        return try {
+            if (file.length() > MAX_SUBTITLE_BYTES) return file
+            val text = decodeSubtitleText(file.readBytes())
+            val srt = subtitleTextToSrt(text) ?: return file
+            if (ext == "srt" && srt == text) return file
+            val dir = File(
+                context.applicationContext.cacheDir,
+                "external-subs"
+            ).apply { mkdirs() }
+            val out = File(
+                dir,
+                file.nameWithoutExtension + ".vlc.srt"
+            )
+            out.writeText(srt, Charsets.UTF_8)
+            out
+        } catch (t: Throwable) {
+            file
+        }
+    }
+
+    /** Subtitle bytes as text: BOM forms first, strict
+     *  UTF-8, then Shift_JIS (Japanese soft subs are the
+     *  common non-UTF8 case and VLC's own detection over
+     *  http is unreliable), then windows-1252. */
+    internal fun decodeSubtitleText(bytes: ByteArray): String {
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        if (bytes.size >= 2 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xFE.toByte()
+        ) {
+            return String(bytes, Charsets.UTF_16LE)
+                .trimStart('\uFEFF')
+        }
+        if (bytes.size >= 2 &&
+            bytes[0] == 0xFE.toByte() &&
+            bytes[1] == 0xFF.toByte()
+        ) {
+            return String(bytes, Charsets.UTF_16BE)
+                .trimStart('\uFEFF')
+        }
+        val strictUtf8 = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(
+                    java.nio.charset.CodingErrorAction.REPORT
+                )
+                .onUnmappableCharacter(
+                    java.nio.charset.CodingErrorAction.REPORT
+                )
+                .decode(java.nio.ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (t: Throwable) {
+            null
+        }
+        if (strictUtf8 != null) return strictUtf8
+        return try {
+            String(bytes, charset("Shift_JIS"))
+        } catch (t: Throwable) {
+            String(bytes, charset("windows-1252"))
+        }
+    }
+
+    /**
+     * WebVTT / SRT cue text as plain SRT, or null when no
+     * cue parses (caller serves the original). VTT header,
+     * NOTE/STYLE/REGION blocks, cue identifiers and cue
+     * settings are dropped; timestamps become
+     * HH:MM:SS,mmm; positioning tags are stripped while
+     * basic <i>/<b>/<u> survive (SRT renders them).
+     * Pure, contract-tested.
+     */
+    internal fun subtitleTextToSrt(raw: String): String? {
+        val text = raw.trimStart('\uFEFF')
+            .replace("\r\n", "\n").replace('\r', '\n')
+        val cueTime = Regex(
+            """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*""" +
+                """(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})"""
+        )
+        fun stamp(h: String, m: String, sec: String, ms: String) =
+            "%02d:%s:%s,%s".format(
+                h.toIntOrNull() ?: 0, m, sec, ms
+            )
+        val blocks = text.split(Regex("\n\s*\n"))
+        val out = StringBuilder()
+        var index = 0
+        for (block in blocks) {
+            val lines = block.lines()
+                .map { it.trimEnd() }
+                .filter { it.isNotBlank() }
+            if (lines.isEmpty()) continue
+            val first = lines.first().trim()
+            if (first.startsWith("WEBVTT", ignoreCase = true) ||
+                first.startsWith("NOTE", ignoreCase = true) ||
+                first.equals("STYLE", ignoreCase = true) ||
+                first.equals("REGION", ignoreCase = true)
+            ) {
+                continue
+            }
+            val timeLine = lines.indexOfFirst {
+                cueTime.containsMatchIn(it)
+            }
+            if (timeLine < 0) continue
+            val match = cueTime.find(lines[timeLine]) ?: continue
+            val g = match.groupValues
+            val body = lines.drop(timeLine + 1)
+                .joinToString("\n") { line ->
+                    line.replace(
+                        Regex(
+                            """</?(?!i>|b>|u>|/i>|/b>|/u>)[^>]+>"""
+                        ), ""
+                    ).trim()
+                }
+                .trim()
+            if (body.isBlank()) continue
+            index++
+            out.append(index).append('\n')
+                .append(stamp(g[1], g[2], g[3], g[4]))
+                .append(" --> ")
+                .append(stamp(g[5], g[6], g[7], g[8]))
+                .append('\n')
+                .append(body).append("\n\n")
+        }
+        return if (index > 0) out.toString() else null
+    }
+
     private fun preferredSubtitleIndex(
         langs: List<String>,
         preferredSubLang: String
@@ -1855,13 +2076,14 @@ object ExternalPlayer {
                 putExtra(Intent.EXTRA_TITLE, title)
             }
             if (resumeMs > 0L) {
-                if (targetPackage == "org.videolan.vlc") {
+                if (targetPackage == VLC_PACKAGE) {
                     // VLC's position extra is a Long; an Int
                     // under the same name is ignored by its
                     // typed getter, losing the resume place.
                     putExtra("position", resumeMs)
                     if (durationMs > 0L) {
                         putExtra("extra_duration", durationMs)
+                        putExtra("duration", durationMs)
                     }
                 } else {
                     // MX Player / mpv / Next / Just Player
@@ -1876,10 +2098,11 @@ object ExternalPlayer {
                 putExtra("from_start", false)
             } else {
                 putExtra("from_start", true)
-                if (targetPackage == "org.videolan.vlc" &&
+                if (targetPackage == VLC_PACKAGE &&
                     durationMs > 0L
                 ) {
                     putExtra("extra_duration", durationMs)
+                    putExtra("duration", durationMs)
                 }
             }
             // Ask the other player to report where it stopped
@@ -1897,9 +2120,13 @@ object ExternalPlayer {
                 val enable = subs.getOrNull(enableIndex)
                 if (enable != null) {
                     putExtra("subs.enable", arrayOf(enable.second))
-                    // VLC's single-subtitle extra: loopback
-                    // URL when proxied (reliable there),
-                    // else the granted content URI.
+                    // VLC's single-subtitle extra: the
+                    // loopback http URL whenever VLC is the
+                    // target and the chosen subtitle was
+                    // downloaded (proxied stream, direct
+                    // stream and local roads alike); the
+                    // content/remote URI string is only the
+                    // download-failed last resort.
                     putExtra(
                         "subtitles_location",
                         subtitleLocationOverride

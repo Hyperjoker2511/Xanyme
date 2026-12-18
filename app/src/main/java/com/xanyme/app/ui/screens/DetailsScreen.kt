@@ -63,6 +63,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
@@ -1670,10 +1673,13 @@ fun DetailsScreen(
                     // 2026-12-18: quite black now). Left
                     // stays darkest under poster/title.
                     Brush.verticalGradient(
+                        // README-size pass: lighter top
+                        // (0.18->0.08, 0.52->0.35) so art
+                        // shows; bottom stays solid for rows.
                         colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.18f),
-                            0.42f to TvColors.Bg.copy(alpha = 0.52f),
-                            0.78f to TvColors.Bg.copy(alpha = 0.90f),
+                            0f to TvColors.Bg.copy(alpha = 0.08f),
+                            0.42f to TvColors.Bg.copy(alpha = 0.35f),
+                            0.78f to TvColors.Bg.copy(alpha = 0.82f),
                             1f to TvColors.Bg
                         )
                     )
@@ -1682,10 +1688,13 @@ fun DetailsScreen(
             Box(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.horizontalGradient(
+                        // Lighter right (0.72/0.38/0.08 ->
+                        // 0.55/0.24/0.03); left still darkest
+                        // under poster/title.
                         colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.72f),
-                            0.5f to TvColors.Bg.copy(alpha = 0.38f),
-                            1f to TvColors.Bg.copy(alpha = 0.08f)
+                            0f to TvColors.Bg.copy(alpha = 0.55f),
+                            0.5f to TvColors.Bg.copy(alpha = 0.24f),
+                            1f to TvColors.Bg.copy(alpha = 0.03f)
                         )
                     )
                 )
@@ -1729,9 +1738,9 @@ fun DetailsScreen(
                             tvBodyFocused[0] = state.hasFocus
                         },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = maxOf(du(48f), safeFrame.insetHDp.dp),
-                        end = maxOf(du(48f), safeFrame.insetHDp.dp),
-                        top = maxOf(du(28f), safeFrame.insetVDp.dp),
+                        start = maxOf(du(36f), safeFrame.insetHDp.dp),
+                        end = maxOf(du(36f), safeFrame.insetHDp.dp),
+                        top = maxOf(du(20f), safeFrame.insetVDp.dp),
                         // Bottom room (72du + end spacer) lets
                         // the bring-into-view bottom margin
                         // scroll the last focusable row fully
@@ -1743,7 +1752,7 @@ fun DetailsScreen(
                             maxOf(du(72f), safeFrame.insetVDp.dp)
                         }
                     ),
-                    verticalArrangement = Arrangement.spacedBy(du(12f))
+                    verticalArrangement = Arrangement.spacedBy(du(8f))
                 ) {
                 // Header, actions and tabs are SEPARATE
                 // lazy items (1.22.21): one giant item made
@@ -1752,14 +1761,17 @@ fun DetailsScreen(
                 item(key = "tv-details-header") {
                 Column(modifier = Modifier.fillMaxWidth()) {
                         // ---- Header (full, at body top) ----
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(28f))) {
-                            Column(modifier = Modifier.width(du(190f))) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(20f))) {
+                            // Poster 150x225: README-size pass
+                            // but poster less shrink (README
+                            // ~120x180, ours was 190x285).
+                            Column(modifier = Modifier.width(du(150f))) {
                                 DetailsPoster(
                                     media = m,
-                                    widthPx = 380,
-                                    heightPx = 570,
+                                    widthPx = 300,
+                                    heightPx = 450,
                                     modifier = Modifier
-                                        .size(du(190f), du(285f))
+                                        .size(du(150f), du(225f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Surface2)
                                         .border(
@@ -1777,7 +1789,7 @@ fun DetailsScreen(
                                     Text(
                                         "Your progress — $watchedEp of $progressTotal",
                                         color = TvColors.Text.copy(alpha = 0.85f),
-                                        fontSize = su(11f),
+                                        fontSize = su(10f),
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.padding(top = du(6f))
                                     )
@@ -1852,8 +1864,8 @@ fun DetailsScreen(
                                 Text(
                                     m.titleText(),
                                     color = TvColors.Text,
-                                    fontSize = su(36f),
-                                    lineHeight = su(41f),
+                                    fontSize = su(27f),
+                                    lineHeight = su(31f),
                                     fontWeight = FontWeight.ExtraBold,
                                     modifier = Modifier.fillMaxWidth().padding(top = du(8f))
                                 )
@@ -1861,7 +1873,7 @@ fun DetailsScreen(
                                     Text(
                                         romaji,
                                         color = TvColors.Text.copy(alpha = 0.78f),
-                                        fontSize = su(14f),
+                                        fontSize = su(11.5f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = du(2f))
@@ -1880,9 +1892,9 @@ fun DetailsScreen(
                                         story,
                                         color = TvColors.Text
                                             .copy(alpha = 0.88f),
-                                        fontSize = su(14f),
-                                        lineHeight = su(20f),
-                                        maxLines = 5,
+                                        fontSize = su(11f),
+                                        lineHeight = su(15f),
+                                        maxLines = 3,
                                         overflow =
                                             TextOverflow.Ellipsis,
                                         modifier = Modifier
@@ -1908,11 +1920,11 @@ fun DetailsScreen(
                                 )
                                 Row(
                                     modifier = Modifier
-                                        .padding(top = du(12f))
-                                        .clip(RoundedCornerShape(du(16f)))
+                                        .padding(top = du(8f))
+                                        .clip(RoundedCornerShape(du(12f)))
                                         .background(TvColors.Text.copy(alpha = 0.07f))
-                                        .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(16f)))
-                                        .padding(vertical = du(10f)),
+                                        .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(12f)))
+                                        .padding(vertical = du(6f)),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     statCells.forEachIndexed { idx, (label, value) ->
@@ -1920,18 +1932,18 @@ fun DetailsScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .width(1.dp)
-                                                    .height(du(26f))
+                                                    .height(du(20f))
                                                     .background(TvColors.Text.copy(alpha = 0.10f))
                                             )
                                         }
                                         Column(
                                             modifier = Modifier
-                                                .padding(horizontal = du(14f))
+                                                .padding(horizontal = du(10f))
                                         ) {
                                             Text(
                                                 label.uppercase(),
                                                 color = TvColors.Text.copy(alpha = 0.62f),
-                                                fontSize = su(9f),
+                                                fontSize = su(8f),
                                                 fontWeight = FontWeight.Bold,
                                                 letterSpacing = su(0.6f),
                                                 maxLines = 1,
@@ -1940,7 +1952,7 @@ fun DetailsScreen(
                                             Text(
                                                 value,
                                                 color = TvColors.Text,
-                                                fontSize = su(13.5f),
+                                                fontSize = su(11.5f),
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -1953,9 +1965,9 @@ fun DetailsScreen(
                                     Text(
                                         countdown,
                                         color = TvColors.Text,
-                                        fontSize = su(13f),
+                                        fontSize = su(11f),
                                         fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(top = du(8f))
+                                        modifier = Modifier.padding(top = du(6f))
                                     )
                                 }
                                 // The info line (1.17.7): aired
@@ -1965,7 +1977,7 @@ fun DetailsScreen(
                                     Text(
                                         infoLine,
                                         color = TvColors.Text.copy(alpha = 0.80f),
-                                        fontSize = su(12f),
+                                        fontSize = su(10.5f),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.fillMaxWidth().padding(top = du(5f))
@@ -2016,7 +2028,7 @@ fun DetailsScreen(
                             // resume-aware logic (detailsPlayLabel).
                             Row(
                                 modifier = Modifier
-                                    .height(du(44f))
+                                    .height(du(30f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
@@ -2027,7 +2039,7 @@ fun DetailsScreen(
                                     )
                                     .focusGate(tvPlayGate)
                                     .clickable { playEpisode(nextEp) }
-                                    .padding(horizontal = du(16f)),
+                                    .padding(horizontal = du(12f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2035,13 +2047,13 @@ fun DetailsScreen(
                                     Icons.Filled.PlayArrow,
                                     contentDescription = null,
                                     tint = AccentStore.onColor,
-                                    modifier = Modifier.size(du(18f))
+                                    modifier = Modifier.size(du(14f))
                                 )
-                                Spacer(modifier = Modifier.width(du(6f)))
+                                Spacer(modifier = Modifier.width(du(5f)))
                                 Text(
                                     tvPlayLabel,
                                     color = AccentStore.onColor,
-                                    fontSize = su(15f),
+                                    fontSize = su(13f),
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -2055,12 +2067,12 @@ fun DetailsScreen(
                             if (trailerId != null) {
                                 Row(
                                     modifier = Modifier
-                                        .height(du(44f))
+                                        .height(du(30f))
                                         .clip(RoundedCornerShape(percent = 50))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
                                         .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
                                         .clickable { trailerOpen = true }
-                                        .padding(horizontal = du(16f)),
+                                        .padding(horizontal = du(12f)),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2068,13 +2080,13 @@ fun DetailsScreen(
                                         Icons.Filled.Movie,
                                         contentDescription = null,
                                         tint = TvColors.Text,
-                                        modifier = Modifier.size(du(16f))
+                                        modifier = Modifier.size(du(13f))
                                     )
                                     Spacer(modifier = Modifier.width(du(6f)))
                                     Text(
                                         "Trailer",
                                         color = TvColors.Text,
-                                        fontSize = su(15f),
+                                        fontSize = su(13f),
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -2088,7 +2100,7 @@ fun DetailsScreen(
                             // why in plain words.
                             Row(
                                 modifier = Modifier
-                                    .height(du(44f))
+                                    .height(du(30f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
@@ -2119,7 +2131,7 @@ fun DetailsScreen(
                                             else -> tab = 1
                                         }
                                     }
-                                    .padding(horizontal = du(16f)),
+                                    .padding(horizontal = du(12f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2127,13 +2139,13 @@ fun DetailsScreen(
                                     Icons.Filled.Download,
                                     contentDescription = null,
                                     tint = if (selectMode) AccentStore.onColor else TvColors.Text,
-                                    modifier = Modifier.size(du(16f))
+                                    modifier = Modifier.size(du(13f))
                                 )
                                 Spacer(modifier = Modifier.width(du(6f)))
                                 Text(
                                     if (selectMode) "Selecting…" else "Download",
                                     color = if (selectMode) AccentStore.onColor else TvColors.Text,
-                                    fontSize = su(15f),
+                                    fontSize = su(13f),
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -2145,20 +2157,20 @@ fun DetailsScreen(
                             // setLibraryStatus).
                             Row(
                                 modifier = Modifier
-                                    .height(du(44f))
+                                    .height(du(30f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
                                     .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
-                                    .padding(horizontal = du(16f)),
+                                    .padding(horizontal = du(12f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to list",
                                     color = TvColors.Text,
-                                    fontSize = su(15f),
+                                    fontSize = su(13f),
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -2355,8 +2367,8 @@ fun DetailsScreen(
                         Text(
                             chunk,
                             color = TvColors.Text.copy(alpha = 0.90f),
-                            fontSize = su(14f),
-                            lineHeight = su(20f),
+                            fontSize = su(12f),
+                            lineHeight = su(17f),
                             modifier = Modifier
                                 .fillMaxWidth(0.92f)
                                 .padding(vertical = du(4f))
@@ -3440,14 +3452,45 @@ fun DetailsScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                             .alpha(0.95f)
+                            // Smooth fade, no hard line below
+                            // the poster (owner): the wash
+                            // itself alpha-fades out over its
+                            // bottom half into the same-art
+                            // background wash behind the page,
+                            // instead of stopping at the hero
+                            // box edge on a solid band.
+                            .graphicsLayer {
+                                compositingStrategy =
+                                    CompositingStrategy.Offscreen
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.52f to Color.Black,
+                                            1f to Color.Transparent
+                                        ),
+                                        startY = 0f,
+                                        endY = size.height
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
                     )
                     Box(
                         modifier = Modifier.fillMaxSize().background(
+                            // Scrim also releases to
+                            // transparent at the bottom (was
+                            // solid Pack.Bg = the hard line
+                            // under the poster).
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
                                     0f to Color.Black.copy(alpha = 0.10f),
-                                    0.55f to Color.Transparent,
-                                    1f to com.xanyme.app.ui.components.Pack.Bg
+                                    0.45f to Color.Transparent,
+                                    0.78f to com.xanyme.app.ui.components.Pack.Bg
+                                        .copy(alpha = 0.45f),
+                                    1f to Color.Transparent
                                 )
                             )
                         )
@@ -5835,14 +5878,14 @@ internal fun DetailsEpisodeRow(
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                 .onFocusChanged { rowFocused = it.isFocused || it.hasFocus }
                 .clickable { onUnavailable(epNum) }
-                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .padding(horizontal = 10.dp, vertical = if (isTv) 5.dp else 10.dp)
                 .alpha(0.62f),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .width(if (isTv) 150.dp else 128.dp)
-                    .height(if (isTv) 84.dp else 72.dp)
+                    .width(if (isTv) 104.dp else 128.dp)
+                    .height(if (isTv) 59.dp else 72.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceVariantDark),
                 contentAlignment = Alignment.Center
@@ -5851,8 +5894,8 @@ internal fun DetailsEpisodeRow(
                     ArtImageWithFallback(
                         urls = listOf(aep.thumbnail, coverUrl),
                         title = "EP $epNum",
-                        decodeWidthPx = 300,
-                        decodeHeightPx = 168,
+                        decodeWidthPx = if (isTv) 208 else 300,
+                        decodeHeightPx = if (isTv) 118 else 168,
                         modifier = Modifier.fillMaxSize(),
                         placeholderBackground = SurfaceVariantDark,
                         placeholderText = TextSecondary,
@@ -5862,7 +5905,7 @@ internal fun DetailsEpisodeRow(
                     EpisodeThumbnailPlaceholder(epNum, coverUrl, isTv)
                 }
             }
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(if (isTv) 12.dp else 16.dp))
             Column(modifier = Modifier.weight(1f)) {
                 // Title (1.17.8): AniList's real title, else
                 // AniZip's — a bare "Episode N" from either
@@ -5877,7 +5920,7 @@ internal fun DetailsEpisodeRow(
                 Text(
                     if (realTitle != null) "E$epNum - $realTitle" else "Episode $epNum",
                     color = TextSecondary,
-                    fontSize = if (isTv) 17.sp else 16.sp,
+                    fontSize = if (isTv) 13.sp else 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -5942,7 +5985,7 @@ internal fun DetailsEpisodeRow(
             .clip(RoundedCornerShape(14.dp))
             .background(SurfaceDark)
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = if (isTv) 5.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
       Row(
@@ -5983,8 +6026,8 @@ internal fun DetailsEpisodeRow(
         val thumb = aep.thumbnail
         Box(
             modifier = Modifier
-                .width(if (isTv) 150.dp else 128.dp)
-                .height(if (isTv) 84.dp else 72.dp)
+                .width(if (isTv) 104.dp else 128.dp)
+                .height(if (isTv) 59.dp else 72.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center
@@ -6049,7 +6092,7 @@ internal fun DetailsEpisodeRow(
         }
         // Narrower gap on phone (1.12.0): the title column
         // needs the room more than the gap does.
-        Spacer(modifier = Modifier.width(if (isTv) 16.dp else 12.dp))
+        Spacer(modifier = Modifier.width(if (isTv) 12.dp else 12.dp))
         Column(modifier = Modifier.weight(1f)) {
             // Phone tags (1.12.0): on the phone the EXTRA /
             // NEXT UP / Filler pills live HERE, in a small row
@@ -6093,7 +6136,7 @@ internal fun DetailsEpisodeRow(
             Text(
                 if (epTitle != null) "E$epNum - $epTitle" else "Episode $epNum",
                 color = com.xanyme.app.ui.theme.TextPrimary,
-                fontSize = if (isTv) 17.sp else 16.sp,
+                fontSize = if (isTv) 13.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
                 // Two lines on phone (1.12.0): with the tags
                 // moved above, a long title wraps instead of
@@ -6209,14 +6252,14 @@ internal fun EpisodeSynopsis(
         Text(
             text,
             color = TextSecondary,
-            fontSize = if (isTv) 15.sp else 14.sp,
-            lineHeight = if (isTv) 20.sp else 18.sp,
+            fontSize = if (isTv) 11.sp else 14.sp,
+            lineHeight = if (isTv) 14.sp else 18.sp,
             maxLines = when {
                 !isTv && expanded -> Int.MAX_VALUE
-                isTv -> 3
+                isTv -> 2
                 else -> 2
             },
-            minLines = if (isTv) 3 else 1,
+            minLines = if (isTv) 2 else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .padding(top = 3.dp)
@@ -6372,8 +6415,8 @@ internal fun DetailsWatchedToggle(
         Box(
             modifier = Modifier
                 .padding(start = du(6f))
-                .size(du(40f))
-                .clip(RoundedCornerShape(du(20f)))
+                .size(du(34f))
+                .clip(RoundedCornerShape(du(17f)))
                 .background(
                     if (isWatched) TvEmerald else TvColors.Text.copy(alpha = 0.10f)
                 )
@@ -6389,7 +6432,7 @@ internal fun DetailsWatchedToggle(
                 if (isWatched) Icons.Filled.Check else Icons.Filled.Visibility,
                 contentDescription = null,
                 tint = if (isWatched) Color.Black else TvColors.Text,
-                modifier = Modifier.size(du(20f))
+                modifier = Modifier.size(du(17f))
             )
         }
         return
@@ -6445,18 +6488,18 @@ private fun TvSmallButton(
 ) {
     Box(
         modifier = modifier
-            .height(du(44f))
+            .height(du(30f))
             .clip(RoundedCornerShape(percent = 50))
             .background(TvColors.Surface2)
             .tvBoxFocus(RoundedCornerShape(percent = 50))
             .clickable { onClick() }
-            .padding(horizontal = du(16f)),
+            .padding(horizontal = du(12f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
             color = TvColors.Text,
-            fontSize = su(14f),
+            fontSize = su(12.5f),
             fontWeight = FontWeight.Bold,
             maxLines = 1
         )
@@ -6545,7 +6588,7 @@ private fun TvDetailsTab(
                 }
             }
             .clickable { (onImmediateSelect ?: onSelect)() }
-            .padding(horizontal = du(18f), vertical = du(10f)),
+            .padding(horizontal = du(14f), vertical = du(6f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -6557,7 +6600,7 @@ private fun TvDetailsTab(
             },
             // Long labels (Recommendations) shrink to fit
             // their segment instead of cutting (owner).
-            fontSize = if (label.length > 12) su(12.5f) else su(15f),
+            fontSize = if (label.length > 12) su(11f) else su(13f),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
@@ -6654,7 +6697,7 @@ private fun TvEpisodeRangeRail(
                     Text(
                         "$first – $last",
                         color = if (isActive || focused) AccentStore.onColor else TvColors.Secondary,
-                        fontSize = su(15f),
+                        fontSize = su(13f),
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
                     )
                 }
@@ -7100,9 +7143,9 @@ internal fun TvDetailsEpRow(
                         Modifier
                     }
                 )
-                .padding(du(6f)),
+                .padding(du(5f)),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(du(10f))
+            horizontalArrangement = Arrangement.spacedBy(du(8f))
         ) {
             if (selectMode && sep != null) {
                 Box(
@@ -7130,12 +7173,13 @@ internal fun TvDetailsEpRow(
                     }
                 }
             }
-            // 16:9 thumbnail, 104u wide: AniList's still when
-            // it has one, else the shared placeholder block.
+            // 16:9 thumbnail, 104x59 (README-size pass;
+            // was 124x70, card 82 -> ~70 with du(5) pad):
+            // AniList's still, else placeholder block.
             Box(
                 modifier = Modifier
-                    .width(du(124f))
-                    .height(du(70f))
+                    .width(du(104f))
+                    .height(du(59f))
                     .clip(RoundedCornerShape(du(6f)))
                     .background(TvColors.Surface2),
                 contentAlignment = Alignment.Center
@@ -7144,8 +7188,8 @@ internal fun TvDetailsEpRow(
                     ArtImageWithFallback(
                         urls = listOf(aep.thumbnail, coverUrl),
                         title = "EP $epNum",
-                        decodeWidthPx = 300,
-                        decodeHeightPx = 168,
+                        decodeWidthPx = 208,
+                        decodeHeightPx = 118,
                         modifier = Modifier.fillMaxSize(),
                         placeholderBackground = TvColors.Surface2,
                         placeholderText = TvColors.Secondary,
@@ -7248,11 +7292,11 @@ internal fun TvDetailsEpRow(
                     } else {
                         TvColors.Text
                     },
-                    fontSize = su(14f),
+                    fontSize = su(12.5f),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = du(3f))
+                    modifier = Modifier.padding(top = du(2f))
                 )
                 // AniZip synopsis (1.17.8): one line under
                 // the title, on the column's single text
@@ -7268,7 +7312,7 @@ internal fun TvDetailsEpRow(
                     Text(
                         synopsis,
                         color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.55f),
-                        fontSize = su(12f),
+                        fontSize = su(10.5f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = du(2f))
