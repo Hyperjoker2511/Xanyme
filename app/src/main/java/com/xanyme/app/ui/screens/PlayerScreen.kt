@@ -4419,6 +4419,8 @@ private fun PlayerCore(
     nextSourceLoader: (suspend () -> LoadedLinks?)? = null,
     autoFailover: Boolean = false,
     onOpenDiagnostics: () -> Unit = {},
+
+
     // Next-episode prefetch (1.15.0, C-B8): [nextLoader] resolves
     // the NEXT episode's links (parameterised by episode at the
     // call sites); the result is held in NextLinkHolder under
@@ -9635,6 +9637,19 @@ private fun PlayerCore(
     // playing, resolve the next episode's links on the playback
     // scope and park them in the one-entry holder. One episode
     // ahead max; failures are silent (Diagnostics only).
+// Manual play = Working (owner 2026-12-18): first playing
+    // frame clears a stale "Check failed" for this source.
+    LaunchedEffect(isPlaying, activeSourceKeyState) {
+        if (!isPlaying) return@LaunchedEffect
+        val sid = activeSourceKeyState?.toLongOrNull()
+            ?: return@LaunchedEffect
+        scope.launch {
+            com.xanyme.app.data.SourceHealth.markPlayedWorking(
+                sid, activeSourceName ?: "Source", db
+            )
+        }
+    }
+
     LaunchedEffect(isPlaying) {
         if (!isPlaying || prefetchLaunched) return@LaunchedEffect
         val nl = nextLoader ?: return@LaunchedEffect

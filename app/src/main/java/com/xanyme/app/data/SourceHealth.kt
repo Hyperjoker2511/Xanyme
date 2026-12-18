@@ -100,6 +100,44 @@ object SourceHealth {
      * persistence and Diagnostics recording; without it the check
      * still runs and the verdict lives in [SourceTestStore].
      */
+
+    /**
+     * Manual play is ground truth (owner 2026-12-18: ToonPlay
+     * "Check failed" while the video played). The first real
+     * playing frame from a source marks it Working everywhere —
+     * health registry, live test store and the durable row —
+     * so a stale failed check never lies against proven play.
+     */
+    suspend fun markPlayedWorking(
+        sourceId: Long,
+        sourceName: String,
+        db: AppDatabase?
+    ) {
+        if (sourceId == 0L) return
+        set(sourceId, SourceStatus.Working("Working — played on this device"))
+        val result = SourceTestResult(
+            sourceId = sourceId,
+            sourceName = sourceName,
+            testedAt = System.currentTimeMillis(),
+            searchOk = true,
+            episodesOk = true,
+            videosOk = true,
+            playableOk = true,
+            searchNote = "Played on this device",
+            episodesNote = "Played on this device",
+            videosNote = "Played on this device",
+            playableNote = "Played on this device"
+        )
+        SourceTestStore.set(result)
+        if (db != null) {
+            try {
+                db.sourceTests().upsert(result)
+            } catch (t: Throwable) {
+                // In-memory verdict stands if the write fails.
+            }
+        }
+    }
+
     suspend fun selfTest(
         source: AnimeCatalogueSource,
         db: AppDatabase? = null,
