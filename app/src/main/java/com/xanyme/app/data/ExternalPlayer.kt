@@ -1956,7 +1956,7 @@ object ExternalPlayer {
             "%02d:%s:%s,%s".format(
                 h.toIntOrNull() ?: 0, m, sec, ms
             )
-        val blocks = text.split(Regex("\n\s*\n"))
+        val blocks = text.split(Regex("\n\\s*\n"))
         val out = StringBuilder()
         var index = 0
         for (block in blocks) {
