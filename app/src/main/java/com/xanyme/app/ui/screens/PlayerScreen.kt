@@ -4876,7 +4876,9 @@ private fun PlayerCore(
     var externalLaunchedAtMs by rememberSaveable {
         mutableLongStateOf(0L)
     }
-    var externalDroppedHeaders by remember { mutableStateOf(false) }
+    var externalDroppedHeaders by rememberSaveable {
+        mutableStateOf(false)
+    }
     // Row 184: subtitle download for the handoff is in
     // flight (double-tap must not launch twice), and the
     // internal player was STOPPED for the handoff (pause
@@ -4887,7 +4889,9 @@ private fun PlayerCore(
     // invalidates an in-flight external prepare, so a stale
     // launch can never fire for a link no longer playing.
     var externalPrepareToken by remember { mutableStateOf(0) }
-    var externalStoppedInternal by remember { mutableStateOf(false) }
+    var externalStoppedInternal by rememberSaveable {
+        mutableStateOf(false)
+    }
     // TV player picker (row 192): Xanyme's own D-pad list of
     // the other players that can take this episode, shown
     // instead of the system chooser (unreliable/absent as a
@@ -4897,14 +4901,24 @@ private fun PlayerCore(
     var externalPickerChoices by remember {
         mutableStateOf<List<ExternalPlayer.PlayerChoice>?>(null)
     }
-    var externalPendingProxied by remember { mutableStateOf(false) }
-    var externalPendingDropped by remember { mutableStateOf(false) }
+    // Pick-before-prepare: the picker holds the pending
+    // link/subtitle/title, and prepare runs only for the
+    // CHOSEN player (proxy vs direct depends on it; no
+    // proxy/subtitle download is held while picking).
+    var externalPendingLink by remember {
+        mutableStateOf<com.xanyme.app.data.VideoLink?>(null)
+    }
+    var externalPendingSubLang by remember { mutableStateOf("") }
+    var externalPendingTitle by remember { mutableStateOf("") }
+    var externalPendingRememberPick by remember {
+        mutableStateOf(false)
+    }
+    var externalPendingSourceKey by remember {
+        mutableStateOf("")
+    }
     var externalPendingResumeMs by remember { mutableLongStateOf(0L) }
     var externalPendingPlaysInternal by remember {
         mutableStateOf(false)
-    }
-    var externalPendingImplicit by remember {
-        mutableStateOf<android.content.Intent?>(null)
     }
     // Back-chain cancel request for the picker: the back
     // handler is declared before the picker functions, so
@@ -4919,16 +4933,22 @@ private fun PlayerCore(
     // road. The launched package/activity/road ride beside
     // the handoff for the bounce check + Diagnostics
     // (never a URL or token).
-    var externalLaunchedPackage by remember {
+    // Saveable launch metadata: if the process dies while
+    // the other player is in front (2 GB box), the return
+    // still knows which player/source/road it was.
+    var externalLaunchedPackage by rememberSaveable {
         mutableStateOf<String?>(null)
     }
-    var externalLaunchedLabel by remember {
+    var externalLaunchedLabel by rememberSaveable {
         mutableStateOf<String?>(null)
     }
-    var externalLaunchedActivity by remember {
+    var externalLaunchedActivity by rememberSaveable {
         mutableStateOf<String?>(null)
     }
-    var externalLaunchedRoad by remember {
+    var externalLaunchedRoad by rememberSaveable {
+        mutableStateOf("")
+    }
+    var externalLaunchedSourceKey by rememberSaveable {
         mutableStateOf("")
     }
     var externalBounceOpen by remember { mutableStateOf(false) }
@@ -8072,6 +8092,9 @@ private fun PlayerCore(
     fun handleExternalReturn(data: android.content.Intent?) {
         if (!externalAwaitingReturn) return
         externalAwaitingReturn = false
+        // Sanitized proxy diagnostics BEFORE stopping it:
+        // request count + last status/kind, no URL/token.
+        val proxyDiag = ExternalPlayer.proxyDiagnostics()
         // The other player is done with the stream: the
         // loopback proxy (row 191) stops here, not later.
         ExternalPlayer.stopStreamProxy(context)
@@ -8134,8 +8157,18 @@ private fun PlayerCore(
                 "activity=${externalLaunchedActivity ?: "?"} " +
                 "elapsedMs=$elapsedMs " +
                 "positionMs=${returned?.positionMs ?: -1} " +
-                "completed=${returned?.completed == true}"
+                "completed=${returned?.completed == true} " +
+                proxyDiag
         )
+        // A real watch clears this player+source's scoped
+        // bounce mark; only a quick bounce sets it.
+        if (elapsedMs >= 5_000L) {
+            externalLaunchedPackage?.let { pkg ->
+                ExternalPlayer.clearPlayerFailure(
+                    prefs, pkg, externalLaunchedSourceKey
+                )
+            }
+        }
         val headerNote = if (externalDroppedHeaders) {
             " Sign-in headers weren't shared with the other " +
                 "player, so some streams may refuse there."
@@ -8177,22 +8210,19 @@ private fun PlayerCore(
                 // Quick bounce (owner TV verdict: VLC opens,
                 // returns ~2 s, no picture): the other player
                 // did not play. Plain fallback offer — play
-                // here, or pick another player — instead of a
-                // dead note. A remembered player that bounces
-                // is forgotten, so External mode cannot loop
-                // into the same broken app every episode; the
-                // pick from "Choose another player" becomes
-                // the new remembered player.
+                // here in Xanyme, or choose another player.
+                // The failure is scoped to this player +
+                // source ONLY: the remembered player is never
+                // globally forgotten here (Forget lives in
+                // Settings), and the next play from this
+                // source shows the picker instead of looping.
                 if (externalStoppedInternal) {
                     parkInternalAt(positionMs.coerceAtLeast(0L))
                 }
-                val remembered =
-                    ExternalPlayer.rememberedPlayer(prefs)
-                if (remembered != null &&
-                    remembered.packageName ==
-                    externalLaunchedPackage
-                ) {
-                    ExternalPlayer.forgetPlayer(prefs)
+                externalLaunchedPackage?.let { pkg ->
+                    ExternalPlayer.recordPlayerFailure(
+                        prefs, pkg, externalLaunchedSourceKey
+                    )
                 }
                 externalBounceResumeMs =
                     positionMs.coerceAtLeast(0L)
@@ -8224,6 +8254,14 @@ private fun PlayerCore(
                     "watch here.$headerNote"
             }
         }
+        // TV: focus back on the player controls when no
+        // dialog claimed it (bounce/ask dialogs claim
+        // their own primary button).
+        if (isTv && !externalBounceOpen &&
+            !externalReturnAskOpen
+        ) {
+            scope.launch { seekGate.claim(1_500L) }
+        }
     }
 
     val externalLauncher = rememberLauncherForActivityResult(
@@ -8250,7 +8288,7 @@ private fun PlayerCore(
     ) {
         ExternalPlayer.stopStreamProxy(context)
         externalPickerChoices = null
-        externalPendingImplicit = null
+        externalPendingLink = null
         val link = videos.getOrNull(currentIndex)
         if (externalStoppedInternal && link != null) {
             externalStoppedInternal = false
@@ -8279,17 +8317,17 @@ private fun PlayerCore(
         playsInternal: Boolean,
         implicitFallback: android.content.Intent?,
         choice: ExternalPlayer.PlayerChoice? = null,
-        localFile: Boolean = false
+        localFile: Boolean = false,
+        sourceKey: String = ""
     ) {
         externalDroppedHeaders = droppedHeaders
-        externalLaunchedAtMs =
-            android.os.SystemClock.elapsedRealtime()
         externalAwaitingReturn = true
         externalLaunchedPackage = choice?.packageName
             ?: intent.component?.packageName
         externalLaunchedLabel = choice?.label
         externalLaunchedActivity = choice?.activityName
             ?: intent.component?.className
+        externalLaunchedSourceKey = sourceKey
         externalLaunchedRoad = when {
             localFile -> "local"
             proxied -> "proxy"
@@ -8303,36 +8341,50 @@ private fun PlayerCore(
                 "type=${intent.type ?: "?"} " +
                 "resumeMs=$resumeMs"
         )
-        // Foreground guard BEFORE the other player opens,
-        // while Xanyme is still foreground (Android 12+
-        // FGS-start rule + the 2 GB box's low-memory
-        // killer): a proxied stream's only copy lives in
-        // this process.
-        if (proxied) {
-            ExternalPlayer.startStreamProxyGuard(context)
-        }
-        try {
-            externalLauncher.launch(intent)
-        } catch (t: Throwable) {
-            val fallback = implicitFallback
-                ?.takeIf { intent.component != null }
-            if (fallback != null) {
-                try {
-                    externalLaunchedAtMs =
-                        android.os.SystemClock.elapsedRealtime()
-                    externalLauncher.launch(fallback)
-                    return
-                } catch (t2: Throwable) {
-                    // Fall through to the plain message.
+        fun doLaunch() {
+            externalLaunchedAtMs =
+                android.os.SystemClock.elapsedRealtime()
+            try {
+                externalLauncher.launch(intent)
+            } catch (t: Throwable) {
+                val fallback = implicitFallback
+                    ?.takeIf { intent.component != null }
+                if (fallback != null) {
+                    try {
+                        externalLaunchedAtMs =
+                            android.os.SystemClock
+                                .elapsedRealtime()
+                        externalLauncher.launch(fallback)
+                        return
+                    } catch (t2: Throwable) {
+                        // Fall through to the plain message.
+                    }
                 }
+                externalAwaitingReturn = false
+                externalBlocked(
+                    "That player wouldn't open this episode. " +
+                        "It will play here in Xanyme instead.",
+                    resumeMs,
+                    playsInternal
+                )
             }
-            externalAwaitingReturn = false
-            externalBlocked(
-                "That player wouldn't open this episode. " +
-                    "It will play here in Xanyme instead.",
-                resumeMs,
-                playsInternal
-            )
+        }
+        if (proxied) {
+            // Foreground guard BEFORE the other player
+            // opens, and WAIT briefly for promotion: the
+            // old fire-and-forget raced the launch, and on
+            // a 2 GB box Xanyme could background (and be
+            // reaped) before the guard settled. Bounded
+            // ~1.2 s; refusal/timeout still launches.
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    ExternalPlayer
+                        .startStreamProxyGuardAndAwait(context)
+                }
+                if (externalAwaitingReturn) doLaunch()
+            }
+        } else {
+            doLaunch()
         }
     }
 
@@ -8342,7 +8394,7 @@ private fun PlayerCore(
     fun cancelExternalPicker() {
         if (externalPickerChoices == null) return
         externalPickerChoices = null
-        externalPendingImplicit = null
+        externalPendingLink = null
         ExternalPlayer.stopStreamProxy(context)
         val link = videos.getOrNull(currentIndex)
         if (externalStoppedInternal && link != null) {
@@ -8359,28 +8411,116 @@ private fun PlayerCore(
     }
 
     /**
+     * Prepare for the CHOSEN player and launch it. Proxy
+     * vs direct, headers, subtitle road and position extra
+     * shape all depend on which player was picked, so
+     * prepare runs here — never before the pick, and no
+     * proxy is held while the picker is open.
+     */
+    fun prepareAndLaunchExternal(
+        choice: ExternalPlayer.PlayerChoice,
+        rememberPick: Boolean,
+        link: com.xanyme.app.data.VideoLink,
+        displayTitle: String,
+        subLang: String,
+        resumeMs: Long,
+        playsInternal: Boolean,
+        sourceKey: String
+    ) {
+        externalPreparing = true
+        val prepareToken = ++externalPrepareToken
+        scope.launch {
+            val launch = try {
+                if (localMode) {
+                    ExternalPlayer.localIntent(
+                        context, link, displayTitle,
+                        resumeMs, subLang,
+                        targetPackage = choice.packageName,
+                        durationMs = externalKnownDurationMs()
+                    )
+                } else {
+                    ExternalPlayer.prepareStreamIntent(
+                        context, link, displayTitle,
+                        resumeMs, subLang,
+                        targetPackage = choice.packageName,
+                        durationMs = externalKnownDurationMs()
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (prepareToken == externalPrepareToken) {
+                    externalPreparing = false
+                }
+                throw e
+            } catch (t: Throwable) {
+                ExternalPlayer.Launch.Blocked(
+                    "This episode can't be opened in another " +
+                        "player. It will play here in Xanyme."
+                )
+            }
+            if (prepareToken != externalPrepareToken) {
+                ExternalPlayer.stopStreamProxy(context)
+                return@launch
+            }
+            externalPreparing = false
+            when (launch) {
+                is ExternalPlayer.Launch.Blocked ->
+                    externalBlocked(
+                        launch.message, resumeMs, playsInternal
+                    )
+                is ExternalPlayer.Launch.Ready -> {
+                    // Remember ONLY a first pick (or a pick
+                    // replacing a remembered player that is
+                    // gone): Ask-every-time picks and bounce
+                    // "another player" picks never overwrite
+                    // the remembered player.
+                    if (rememberPick) {
+                        ExternalPlayer.rememberPlayer(
+                            prefs, choice
+                        )
+                    }
+                    val explicit = android.content.Intent(
+                        launch.intent
+                    ).apply {
+                        setClassName(
+                            choice.packageName,
+                            choice.activityName
+                        )
+                        addFlags(
+                            android.content.Intent
+                                .FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                    performExternalLaunch(
+                        intent = explicit,
+                        proxied = launch.proxied,
+                        droppedHeaders = launch
+                            .droppedSensitiveHeaders,
+                        resumeMs = resumeMs,
+                        playsInternal = playsInternal,
+                        implicitFallback = ExternalPlayer
+                            .launchableIntent(
+                                context, launch.intent, isTv
+                            ),
+                        choice = choice,
+                        localFile = localMode,
+                        sourceKey = sourceKey
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * Launch the other player for the current link.
-     * [fromStart] is the episode-open road (Settings choice
-     * external, or "another player" picked in the ask
-     * dialog): the resume place is the saved position the
-     * internal player was about to start from. The panel
-     * row passes false and hands over the live play head.
-     * [forcePicker] is the quick-bounce "choose another
-     * player" road; [resumeOverrideMs] pins its place.
-     *
-     * Which player opens (owner, 2026-12-18):
-     *  - External player mode: the REMEMBERED player opens
-     *    directly, both faces, never asked again. The
-     *    picker shows only when nothing is remembered yet
-     *    (or it is gone / cannot take this stream), and
-     *    that pick becomes the remembered player.
-     *  - Ask every time: the picker shows on every play.
-     *  - Panel row with Our player mode: remembered opens
-     *    directly; nothing remembered picks once.
-     * One handler only opens directly and is remembered.
-     * A blocked handoff (HLS download, non-http link, no
-     * player app) shows a plain message and plays here
-     * instead of leaving a dead paused screen.
+     * Modes, exactly (owner): External player = remembered
+     * player opens directly, never asks (first pick asks
+     * once, then remembers; Forget/change in Settings
+     * only). Ask every time = picker on every play, picks
+     * never overwrite the remembered player. Our player =
+     * internal, never asks (the panel row is the explicit
+     * exception). A scoped bounce failure for the
+     * remembered player on THIS source shows the picker
+     * for this source without forgetting it globally.
      */
     fun launchExternalPlayer(
         fromStart: Boolean,
@@ -8403,10 +8543,6 @@ private fun PlayerCore(
             blocked("This episode can't be opened in another player.")
             return
         }
-        // Separate-file dub audio cannot ride a plain
-        // ACTION_VIEW: handing over the video alone would
-        // silently play the original audio under a Dub
-        // pick. Say so and play here instead.
         if (!localMode && audioPick >= 0 &&
             link.audioUrls.getOrNull(audioPick) != null
         ) {
@@ -8417,12 +8553,6 @@ private fun PlayerCore(
             )
             return
         }
-        // Row 192 (TV): ask whether ANY other player exists
-        // BEFORE stopping the internal one. The old road
-        // stopped, prepared, launched blind, threw
-        // ActivityNotFound on the box, and the viewer got
-        // an error + internal playback. No player at all
-        // now answers plainly with playback untouched.
         if (!ExternalPlayer.hasAnyVideoPlayer(context)) {
             blocked(
                 "No other video player app found on this " +
@@ -8436,11 +8566,6 @@ private fun PlayerCore(
         } else {
             episodeLabel
         }
-        // The ranked link already honours the show's intent.
-        // Off means NO subtitle files ride the handoff (the
-        // other player must not re-enable them); otherwise
-        // the chosen language's one file rides (chosen-only,
-        // ExternalPlayer).
         val externalLink = if (subPref == "off" ||
             subtitleIntentOff()
         ) {
@@ -8456,140 +8581,91 @@ private fun PlayerCore(
                 playbackIntent?.subtitleLang ?: prefSubLang
             else -> prefSubLang
         }
-        // TV HLS pass-through: proxy even a header-less HLS
-        // stream on TV (VLC has no headers extra, the stock
-        // Video player cannot play HLS, preflight proves
-        // master -> variant -> segment before launch).
-        val forceProxy = isTv && !localMode &&
+        val sourceKey = activeSourceName ?: sourceName
+            ?: com.xanyme.app.data.ExternalStreamProxy
+                .hostOf(externalLink.url)
+            ?: "unknown"
+        // Probe shape only: choices are resolved before
+        // prepare so the road fits the chosen player.
+        val probe = if (localMode) {
+            ExternalPlayer.localIntent(
+                context, externalLink, displayTitle,
+                resumeMs, externalSubLang
+            )
+        } else {
+            ExternalPlayer.probeStreamIntent(
+                externalLink, displayTitle, resumeMs
+            )
+        }
+        if (probe is ExternalPlayer.Launch.Blocked) {
+            blocked(probe.message)
+            return
+        }
+        val probeIntent =
+            (probe as ExternalPlayer.Launch.Ready).intent
+        val isHls = !localMode &&
             ExternalPlayer.isHlsStream(externalLink)
-        // STOP the internal player before anything else
-        // (row 184): pause alone kept it buffering and
-        // holding the decoder behind VLC — the lag while
-        // the other player played, and the low-end rule:
-        // no decoder/buffer held while the other player
-        // works. The return/blocked roads re-prepare.
+        val choices = ExternalPlayer.playerChoices(
+            context, probeIntent, isHls = isHls
+        )
+        if (choices.isEmpty()) {
+            blocked(
+                "No other video player app on this " +
+                    "device can open this episode. " +
+                    "Install one like VLC or MX " +
+                    "Player, or watch here in Xanyme."
+            )
+            return
+        }
+        // STOP the internal player before handoff (row
+        // 184): no decoder/buffer held behind the other
+        // player on a low-end box. Return/blocked/cancel
+        // roads re-prepare paused at the place.
         positionMs = resumeMs
         exoPlayer.stop()
         externalStoppedInternal = true
         settingsOpen = false
         controlsVisible = true
-        if (!localMode && (forceProxy ||
-                externalLink.subtitleUrls.isNotEmpty() ||
-                com.xanyme.app.data.ExternalStreamProxy
-                    .needsProxy(externalLink))
-        ) {
+        val playsInternal = fromStart || wasPlaying
+        val remembered = ExternalPlayer.rememberedChoice(
+            prefs, choices
+        )
+        val rememberedFailed = remembered != null &&
+            ExternalPlayer.hasPlayerFailure(
+                prefs, remembered.packageName, sourceKey
+            )
+        val mustPick = forcePicker ||
+            playerChoice == ExternalPlayer.MODE_ASK ||
+            remembered == null || rememberedFailed
+        // A pick is remembered only when there is no live
+        // remembered player to overwrite, and never in
+        // Ask mode.
+        val rememberPick =
+            playerChoice != ExternalPlayer.MODE_ASK &&
+                remembered == null
+        if (mustPick) {
+            externalPendingLink = externalLink
+            externalPendingSubLang = externalSubLang
+            externalPendingTitle = displayTitle
+            externalPendingRememberPick = rememberPick
+            externalPendingSourceKey = sourceKey
+            externalPendingResumeMs = resumeMs
+            externalPendingPlaysInternal = playsInternal
+            externalPickerIsHls = isHls
+            playerNote = null
+            externalPickerChoices = choices
+        } else {
             playerNote = "Preparing for the other player…"
-        }
-        externalPreparing = true
-        val prepareToken = ++externalPrepareToken
-        scope.launch {
-            val launch = try {
-                if (localMode) {
-                    ExternalPlayer.localIntent(
-                        context, externalLink, displayTitle,
-                        resumeMs, externalSubLang
-                    )
-                } else {
-                    // Downloads + grants the chosen subtitle
-                    // file locally: VLC cannot fetch remote
-                    // subtitle URLs (row 184).
-                    ExternalPlayer.prepareStreamIntent(
-                        context, externalLink, displayTitle,
-                        resumeMs, externalSubLang,
-                        forceProxy = forceProxy
-                    )
-                }
-            } catch (e: CancellationException) {
-                if (prepareToken == externalPrepareToken) {
-                    externalPreparing = false
-                }
-                throw e
-            } catch (t: Throwable) {
-                ExternalPlayer.Launch.Blocked(
-                    "This episode can't be opened in another " +
-                        "player. It will play here in Xanyme."
-                )
-            }
-            if (prepareToken != externalPrepareToken) {
-                // Superseded (source switch / newer handoff)
-                // while preparing: never launch the stale
-                // link, and stop any proxy started for it.
-                ExternalPlayer.stopStreamProxy(context)
-                return@launch
-            }
-            externalPreparing = false
-            when (launch) {
-                is ExternalPlayer.Launch.Blocked ->
-                    blocked(launch.message)
-                is ExternalPlayer.Launch.Ready -> {
-                    // Union every handler of every MIME rung
-                    // (row 192), known players first, other
-                    // apps after. The pick launches by
-                    // explicit component on BOTH faces — no
-                    // system chooser (unreliable D-pad surface
-                    // on TV, and its pick could never be
-                    // remembered on phone), no silent broken
-                    // default, VLC never hidden behind a lone
-                    // exact-type handler.
-                    val choices = ExternalPlayer
-                        .playerChoices(context, launch.intent)
-                    val playsInternal = fromStart || wasPlaying
-                    val remembered = ExternalPlayer
-                        .rememberedChoice(prefs, choices)
-                    val mustPick = forcePicker ||
-                        playerChoice ==
-                        ExternalPlayer.MODE_ASK ||
-                        (remembered == null && choices.size > 1)
-                    when {
-                        choices.isEmpty() -> blocked(
-                            "No other video player app on this " +
-                                "device can open this episode. " +
-                                "Install one like VLC or MX " +
-                                "Player, or watch here in Xanyme."
-                        )
-                        mustPick -> {
-                            externalPendingProxied = launch.proxied
-                            externalPendingDropped =
-                                launch.droppedSensitiveHeaders
-                            externalPendingResumeMs = resumeMs
-                            externalPendingPlaysInternal =
-                                playsInternal
-                            externalPendingImplicit = ExternalPlayer
-                                .launchableIntent(
-                                    context, launch.intent, isTv
-                                )
-                            externalPickerIsHls = !localMode &&
-                                ExternalPlayer
-                                    .isHlsStream(externalLink)
-                            playerNote = null
-                            externalPickerChoices = choices
-                        }
-                        else -> {
-                            // Remembered (or the only) player:
-                            // open it directly, no picker.
-                            val choice = remembered
-                                ?: choices.first()
-                            ExternalPlayer.rememberPlayer(
-                                prefs, choice
-                            )
-                            performExternalLaunch(
-                                intent = choice.intent,
-                                proxied = launch.proxied,
-                                droppedHeaders = launch
-                                    .droppedSensitiveHeaders,
-                                resumeMs = resumeMs,
-                                playsInternal = playsInternal,
-                                implicitFallback = ExternalPlayer
-                                    .launchableIntent(
-                                        context, launch.intent, isTv
-                                    ),
-                                choice = choice,
-                                localFile = localMode
-                            )
-                        }
-                    }
-                }
-            }
+            prepareAndLaunchExternal(
+                choice = remembered!!,
+                rememberPick = false,
+                link = externalLink,
+                displayTitle = displayTitle,
+                subLang = externalSubLang,
+                resumeMs = resumeMs,
+                playsInternal = playsInternal,
+                sourceKey = sourceKey
+            )
         }
     }
 
@@ -11325,20 +11401,28 @@ private fun PlayerCore(
                 isHls = externalPickerIsHls,
                 onPick = { choice ->
                     externalPickerChoices = null
-                    // The pick is remembered: External player
-                    // mode opens it directly from now on.
-                    ExternalPlayer.rememberPlayer(prefs, choice)
-                    performExternalLaunch(
-                        intent = choice.intent,
-                        proxied = externalPendingProxied,
-                        droppedHeaders = externalPendingDropped,
-                        resumeMs = externalPendingResumeMs,
-                        playsInternal =
-                            externalPendingPlaysInternal,
-                        implicitFallback = externalPendingImplicit,
-                        choice = choice,
-                        localFile = localMode
-                    )
+                    val pendingLink = externalPendingLink
+                    externalPendingLink = null
+                    if (pendingLink != null) {
+                        playerNote =
+                            "Preparing for the other player…"
+                        // Prepare for THIS player; remembering
+                        // follows the mode rules decided at
+                        // picker open (Ask/bounce picks never
+                        // overwrite the remembered player).
+                        prepareAndLaunchExternal(
+                            choice = choice,
+                            rememberPick =
+                                externalPendingRememberPick,
+                            link = pendingLink,
+                            displayTitle = externalPendingTitle,
+                            subLang = externalPendingSubLang,
+                            resumeMs = externalPendingResumeMs,
+                            playsInternal =
+                                externalPendingPlaysInternal,
+                            sourceKey = externalPendingSourceKey
+                        )
+                    }
                 },
                 onCancel = { cancelExternalPicker() }
             )
@@ -11346,8 +11430,8 @@ private fun PlayerCore(
 
         // Quick bounce: the other player came back in under
         // 5 s with no place — it did not play. Plain
-        // fallback: play here, or choose another player
-        // (that pick becomes the remembered one).
+        // fallback: play here in Xanyme, or choose another
+        // player for this source (remembered player kept).
         if (externalBounceOpen) {
             ExternalPlayerDialog(
                 isTv = isTv,
@@ -11361,7 +11445,8 @@ private fun PlayerCore(
                     ?: "The other player came back without " +
                     "playing. ") +
                     "Your place is kept. Play here in Xanyme, " +
-                    "or choose another player.",
+                    "or choose another player for this " +
+                    "source. Your remembered player is kept.",
                 primaryLabel = "Play in Xanyme",
                 onPrimary = {
                     externalBounceOpen = false
@@ -13033,13 +13118,13 @@ private fun ExternalPlayerDialog(
  * "Play with" picker (row 192, remembered-player round):
  * the other players that can take this episode, as big
  * rows — known video players first under "Players", every
- * other handler (JioPhotos and other gallery/photo apps
- * that can play video, the stock Video player) under
- * "Other apps", never hidden. On an HLS stream the Other
- * apps rows say plainly they may not play it (the stock
- * player cannot). First row claims focus on TV, Up/Down
- * walks, OK/tap opens that player explicitly and
- * remembers it; Back / "Watch in Xanyme" cancels.
+ * other handler (JioPhotos — it can play videos — and
+ * other gallery/photo apps) under "Other apps", never
+ * hidden; stock gallery/video packages are not offered
+ * for HLS. On an HLS stream the Other apps rows say
+ * plainly they may not play it. First row claims focus
+ * on TV, Up/Down walks, OK/tap opens that player
+ * explicitly; Back / "Watch in Xanyme" cancels.
  * Replaces the system chooser on both faces: unreliable
  * D-pad surface on TV, and its phone pick could never be
  * remembered.
@@ -13074,8 +13159,7 @@ private fun ExternalPlayerPickerDialog(
                     .FontWeight.Bold
             )
             Text(
-                "Choose the player for this episode. " +
-                    "Your pick is remembered.",
+                "Choose the player for this episode.",
                 color = Color(0xFFCCCCCC),
                 fontSize = 16.sp,
                 modifier = Modifier.padding(top = 6.dp, bottom = 20.dp)

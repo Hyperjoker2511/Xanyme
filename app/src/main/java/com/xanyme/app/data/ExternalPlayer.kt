@@ -100,9 +100,11 @@ object ExternalPlayer {
     // as package + activity + label; a stored player that
     // is uninstalled/disabled or cannot take this stream
     // simply does not match the live choices and the picker
-    // shows once more. Settings can forget it; a quick
-    // bounce (<5 s, no place reported) also forgets it, so
-    // a broken remembered player cannot loop forever.
+    // shows once more. ONLY Settings forgets it: a quick
+    // bounce records a failure scoped to that player +
+    // source (below) and offers the picker for that
+    // source — it never globally forgets the remembered
+    // player, and Ask-every-time picks never overwrite it.
 
     const val KEY_PLAYER_PACKAGE = "external_player_package"
     const val KEY_PLAYER_ACTIVITY = "external_player_activity"
@@ -143,6 +145,62 @@ object ExternalPlayer {
             .remove(KEY_PLAYER_ACTIVITY)
             .remove(KEY_PLAYER_LABEL)
             .apply()
+    }
+
+    // ── scoped quick-bounce failures ──────────────────────
+    // A bounce is evidence about ONE player on ONE source,
+    // not about the player everywhere: VLC bouncing on a
+    // single hoster must not forget VLC for every other
+    // source. The next play from that source shows the
+    // picker (remembered player kept); a later success
+    // from that source clears the mark. Source identity is
+    // stored hashed — no source name/URL in prefs.
+
+    private const val KEY_PLAYER_FAILURES =
+        "external_player_failures"
+
+    private fun failureEntry(
+        packageName: String,
+        sourceKey: String
+    ): String = packageName + "|" +
+        Integer.toHexString(sourceKey.hashCode())
+
+    fun recordPlayerFailure(
+        prefs: SharedPreferences,
+        packageName: String,
+        sourceKey: String
+    ) {
+        val current = prefs.getStringSet(
+            KEY_PLAYER_FAILURES, emptySet()
+        )?.toMutableSet() ?: mutableSetOf()
+        if (current.size >= 32) current.clear()
+        current += failureEntry(packageName, sourceKey)
+        prefs.edit()
+            .putStringSet(KEY_PLAYER_FAILURES, current)
+            .apply()
+    }
+
+    fun hasPlayerFailure(
+        prefs: SharedPreferences,
+        packageName: String,
+        sourceKey: String
+    ): Boolean = prefs.getStringSet(
+        KEY_PLAYER_FAILURES, emptySet()
+    )?.contains(failureEntry(packageName, sourceKey)) == true
+
+    fun clearPlayerFailure(
+        prefs: SharedPreferences,
+        packageName: String,
+        sourceKey: String
+    ) {
+        val current = prefs.getStringSet(
+            KEY_PLAYER_FAILURES, emptySet()
+        )?.toMutableSet() ?: return
+        if (current.remove(failureEntry(packageName, sourceKey))) {
+            prefs.edit()
+                .putStringSet(KEY_PLAYER_FAILURES, current)
+                .apply()
+        }
     }
 
     /** The live choice matching the remembered player, or
@@ -238,18 +296,42 @@ object ExternalPlayer {
     }
 
     /**
-     * Stream road with LOCAL subtitles (row 184, VLC): VLC
-     * does not fetch a remote http subtitle from
-     * "subtitles_location" (and could not send the source's
-     * Referer/UA headers if it tried), so soft subs simply
-     * never appeared there. Download each subtitle file
-     * ourselves — with the link's headers, exactly as the
-     * internal player fetches it — into cacheDir/external-subs,
-     * grant those exact files through FileProvider + ClipData,
-     * and hand the other player content URIs it can actually
-     * read. A subtitle that fails to download falls back to
-     * its remote URL (MX/mpv may still fetch it); the video
-     * handoff itself never fails over a subtitle.
+     * Stream road tailored to the CHOSEN player
+     * ([targetPackage] — the pick happens before prepare,
+     * so the road can be right for that player):
+     *
+     *  - HLS to VLC / any player that cannot take headers:
+     *    ALWAYS the loopback proxy, phone and TV alike. A
+     *    clean-looking .m3u8 handed direct loses the
+     *    browser UA + DoH fetch the internal player used,
+     *    and VLC ignores the MX headers extra — the
+     *    hoster 403s VLC while Xanyme plays fine.
+     *  - HLS / file to a confirmed header-capable
+     *    MX-family player (MX, mpv, Next, Just): direct,
+     *    but only when every header is on the strict
+     *    shareable allowlist. Any header outside it
+     *    (credential-shaped or not) forces the proxy —
+     *    credential/auth headers never ride an intent.
+     *  - Clean MP4/MKV to anyone: direct.
+     *  - DASH: direct only clean / allowlist-to-MX-family;
+     *    otherwise refused plainly (segment templates
+     *    cannot be proxied by rewriting).
+     *
+     * Proxied roads are proved BEFORE handoff by a bounded
+     * preflight THROUGH the actual tokenized loopback URL
+     * the player will open: master -> best variant ->
+     * AES key / separate audio rendition -> first segment
+     * (ranged ~1 KB). Playlists fetched by preflight are
+     * briefly cached by the proxy, so the player's first
+     * fetch does not consume a one-time signed URL twice.
+     * Any leg failing = plain refusal + play here, never a
+     * black other player.
+     *
+     * The chosen subtitle only is downloaded in-app
+     * (streamed, hard 5 MB bound) and granted to the
+     * target package explicitly; when proxied it is also
+     * served on loopback for VLC's subtitles_location.
+     * Subtitle failure never blocks the video launch.
      */
     suspend fun prepareStreamIntent(
         context: Context,
@@ -257,17 +339,8 @@ object ExternalPlayer {
         title: String,
         resumeMs: Long,
         preferredSubLang: String,
-        // TV HLS pass-through (owner research round,
-        // 2026-12-18): on TV an HLS stream rides the proxy
-        // even when it carries no source headers — VLC has
-        // no headers extra (its own UA fetch can be refused
-        // where ours was not), the stock Video player
-        // cannot play HLS at all, and the proxy hands every
-        // player a truthful stream.m3u8 whose master ->
-        // variant -> segment chain was proved before launch.
-        // Pass-through only: no remux, no whole-episode
-        // buffer, bounded proxy threads (low-end box).
-        forceProxy: Boolean = false
+        targetPackage: String? = null,
+        durationMs: Long = 0L
     ): Launch {
         val url = link.url.trim()
         if (!url.startsWith("http://", ignoreCase = true) &&
@@ -277,14 +350,6 @@ object ExternalPlayer {
                 "This episode can't be opened in another player."
             )
         }
-        // Chosen subtitle ONLY (owner research round,
-        // 2026-12-18): the old road downloaded and granted
-        // EVERY language file before launch — slow on a
-        // 2 GB box, and several players then enabled the
-        // wrong one. The viewer's chosen/preferred language
-        // is the one file that rides; switching language
-        // stays a Quality/Subtitles pick here, then hand
-        // over again.
         val allRemoteSubs = link.subtitleUrls
             .filter { (_, subUrl) ->
                 subUrl.startsWith("http://", ignoreCase = true) ||
@@ -297,72 +362,39 @@ object ExternalPlayer {
         val remoteSubs = listOfNotNull(
             allRemoteSubs.getOrNull(chosenSubIndex)
         )
-        val localSubs = if (remoteSubs.isEmpty()) {
+        val downloaded = if (remoteSubs.isEmpty()) {
             emptyList()
         } else {
             downloadSubtitles(context, remoteSubs, link.headers, link.url)
         }
-        val localByUrl = localSubs.toMap()
+        val downloadedByUrl = downloaded.associateBy { it.remoteUrl }
         val subs = remoteSubs.map { (lang, subUrl) ->
-            lang to (localByUrl[subUrl] ?: Uri.parse(subUrl))
+            lang to (downloadedByUrl[subUrl]?.uri
+                ?: Uri.parse(subUrl))
         }
-        // Row 191: a stream that needs its headers, or
-        // hides its format in the query, goes through the
-        // loopback proxy — the direct handoff is the known
-        // black-cone shape (VLC ignores the MX headers
-        // extra, credential headers never ride the intent,
-        // path-only typing called a playlist video-wildcard).
-        // Preflight proves the upstream answers OUR fetch
-        // (all headers applied) before anyone is handed a
-        // screen; if it does not, refuse plainly and play
-        // here, where failover can walk to another server.
+        val isDash = StreamTyping.explicitMime(url) ==
+            androidx.media3.common.MimeTypes.APPLICATION_MPD ||
+            url.substringBefore('?').substringBefore('#')
+                .lowercase().endsWith(".mpd")
+        if (isDash && (hasHeadersOutsideAllowlist(link.headers) ||
+                (sourceHeaders(link).isNotEmpty() &&
+                    targetPackage !in HEADER_CAPABLE_PACKAGES))
+        ) {
+            return Launch.Blocked(
+                "This stream type can't be handed to " +
+                    "another player safely, so it will " +
+                    "play here in Xanyme."
+            )
+        }
         var mime = mimeForStream(url)
         var proxied = false
         var dataUri = Uri.parse(url)
         var droppedSensitive = false
         var keptHeaders: List<Pair<String, String>> = emptyList()
-        if (forceProxy || ExternalStreamProxy.needsProxy(link)) {
-            if (StreamTyping.explicitMime(url) ==
-                androidx.media3.common.MimeTypes.APPLICATION_MPD
-            ) {
-                // DASH segment templates resolve against the
-                // manifest URL; serving the manifest from
-                // loopback without rewriting them would send
-                // the other player to dead segment URLs.
-                // Refuse plainly rather than hand over a
-                // knowingly black screen.
-                return Launch.Blocked(
-                    "This stream type can't be handed to " +
-                        "another player safely, so it will " +
-                        "play here in Xanyme."
-                )
-            }
-            // Sniff, not URL shape (reviewer P1): an
-            // extension-less DASH manifest is blocked here
-            // exactly like a .mpd, and an extension-less
-            // playlist is handed over AS a playlist
-            // (stream.m3u8 name + mpegURL type).
-            val sniffed = preflight(link)
-            if (sniffed == ExternalStreamProxy.SniffKind.DASH) {
-                return Launch.Blocked(
-                    "This stream type can't be handed to " +
-                        "another player safely, so it will " +
-                        "play here in Xanyme."
-                )
-            }
-            if (sniffed == null) {
-                return Launch.Blocked(
-                    "This stream wouldn't answer Xanyme's " +
-                        "check, so another player would only " +
-                        "show a black screen. It will play " +
-                        "here in Xanyme instead."
-                )
-            }
-            val sniffedPlaylist =
-                sniffed == ExternalStreamProxy.SniffKind.HLS
-            if (sniffedPlaylist) mime = "application/x-mpegurl"
+        var subtitleLocation: String? = null
+        if (shouldProxy(link, targetPackage)) {
             val proxyUrl = withContext(Dispatchers.IO) {
-                ExternalStreamProxy.start(link, sniffedPlaylist)
+                ExternalStreamProxy.start(link, isHlsStream(link))
             }
             if (proxyUrl == null) {
                 return Launch.Blocked(
@@ -371,8 +403,44 @@ object ExternalPlayer {
                         "instead of showing a black screen there."
                 )
             }
+            // Prove the exact road the player will use.
+            val kind = preflightThroughProxy(proxyUrl)
+            if (kind == null ||
+                kind == ExternalStreamProxy.SniffKind.DASH
+            ) {
+                ExternalStreamProxy.stop()
+                return Launch.Blocked(
+                    if (kind ==
+                        ExternalStreamProxy.SniffKind.DASH
+                    ) {
+                        "This stream type can't be handed to " +
+                            "another player safely, so it will " +
+                            "play here in Xanyme."
+                    } else {
+                        "This stream wouldn't answer Xanyme's " +
+                            "check, so another player would only " +
+                            "show a black screen. It will play " +
+                            "here in Xanyme instead."
+                    }
+                )
+            }
             proxied = true
-            dataUri = Uri.parse(proxyUrl)
+            if (kind == ExternalStreamProxy.SniffKind.HLS) {
+                mime = "application/x-mpegurl"
+                dataUri = Uri.parse(
+                    ExternalStreamProxy.currentUrl(
+                        link.url, "stream.m3u8"
+                    ) ?: proxyUrl
+                )
+            } else {
+                dataUri = Uri.parse(proxyUrl)
+            }
+            // Loopback subtitle for VLC (content URI still
+            // rides in subs for MX-family).
+            downloaded.firstOrNull()?.let { sub ->
+                subtitleLocation =
+                    ExternalStreamProxy.registerSubtitle(sub.file)
+            }
             // Headers are applied by the proxy itself; none
             // ride the intent, sensitive or otherwise.
         } else {
@@ -389,14 +457,14 @@ object ExternalPlayer {
             enableIndex = preferredSubtitleIndex(
                 subs.map { it.first }, preferredSubLang
             ),
-            headers = keptHeaders
+            headers = keptHeaders,
+            targetPackage = targetPackage,
+            durationMs = durationMs,
+            subtitleLocationOverride = subtitleLocation
         )
         val granted = subs.map { it.second }
             .filter { it.scheme == "content" }
         if (granted.isNotEmpty()) {
-            // Name every granted file in ClipData: a chooser
-            // pick otherwise receives only the data URI's
-            // grant and the subtitles silently fail there.
             val clip = ClipData(
                 title.ifBlank { "Xanyme episode" },
                 arrayOf(mime),
@@ -405,6 +473,19 @@ object ExternalPlayer {
             granted.forEach { clip.addItem(ClipData.Item(it)) }
             intent.clipData = clip
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // Explicit grant to the chosen package: ClipData
+            // alone does not reach every explicit-component
+            // launch shape.
+            if (targetPackage != null) {
+                granted.forEach { uri ->
+                    runCatching {
+                        context.grantUriPermission(
+                            targetPackage, uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                }
+            }
         }
         return Launch.Ready(
             intent, droppedSensitive,
@@ -412,6 +493,111 @@ object ExternalPlayer {
             proxied = proxied
         )
     }
+
+    /** Probe intent for resolving player choices BEFORE
+     *  prepare: right data/MIME shape, no headers/subs.
+     *  The final intent is built for the chosen player. */
+    fun probeStreamIntent(
+        link: VideoLink,
+        title: String,
+        resumeMs: Long
+    ): Launch {
+        val url = link.url.trim()
+        if (!url.startsWith("http://", ignoreCase = true) &&
+            !url.startsWith("https://", ignoreCase = true)
+        ) {
+            return Launch.Blocked(
+                "This episode can't be opened in another player."
+            )
+        }
+        return Launch.Ready(
+            baseIntent(
+                data = Uri.parse(url),
+                mime = mimeForStream(url),
+                title = title,
+                resumeMs = resumeMs,
+                subs = emptyList(),
+                enableIndex = -1,
+                headers = emptyList()
+            )
+        )
+    }
+
+    /** Players confirmed to read the MX headers extra. */
+    val HEADER_CAPABLE_PACKAGES = setOf(
+        "com.mxtech.videoplayer.ad",
+        "com.mxtech.videoplayer.pro",
+        "com.mxtech.videoplayer.television",
+        "is.xyz.mpv",
+        "dev.anilbeesetti.nextplayer",
+        "com.brouken.player"
+    )
+
+    /** Source headers beyond the app's own UA. */
+    internal fun sourceHeaders(
+        link: VideoLink
+    ): Map<String, String> = link.headers.filter { (name, value) ->
+        name.isNotBlank() && value.isNotBlank() &&
+            !(name.equals("User-Agent", ignoreCase = true) &&
+                value.trim() == APP_USER_AGENT_FOR_PROXY)
+    }
+
+    private const val APP_USER_AGENT_FOR_PROXY =
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
+
+    /**
+     * Proxy decision for the chosen player. HLS proxies
+     * for every non-header-capable player (VLC first) on
+     * phone and TV; header-capable MX-family goes direct
+     * only with allowlist-only headers; anything outside
+     * the allowlist forces the proxy; clean MP4/MKV and
+     * clean DASH go direct. Pure, contract-tested.
+     */
+    internal fun shouldProxy(
+        link: VideoLink,
+        targetPackage: String?
+    ): Boolean {
+        val url = link.url.trim()
+        val isDash = StreamTyping.explicitMime(url) ==
+            androidx.media3.common.MimeTypes.APPLICATION_MPD ||
+            url.substringBefore('?').substringBefore('#')
+                .lowercase().endsWith(".mpd")
+        if (isDash) return false
+        if (hasHeadersOutsideAllowlist(link.headers)) return true
+        val capable = targetPackage in HEADER_CAPABLE_PACKAGES
+        if (isHlsStream(link)) return !capable
+        if (!ExternalStreamProxy.needsProxy(link)) return false
+        // needsProxy here = allowlist headers on a known
+        // file (MX-family direct, others proxy) or a
+        // hidden/extension-less format (proxy so it is
+        // sniffed and named truthfully for everyone).
+        val ext = url.substringBefore('?').substringBefore('#')
+            .substringAfterLast('.', "").lowercase()
+        val knownFile = ext in setOf(
+            "mp4", "m4v", "mkv", "webm", "ts", "avi", "mov",
+            "flv", "wmv", "3gp"
+        )
+        return !(capable && knownFile)
+    }
+
+    /** Strict shareable-header allowlist. Anything else —
+     *  credential-shaped or merely unknown — never rides
+     *  an intent and forces the proxy road. */
+    internal val SHAREABLE_HEADER_NAMES = mapOf(
+        "user-agent" to "User-Agent",
+        "referer" to "Referer",
+        "origin" to "Origin",
+        "accept" to "Accept",
+        "accept-language" to "Accept-Language"
+    )
+
+    internal fun hasHeadersOutsideAllowlist(
+        headers: Map<String, String>
+    ): Boolean = headers.any { (name, value) ->
+        name.isNotBlank() && value.isNotBlank() &&
+            name.trim().lowercase() !in SHAREABLE_HEADER_NAMES
+    }
+
 
     /**
      * Start the foreground-service guard for a proxied
@@ -426,6 +612,19 @@ object ExternalPlayer {
     fun startStreamProxyGuard(context: Context) =
         ExternalProxyService.start(context)
 
+    /** Start the guard and wait briefly (~1.2 s) for it
+     *  to reach foreground before launching the other
+     *  player. Call off the main thread. Timeout/refusal
+     *  never blocks the launch. */
+    fun startStreamProxyGuardAndAwait(context: Context) {
+        ExternalProxyService.start(context)
+        ExternalProxyService.awaitReady(1_200L)
+    }
+
+    /** Sanitized proxy diagnostics (count/status/kind). */
+    fun proxyDiagnostics(): String =
+        ExternalStreamProxy.diagnostics()
+
     /**
      * Stop the loopback proxy AND its guard service
      * (return / blocked / dispose). Both stops are
@@ -439,79 +638,46 @@ object ExternalPlayer {
     }
 
     /**
-     * Prove the upstream stream answers a fetch carrying
-     * the link's own headers — the exact fetch the proxy
-     * will make for the other player, guard included.
-     * Returns what the body sniffed as (HLS / DASH /
-     * OTHER), or null when it did not answer as media.
-     *
-     * HLS is proved END TO END (owner research round,
-     * 2026-12-18): master playlist -> best variant playlist
-     * -> first media segment (ranged head). The old proof
-     * stopped at the master answering, so a master whose
-     * variant/segment CDN refused still handed VLC a black
-     * screen. Serial, bounded reads only (playlists capped,
-     * segment head 8 KB) — one handoff, no background
-     * hammering, nothing buffered whole on a low-end box.
-     * Any failure is a plain refusal upstream, never a
-     * black cone.
+     * Bounded preflight THROUGH the actual tokenized
+     * loopback proxy URL the player will open — not a
+     * side fetch with OkHttp, which proved a road the
+     * player never travels. HLS: master -> best variant
+     * -> AES key + separate audio rendition (+ its first
+     * segment) + EXT-X-MAP init + first media segment,
+     * segments/keys ranged ~1 KB. Playlists are cached
+     * briefly by the proxy, so this does not consume
+     * one-time signed playlist URLs twice. Non-HLS: one
+     * ranged head. Returns the sniffed kind, or null when
+     * any leg fails. Total deadline ~15 s, serial, few
+     * requests — no hammering, nothing buffered whole.
      */
-    private suspend fun preflight(
-        link: VideoLink
+    private suspend fun preflightThroughProxy(
+        proxyUrl: String
     ): ExternalStreamProxy.SniffKind? =
         withContext(Dispatchers.IO) {
             try {
-                val client = eu.kanade.tachiyomi.network
-                    .NetworkHelper.get().client.newBuilder()
-                    .cache(null)
-                    .callTimeout(12, TimeUnit.SECONDS)
-                    .build()
-                val playlist = ExternalStreamProxy
-                    .isPlaylistUrl(link.url)
-                val originalHost =
-                    ExternalStreamProxy.hostOf(link.url)
-                // The same SSRF/credential guard the proxy
-                // fetch runs: credentials only to the
-                // original host (+ its redirect chain),
-                // private targets refused — preflight must
-                // not leak what the proxy would not.
-                val credentialHosts = mutableSetOf<String>()
-                originalHost?.let { credentialHosts += it }
+                val deadline =
+                    System.currentTimeMillis() + 15_000L
                 fun fetch(
                     url: String,
                     maxBytes: Int,
                     range: String?
-                ): PreflightFetch? = fetchGuardedHead(
-                    client, link, url, originalHost,
-                    credentialHosts, maxBytes, range
+                ): LoopbackFetch? = fetchLoopback(
+                    url, maxBytes, range, deadline
                 )
-                var first = fetch(
-                    link.url,
-                    if (playlist) MAX_PLAYLIST_HEAD else 8192,
-                    if (playlist) null else "bytes=0-8191"
+                // Ranged head first: a playlist answer comes
+                // back whole from the proxy (it refetches
+                // upstream un-ranged), a media file answers
+                // 206 with just the head.
+                val first = fetch(
+                    proxyUrl, MAX_PLAYLIST_HEAD, "bytes=0-8191"
                 ) ?: return@withContext null
-                var kind = ExternalStreamProxy.sniffKind(
-                    first.contentType, first.head
+                val kind = ExternalStreamProxy.sniffKind(
+                    first.contentType, first.body
                 )
-                // Extension-less playlist caught by a ranged
-                // head: refetch whole (capped) so the
-                // variant/segment lines are really there.
-                if (kind == ExternalStreamProxy.SniffKind.HLS &&
-                    !playlist
-                ) {
-                    first = fetch(link.url, MAX_PLAYLIST_HEAD, null)
-                        ?: return@withContext null
-                    kind = ExternalStreamProxy.sniffKind(
-                        first.contentType, first.head
-                    )
-                }
                 when {
                     kind ==
                         ExternalStreamProxy.SniffKind.DASH -> kind
-                    // URL said playlist, body is not one.
-                    playlist &&
-                        kind != ExternalStreamProxy.SniffKind.HLS ->
-                        null
                     kind != ExternalStreamProxy.SniffKind.HLS ->
                         if (isMediaHead(first)) {
                             ExternalStreamProxy.SniffKind.OTHER
@@ -519,12 +685,43 @@ object ExternalPlayer {
                             null
                         }
                     else -> {
-                        // HLS: master -> variant -> segment.
                         val masterText = String(
-                            first.head, Charsets.UTF_8
+                            first.body, Charsets.UTF_8
                         )
+                        // Separate audio rendition (dub road):
+                        // its playlist + first segment must
+                        // answer too, or the dub is silent.
+                        val audioUrl = hlsAudioRenditionUrl(
+                            masterText, proxyUrl
+                        )
+                        if (audioUrl != null) {
+                            val audio = fetch(
+                                audioUrl, MAX_PLAYLIST_HEAD, null
+                            ) ?: return@withContext null
+                            if (ExternalStreamProxy.sniffKind(
+                                    audio.contentType, audio.body
+                                ) !=
+                                ExternalStreamProxy.SniffKind.HLS
+                            ) {
+                                return@withContext null
+                            }
+                            val audioSeg = firstHlsSegmentUrl(
+                                String(audio.body, Charsets.UTF_8),
+                                audioUrl
+                            )
+                            if (audioSeg != null) {
+                                val seg = fetch(
+                                    audioSeg, 2048, "bytes=0-1023"
+                                )
+                                if (seg == null ||
+                                    !isMediaHead(seg)
+                                ) {
+                                    return@withContext null
+                                }
+                            }
+                        }
                         val variantUrl = bestHlsVariantUrl(
-                            masterText, first.finalUrl
+                            masterText, proxyUrl
                         )
                         val mediaText: String
                         val mediaBase: String
@@ -535,25 +732,48 @@ object ExternalPlayer {
                             ) ?: return@withContext null
                             if (ExternalStreamProxy.sniffKind(
                                     variant.contentType,
-                                    variant.head
-                                ) != ExternalStreamProxy.SniffKind.HLS
+                                    variant.body
+                                ) !=
+                                ExternalStreamProxy.SniffKind.HLS
                             ) {
                                 return@withContext null
                             }
                             mediaText = String(
-                                variant.head, Charsets.UTF_8
+                                variant.body, Charsets.UTF_8
                             )
-                            mediaBase = variant.finalUrl
+                            mediaBase = variantUrl
                         } else {
                             mediaText = masterText
-                            mediaBase = first.finalUrl
+                            mediaBase = proxyUrl
+                        }
+                        // AES key leg: a dead key host is a
+                        // black screen with a perfect playlist.
+                        val keyUrl = hlsKeyUrl(mediaText, mediaBase)
+                        if (keyUrl != null) {
+                            val key = fetch(
+                                keyUrl, 2048, "bytes=0-1023"
+                            )
+                            if (key == null || key.body.isEmpty() ||
+                                !isMediaHead(key)
+                            ) {
+                                return@withContext null
+                            }
+                        }
+                        val mapUrl = hlsMapUrl(mediaText, mediaBase)
+                        if (mapUrl != null) {
+                            val map = fetch(
+                                mapUrl, 2048, "bytes=0-1023"
+                            )
+                            if (map == null || !isMediaHead(map)) {
+                                return@withContext null
+                            }
                         }
                         val segmentUrl = firstHlsSegmentUrl(
                             mediaText, mediaBase
                         ) ?: return@withContext null
                         val segment = fetch(
-                            segmentUrl, 8192, "bytes=0-8191"
-                        ) ?: fetch(segmentUrl, 8192, null)
+                            segmentUrl, 2048, "bytes=0-1023"
+                        ) ?: fetch(segmentUrl, 2048, null)
                         if (segment != null &&
                             isMediaHead(segment)
                         ) {
@@ -570,34 +790,41 @@ object ExternalPlayer {
             }
         }
 
-    private const val MAX_PLAYLIST_HEAD = 512 * 1024
+    private const val MAX_PLAYLIST_HEAD = 2 * 1024 * 1024
 
-    private class PreflightFetch(
-        val finalUrl: String,
+    private class LoopbackFetch(
         val contentType: String?,
-        val head: ByteArray
+        val body: ByteArray
     )
 
-    /** One guarded fetch, body read capped at [maxBytes];
-     *  null on any refusal/failure. Caller thread only. */
-    private fun fetchGuardedHead(
-        client: okhttp3.OkHttpClient,
-        link: VideoLink,
+    /** One bounded loopback GET; null on any failure.
+     *  Reads at most [maxBytes]; a ranged media answer
+     *  that ignores Range is cut at the cap, not drained. */
+    private fun fetchLoopback(
         url: String,
-        originalHost: String?,
-        credentialHosts: MutableSet<String>,
         maxBytes: Int,
-        range: String?
-    ): PreflightFetch? {
-        val res = ExternalStreamProxy.executeGuarded(
-            client, url, link.headers,
-            originalHost, credentialHosts,
-            range = range
-        ) ?: return null
-        return res.use {
-            if (!it.isSuccessful) return@use null
-            val stream = it.body?.byteStream()
-                ?: return@use null
+        range: String?,
+        deadlineMs: Long
+    ): LoopbackFetch? {
+        val remaining = deadlineMs - System.currentTimeMillis()
+        if (remaining <= 0L) return null
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            conn = (java.net.URL(url).openConnection()
+                as java.net.HttpURLConnection).apply {
+                connectTimeout =
+                    minOf(5_000L, remaining).toInt()
+                        .coerceAtLeast(1)
+                readTimeout =
+                    minOf(8_000L, remaining).toInt()
+                        .coerceAtLeast(1)
+                instanceFollowRedirects = false
+                setRequestProperty("Accept-Encoding", "identity")
+                range?.let { setRequestProperty("Range", it) }
+            }
+            val code = conn.responseCode
+            if (code != 200 && code != 206) return null
+            val stream = conn.inputStream
             val buffer = ByteArray(maxBytes)
             var filled = 0
             while (filled < buffer.size) {
@@ -607,26 +834,102 @@ object ExternalPlayer {
                 if (read <= 0) break
                 filled += read
             }
-            PreflightFetch(
-                finalUrl = it.request.url.toString(),
-                contentType = it.header("Content-Type"),
-                head = buffer.copyOf(filled)
+            // A playlist larger than the cap is a refusal,
+            // not a truncated proof.
+            if (filled == buffer.size &&
+                maxBytes >= MAX_PLAYLIST_HEAD &&
+                stream.read() >= 0
+            ) {
+                return null
+            }
+            LoopbackFetch(
+                conn.contentType, buffer.copyOf(filled)
             )
+        } catch (t: Throwable) {
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
         }
     }
 
     /** Media, not an HTML refusal page wearing a 200. */
-    private fun isMediaHead(fetch: PreflightFetch): Boolean {
-        if (fetch.head.isEmpty()) return false
+    private fun isMediaHead(fetch: LoopbackFetch): Boolean {
+        if (fetch.body.isEmpty()) return false
         val type = fetch.contentType?.lowercase() ?: ""
         if (type.startsWith("text/html")) return false
         val text = String(
-            fetch.head.copyOf(minOf(fetch.head.size, 512)),
+            fetch.body.copyOf(minOf(fetch.body.size, 512)),
             Charsets.UTF_8
         ).trimStart().lowercase()
         return !text.startsWith("<!doctype html") &&
             !text.startsWith("<html")
     }
+
+    /** First separate-audio rendition playlist URI
+     *  (EXT-X-MEDIA TYPE=AUDIO), resolved. Pure. */
+    internal fun hlsAudioRenditionUrl(
+        playlistText: String,
+        playlistUrl: String
+    ): String? {
+        for (raw in playlistText.lineSequence()) {
+            val line = raw.trim()
+            if (line.startsWith("#EXT-X-MEDIA") &&
+                line.contains("TYPE=AUDIO")
+            ) {
+                val uri = Regex("""URI="([^"]+)"""")
+                    .find(line)?.groupValues?.get(1)
+                if (uri != null) {
+                    return ExternalStreamProxy.resolve(
+                        playlistUrl, uri
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    /** First AES key URI (EXT-X-KEY), resolved. Pure. */
+    internal fun hlsKeyUrl(
+        playlistText: String,
+        playlistUrl: String
+    ): String? {
+        for (raw in playlistText.lineSequence()) {
+            val line = raw.trim()
+            if (line.startsWith("#EXT-X-KEY") &&
+                !line.contains("METHOD=NONE")
+            ) {
+                val uri = Regex("""URI="([^"]+)"""")
+                    .find(line)?.groupValues?.get(1)
+                if (uri != null) {
+                    return ExternalStreamProxy.resolve(
+                        playlistUrl, uri
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    /** EXT-X-MAP init-segment URI, resolved. Pure. */
+    internal fun hlsMapUrl(
+        playlistText: String,
+        playlistUrl: String
+    ): String? {
+        for (raw in playlistText.lineSequence()) {
+            val line = raw.trim()
+            if (line.startsWith("#EXT-X-MAP")) {
+                val uri = Regex("""URI="([^"]+)"""")
+                    .find(line)?.groupValues?.get(1)
+                if (uri != null) {
+                    return ExternalStreamProxy.resolve(
+                        playlistUrl, uri
+                    )
+                }
+            }
+        }
+        return null
+    }
+
 
     /**
      * The master playlist's best variant URL (highest
@@ -744,12 +1047,57 @@ object ExternalPlayer {
     private val KNOWN_PLAYER_ACTIVITIES = mapOf(
         "org.videolan.vlc" to
             "org.videolan.vlc.gui.video.VideoPlayerActivity",
+        "com.mxtech.videoplayer.ad" to
+            "com.mxtech.videoplayer.ActivityScreen",
+        "com.mxtech.videoplayer.pro" to
+            "com.mxtech.videoplayer.ActivityScreen",
+        "com.mxtech.videoplayer.television" to
+            "com.mxtech.videoplayer.television.ActivityScreen",
         "is.xyz.mpv" to "is.xyz.mpv.MPVActivity",
         "com.brouken.player" to
             "com.brouken.player.PlayerActivity",
+        // Next Player's playing screen, not its launcher
+        // MainActivity (which ignores VIEW data on some
+        // builds and bounces straight back).
         "dev.anilbeesetti.nextplayer" to
-            "dev.anilbeesetti.nextplayer.MainActivity"
+            "dev.anilbeesetti.nextplayer.feature.player.PlayerActivity"
     )
+
+    /** Stock gallery/video packages that cannot play HLS
+     *  and are not offered for HLS/proxied streams. Other
+     *  generic apps (JioPhotos — it CAN play videos) stay
+     *  under "Other apps", demoted with a plain label. */
+    private val STOCK_NON_HLS_PACKAGES = setOf(
+        "com.android.gallery3d",
+        "com.google.android.gallery3d",
+        "com.google.android.videos"
+    )
+
+    /** A known activity is used only when it really
+     *  exists, is exported and enabled, in an enabled
+     *  package; otherwise the handler the rungs found
+     *  (package-launch fallback) stands. */
+    private fun validatedKnownActivity(
+        context: Context,
+        packageName: String
+    ): String? {
+        val activity = KNOWN_PLAYER_ACTIVITIES[packageName]
+            ?: return null
+        return try {
+            val pm = context.packageManager
+            val app = pm.getApplicationInfo(packageName, 0)
+            if (!app.enabled) return null
+            val info = pm.getActivityInfo(
+                android.content.ComponentName(
+                    packageName, activity
+                ),
+                0
+            )
+            if (info.exported && info.enabled) activity else null
+        } catch (t: Throwable) {
+            null
+        }
+    }
 
     /**
      * MIME rungs for one handoff, most specific first:
@@ -841,7 +1189,8 @@ object ExternalPlayer {
      */
     fun playerChoices(
         context: Context,
-        intent: Intent
+        intent: Intent,
+        isHls: Boolean = false
     ): List<PlayerChoice> {
         val pm = context.packageManager
         val byPackage = LinkedHashMap<String, PlayerChoice>()
@@ -877,6 +1226,52 @@ object ExternalPlayer {
                 byPackage[pkg] = PlayerChoice(
                     label, pkg, info.activityInfo.name, explicit,
                     known = pkg in KNOWN_PLAYER_PACKAGES
+                )
+            }
+        }
+        if (isHls) {
+            STOCK_NON_HLS_PACKAGES.forEach { byPackage.remove(it) }
+        }
+        // Known playing activities, gated on exported/
+        // enabled validation: replace a handler that is
+        // not the playing screen, and synthesize a choice
+        // for an installed known player whose filters did
+        // not match this MIME shape (explicit component is
+        // the documented road for MX result reporting).
+        // Validation failure keeps the rung handler — the
+        // package-launch fallback.
+        for (pkg in KNOWN_PLAYER_PACKAGES) {
+            val knownActivity = validatedKnownActivity(context, pkg)
+                ?: continue
+            val existing = byPackage[pkg]
+            if (existing != null &&
+                existing.activityName != knownActivity
+            ) {
+                byPackage[pkg] = existing.copy(
+                    activityName = knownActivity,
+                    intent = Intent(existing.intent).apply {
+                        setClassName(pkg, knownActivity)
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                )
+            } else if (existing == null) {
+                val label = try {
+                    val pm = context.packageManager
+                    pm.getApplicationLabel(
+                        pm.getApplicationInfo(pkg, 0)
+                    )?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+                } catch (t: Throwable) {
+                    pkg
+                }
+                val explicit = Intent(intent).apply {
+                    setClassName(pkg, knownActivity)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                byPackage[pkg] = PlayerChoice(
+                    label, pkg, knownActivity, explicit,
+                    known = true
                 )
             }
         }
@@ -975,17 +1370,26 @@ object ExternalPlayer {
         }
     }
 
-    /** Download subtitle files to cache; returns
-     *  (remoteUrl -> granted content Uri) for the ones that
-     *  landed. Bounded: 15 s per file, 5 MB cap, old files
-     *  pruned. Headers ride OUR request only — they are
-     *  never written into the intent (see shareableHeaders). */
+    /** One downloaded chosen subtitle: remote URL, granted
+     *  content URI, and the file itself (loopback road). */
+    private class DownloadedSubtitle(
+        val remoteUrl: String,
+        val uri: Uri,
+        val file: File
+    )
+
+    /** Download the chosen subtitle file to cache, STREAMED
+     *  with a hard 5 MB bound (never whole-body in memory
+     *  first — a hostile/huge body must not OOM a 2 GB
+     *  box before the cap is checked). Headers ride OUR
+     *  request only. Failure = remote-URL fallback and the
+     *  video still launches. */
     private suspend fun downloadSubtitles(
         context: Context,
         subs: List<Pair<String, String>>,
         headers: Map<String, String>,
         linkUrl: String
-    ): List<Pair<String, Uri>> = withContext(Dispatchers.IO) {
+    ): List<DownloadedSubtitle> = withContext(Dispatchers.IO) {
         val dir = File(
             context.applicationContext.cacheDir, "external-subs"
         ).apply { mkdirs() }
@@ -998,17 +1402,13 @@ object ExternalPlayer {
             .cache(null)
             .callTimeout(15, TimeUnit.SECONDS)
             .build()
-        // Same guard as the stream fetch: subtitle URLs
-        // are source-named too, so credentials ride only
-        // to the link's own host (+ its redirect chain)
-        // and private targets are refused; Referer/UA
-        // still ride wider, as hosters check them.
         val originalHost = ExternalStreamProxy.hostOf(linkUrl)
         val credentialHosts = mutableSetOf<String>()
         originalHost?.let { credentialHosts += it }
-        val out = mutableListOf<Pair<String, Uri>>()
+        val out = mutableListOf<DownloadedSubtitle>()
         for ((index, pair) in subs.withIndex()) {
             val (lang, subUrl) = pair
+            var partFile: File? = null
             try {
                 val response = ExternalStreamProxy.executeGuarded(
                     client, subUrl, headers,
@@ -1016,15 +1416,25 @@ object ExternalPlayer {
                 ) ?: continue
                 response.use { res ->
                     if (!res.isSuccessful) return@use
-                    val bytes = res.body?.bytes() ?: return@use
-                    if (bytes.isEmpty() || bytes.size > 5 * 1024 * 1024) {
+                    val body = res.body ?: return@use
+                    if (body.contentLength() > MAX_SUBTITLE_BYTES) {
                         return@use
                     }
-                    val head = bytes.take(4096)
-                        .toByteArray().toString(Charsets.UTF_8)
-                    // An HTML/JSON error page is not subtitles;
-                    // handing VLC that file is worse than the
-                    // remote URL fallback.
+                    val stream = body.byteStream()
+                    val headBuffer = ByteArray(4096)
+                    var headFilled = 0
+                    while (headFilled < headBuffer.size) {
+                        val read = stream.read(
+                            headBuffer, headFilled,
+                            headBuffer.size - headFilled
+                        )
+                        if (read <= 0) break
+                        headFilled += read
+                    }
+                    if (headFilled == 0) return@use
+                    val head = String(
+                        headBuffer, 0, headFilled, Charsets.UTF_8
+                    )
                     val trimmed = head.trimStart(
                         '\uFEFF', ' ', '\t', '\r', '\n'
                     ).lowercase()
@@ -1039,21 +1449,57 @@ object ExternalPlayer {
                         .replace(Regex("[^A-Za-z0-9_-]"), "_")
                         .ifBlank { "sub" }
                     val stamp = Integer.toHexString(subUrl.hashCode())
-                    val file = File(dir, "sub-$index-$safeLang-$stamp.$ext")
-                    file.writeBytes(bytes)
+                    val file = File(
+                        dir, "sub-$index-$safeLang-$stamp.$ext"
+                    )
+                    val part = File(dir, file.name + ".part")
+                    partFile = part
+                    var total = 0L
+                    var tooBig = false
+                    part.outputStream().use { sink ->
+                        sink.write(headBuffer, 0, headFilled)
+                        total += headFilled
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_SUBTITLE_BYTES) {
+                                tooBig = true
+                                break
+                            }
+                            sink.write(buffer, 0, read)
+                        }
+                    }
+                    if (tooBig || total == 0L) {
+                        runCatching { part.delete() }
+                        return@use
+                    }
+                    runCatching { file.delete() }
+                    if (!part.renameTo(file)) {
+                        runCatching { part.delete() }
+                        return@use
+                    }
+                    partFile = null
                     val uri = FileProvider.getUriForFile(
                         context, AUTHORITY, file
                     )
-                    out += subUrl to uri
+                    out += DownloadedSubtitle(subUrl, uri, file)
                 }
             } catch (e: CancellationException) {
+                partFile?.let { runCatching { it.delete() } }
                 throw e
             } catch (t: Throwable) {
-                // Best effort per file: remote URL fallback.
+                partFile?.let { runCatching { it.delete() } }
+                // Best effort: remote URL fallback, video
+                // launch is never blocked by a subtitle.
             }
         }
         out
     }
+
+    private const val MAX_SUBTITLE_BYTES = 5L * 1024 * 1024
+
 
     /**
      * Downloads road: [link] is the local-mode link whose URL
@@ -1067,7 +1513,9 @@ object ExternalPlayer {
         link: VideoLink,
         title: String,
         resumeMs: Long,
-        preferredSubLang: String = ""
+        preferredSubLang: String = "",
+        targetPackage: String? = null,
+        durationMs: Long = 0L
     ): Launch {
         val videoFile = localFile(link.url) ?: return Launch.Blocked(
             "This download can't be opened in another player."
@@ -1148,7 +1596,9 @@ object ExternalPlayer {
             enableIndex = preferredSubtitleIndex(
                 subs.map { it.first }, preferredSubLang
             ),
-            headers = emptyList()
+            headers = emptyList(),
+            targetPackage = targetPackage,
+            durationMs = durationMs
         )
         // The grant must name every URI the other app may
         // read — the video plus each subtitle — or a chooser
@@ -1162,6 +1612,17 @@ object ExternalPlayer {
         subs.forEach { (_, uri) -> clip.addItem(ClipData.Item(uri)) }
         intent.clipData = clip
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (targetPackage != null) {
+            (listOf(videoUri) + subs.map { it.second })
+                .forEach { uri ->
+                    runCatching {
+                        context.grantUriPermission(
+                            targetPackage, uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                }
+        }
         return Launch.Ready(intent)
     }
 
@@ -1169,8 +1630,9 @@ object ExternalPlayer {
      * Parse what the other player sent back. MX Player (with
      * "return_result") returns "position" / "duration" in ms
      * and "end_by" ("playback_completion" or "user");
-     * mpv-android returns "position" / "duration"; VLC and
-     * many others return nothing usable. Returns null when
+     * mpv-android returns "position" / "duration"; VLC
+     * returns "extra_position" / "extra_duration" (Long ms)
+     * when it reports at all. Returns null when
      * the intent carries no usable place — the caller then
      * asks the viewer instead of guessing.
      */
@@ -1189,10 +1651,14 @@ object ExternalPlayer {
             return null
         }
         val position = number(
+            // VLC reports extra_position/extra_duration;
+            // MX/mpv report position/duration.
+            "extra_position",
             "position", "position_ms", "current_position",
             "playback_position", "resume_position", "pos"
         )?.takeIf { it >= 0L }
         val duration = number(
+            "extra_duration",
             "duration", "duration_ms", "total_duration", "length"
         )?.takeIf { it > 0L }
         val endBy = try {
@@ -1327,19 +1793,21 @@ object ExternalPlayer {
         return if (match >= 0) match else 0
     }
 
-    private class HeaderSplit(
+    internal class HeaderSplit(
         val kept: List<Pair<String, String>>,
         val droppedSensitive: Boolean
     )
 
     /**
-     * Headers that may ride to another app. Credential-shaped
-     * headers are dropped, never shared: the other player is
-     * a different app and a source's sign-in material must
-     * not leak into it. A stream that truly needs them may
-     * refuse there — the caller says so plainly.
+     * Headers that may ride to another app: STRICT
+     * allowlist only (User-Agent, Referer, Origin, Accept,
+     * Accept-Language). The old denylist let unknown
+     * credential-shaped headers through; now anything not
+     * named here is dropped from the intent and forces the
+     * proxy road in [shouldProxy], so the stream still
+     * plays without leaking sign-in material.
      */
-    private fun shareableHeaders(
+    internal fun shareableHeaders(
         headers: Map<String, String>
     ): HeaderSplit {
         var droppedSensitive = false
@@ -1348,20 +1816,17 @@ object ExternalPlayer {
             val name = rawName.trim()
             val value = rawValue.trim()
             if (name.isEmpty() || value.isEmpty()) continue
-            if (!name.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
-                continue
-            }
-            if (value.any { it == '\r' || it == '\n' }) continue
-            // One credential definition, shared with the
-            // proxy guard (ExternalStreamProxy).
-            val sensitive = ExternalStreamProxy
-                .isCredentialHeader(name, value)
-            if (sensitive) {
+            val canonical =
+                SHAREABLE_HEADER_NAMES[name.lowercase()]
+            if (canonical == null) {
                 droppedSensitive = true
                 continue
             }
-            if (kept.size >= 16 || value.length > 2048) continue
-            kept += name to value
+            if (value.any { it == '\r' || it == '\n' }) continue
+            if (kept.size >= 5 || value.length > 2048) continue
+            if (kept.none { it.first == canonical }) {
+                kept += canonical to value
+            }
         }
         return HeaderSplit(kept, droppedSensitive)
     }
@@ -1373,7 +1838,10 @@ object ExternalPlayer {
         resumeMs: Long,
         subs: List<Pair<String, Uri>>,
         enableIndex: Int,
-        headers: List<Pair<String, String>>
+        headers: List<Pair<String, String>>,
+        targetPackage: String? = null,
+        durationMs: Long = 0L,
+        subtitleLocationOverride: String? = null
     ): Intent {
         return Intent(Intent.ACTION_VIEW).apply {
             // Normalize: lowercases scheme + MIME type so a
@@ -1387,19 +1855,32 @@ object ExternalPlayer {
                 putExtra(Intent.EXTRA_TITLE, title)
             }
             if (resumeMs > 0L) {
-                // MX Player / mpv / Just Player convention:
-                // Int milliseconds. VLC reads "from_start"
-                // (and its own position extra is a Long under
-                // the same name, so the Int is the shared
-                // denominator the others document).
-                putExtra(
-                    "position",
-                    resumeMs.coerceAtMost(Int.MAX_VALUE.toLong())
-                        .toInt()
-                )
+                if (targetPackage == "org.videolan.vlc") {
+                    // VLC's position extra is a Long; an Int
+                    // under the same name is ignored by its
+                    // typed getter, losing the resume place.
+                    putExtra("position", resumeMs)
+                    if (durationMs > 0L) {
+                        putExtra("extra_duration", durationMs)
+                    }
+                } else {
+                    // MX Player / mpv / Next / Just Player
+                    // convention: Int milliseconds.
+                    putExtra(
+                        "position",
+                        resumeMs.coerceAtMost(
+                            Int.MAX_VALUE.toLong()
+                        ).toInt()
+                    )
+                }
                 putExtra("from_start", false)
             } else {
                 putExtra("from_start", true)
+                if (targetPackage == "org.videolan.vlc" &&
+                    durationMs > 0L
+                ) {
+                    putExtra("extra_duration", durationMs)
+                }
             }
             // Ask the other player to report where it stopped
             // (MX Player honours this; others may ignore it).
@@ -1416,10 +1897,13 @@ object ExternalPlayer {
                 val enable = subs.getOrNull(enableIndex)
                 if (enable != null) {
                     putExtra("subs.enable", arrayOf(enable.second))
-                    // VLC's single-subtitle extra.
+                    // VLC's single-subtitle extra: loopback
+                    // URL when proxied (reliable there),
+                    // else the granted content URI.
                     putExtra(
                         "subtitles_location",
-                        enable.second.toString()
+                        subtitleLocationOverride
+                            ?: enable.second.toString()
                     )
                 }
             }

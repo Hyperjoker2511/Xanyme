@@ -455,6 +455,25 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ExternalPlayer.rememberedPlayer(playerPrefs)?.label
         )
     }
+    // Same default prefs store the player/TV write; refresh
+    // mode + remembered label on resume so a pick made in
+    // the player (or Forget elsewhere) shows truthfully.
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        if (activity == null) {
+            onDispose {}
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    playerChoice = ExternalPlayer.mode(playerPrefs)
+                    rememberedPlayerLabel = ExternalPlayer
+                        .rememberedPlayer(playerPrefs)?.label
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
+        }
+    }
 
     // Entry focus: the TV hub owns it (hubGate inside
     // TvSettingsHub, hosted by TvPageFocusHost). The phone list
@@ -2962,6 +2981,25 @@ private fun TvSettingsHub(
             ExternalPlayer.rememberedPlayer(tvPlayerPrefs)?.label
         )
     }
+    // Same default prefs store as phone/player; refresh on
+    // resume (pick made in the player shows here truthfully).
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        if (activity == null) {
+            onDispose {}
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    tvPlayerChoice =
+                        ExternalPlayer.mode(tvPlayerPrefs)
+                    tvRememberedPlayerLabel = ExternalPlayer
+                        .rememberedPlayer(tvPlayerPrefs)?.label
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
+        }
+    }
     var selfTestStatus by remember { mutableStateOf<String?>(null) }
     var updateAvailable by remember { mutableStateOf<String?>(null) }
     var updateChecked by remember { mutableStateOf(false) }
@@ -3497,7 +3535,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.PlayArrow,
                                         title = "Player",
-                                        subtitle = "Where episodes play. External player (like MX Player or VLC) is given the stream, your chosen subtitle and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there. The external player you pick is remembered and opens directly next time; Ask every time shows the picker on every episode. Downloads saved in pieces (HLS) always play in Xanyme.",
+                                        subtitle = "Where episodes play. External player (like MX Player or VLC) is given the stream, your chosen subtitle and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there, and it may not report where you stopped. The external player you pick is remembered and opens directly next time; Ask every time shows the picker on every episode. Downloads saved in pieces (HLS) always play in Xanyme.",
                                         value = ExternalPlayer.label(tvPlayerChoice) +
                                             if (tvPlayerChoice == ExternalPlayer.MODE_EXTERNAL) {
                                                 tvRememberedPlayerLabel
@@ -3536,6 +3574,14 @@ private fun TvSettingsHub(
                                         ) {
                                             ExternalPlayer.forgetPlayer(tvPlayerPrefs)
                                             tvRememberedPlayerLabel = null
+                                            // This row disappears:
+                                            // focus back to the
+                                            // Player row above
+                                            // (pageGate's node on
+                                            // this page), never lost.
+                                            hubScope.launch {
+                                                pageGate.claim(2_000L)
+                                            }
                                         }
                                     }
                                     TvSettingDivider()

@@ -1639,9 +1639,13 @@ fun DetailsScreen(
             // by ~62% of the height, and from the left edge.
             AsyncImage(
                 model = coil.request.ImageRequest.Builder(tvContext)
-                    .data(m.bannerImage ?: m.coverUrl()).size(960, 540)
+                    // Stable road (owner 2026-12-18): banner
+                    // first else poster, loaded SMALL and
+                    // stretched = very blurry colour glow,
+                    // not a sharp photo killed by scrims.
+                    .data(m.bannerImage ?: m.coverUrl()).size(240, 135)
                     .precision(coil.size.Precision.EXACT)
-                    .memoryCacheKey("${m.bannerImage ?: m.coverUrl()}@960x540")
+                    .memoryCacheKey("${m.bannerImage ?: m.coverUrl()}@240x135")
                     .crossfade(false).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
@@ -1661,11 +1665,15 @@ fun DetailsScreen(
             // text. Image loading untouched.
             Box(
                 modifier = Modifier.fillMaxSize().background(
+                    // Lighter top/right so colours show,
+                    // stronger bottom for rows (owner
+                    // 2026-12-18: quite black now). Left
+                    // stays darkest under poster/title.
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.42f),
-                            0.38f to TvColors.Bg.copy(alpha = 0.78f),
-                            0.62f to TvColors.Bg,
+                            0f to TvColors.Bg.copy(alpha = 0.18f),
+                            0.42f to TvColors.Bg.copy(alpha = 0.52f),
+                            0.78f to TvColors.Bg.copy(alpha = 0.90f),
                             1f to TvColors.Bg
                         )
                     )
@@ -1675,9 +1683,9 @@ fun DetailsScreen(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.86f),
-                            0.5f to TvColors.Bg.copy(alpha = 0.72f),
-                            1f to TvColors.Bg.copy(alpha = 0.28f)
+                            0f to TvColors.Bg.copy(alpha = 0.72f),
+                            0.5f to TvColors.Bg.copy(alpha = 0.38f),
+                            1f to TvColors.Bg.copy(alpha = 0.08f)
                         )
                     )
                 )
@@ -2675,8 +2683,8 @@ fun DetailsScreen(
                             }
                             itemsIndexed(
                                 activeChunk,
-                                key = { rowI, aep ->
-                                    "ep-$rowI-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                                key = { _, aep ->
+                                    "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.url ?: aep.sourceEpisode?.episode_number}"
                                 }
                             ) { rowIdx, aep ->
                                 TvDetailsEpRow(
@@ -2857,7 +2865,7 @@ fun DetailsScreen(
                                         onClick = { setPick("auto") }
                                     )
                                 }
-                                itemsIndexed(displayMatches, key = { i, it -> "match-${it.source.id}-$i" }) { _, match ->
+                                itemsIndexed(displayMatches, key = { _, it -> "match-${it.source.id}-${it::class.simpleName}-${(it as? SourceMatch.Has)?.anime?.url ?: ""}" }) { _, match ->
                                     val line: String
                                     val good: Boolean
                                     val dim: Boolean
@@ -3344,11 +3352,14 @@ fun DetailsScreen(
         )
         Box(
             modifier = Modifier.fillMaxSize().background(
+                // Stable glow road (owner 2026-12-18):
+                // stronger left, lighter right/top so the
+                // blurry art colours show; bottom solid.
                 Brush.horizontalGradient(
                     colorStops = arrayOf(
-                        0f to BackgroundDark.copy(alpha = 0.95f),
-                        0.55f to BackgroundDark.copy(alpha = 0.84f),
-                        1f to BackgroundDark.copy(alpha = 0.68f)
+                        0f to BackgroundDark.copy(alpha = 0.82f),
+                        0.55f to BackgroundDark.copy(alpha = 0.52f),
+                        1f to BackgroundDark.copy(alpha = 0.28f)
                     )
                 )
             )
@@ -3358,8 +3369,8 @@ fun DetailsScreen(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
                         0f to Color.Transparent,
-                        0.45f to Color.Transparent,
-                        0.75f to BackgroundDark,
+                        0.40f to Color.Transparent,
+                        0.72f to BackgroundDark.copy(alpha = 0.88f),
                         1f to BackgroundDark
                     )
                 )
@@ -3404,11 +3415,12 @@ fun DetailsScreen(
         // art) and the title sat on what was left. Title/meta
         // now sit BELOW the poster, covering none of it.
         item(key = "phone-details-hero-${m.id}") {
-            Column(modifier = Modifier.fillMaxWidth()
-                .background(com.xanyme.app.ui.components.Pack.Bg)) {
+            // No opaque hero column/box: the blurry glow
+            // wash behind shows around the sharp poster
+            // (owner 2026-12-18, quite black now).
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(372.dp)
-                        .background(com.xanyme.app.ui.components.Pack.Card),
+                    modifier = Modifier.fillMaxWidth().height(372.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     // Decorative wash only (tiny EXACT decode,
@@ -3427,14 +3439,14 @@ fun DetailsScreen(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
-                            .alpha(0.80f)
+                            .alpha(0.95f)
                     )
                     Box(
                         modifier = Modifier.fillMaxSize().background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0f to Color.Black.copy(alpha = 0.20f),
-                                    0.55f to Color.Black.copy(alpha = 0.05f),
+                                    0f to Color.Black.copy(alpha = 0.10f),
+                                    0.55f to Color.Transparent,
                                     1f to com.xanyme.app.ui.components.Pack.Bg
                                 )
                             )
@@ -4043,7 +4055,7 @@ fun DetailsScreen(
                     }
                 }
             }
-            itemsIndexed(displayMatches, key = { i, it -> "phone-match-$i-${it.source.id}" }) { _, match ->
+            itemsIndexed(displayMatches, key = { _, it -> "phone-match-${it.source.id}-${it::class.simpleName}-${(it as? SourceMatch.Has)?.anime?.url ?: ""}" }) { _, match ->
                 val isSelected = pickChoice == match.source.id.toString()
                 // Card = a Column (1.2.0 sweep): the pick area is
                 // its own clickable Row and the pairing buttons
@@ -4485,8 +4497,8 @@ fun DetailsScreen(
             // hairline between rows.
             itemsIndexed(
                 activeChunk,
-                key = { i, aep ->
-                    "phone-ep-${m.id}-$i-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.episode_number}"
+                key = { _, aep ->
+                    "phone-ep-${m.id}-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.url ?: aep.sourceEpisode?.episode_number}"
                 }
             ) { rowIdx, aep ->
                 Column(
@@ -6197,7 +6209,8 @@ internal fun EpisodeSynopsis(
         Text(
             text,
             color = TextSecondary,
-            fontSize = 14.sp,
+            fontSize = if (isTv) 15.sp else 14.sp,
+            lineHeight = if (isTv) 20.sp else 18.sp,
             maxLines = when {
                 !isTv && expanded -> Int.MAX_VALUE
                 isTv -> 3

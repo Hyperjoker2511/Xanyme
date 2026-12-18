@@ -368,7 +368,20 @@ fun mergeCatalogueRows(rows: List<SourceInfo>): List<SourceInfo> {
 fun catalogueAvailable(rows: List<SourceInfo>, installed: List<InstalledSource>): List<SourceInfo> {
     if (installed.isEmpty()) return rows
     val keys = installed.map { sourceIdentityKey(it.pkg, it.name) }.toSet()
-    return rows.filter { sourceIdentityKey(it.pkg, it.name) !in keys }
+    // Built-in vs repo twin: same normalised name +
+    // language under a different package is the same
+    // source already installed — never a second card.
+    val nameLang = installed.filter {
+        it.repoUrl == REPO_BUILTIN
+    }.map {
+        it.name.lowercase().filter { c -> c.isLetterOrDigit() } +
+            "|" + it.language.lowercase()
+    }.toSet()
+    return rows.filter {
+        sourceIdentityKey(it.pkg, it.name) !in keys &&
+            (it.name.lowercase().filter { c -> c.isLetterOrDigit() } +
+                "|" + it.language.lowercase()) !in nameLang
+    }
 }
 
 /** The installed record matching this catalogue row's identity, if any. */

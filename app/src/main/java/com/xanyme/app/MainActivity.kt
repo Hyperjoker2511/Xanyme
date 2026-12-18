@@ -578,6 +578,45 @@ fun XanymeApp(db: AppDatabase) {
     // The pattern for routes with optional arguments (sources'
     // highlight flag) — nav selected-state compares against this.
     val currentRouteBase = currentRoute.substringBefore('?')
+    // Home auto-play jump guard (owner 2026-12-18): going
+    // Home from another page once opened/played the
+    // recently viewed anime by itself. The navigating
+    // Centre press (or a stale exiting-tree activation)
+    // leaked into Home's auto-focused hero Play / CW
+    // card. Home activations are honoured only while
+    // Home IS the current route and only after a short
+    // entry window when arriving from another page;
+    // cold start is not windowed. Selected (route) and
+    // focused (hero Play) stay separate states.
+    val homeEntryGuard = androidx.compose.runtime.remember {
+        object {
+            var prevRoute: String? = null
+            var route: String? = null
+            var enteredAtMs: Long = 0L
+        }
+    }
+    // Armed synchronously in composition (before the
+    // NavHost below composes Home), never in an effect
+    // the leaked press could beat.
+    androidx.compose.runtime.remember(currentRouteBase) {
+        if (currentRouteBase == "home" &&
+            homeEntryGuard.prevRoute != null &&
+            homeEntryGuard.prevRoute != "home"
+        ) {
+            homeEntryGuard.enteredAtMs =
+                android.os.SystemClock.uptimeMillis()
+        }
+        homeEntryGuard.prevRoute = currentRouteBase
+        homeEntryGuard.route = currentRouteBase
+        currentRouteBase
+    }
+    fun homeActivationAllowed(): Boolean =
+        // Mutable latest route, not the captured value:
+        // an exiting Home tree's stale lambda must not
+        // read its old "home" after navigation away.
+        homeEntryGuard.route == "home" &&
+            android.os.SystemClock.uptimeMillis() -
+                homeEntryGuard.enteredAtMs > 800L
     val isPlayer = currentRoute.startsWith("player")
     val isDetails = currentRoute.startsWith("details") || currentRoute.startsWith("sdetails")
 
@@ -927,7 +966,9 @@ fun XanymeApp(db: AppDatabase) {
                         isTv = isTv,
                         db = db,
                         onOpenDetails = { id ->
-                            openDetails(id)
+                            if (homeActivationAllowed()) {
+                                openDetails(id)
+                            }
                         },
                         onPlay = { id, ep ->
                             // 1.17.1 (Defect 4): Home's Play
@@ -945,7 +986,9 @@ fun XanymeApp(db: AppDatabase) {
                             // explanation + the Sources door
                             // when no source can play. (Details
                             // keeps guardedPlay — its own rule.)
-                            navController.navigate("player/$id/$ep")
+                            if (homeActivationAllowed()) {
+                                navController.navigate("player/$id/$ep")
+                            }
                         },
                         onOpenDiagnostics = { navController.navigate("diagnostics") },
                         // A source page opened from the

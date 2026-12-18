@@ -112,9 +112,27 @@ object SourceHealth {
         sourceId: Long,
         sourceName: String,
         db: AppDatabase?
+    ) = markProvenWorking(sourceId, sourceName, db, "Played on this device")
+
+    /**
+     * Manual use is ground truth (owner 2026-12-18): a
+     * source the viewer just browsed (shows listed) or
+     * opened episodes from is Working, whatever an older
+     * background check said. Same durable write as play.
+     */
+    suspend fun markProvenWorking(
+        sourceId: Long,
+        sourceName: String,
+        db: AppDatabase?,
+        proof: String
     ) {
         if (sourceId == 0L) return
-        set(sourceId, SourceStatus.Working("Working — played on this device"))
+        // A check running right now keeps its Testing
+        // words until it lands; proven use still records
+        // the durable verdict underneath it.
+        if (statusOf(sourceId) !is SourceStatus.Testing) {
+            set(sourceId, SourceStatus.Working("Working — $proof"))
+        }
         val result = SourceTestResult(
             sourceId = sourceId,
             sourceName = sourceName,
@@ -123,10 +141,10 @@ object SourceHealth {
             episodesOk = true,
             videosOk = true,
             playableOk = true,
-            searchNote = "Played on this device",
-            episodesNote = "Played on this device",
-            videosNote = "Played on this device",
-            playableNote = "Played on this device"
+            searchNote = proof,
+            episodesNote = proof,
+            videosNote = proof,
+            playableNote = proof
         )
         SourceTestStore.set(result)
         if (db != null) {

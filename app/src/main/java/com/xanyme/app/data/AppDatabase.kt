@@ -215,10 +215,17 @@ data class SourceTestResult(
      *  four-leg sentence; whitespace is flattened so the
      *  result is always exactly one line. */
     fun summaryLine(): String = (if (allOk) {
-        "Working — $playableNote"
+        // Short plain line only (owner 2026-12-18): the
+        // playable note can be a long server/language
+        // sentence; the row says Working, Diagnostics
+        // keeps the detail.
+        "Working — passed its check"
     } else {
-        val leg = firstFailedLeg()!!
-        "Not working yet — $leg: ${noteFor(leg)}"
+        // One short line, never the long red paragraph
+        // (owner: ToonPlay/WAW showed a long "Not working
+        // yet — ..." while browse/play worked). The leg
+        // detail stays in Diagnostics.
+        "Couldn't check — tap Browse to try it"
     }).replace(Regex("""\s+"""), " ").trim()
 }
 

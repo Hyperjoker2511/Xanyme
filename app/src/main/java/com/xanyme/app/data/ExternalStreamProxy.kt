@@ -8,6 +8,9 @@ import okhttp3.Request
 import okhttp3.Response as OkResponse
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.SequenceInputStream
 import java.net.InetAddress
 import java.net.URI
@@ -15,6 +18,7 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Local HTTP proxy for the external-player handoff (row 191,
@@ -83,11 +87,14 @@ import java.util.concurrent.TimeUnit
  * named `stream.m3u8` in the rewrite so a player typing
  * by extension sees a playlist, not a mystery file.
  *
- * Only streams that NEED it are proxied (see [needsProxy]):
- * a clean direct file/playlist with no headers keeps the
- * plain direct handoff every player already handles, so
- * the proxy's failure surface is paid only where the
- * direct road was already known to go black.
+ * Which streams are proxied is decided per target player
+ * in [ExternalPlayer.shouldProxy]: HLS always proxies for
+ * a player that cannot take headers (VLC ignores the MX
+ * headers extra and loses the browser UA / DoH fetch),
+ * while a confirmed header-capable MX-family player may
+ * go direct when every header is on the shareable
+ * allowlist. [needsProxy] remains the header/format-shape
+ * half of that decision.
  *
  * Lifecycle: one proxy at a time, owned by [ExternalPlayer]
  * (start on handoff, stop on return / blocked / player
@@ -175,9 +182,13 @@ object ExternalStreamProxy {
         // Bounded threads (low-end box): NanoHTTPD's default
         // runner is an unbounded cached pool — a player
         // opening many parallel segment connections could
-        // spawn threads without limit on a 2 GB TV. Four
-        // workers pass segments through serially enough for
-        // one episode; extra connections queue, never spawn.
+        // spawn threads without limit on a 2 GB TV. Six
+        // workers: the old four starved when a player held
+        // keep-alive connections open for master + variant +
+        // audio + segments at once; playlist/HEAD/error
+        // answers close their connection (see serve), so
+        // six bounded workers cannot be pinned by idle
+        // keep-alives. Extra connections queue, never spawn.
         srv.setAsyncRunner(BoundedRunner())
         return try {
             srv.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
@@ -201,6 +212,31 @@ object ExternalStreamProxy {
     /** Stop serving (return / blocked / dispose / replace). */
     @Synchronized
     fun stop() = stopLocked()
+
+    /** The running server's URL for [target] under
+     *  [fileName] — used after preflight sniffing proves a
+     *  playlist whose handed-over name must say stream.m3u8
+     *  even though the proxy started before the sniff. */
+    @Synchronized
+    fun currentUrl(target: String, fileName: String): String? =
+        server?.proxyUrl(target, fileName)
+
+    /** Serve [file] (the chosen subtitle) on loopback and
+     *  return its URL, or null when no proxy is running.
+     *  VLC honours an http subtitles_location far more
+     *  reliably than a content URI on some builds; the
+     *  content-URI grant still rides for MX-family. */
+    @Synchronized
+    fun registerSubtitle(file: File): String? =
+        server?.subtitleUrl(file)
+
+    /** Sanitized proxy diagnostics for the return note:
+     *  request count + last status/kind ONLY — never a
+     *  URL, token, header or exception text. */
+    @Synchronized
+    fun diagnostics(): String =
+        server?.diagnostics()
+            ?: "proxyRequests=0 lastStatus=0 lastKind=none"
 
     private fun stopLocked() {
         server?.let { runCatching { it.stop() } }
@@ -684,10 +720,10 @@ object ExternalStreamProxy {
 
     // ── the server ─────────────────────────────────────────
 
-    /** Fixed 4-thread daemon runner for [ProxyServer]. */
+    /** Fixed 6-thread daemon runner for [ProxyServer]. */
     private class BoundedRunner : NanoHTTPD.AsyncRunner {
         private val pool = java.util.concurrent.Executors
-            .newFixedThreadPool(4) { runnable ->
+            .newFixedThreadPool(6) { runnable ->
                 Thread(runnable, "xanyme-external-proxy").apply {
                     isDaemon = true
                 }
@@ -738,6 +774,70 @@ object ExternalStreamProxy {
                 originalHost?.let { add(it) }
             }
 
+        // Sanitized diagnostics (request count, last
+        // status/kind) — no URLs/tokens/headers ever.
+        private val requestCount = AtomicInteger(0)
+        private val lastStatus = AtomicInteger(0)
+        @Volatile private var lastKind: String = "none"
+
+        fun diagnostics(): String =
+            "proxyRequests=${requestCount.get()} " +
+                "lastStatus=${lastStatus.get()} " +
+                "lastKind=$lastKind"
+
+        // Brief playlist cache (preflight -> player): the
+        // preflight fetches master/variant through this
+        // very server, so caching the rewritten playlist
+        // briefly means the player's first fetch does not
+        // consume a one-time signed upstream URL a second
+        // time. Total cap 2 MB, TTL 20 s (live playlists
+        // refresh right after), oldest evicted first.
+        private val playlistCache =
+            LinkedHashMap<String, Pair<Long, ByteArray>>()
+        private var playlistCacheBytes = 0
+
+        @Synchronized
+        private fun cachedPlaylist(target: String): ByteArray? {
+            val hit = playlistCache[target] ?: return null
+            if (System.currentTimeMillis() - hit.first >
+                PLAYLIST_CACHE_TTL_MS
+            ) {
+                playlistCache.remove(target)
+                playlistCacheBytes -= hit.second.size
+                return null
+            }
+            return hit.second
+        }
+
+        @Synchronized
+        private fun cachePlaylist(target: String, bytes: ByteArray) {
+            if (bytes.size > MAX_PLAYLIST_CACHE_BYTES) return
+            playlistCache.remove(target)?.let {
+                playlistCacheBytes -= it.second.size
+            }
+            playlistCache[target] =
+                System.currentTimeMillis() to bytes
+            playlistCacheBytes += bytes.size
+            val it = playlistCache.entries.iterator()
+            while (playlistCacheBytes > MAX_PLAYLIST_CACHE_BYTES &&
+                it.hasNext()
+            ) {
+                val eldest = it.next()
+                playlistCacheBytes -= eldest.value.second.size
+                it.remove()
+            }
+        }
+
+        @Volatile private var subtitleFile: File? = null
+
+        fun subtitleUrl(file: File): String {
+            subtitleFile = file
+            val ext = file.extension.lowercase()
+                .takeIf { it.isNotBlank() } ?: "vtt"
+            return "http://127.0.0.1:$listeningPort/s/$token/" +
+                "subtitle.$ext"
+        }
+
         private val client by lazy {
             eu.kanade.tachiyomi.network.NetworkHelper.get()
                 .client.newBuilder()
@@ -755,18 +855,83 @@ object ExternalStreamProxy {
                 "$fileName?u=${encodeTarget(target)}"
 
         override fun serve(session: IHTTPSession): Response {
+            requestCount.incrementAndGet()
+            val response = try {
+                serveInner(session)
+            } catch (t: Throwable) {
+                lastKind = "error"
+                text(
+                    Response.Status.INTERNAL_ERROR, "proxy error"
+                )
+            }
+            lastStatus.set(response.status.requestStatus)
+            return response
+        }
+
+        private fun serveInner(session: IHTTPSession): Response {
+            // Chosen subtitle on loopback (VLC road).
+            if (session.uri.startsWith("/s/$token/")) {
+                lastKind = "subtitle"
+                val file = subtitleFile
+                if (file == null || !file.isFile) {
+                    return text(
+                        Response.Status.NOT_FOUND, "not found"
+                    )
+                }
+                val mime = when (file.extension.lowercase()) {
+                    "srt" -> "application/x-subrip"
+                    "ass", "ssa" -> "text/x-ssa"
+                    "ttml", "dfxp" -> "application/ttml+xml"
+                    else -> "text/vtt"
+                }
+                return newFixedLengthResponse(
+                    Response.Status.OK, mime,
+                    BufferedInputStream(
+                        FileInputStream(file), STREAM_BUFFER_BYTES
+                    ),
+                    file.length()
+                ).apply {
+                    addHeader("Connection", "close")
+                    addHeader("Cache-Control", "no-cache")
+                }
+            }
             // Token gate: only the app we handed the URL to
             // knows it; anything else on loopback gets 404.
             if (!session.uri.startsWith("/p/$token/")) {
+                lastKind = "error"
                 return text(Response.Status.NOT_FOUND, "not found")
             }
             val target = session.parameters["u"]?.firstOrNull()
                 ?.let { decodeTarget(it) }
-                ?: return text(Response.Status.BAD_REQUEST, "bad request")
+                ?: run {
+                    lastKind = "error"
+                    return text(
+                        Response.Status.BAD_REQUEST, "bad request"
+                    )
+                }
+            lastKind = kindOf(session.uri, target)
             return try {
                 fetch(session, target)
             } catch (t: Throwable) {
+                lastKind = "error"
                 text(Response.Status.INTERNAL_ERROR, "proxy error")
+            }
+        }
+
+        /** Coarse request kind for diagnostics — shape
+         *  only, never the target itself. */
+        private fun kindOf(uri: String, target: String): String {
+            val name = uri.substringAfterLast('/')
+                .substringBefore('?').lowercase()
+            val ext = name.substringAfterLast('.', "")
+            return when {
+                ext == "m3u8" || isPlaylistUrl(target) ->
+                    "playlist"
+                ext in setOf(
+                    "ts", "m4s", "mp4", "mkv", "webm", "aac",
+                    "mp3", "m4a"
+                ) -> "segment"
+                else -> "other"
             }
         }
 
@@ -775,6 +940,23 @@ object ExternalStreamProxy {
             target: String
         ): Response {
             val headOnly = session.method == Method.HEAD
+            // Brief playlist cache: preflight already proved
+            // (and cached) this exact rewritten playlist;
+            // the player's first fetch must not re-consume
+            // a one-time signed upstream URL.
+            if (!headOnly) {
+                cachedPlaylist(target)?.let { bytes ->
+                    return newFixedLengthResponse(
+                        Response.Status.OK,
+                        "application/vnd.apple.mpegurl",
+                        ByteArrayInputStream(bytes),
+                        bytes.size.toLong()
+                    ).apply {
+                        addHeader("Connection", "close")
+                        addHeader("Cache-Control", "no-cache")
+                    }
+                }
+            }
             // A ranged answer to what turns out to be a
             // playlist (extension-less variant: the Range
             // rode because the URL never said playlist) is
@@ -834,7 +1016,7 @@ object ExternalStreamProxy {
                     val mime = when {
                         kind == SniffKind.HLS || isPlaylistUrl(target) ->
                             "application/vnd.apple.mpegurl"
-                        else -> sanitizedMime(contentType)
+                        else -> sanitizedMime(contentType, target)
                     }
                     // Empty body, zero length: a declared
                     // length with no bytes can hang a player
@@ -844,6 +1026,7 @@ object ExternalStreamProxy {
                         ByteArrayInputStream(ByteArray(0)), 0L
                     ).apply {
                         addHeader("Accept-Ranges", "bytes")
+                        addHeader("Connection", "close")
                         addHeader("Cache-Control", "no-cache")
                     }
                 }
@@ -904,12 +1087,16 @@ object ExternalStreamProxy {
                         }
                     ) { proxyUrl(it) }
                     val bytes = rewritten.toByteArray(Charsets.UTF_8)
+                    cachePlaylist(target, bytes)
                     return newFixedLengthResponse(
                         Response.Status.OK,
                         "application/vnd.apple.mpegurl",
                         ByteArrayInputStream(bytes),
                         bytes.size.toLong()
                     ).apply {
+                        // Close: a held keep-alive playlist
+                        // connection must not pin a worker.
+                        addHeader("Connection", "close")
                         addHeader("Cache-Control", "no-cache")
                     }
                 }
@@ -917,8 +1104,11 @@ object ExternalStreamProxy {
                 // first); never buffer a whole episode in a
                 // 2 GB box. Closing the response stream
                 // closes the upstream call with it.
-                val combined: InputStream = SequenceInputStream(
-                    ByteArrayInputStream(prefix), stream
+                val combined: InputStream = BufferedInputStream(
+                    SequenceInputStream(
+                        ByteArrayInputStream(prefix), stream
+                    ),
+                    STREAM_BUFFER_BYTES
                 )
                 val length = body.contentLength()
                 val status = if (upstream.code == 206) {
@@ -928,12 +1118,12 @@ object ExternalStreamProxy {
                 }
                 val response = if (length >= 0L) {
                     newFixedLengthResponse(
-                        status, sanitizedMime(contentType),
+                        status, sanitizedMime(contentType, target),
                         combined, length
                     )
                 } else {
                     newChunkedResponse(
-                        status, sanitizedMime(contentType), combined
+                        status, sanitizedMime(contentType, target), combined
                     )
                 }
                 upstream.header("Content-Range")?.let {
@@ -945,13 +1135,37 @@ object ExternalStreamProxy {
             }
         }
 
-        private fun sanitizedMime(contentType: String?): String =
-            contentType?.substringBefore(';')?.trim()
-                ?.takeIf {
-                    it.isNotEmpty() &&
-                        !it.equals("text/html", ignoreCase = true)
-                }
-                ?: "video/mp4"
+        /** Truthful MIME: hosters lie (image/jpeg segments,
+         *  text/plain .ts) and some players refuse a segment
+         *  typed as a picture. Image/text types are replaced
+         *  by the target extension's real type. */
+        private fun sanitizedMime(
+            contentType: String?,
+            target: String
+        ): String {
+            val declared = contentType?.substringBefore(';')
+                ?.trim()?.lowercase()
+            if (!declared.isNullOrEmpty() &&
+                !declared.startsWith("image/") &&
+                !declared.startsWith("text/")
+            ) {
+                return declared
+            }
+            val ext = target.substringBefore('?')
+                .substringBefore('#')
+                .substringAfterLast('.', "").lowercase()
+            return when (ext) {
+                "ts" -> "video/mp2t"
+                "m4s" -> "video/iso.segment"
+                "mkv" -> "video/x-matroska"
+                "webm" -> "video/webm"
+                "aac" -> "audio/aac"
+                "mp3" -> "audio/mpeg"
+                "m4a" -> "audio/mp4"
+                "key", "bin" -> "application/octet-stream"
+                else -> "video/mp4"
+            }
+        }
 
         private fun readUpTo(stream: InputStream, max: Int): ByteArray {
             if (max <= 0) return ByteArray(0)
@@ -966,11 +1180,20 @@ object ExternalStreamProxy {
         }
 
         private fun text(status: Response.IStatus, msg: String): Response =
-            newFixedLengthResponse(status, "text/plain", msg)
+            newFixedLengthResponse(status, "text/plain", msg).apply {
+                // Errors close: no keep-alive worker pinning.
+                addHeader("Connection", "close")
+            }
 
         private companion object {
             const val SNIFF_BYTES = 8 * 1024
-            const val MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
+            // 2 MB, not 8: a real master/variant playlist is
+            // far smaller, and a fake one must not buffer
+            // megabytes on a 2 GB box.
+            const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
+            const val MAX_PLAYLIST_CACHE_BYTES = 2 * 1024 * 1024
+            const val PLAYLIST_CACHE_TTL_MS = 20_000L
+            const val STREAM_BUFFER_BYTES = 32 * 1024
 
             // NanoHTTPD's Response.Status has no 502, so the
             // gateway status the proxy means is spelled as a

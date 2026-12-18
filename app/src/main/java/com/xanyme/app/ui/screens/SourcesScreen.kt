@@ -1056,6 +1056,34 @@ private fun SourcesScreenBody(
             } else {
                 sourceIdentityKey(it.pkg, it.name)
             }
+        }.let { rows ->
+            // Built-in vs repo twin (owner ghosting
+            // 2026-12-18): our bundled copy and a repo
+            // copy of the same source carry different
+            // packages, so identity alone kept both
+            // cards. A repo row whose normalised name +
+            // language matches a BUILT-IN row is the
+            // same source — one card (built-in first in
+            // All keeps ours). Genuine same-name sources
+            // from two repos both stay.
+            val builtinKeys = rows.filter {
+                isOurSourceRepo(it.repoUrl)
+            }.map {
+                it.name.lowercase()
+                    .filter { c -> c.isLetterOrDigit() } +
+                    "|" + it.language.lowercase()
+            }.toSet()
+            if (builtinKeys.isEmpty()) {
+                rows
+            } else {
+                rows.filter {
+                    isOurSourceRepo(it.repoUrl) ||
+                        (it.name.lowercase()
+                            .filter { c -> c.isLetterOrDigit() } +
+                            "|" + it.language.lowercase()) !in
+                            builtinKeys
+                }
+            }
         }
     val visibleRepoSources = dedupeSources(when {
         manageFilter == ManageFilter.Installed -> emptyList()
@@ -1871,7 +1899,13 @@ private fun SourcesScreenBody(
                 )
             }
         } else {
-            itemsIndexed(installedShown, key = { _, it -> "inst-" + it.id }) { instIndex, src ->
+            itemsIndexed(installedShown, key = { _, it ->
+                "inst-" + if (it.pkg.isBlank()) {
+                    it.id
+                } else {
+                    sourceIdentityKey(it.pkg, it.name)
+                }
+            }) { instIndex, src ->
                 // 1.17.9: the wrapper reports this row's focus
                 // to the neighbour-focus memory; the row
                 // registers its claim target with it (below).
@@ -2174,11 +2208,14 @@ private fun SourcesScreenBody(
                             modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
                         )
                     }
-                    itemsIndexed(langSources, key = { _, it -> "avail-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl + "|" + it.language.lowercase() }) { availIndex, src ->
+                    // Key without repoUrl: the same card
+                    // keeps its identity across All/repo
+                    // filter switches (no duplicate ghost
+                    // placement while scrolling).
+                    itemsIndexed(langSources, key = { _, it -> "avail-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.language.lowercase() }) { availIndex, src ->
                         val availGate = rowGate(
                             "avail-" + sourceIdentityKey(src.pkg, src.name) +
-                                "|" + src.repoUrl + "|" +
-                                src.language.lowercase()
+                                "|" + src.language.lowercase()
                         )
                         val doInstall: () -> Unit = {
                             scope.launch {
@@ -2757,7 +2794,12 @@ fun InstalledSourceRow(
     val healthColor: Color
     when (health) {
         is SourceStatus.Working -> {
-            healthText = healthSummary ?: "Working"
+            // Proven use beats a stored failed summary.
+            healthText = if (healthPassed == false) {
+                "Working"
+            } else {
+                healthSummary ?: "Working"
+            }
             healthColor = MaterialTheme.colorScheme.onBackground
         }
         is SourceStatus.Testing -> {
@@ -2765,8 +2807,8 @@ fun InstalledSourceRow(
             healthColor = MaterialTheme.colorScheme.primary
         }
         is SourceStatus.Failed -> {
-            healthText = health.reason
-            healthColor = MaterialTheme.colorScheme.error
+            healthText = "Couldn't check — tap to try it"
+            healthColor = MaterialTheme.colorScheme.onSurfaceVariant
         }
         SourceStatus.Unknown -> {
             healthText = when {
@@ -2774,11 +2816,7 @@ fun InstalledSourceRow(
                 healthSummary != null -> healthSummary
                 else -> "Not checked yet"
             }
-            healthColor = if (loaded && healthPassed == false) {
-                MaterialTheme.colorScheme.error
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            }
+            healthColor = MaterialTheme.colorScheme.onSurfaceVariant
         }
     }
     val textBlock: @Composable (Modifier) -> Unit = { blockModifier ->

@@ -250,6 +250,16 @@ fun SourceDetailsScreen(
                 .distinctBy { it.episode_number to it.url }
                 .sortedBy { it.episode_number }
             epsLoading = false
+            // Manual open listed episodes: Working,
+            // whatever an older check said (owner
+            // 2026-12-18, status must not lie).
+            if (episodes.isNotEmpty()) {
+                com.xanyme.app.data.SourceHealth
+                    .markProvenWorking(
+                        source.id, source.name, db,
+                        "opened on this device"
+                    )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -565,14 +575,24 @@ fun SourceDetailsScreen(
     // PhoneAdaptiveScope; pass-through on TV). This route is
     // not wrapped in MainActivity, so the screen wraps itself.
     PhoneAdaptiveScope(isTv) {
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        state = listState,
+        // Opaque page from frame one (ghosting fix): no
+        // previous page prints through while art/episodes
+        // load. TV top pad clears overscan so the poster
+        // top is never cut (owner 2026-12-18).
+        modifier = Modifier.fillMaxSize()
+            .background(BackgroundDark),
+        contentPadding = androidx.compose.foundation.layout
+            .PaddingValues(top = if (isTv) 28.dp else 0.dp)
+    ) {
         // Header (premium v2, owner approved): compact banner
         // + source badge, whole poster overlapping it, full
         // title/chips beside — ONE item, no focusable inside,
         // so Play stays the first D-pad stop on the first
         // screen (the 2026-12-02 focus-escape lesson: never a
         // 360dp focus-free wall above the actions again).
-        item {
+        item(key = "sd-header") {
             SourceDetailsHeader(
                 title = fullAnime.title,
                 sourceName = source.name,
@@ -625,7 +645,7 @@ fun SourceDetailsScreen(
         // phone it takes the full width with the secondary
         // doors sharing the line below; on TV the same doors
         // sit in one row, Play keeping its latched focus gate.
-        item {
+        item(key = "sd-actions") {
             val playButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                 if (playTarget != null) {
                     Button(
@@ -642,7 +662,7 @@ fun SourceDetailsScreen(
                         ),
                         shape = RoundedCornerShape(24.dp),
                         modifier = buttonModifier
-                            .height(if (isTv) 56.dp else 54.dp)
+                            .height(if (isTv) 60.dp else 54.dp)
                             .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Color.White)
                             .focusGate(playGate)
                     ) {
@@ -658,7 +678,7 @@ fun SourceDetailsScreen(
                             } else {
                                 "Play Episode ${episodeLabel(playTarget.episode_number)}"
                             },
-                            fontSize = 17.sp,
+                            fontSize = if (isTv) 18.sp else 17.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
@@ -680,7 +700,7 @@ fun SourceDetailsScreen(
                     ),
                     border = BorderStroke(1.dp, Accent.copy(alpha = 0.55f)),
                     modifier = buttonModifier
-                        .height(52.dp)
+                        .height(if (isTv) 56.dp else 52.dp)
                         .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
                 ) {
                     Icon(
@@ -709,7 +729,7 @@ fun SourceDetailsScreen(
                         ),
                         border = BorderStroke(1.dp, Accent.copy(alpha = 0.55f)),
                         modifier = buttonModifier
-                            .height(52.dp)
+                            .height(if (isTv) 56.dp else 52.dp)
                             .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
                     ) {
                         // Premium v2 (owner): the existing
@@ -717,7 +737,7 @@ fun SourceDetailsScreen(
                         // same onOpenDetails(fullId) wiring.
                         Text(
                             if (openingDetails) "Opening…" else "Open in Anime Details",
-                            fontSize = 15.sp,
+                            fontSize = if (isTv) 16.sp else 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false
@@ -774,7 +794,7 @@ fun SourceDetailsScreen(
         // scrolls, on phone by touch and on TV as focus
         // travels Play/Add -> episodes. Placed after the
         // buttons so Play/Add are always on the first screen.
-        item {
+        item(key = "sd-synopsis") {
             SourceSynopsisBlock(
                 description = fullAnime.description
                     ?.takeIf { it.isNotBlank() }
@@ -812,11 +832,11 @@ fun SourceDetailsScreen(
                 }
             }
             else -> {
-                item {
+                item(key = "sd-episodes-head") {
                     Text(
                         "Episodes  •  ${episodes.size}",
                         color = TextPrimary,
-                        fontSize = 18.sp,
+                        fontSize = if (isTv) 21.sp else 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(start = sidePad, end = sidePad, top = 20.dp, bottom = 4.dp)
                     )
@@ -1054,8 +1074,8 @@ internal fun SourceDetailsHeader(
     bannerUrl: String? = null
 ) {
     val ad = rememberPhoneAdaptive()
-    val bannerH = if (isTv) 190.dp else ad.dp(150f)
-    val overlap = if (isTv) 70.dp else ad.dp(54f)
+    val bannerH = if (isTv) 216.dp else ad.dp(150f)
+    val overlap = if (isTv) 84.dp else ad.dp(54f)
     Box(modifier = Modifier.fillMaxWidth()) {
         // Banner top: artwork cropped to the band (the POSTER
         // below is the whole, uncropped art), a bottom scrim
@@ -1078,8 +1098,11 @@ internal fun SourceDetailsHeader(
                 .upgradeAniListCoverUrl(bannerUrl ?: posterUrl)
             var bannerFailed by remember(bannerArt) { mutableStateOf(false) }
             if (!bannerArt.isNullOrBlank() && !bannerFailed) {
-                val reqW = if (isTv) 320 else 240
-                val reqH = if (isTv) 96 else 72
+                // TV banner is real art at real size, not
+                // a tiny stretched decode (owner: black /
+                // cut poster background, 2026-12-18).
+                val reqW = if (isTv) 960 else 240
+                val reqH = if (isTv) 288 else 72
                 AsyncImage(
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
@@ -1100,8 +1123,12 @@ internal fun SourceDetailsHeader(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.38f),
-                                Color.Black.copy(alpha = 0.18f),
+                                Color.Black.copy(
+                                    alpha = if (isTv) 0.22f else 0.38f
+                                ),
+                                Color.Black.copy(
+                                    alpha = if (isTv) 0.08f else 0.18f
+                                ),
                                 BackgroundDark
                             )
                         )
@@ -1150,8 +1177,10 @@ internal fun SourceDetailsHeader(
         // phone never gets an oversized poster crushing the
         // title column. Sized + EXACT + size-keyed like every
         // other poster slot.
-        val posterW = if (isTv) 168.dp else ad.dp(116f)
-        val posterH = if (isTv) 252.dp else ad.dp(174f)
+        // TV poster full size like Anime Details
+        // (190x285), Fit, never cut (owner 2026-12-18).
+        val posterW = if (isTv) 190.dp else ad.dp(116f)
+        val posterH = if (isTv) 285.dp else ad.dp(174f)
         Box(
             modifier = Modifier
                 .width(posterW)
@@ -1169,8 +1198,8 @@ internal fun SourceDetailsHeader(
                 .upgradeAniListCoverUrl(posterUrl)
             var posterFailed by remember(realPoster) { mutableStateOf(false) }
             if (!realPoster.isNullOrBlank() && !posterFailed) {
-                val reqW = if (isTv) 420 else 290
-                val reqH = if (isTv) 630 else 435
+                val reqW = if (isTv) 475 else 290
+                val reqH = if (isTv) 713 else 435
                 AsyncImage(
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
@@ -1324,14 +1353,14 @@ internal fun SourceSynopsisBlock(
             Text(
                 "About",
                 color = TextPrimary,
-                fontSize = if (isTv) 18.sp else 16.sp,
+                fontSize = if (isTv) 19.sp else 16.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = clean,
                 color = TextSecondary,
-                fontSize = if (isTv) 16.sp else 15.sp,
-                lineHeight = if (isTv) 24.sp else 22.sp,
+                fontSize = if (isTv) 15.5.sp else 15.sp,
+                lineHeight = if (isTv) 23.sp else 22.sp,
                 modifier = Modifier.padding(top = 8.dp)
             )
         }
@@ -1498,8 +1527,8 @@ internal fun SourceEpisodeRow(
         val rowAdaptive = rememberPhoneAdaptive()
         Box(
             modifier = Modifier
-                .width(if (isTv) 88.dp else rowAdaptive.dp(76f))
-                .height(if (isTv) 50.dp else rowAdaptive.dp(43f))
+                .width(if (isTv) 132.dp else rowAdaptive.dp(76f))
+                .height(if (isTv) 74.dp else rowAdaptive.dp(43f))
                 .clip(RoundedCornerShape(10.dp))
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center
@@ -1543,7 +1572,8 @@ internal fun SourceEpisodeRow(
                     "Episode ${episodeLabel(ep.episode_number)}"
                 },
                 color = TextPrimary,
-                fontSize = if (isTv) 15.sp else 14.sp,
+                fontSize = if (isTv) 17.sp else 14.sp,
+                lineHeight = if (isTv) 22.sp else 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -1586,11 +1616,11 @@ internal fun SourceEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = sidePad, vertical = 2.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .padding(horizontal = sidePad, vertical = 4.dp)
+                .clip(RoundedCornerShape(16.dp))
                 .background(SurfaceFill)
-                .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-                .padding(horizontal = 8.dp, vertical = 3.dp),
+                .tvRowFocus(isTv, RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             content(Modifier.weight(1f))
@@ -1685,8 +1715,8 @@ internal fun SourceWatchedToggle(
     androidx.compose.material3.IconButton(
         onClick = onToggle,
         modifier = Modifier
-            .padding(start = 10.dp)
-            .size(40.dp)
+            .padding(start = 12.dp)
+            .size(46.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(
                 if (isWatched) Accent

@@ -364,17 +364,25 @@ fun InstalledSourcesScreen(
             // never sit on the old words (or spin forever).
             health is SourceStatus.Testing ->
                 "Checking…" to MaterialTheme.colorScheme.onSurfaceVariant
+            // Live proven Working (played/browsed/opened
+            // on this device) outranks any older stored
+            // failed check — status never lies against
+            // proven use (owner 2026-12-18).
+            health is SourceStatus.Working ->
+                "Working" to MaterialTheme.colorScheme.onBackground
             test != null && test.allOk ->
                 // onBackground, not white: invisible on
                 // the Light page (fresh review).
                 "Working — passed its check" to
                     MaterialTheme.colorScheme.onBackground
             test != null ->
-                test.summaryLine() to MaterialTheme.colorScheme.error
-            health is SourceStatus.Working ->
-                "Working" to MaterialTheme.colorScheme.onBackground
+                // One short plain line, muted not a long
+                // red paragraph (owner 2026-12-18).
+                test.summaryLine() to
+                    MaterialTheme.colorScheme.onSurfaceVariant
             health is SourceStatus.Failed ->
-                health.reason to MaterialTheme.colorScheme.error
+                "Couldn't check — tap Browse to try it" to
+                    MaterialTheme.colorScheme.onSurfaceVariant
             health is SourceStatus.Testing ->
                 "Checking…" to MaterialTheme.colorScheme.onSurfaceVariant
             else ->
@@ -402,19 +410,31 @@ fun InstalledSourcesScreen(
             )
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 0.dp else navClearance
+            // TV stable alignment (owner 2026-12-18): the
+            // shell insets left 78du / right 24du, so the
+            // cards hugged the right edge. +54 end makes
+            // both page lines equal (gridlines page inset);
+            // phone padding unchanged.
+            end = if (isTv && shellFocus?.currentRoute == "installed") {
+                54.dp
+            } else {
+                0.dp
+            },
+            bottom = if (isTv) 24.dp else navClearance
         )
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(
+                    top = if (isTv) 18.dp else 10.dp, bottom = 4.dp
+                ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Sources",
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = if (isTv) 24.sp else ad.sp(26f),
+                        fontSize = if (isTv) 32.sp else ad.sp(26f),
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -422,9 +442,13 @@ fun InstalledSourcesScreen(
                         // (files installed) and sources (what they
                         // provide) — a bare count contradicted the
                         // management screen's number.
-                        "${installedCountText(groups.size, rows.size)} — tap one to browse what it carries",
+                        if (isTv) {
+                            installedCountText(groups.size, rows.size)
+                        } else {
+                            "${installedCountText(groups.size, rows.size)} — tap one to browse what it carries"
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = if (isTv) 15.sp else ad.sp(15f),
+                        fontSize = if (isTv) 16.sp else ad.sp(15f),
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
@@ -549,13 +573,12 @@ fun InstalledSourcesScreen(
                         val t = testResults[s.id]
                         val h = healthStatuses[s.id]
                         when {
-                            (t != null && t.allOk) || (t == null && h is SourceStatus.Working) -> working++
-                            (t != null && !t.allOk) || (t == null && h is SourceStatus.Failed) -> failed++
+                            h is SourceStatus.Working || (t != null && t.allOk) -> working++
+                            (t != null && !t.allOk) || h is SourceStatus.Failed -> failed++
                         }
                     }
                     healthText = extensionCheckSummary(group.sections.size, working, failed)
                     healthColor = when {
-                        failed > 0 && working == 0 -> MaterialTheme.colorScheme.error
                         failed > 0 -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> MaterialTheme.colorScheme.onBackground
                     }
@@ -693,7 +716,7 @@ fun InstalledSourcesScreen(
                         .clip(RoundedCornerShape(24.dp))
                         .background(manageCardColor(false))
                         .clickable { onManageSources() }
-                        .padding(if (isTv) 12.dp else ad.dp(12f)),
+                        .padding(if (isTv) 20.dp else ad.dp(12f)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
@@ -706,25 +729,45 @@ fun InstalledSourcesScreen(
                             "Manage sources",
                             color = MaterialTheme.colorScheme
                                 .onBackground,
-                            fontSize = if (isTv) 17.sp else ad.sp(17f),
+                            fontSize = if (isTv) 21.sp else ad.sp(17f),
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "Install, update or remove sources, and browse the source lists",
+                            if (isTv) {
+                                "Install, update, remove and add source repositories."
+                            } else {
+                                "Install, update or remove sources, and browse the source lists"
+                            },
                             color = MaterialTheme.colorScheme
                                 .onSurfaceVariant,
-                            fontSize = if (isTv) 14.sp else ad.sp(14f),
+                            fontSize = if (isTv) 16.sp else ad.sp(14f),
                             modifier = Modifier.padding(top = 2.dp)
                         )
                     }
                     Text(
                         "Open \u203a",
-                        color = MaterialTheme.colorScheme
-                            .onSurfaceVariant,
-                        fontSize = if (isTv) 15.sp else ad.sp(15f),
-                        fontWeight = FontWeight.Medium,
+                        color = if (isTv) {
+                            Color.White
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontSize = if (isTv) 16.sp else ad.sp(15f),
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        modifier = if (isTv) {
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    MaterialTheme.colorScheme.primary
+                                )
+                                .padding(
+                                    horizontal = 18.dp,
+                                    vertical = 9.dp
+                                )
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }
@@ -919,18 +962,18 @@ internal fun InstalledEntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                top = if (isTv) 20.dp else ad.dp(14f),
+                top = if (isTv) 16.dp else ad.dp(14f),
                 bottom = 4.dp
             )
             .tvRowFocus(
                 isTv,
-                RoundedCornerShape(if (isTv) 12.dp else 28.dp)
+                RoundedCornerShape(if (isTv) 20.dp else 28.dp)
             )
             .clip(
-                RoundedCornerShape(if (isTv) 12.dp else 28.dp)
+                RoundedCornerShape(if (isTv) 20.dp else 28.dp)
             )
             .background(manageCardColor(isOurSource))
-            .padding(if (isTv) 12.dp else ad.dp(12f))
+            .padding(if (isTv) 20.dp else ad.dp(12f))
     ) {
         Row(
             modifier = Modifier
@@ -957,7 +1000,7 @@ internal fun InstalledEntryRow(
             // too); a letter tile when it can't be read.
             Box(
                 modifier = Modifier
-                    .size(if (isTv) 44.dp else ad.dp(44f))
+                    .size(if (isTv) 56.dp else ad.dp(44f))
                     .clip(RoundedCornerShape(16.dp))
                     .background(
                         MaterialTheme.colorScheme.onBackground
@@ -970,7 +1013,7 @@ internal fun InstalledEntryRow(
                         bitmap = iconBitmap,
                         contentDescription = null,
                         modifier = Modifier.size(
-                            if (isTv) 40.dp else ad.dp(40f)
+                            if (isTv) 52.dp else ad.dp(40f)
                         )
                     )
                 } else {
@@ -979,7 +1022,7 @@ internal fun InstalledEntryRow(
                             ?.uppercase() ?: "?",
                         color = MaterialTheme.colorScheme
                             .onBackground,
-                        fontSize = if (isTv) 20.sp else ad.sp(20f),
+                        fontSize = if (isTv) 24.sp else ad.sp(20f),
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -987,7 +1030,7 @@ internal fun InstalledEntryRow(
             Column(
                 modifier = Modifier.weight(1f)
                     .padding(
-                        start = if (isTv) 16.dp else ad.dp(16f)
+                        start = if (isTv) 18.dp else ad.dp(16f)
                     )
             ) {
                 // Full name on its own line, wraps whole.
@@ -995,7 +1038,7 @@ internal fun InstalledEntryRow(
                     name,
                     color = MaterialTheme.colorScheme
                         .onBackground,
-                    fontSize = if (isTv) 17.sp else ad.sp(17f),
+                    fontSize = if (isTv) 21.sp else ad.sp(17f),
                     fontWeight = FontWeight.SemiBold
                 )
                 Row(
@@ -1009,7 +1052,7 @@ internal fun InstalledEntryRow(
                         subLine,
                         color = MaterialTheme.colorScheme
                             .onSurfaceVariant,
-                        fontSize = if (isTv) 14.sp else ad.sp(14f),
+                        fontSize = if (isTv) 15.5.sp else ad.sp(14f),
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (isOurSource) {
@@ -1024,22 +1067,42 @@ internal fun InstalledEntryRow(
                 Text(
                     healthText,
                     color = healthColor,
-                    fontSize = if (isTv) 13.sp else ad.sp(13f),
+                    fontSize = if (isTv) 15.sp else ad.sp(13f),
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
             if (browseLabel != null) {
                 Text(
                     browseLabel,
-                    color = MaterialTheme.colorScheme
-                        .onSurfaceVariant,
-                    fontSize = if (isTv) 15.sp else ad.sp(15f),
-                    fontWeight = FontWeight.Medium,
+                    color = if (isTv) {
+                        Color.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontSize = if (isTv) 16.sp else ad.sp(15f),
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.padding(
-                        start = if (isTv) 12.dp else ad.dp(12f)
-                    )
+                    modifier = Modifier
+                        .padding(
+                            start = if (isTv) 16.dp else ad.dp(12f)
+                        )
+                        .then(
+                            if (isTv) {
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        MaterialTheme.colorScheme
+                                            .primary
+                                    )
+                                    .padding(
+                                        horizontal = 18.dp,
+                                        vertical = 9.dp
+                                    )
+                            } else {
+                                Modifier
+                            }
+                        )
                 )
             }
         }
@@ -1100,10 +1163,15 @@ internal fun InstalledSectionRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 4.dp, bottom = 4.dp)
-            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-            .clip(RoundedCornerShape(12.dp))
+            .tvRowFocus(
+                isTv,
+                RoundedCornerShape(if (isTv) 20.dp else 12.dp)
+            )
+            .clip(
+                RoundedCornerShape(if (isTv) 20.dp else 12.dp)
+            )
             .background(manageCardColor(isOurSource))
-            .padding(if (isTv) 12.dp else ad.dp(12f))
+            .padding(if (isTv) 20.dp else ad.dp(12f))
     ) {
         Row(
             modifier = Modifier
@@ -1121,7 +1189,7 @@ internal fun InstalledSectionRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (isTv) 44.dp else ad.dp(44f)),
+                    .size(if (isTv) 56.dp else ad.dp(44f)),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -1137,7 +1205,7 @@ internal fun InstalledSectionRow(
             Column(
                 modifier = Modifier.weight(1f)
                     .padding(
-                        start = if (isTv) 16.dp else ad.dp(16f)
+                        start = if (isTv) 18.dp else ad.dp(16f)
                     )
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1145,7 +1213,7 @@ internal fun InstalledSectionRow(
                         title,
                         color = MaterialTheme.colorScheme
                             .onBackground,
-                        fontSize = if (isTv) 16.sp else ad.sp(16f),
+                        fontSize = if (isTv) 19.sp else ad.sp(16f),
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f, fill = false)
                     )
@@ -1158,21 +1226,40 @@ internal fun InstalledSectionRow(
                 Text(
                     healthText,
                     color = healthColor,
-                    fontSize = if (isTv) 13.sp else ad.sp(13f),
+                    fontSize = if (isTv) 15.sp else ad.sp(13f),
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
             Text(
                 "Browse \u203a",
-                color = MaterialTheme.colorScheme
-                    .onSurfaceVariant,
-                fontSize = if (isTv) 15.sp else ad.sp(15f),
-                fontWeight = FontWeight.Medium,
+                color = if (isTv) {
+                    Color.White
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                fontSize = if (isTv) 16.sp else ad.sp(15f),
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
-                modifier = Modifier.padding(
-                    start = if (isTv) 12.dp else ad.dp(12f)
-                )
+                modifier = Modifier
+                    .padding(
+                        start = if (isTv) 16.dp else ad.dp(12f)
+                    )
+                    .then(
+                        if (isTv) {
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    MaterialTheme.colorScheme.primary
+                                )
+                                .padding(
+                                    horizontal = 18.dp,
+                                    vertical = 9.dp
+                                )
+                        } else {
+                            Modifier
+                        }
+                    )
             )
         }
         if (onUninstallRequest != null) {

@@ -475,6 +475,16 @@ fun SourceBrowseScreen(
                 val first = result.animes.distinctBy { it.url }
                 items = first
                 loading = false
+                // Manual browse listed shows: Working,
+                // whatever an older check said (owner
+                // 2026-12-18, status must not lie).
+                if (first.isNotEmpty()) {
+                    com.xanyme.app.data.SourceHealth
+                        .markProvenWorking(
+                            source.id, source.name, db,
+                            "browsed on this device"
+                        )
+                }
                 // Pagination follows nextPageExists, not the
                 // source's flag alone (1.2.0, item 4).
                 hasNext = nextPageExists(result.hasNextPage, result.animes.size, first.size)

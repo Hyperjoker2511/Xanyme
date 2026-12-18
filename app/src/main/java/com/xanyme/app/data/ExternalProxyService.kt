@@ -13,6 +13,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.xanyme.app.MainActivity
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Foreground-service guard for the external-player
@@ -122,6 +125,12 @@ class ExternalProxyService : Service() {
                 stopSelf()
             }
         }
+        // Readiness: promotion was attempted (success, or
+        // the untyped fallback, or stand-down) — release
+        // the launcher waiting briefly before opening the
+        // other player, so the guard is really foreground
+        // before Xanyme backgrounds behind VLC/MX.
+        markReady()
         // Race guard: a launch that failed/cancelled at
         // once stops the proxy and this service, but the
         // start may be delivered after that stop. Promote
@@ -180,6 +189,29 @@ class ExternalProxyService : Service() {
         private const val CHANNEL_ID = "external_player"
         private const val NOTIFICATION_ID = 19101
 
+        // Foreground-promotion readiness latch. start()
+        // arms a fresh latch; onStartCommand releases it
+        // after startForeground() was attempted. The
+        // launcher awaits it briefly (bounded) instead of
+        // fire-and-forget racing the other player's open
+        // on a 2 GB box. A refused start releases it at
+        // once — the handoff proceeds unguarded, as before.
+        private val readyLatch =
+            AtomicReference(CountDownLatch(0))
+
+        private fun markReady() {
+            readyLatch.get().countDown()
+        }
+
+        /** Wait (bounded) for promotion; true when ready.
+         *  Call off the main thread. Timeout is not an
+         *  error: the launch proceeds either way. */
+        fun awaitReady(timeoutMs: Long): Boolean = try {
+            readyLatch.get().await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            false
+        }
+
         /**
          * Start the guard. Best effort by contract: any
          * failure (Android 12+ FGS-start restriction if
@@ -188,6 +220,7 @@ class ExternalProxyService : Service() {
          * player unguarded, as before.
          */
         fun start(context: Context) {
+            readyLatch.set(CountDownLatch(1))
             try {
                 ContextCompat.startForegroundService(
                     context.applicationContext,
@@ -198,11 +231,15 @@ class ExternalProxyService : Service() {
                 )
             } catch (t: Throwable) {
                 // Unguarded handoff; never block playback.
+                markReady()
             }
         }
 
         /** Stop the guard. Idempotent; safe when never started. */
         fun stop(context: Context) {
+            // Release any waiter: a stopped guard must not
+            // hold a launch for its full timeout.
+            markReady()
             try {
                 context.applicationContext.stopService(
                     Intent(
