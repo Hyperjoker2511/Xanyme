@@ -2005,9 +2005,27 @@ object ExternalPlayer {
     ): Int {
         if (langs.isEmpty()) return -1
         val wanted = preferredSubLang.ifBlank { "English" }
+        // Language codes too: "en" must match "English"
+        // (the old contains-only test missed it and the
+        // first file — often another language — rode to
+        // VLC, so the chosen subtitle never showed).
+        val codes = mapOf(
+            "english" to setOf("en", "eng"),
+            "hindi" to setOf("hi", "hin"),
+            "japanese" to setOf("ja", "jpn"),
+            "tamil" to setOf("ta", "tam"),
+            "telugu" to setOf("te", "tel"),
+            "malayalam" to setOf("ml", "mal"),
+            "kannada" to setOf("kn", "kan"),
+            "bengali" to setOf("bn", "ben")
+        )
+        val wantedCodes = codes[wanted.lowercase()]
+            ?: setOf(wanted.lowercase())
         val match = langs.indexOfFirst { lang ->
-            lang.isNotBlank() && (
-                lang.contains(wanted, ignoreCase = true) ||
+            val l = lang.trim().lowercase()
+            l.isNotBlank() && (
+                l in wantedCodes ||
+                    l.contains(wanted, ignoreCase = true) ||
                     wanted.contains(lang, ignoreCase = true)
                 )
         }

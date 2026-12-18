@@ -2220,9 +2220,21 @@ internal fun buildVideoMediaItem(
             // the name, never a bare code. Nothing is invented:
             // an unrecognised key displays as itself.
             .setLabel(cleanSubtitleLabel(lang))
-            // No DEFAULT flag (1.22.14): an external file must
-            // never outrank the embedded same-language track.
-            .setSelectionFlags(0)
+            // English file DEFAULT (owner 2026-12-18: soft
+            // sub Japanese needed manual selection): the
+            // selector shows it from the first frame;
+            // applySubtitlePref still pins the exact
+            // preferred track and Off/hard still disable.
+            .setSelectionFlags(
+                if (lang.trim().lowercase() in
+                    setOf("en", "eng", "english") ||
+                    lang.contains("english", ignoreCase = true)
+                ) {
+                    C.SELECTION_FLAG_DEFAULT
+                } else {
+                    0
+                }
+            )
             .build()
     }
     val builder = MediaItem.Builder()
@@ -4881,6 +4893,12 @@ private fun PlayerCore(
         mutableStateOf(false)
     }
     var externalAskOpen by rememberSaveable { mutableStateOf(false) }
+    // External pre-launch choice (owner 2026-12-18): pick
+    // Hard/Soft/Dub + subtitle BEFORE VLC opens, never
+    // automatic. Step 1 type, step 2 subtitle language.
+    var externalTypeOpen by remember { mutableStateOf(false) }
+    var externalTypeStep by remember { mutableStateOf(1) }
+    var externalFromStart by remember { mutableStateOf(true) }
     var externalReturnAskOpen by remember { mutableStateOf(false) }
     var externalMessage by remember { mutableStateOf<String?>(null) }
     var externalMessagePlaysInternal by remember {
@@ -8569,10 +8587,27 @@ private fun PlayerCore(
     fun launchExternalPlayer(
         fromStart: Boolean,
         forcePicker: Boolean = false,
-        resumeOverrideMs: Long? = null
+        resumeOverrideMs: Long? = null,
+        typeConfirmed: Boolean = false
     ) {
         if (externalPreparing || externalPickerChoices != null) {
             return
+        }
+        // Owner: external must let him select Hard/Soft/Dub
+        // first. When this episode carries more than one
+        // type, ask before any player opens.
+        if (!typeConfirmed && !localMode && videos.size > 1) {
+            val types = videos.map {
+                effectiveTypeForLink(it)
+            }.distinct()
+            if (types.size > 1) {
+                externalFromStart = fromStart
+                externalTypeStep = 1
+                externalTypeOpen = true
+                exoPlayer.pause()
+                controlsVisible = true
+                return
+            }
         }
         val link = videos.getOrNull(currentIndex)
         val wasPlaying = exoPlayer.playWhenReady
@@ -11330,6 +11365,130 @@ private fun PlayerCore(
                     }
                     TextButton(onClick = onBack) {
                         Text("Back", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp)
+                    }
+                }
+            }
+        }
+
+        // External pre-launch choice: Hard/Soft/Dub, then
+        // subtitle language, then the player opens.
+        if (externalTypeOpen) {
+            BackHandler {
+                externalTypeOpen = false
+                controlsVisible = true
+            }
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.82f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(32.dp)
+                ) {
+                    Text(
+                        if (externalTypeStep == 1) {
+                            "How do you want to watch?"
+                        } else {
+                            "Subtitles"
+                        },
+                        color = Color.White, fontSize = 20.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                    if (externalTypeStep == 1) {
+                        val typeRows = videos.withIndex()
+                            .groupBy { effectiveTypeForLink(it.value) }
+                        listOf("hard", "soft", "dub", "").forEach { type ->
+                            val rows = typeRows[type] ?: return@forEach
+                            Button(
+                                onClick = {
+                                    val pick = rows.first()
+                                    currentIndex = pick.index
+                                    audioPick = -1
+                                    prepare(
+                                        pick.value,
+                                        exoPlayer.currentPosition
+                                            .coerceAtLeast(0L),
+                                        play = false
+                                    )
+                                    if (type == "hard" ||
+                                        pick.value.subtitleUrls.isEmpty()
+                                    ) {
+                                        externalTypeOpen = false
+                                        launchExternalPlayer(
+                                            fromStart = externalFromStart,
+                                            typeConfirmed = true
+                                        )
+                                    } else {
+                                        externalTypeStep = 2
+                                    }
+                                },
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                                modifier = Modifier.height(52.dp)
+                                    .fillMaxWidth(0.7f)
+                                    .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp))
+                            ) {
+                                Text(
+                                    subTypeLabel(type) +
+                                        if (type == "hard") {
+                                            " — subtitles in video"
+                                        } else if (type == "dub") {
+                                            " — dubbed audio"
+                                        } else if (type == "soft") {
+                                            " — subtitle file"
+                                        } else {
+                                            ""
+                                        },
+                                    fontSize = 16.sp,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                    } else {
+                        val langs = videos.getOrNull(currentIndex)
+                            ?.subtitleUrls?.map { it.first }
+                            ?.distinct().orEmpty()
+                        (langs + "Off").forEach { lang ->
+                            Button(
+                                onClick = {
+                                    if (lang == "Off") {
+                                        selectSubtitleMode("off")
+                                    } else {
+                                        selectSubtitleMode(
+                                            "track:" + lang
+                                        )
+                                    }
+                                    externalTypeOpen = false
+                                    launchExternalPlayer(
+                                        fromStart = externalFromStart,
+                                        typeConfirmed = true
+                                    )
+                                },
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                                modifier = Modifier.height(52.dp)
+                                    .fillMaxWidth(0.7f)
+                                    .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp))
+                            ) {
+                                Text(
+                                    if (lang == "Off") {
+                                        "No subtitles"
+                                    } else {
+                                        cleanSubtitleLabel(lang)
+                                    },
+                                    fontSize = 16.sp,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                    }
+                    TextButton(onClick = {
+                        externalTypeOpen = false
+                        controlsVisible = true
+                    }) {
+                        Text("Back", color = Color.White, fontSize = 16.sp)
                     }
                 }
             }

@@ -701,6 +701,7 @@ object ExternalStreamProxy {
         text: String,
         playlistUrl: String,
         proxyForVariant: ((String) -> String)? = null,
+        subtitleRenditionUrl: String? = null,
         proxyFor: (String) -> String
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
@@ -777,7 +778,33 @@ object ExternalStreamProxy {
                 }
             }
         } + if (text.endsWith("\n")) "\n" else ""
-        return ensureVodEndlist(rewritten)
+        var out = rewritten
+        // Chosen subtitle as a DEFAULT rendition of the
+        // master (owner: VLC played soft/dub with no
+        // subtitles — some VLC TV builds ignore the
+        // subtitles_location slave for http HLS). The
+        // rendition playlist serves the same chosen file
+        // as WebVTT; the slave extra still rides too.
+        if (subtitleRenditionUrl != null &&
+            out.contains("#EXT-X-STREAM-INF") &&
+            !out.contains("xanyme-subs")
+        ) {
+            val media = "#EXT-X-MEDIA:TYPE=SUBTITLES," +
+                "GROUP-ID=\"xanyme-subs\",NAME=\"Subtitles\"," +
+                "DEFAULT=YES,AUTOSELECT=YES," +
+                "URI=\"$subtitleRenditionUrl\""
+            out = out.lineSequence().joinToString("\n") { line ->
+                when {
+                    line.startsWith("#EXTM3U") ->
+                        line + "\n" + media
+                    line.startsWith("#EXT-X-STREAM-INF") &&
+                        !line.contains("SUBTITLES=") ->
+                        line + ",SUBTITLES=\"xanyme-subs\""
+                    else -> line
+                }
+            }
+        }
+        return ensureVodEndlist(out)
     }
 
     /**
@@ -1020,6 +1047,50 @@ object ExternalStreamProxy {
                     return text(
                         Response.Status.NOT_FOUND, "not found"
                     )
+                }
+                if (session.uri.endsWith("subtitle.m3u8")) {
+                    val body = "#EXTM3U\n" +
+                        "#EXT-X-TARGETDURATION:86400\n" +
+                        "#EXT-X-PLAYLIST-TYPE:VOD\n" +
+                        "#EXTINF:86400.000,\n" +
+                        "subtitle.vtt\n#EXT-X-ENDLIST\n"
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    return newFixedLengthResponse(
+                        Response.Status.OK,
+                        "application/vnd.apple.mpegurl",
+                        ByteArrayInputStream(bytes),
+                        bytes.size.toLong()
+                    ).apply {
+                        addHeader("Connection", "close")
+                        addHeader("Cache-Control", "no-cache")
+                    }
+                }
+                if (session.uri.endsWith("subtitle.vtt")) {
+                    val raw = runCatching {
+                        file.readText(Charsets.UTF_8)
+                    }.getOrDefault("")
+                    val vtt = if (raw.trimStart()
+                            .startsWith("WEBVTT")
+                    ) {
+                        raw
+                    } else {
+                        "WEBVTT\n\n" + raw.replace(
+                            Regex(
+                                "(\\d{2}:\\d{2}:\\d{2}),(\\d{3})"
+                            ),
+                            "$1.$2"
+                        )
+                    }
+                    val bytes = vtt.toByteArray(Charsets.UTF_8)
+                    return newFixedLengthResponse(
+                        Response.Status.OK,
+                        "text/vtt; charset=utf-8",
+                        ByteArrayInputStream(bytes),
+                        bytes.size.toLong()
+                    ).apply {
+                        addHeader("Connection", "close")
+                        addHeader("Cache-Control", "no-cache")
+                    }
                 }
                 val mime = when (file.extension.lowercase()) {
                     "srt" -> "application/x-subrip; charset=utf-8"
@@ -1301,6 +1372,10 @@ object ExternalStreamProxy {
                         textBody, finalUrl,
                         proxyForVariant = {
                             proxyUrl(it, proxyVariantFileName(it))
+                        },
+                        subtitleRenditionUrl = subtitleFile?.let {
+                            "http://127.0.0.1:$listeningPort" +
+                                "/s/$token/subtitle.m3u8"
                         }
                     ) { proxyUrl(it) }
                     val bytes = rewritten.toByteArray(Charsets.UTF_8)

@@ -161,7 +161,7 @@ internal fun isOurSourceRepo(repoUrl: String): Boolean =
  *  with the bundled index when a built-in is added/removed. */
 internal val BUILTIN_PACKAGES = setOf(
     "eu.kanade.tachiyomi.animeextension.all.animetadka",
-    "eu.kanade.tachiyomi.animeextension.all.animenest",
+    "eu.kanade.tachiyomi.animeextension.all.anihub",
     "eu.kanade.tachiyomi.animeextension.all.watchanimeworld",
     "eu.kanade.tachiyomi.animeextension.all.toonplay",
     "eu.kanade.tachiyomi.animeextension.all.animex",
@@ -1357,7 +1357,7 @@ private fun SourcesScreenBody(
     ) {
             if (isTv) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Title takes the leftover width and
@@ -1754,8 +1754,10 @@ private fun SourcesScreenBody(
                 }
             ),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 0.dp else navClearance
-        )
+            top = if (isTv) 8.dp else 0.dp,
+            bottom = if (isTv) 24.dp else navClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 0.dp)
     ) {
         // Sources that are on disk but failed to load at startup.
         if (loadErrors.isNotEmpty()) {

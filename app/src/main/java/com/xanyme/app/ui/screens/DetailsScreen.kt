@@ -1740,7 +1740,7 @@ fun DetailsScreen(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = maxOf(du(36f), safeFrame.insetHDp.dp),
                         end = maxOf(du(36f), safeFrame.insetHDp.dp),
-                        top = maxOf(du(20f), safeFrame.insetVDp.dp),
+                        top = maxOf(du(28f), safeFrame.insetVDp.dp),
                         // Bottom room (72du + end spacer) lets
                         // the bring-into-view bottom margin
                         // scroll the last focusable row fully
@@ -1752,7 +1752,7 @@ fun DetailsScreen(
                             maxOf(du(72f), safeFrame.insetVDp.dp)
                         }
                     ),
-                    verticalArrangement = Arrangement.spacedBy(du(8f))
+                    verticalArrangement = Arrangement.spacedBy(du(14f))
                 ) {
                 // Header, actions and tabs are SEPARATE
                 // lazy items (1.22.21): one giant item made
@@ -1761,7 +1761,7 @@ fun DetailsScreen(
                 item(key = "tv-details-header") {
                 Column(modifier = Modifier.fillMaxWidth()) {
                         // ---- Header (full, at body top) ----
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(20f))) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(28f))) {
                             // Poster 150x225: README-size pass
                             // but poster less shrink (README
                             // ~120x180, ours was 190x285).
@@ -1924,7 +1924,7 @@ fun DetailsScreen(
                                         .clip(RoundedCornerShape(du(12f)))
                                         .background(TvColors.Text.copy(alpha = 0.07f))
                                         .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(12f)))
-                                        .padding(vertical = du(6f)),
+                                        .padding(vertical = du(10f)),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     statCells.forEachIndexed { idx, (label, value) ->
@@ -2020,7 +2020,7 @@ fun DetailsScreen(
                                 .onFocusChanged { state ->
                                     actionsFocused = state.hasFocus
                                 },
-                            horizontalArrangement = Arrangement.spacedBy(du(10f)),
+                            horizontalArrangement = Arrangement.spacedBy(du(14f)),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Resume/Play — white fill, black text;
@@ -2028,7 +2028,7 @@ fun DetailsScreen(
                             // resume-aware logic (detailsPlayLabel).
                             Row(
                                 modifier = Modifier
-                                    .height(du(30f))
+                                    .height(du(34f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
@@ -2039,7 +2039,7 @@ fun DetailsScreen(
                                     )
                                     .focusGate(tvPlayGate)
                                     .clickable { playEpisode(nextEp) }
-                                    .padding(horizontal = du(12f)),
+                                    .padding(horizontal = du(16f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2067,12 +2067,12 @@ fun DetailsScreen(
                             if (trailerId != null) {
                                 Row(
                                     modifier = Modifier
-                                        .height(du(30f))
+                                        .height(du(34f))
                                         .clip(RoundedCornerShape(percent = 50))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
                                         .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
                                         .clickable { trailerOpen = true }
-                                        .padding(horizontal = du(12f)),
+                                        .padding(horizontal = du(16f)),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2100,7 +2100,7 @@ fun DetailsScreen(
                             // why in plain words.
                             Row(
                                 modifier = Modifier
-                                    .height(du(30f))
+                                    .height(du(34f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
@@ -2131,7 +2131,7 @@ fun DetailsScreen(
                                             else -> tab = 1
                                         }
                                     }
-                                    .padding(horizontal = du(12f)),
+                                    .padding(horizontal = du(16f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2157,13 +2157,13 @@ fun DetailsScreen(
                             // setLibraryStatus).
                             Row(
                                 modifier = Modifier
-                                    .height(du(30f))
+                                    .height(du(34f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
                                     .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
-                                    .padding(horizontal = du(12f)),
+                                    .padding(horizontal = du(16f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -3381,9 +3381,9 @@ fun DetailsScreen(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
                         0f to Color.Transparent,
-                        0.40f to Color.Transparent,
-                        0.72f to BackgroundDark.copy(alpha = 0.88f),
-                        1f to BackgroundDark
+                        0.30f to BackgroundDark.copy(alpha = 0.35f),
+                        0.65f to BackgroundDark.copy(alpha = 0.78f),
+                        1f to BackgroundDark.copy(alpha = 0.94f)
                     )
                 )
             )
@@ -5127,7 +5127,11 @@ fun DetailsScreen(
  * the item's cards then inset inside it.
  */
 private fun Modifier.detailsSheet(): Modifier =
-    background(com.xanyme.app.ui.components.Pack.Bg)
+    // One-theme page (owner 2026-12-18): no opaque black
+    // sheet from Play onwards — the same blurry art wash
+    // behind the header continues behind buttons/tabs/
+    // episodes, deepening gradually. Cards keep own fills.
+    background(Color.Transparent)
 
 private val MONTH_NAMES = arrayOf(
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
