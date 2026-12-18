@@ -1396,6 +1396,7 @@ fun DetailsScreen(
             remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
         val tvBodyFocused = remember { booleanArrayOf(false) }
         val tvDensity = androidx.compose.ui.platform.LocalDensity.current
+        val tvScaleValue = com.xanyme.app.ui.tv.LocalTvScale.current
         val tvPlayGate = remember { FocusGate() }
         val tvPickerGate = remember { FocusGate() }
         val tvFirstRowGate = remember { FocusGate() }
@@ -1492,7 +1493,7 @@ fun DetailsScreen(
                 tvListState.canScrollBackward
             }
             if (!can) return false
-            val stepPx = with(tvDensity) { du(170f).toPx() }
+            val stepPx = 170f * tvScaleValue * tvDensity.density
             scope.launch {
                 tvListState.animateScrollBy(
                     if (down) stepPx else -stepPx
