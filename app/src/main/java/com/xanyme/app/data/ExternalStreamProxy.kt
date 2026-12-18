@@ -172,6 +172,13 @@ object ExternalStreamProxy {
         stopLocked()
         val token = UUID.randomUUID().toString().replace("-", "")
         val srv = ProxyServer(token, link.url, link.headers)
+        // Bounded threads (low-end box): NanoHTTPD's default
+        // runner is an unbounded cached pool — a player
+        // opening many parallel segment connections could
+        // spawn threads without limit on a 2 GB TV. Four
+        // workers pass segments through serially enough for
+        // one episode; extra connections queue, never spawn.
+        srv.setAsyncRunner(BoundedRunner())
         return try {
             srv.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
             if (srv.listeningPort <= 0) {
@@ -676,6 +683,43 @@ object ExternalStreamProxy {
     }
 
     // ── the server ─────────────────────────────────────────
+
+    /** Fixed 4-thread daemon runner for [ProxyServer]. */
+    private class BoundedRunner : NanoHTTPD.AsyncRunner {
+        private val pool = java.util.concurrent.Executors
+            .newFixedThreadPool(4) { runnable ->
+                Thread(runnable, "xanyme-external-proxy").apply {
+                    isDaemon = true
+                }
+            }
+        private val running =
+            java.util.Collections.synchronizedList(
+                mutableListOf<NanoHTTPD.ClientHandler>()
+            )
+
+        override fun closeAll() {
+            synchronized(running) {
+                running.toList().forEach {
+                    runCatching { it.close() }
+                }
+            }
+            pool.shutdownNow()
+        }
+
+        override fun closed(clientHandler: NanoHTTPD.ClientHandler) {
+            running.remove(clientHandler)
+        }
+
+        override fun exec(clientHandler: NanoHTTPD.ClientHandler) {
+            running.add(clientHandler)
+            try {
+                pool.execute(clientHandler)
+            } catch (t: Throwable) {
+                running.remove(clientHandler)
+                runCatching { clientHandler.close() }
+            }
+        }
+    }
 
     private class ProxyServer(
         private val token: String,

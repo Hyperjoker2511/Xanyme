@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -174,6 +173,14 @@ fun SourceDetailsScreen(
     // endless scroll with no way to jump a block.
     var epRangeIdx by remember { mutableStateOf(-1) }
     var adding by remember { mutableStateOf(false) }
+    // "Open in Anime Details" (owner 2026-12-18): the button
+    // is ALWAYS shown. A known AniList id opens directly;
+    // otherwise the tap resolves by AniList title search (the
+    // same road Add to Library uses) and stores the pairing,
+    // so the next tap is direct. No match says so plainly
+    // under the buttons instead of the button vanishing.
+    var openingDetails by remember { mutableStateOf(false) }
+    var openDetailsNote by remember { mutableStateOf<String?>(null) }
     // Filler labels (1.7.0): this screen works from a SOURCE's
     // show, which has no AniList entry of its own. Labels are
     // applied ONLY when a confident AniList association already
@@ -276,6 +283,53 @@ fun SourceDetailsScreen(
             )
         )
         onPlaySession(playToken, ep.episode_number.toInt())
+    }
+
+    fun openInAnimeDetails() {
+        if (openingDetails) return
+        val known = resolvedId
+        if (known != null && known > 0) {
+            onOpenDetails(known)
+            return
+        }
+        openingDetails = true
+        openDetailsNote = null
+        scope.launch {
+            try {
+                val ref = db.sourceShow().refByShow(source.id, anime.url)
+                if (ref != null && ref.mediaId > 0) {
+                    resolvedId = ref.mediaId
+                    onOpenDetails(ref.mediaId)
+                    return@launch
+                }
+                val (results, _) = AniListApi.search(fullAnime.title, 1, 10)
+                val best = results.firstOrNull {
+                    it.title?.english.equals(fullAnime.title, ignoreCase = true) ||
+                        it.title?.romaji.equals(fullAnime.title, ignoreCase = true)
+                } ?: results.firstOrNull()
+                if (best != null) {
+                    // Store the pairing (not a library add):
+                    // filler labels, banner art and the next
+                    // tap all key on this same record.
+                    db.sourceShow().upsert(
+                        SourceShowRef(best.id, source.id, anime.url, anime.title)
+                    )
+                    pairedMedia = best
+                    resolvedId = best.id
+                    onOpenDetails(best.id)
+                } else {
+                    openDetailsNote =
+                        "Couldn't find this anime on AniList — it stays on this source page."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                openDetailsNote =
+                    "Couldn't open Anime Details: ${t.userReason()}"
+            } finally {
+                openingDetails = false
+            }
+        }
     }
 
     fun toggleLibrary() {
@@ -639,15 +693,15 @@ fun SourceDetailsScreen(
                     Text(if (inLibrary) "In Library" else "Add to Library", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
-            // When this title resolved to a real AniList
-            // entry, its full Details page is one tap away —
-            // this source-carried page stays the home for
-            // source-only titles.
-            val fullId = resolvedId
+            // Always shown (owner 2026-12-18): a known AniList
+            // id opens directly, an unknown one resolves by
+            // title search on tap (openInAnimeDetails) — the
+            // button never vanishes just because no pairing
+            // exists yet.
             val fullDetailsButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-                if (fullId != null && fullId > 0) {
                     OutlinedButton(
-                        onClick = { onOpenDetails(fullId) },
+                        onClick = { openInAnimeDetails() },
+                        enabled = !openingDetails,
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = SurfaceFillRaised,
@@ -662,14 +716,13 @@ fun SourceDetailsScreen(
                         // full-details road, renamed plainly —
                         // same onOpenDetails(fullId) wiring.
                         Text(
-                            "Open in Anime Details",
+                            if (openingDetails) "Opening…" else "Open in Anime Details",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false
                         )
                     }
-                }
             }
             if (isTv) {
                 FlowRow(
@@ -700,10 +753,20 @@ fun SourceDetailsScreen(
                     // narrow phone. No Back button here
                     // either — system Back still works.
                     libraryButton(Modifier.fillMaxWidth())
-                    if (fullId != null && fullId > 0) {
-                        fullDetailsButton(Modifier.fillMaxWidth())
-                    }
+                    fullDetailsButton(Modifier.fillMaxWidth())
                 }
+            }
+        }
+        openDetailsNote?.let { note ->
+            item {
+                Text(
+                    note,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(
+                        start = sidePad, end = sidePad, top = 10.dp
+                    )
+                )
             }
         }
         // Full story (owner design add): the complete
@@ -775,7 +838,27 @@ fun SourceDetailsScreen(
                         )
                     }
                 }
-                items(activeChunk) { ep ->
+                var lastSeasonLabel: String? = null
+                for (ep in activeChunk) {
+                    val seasonLabel = episodeSeasonLabel(ep.name)
+                    if (seasonLabel != null &&
+                        seasonLabel != lastSeasonLabel
+                    ) {
+                        lastSeasonLabel = seasonLabel
+                        item(key = "season-$seasonLabel-${ep.url}") {
+                            Text(
+                                seasonLabel,
+                                color = TextPrimary,
+                                fontSize = if (isTv) 16.sp else 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(
+                                    start = sidePad, end = sidePad,
+                                    top = 16.dp, bottom = 4.dp
+                                )
+                            )
+                        }
+                    }
+                    item(key = "ep-${ep.episode_number}-${ep.url}") {
                     SourceEpisodeRow(
                         ep = ep,
                         isTv = isTv,
@@ -821,6 +904,7 @@ fun SourceDetailsScreen(
                             }
                         }
                     )
+                    }
                 }
                 // Range rail, bottom (1.8.0): the mirror of the
                 // top rail, after the last row of the active
@@ -970,8 +1054,8 @@ internal fun SourceDetailsHeader(
     bannerUrl: String? = null
 ) {
     val ad = rememberPhoneAdaptive()
-    val bannerH = if (isTv) 148.dp else ad.dp(124f)
-    val overlap = if (isTv) 52.dp else ad.dp(44f)
+    val bannerH = if (isTv) 190.dp else ad.dp(150f)
+    val overlap = if (isTv) 70.dp else ad.dp(54f)
     Box(modifier = Modifier.fillMaxWidth()) {
         // Banner top: artwork cropped to the band (the POSTER
         // below is the whole, uncropped art), a bottom scrim
@@ -994,8 +1078,8 @@ internal fun SourceDetailsHeader(
                 .upgradeAniListCoverUrl(bannerUrl ?: posterUrl)
             var bannerFailed by remember(bannerArt) { mutableStateOf(false) }
             if (!bannerArt.isNullOrBlank() && !bannerFailed) {
-                val reqW = if (isTv) 1280 else 900
-                val reqH = if (isTv) 360 else 300
+                val reqW = if (isTv) 320 else 240
+                val reqH = if (isTv) 96 else 72
                 AsyncImage(
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
@@ -1016,8 +1100,8 @@ internal fun SourceDetailsHeader(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.25f),
-                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.38f),
+                                Color.Black.copy(alpha = 0.18f),
                                 BackgroundDark
                             )
                         )
@@ -1066,8 +1150,8 @@ internal fun SourceDetailsHeader(
         // phone never gets an oversized poster crushing the
         // title column. Sized + EXACT + size-keyed like every
         // other poster slot.
-        val posterW = if (isTv) 132.dp else ad.dp(104f)
-        val posterH = if (isTv) 198.dp else ad.dp(156f)
+        val posterW = if (isTv) 168.dp else ad.dp(116f)
+        val posterH = if (isTv) 252.dp else ad.dp(174f)
         Box(
             modifier = Modifier
                 .width(posterW)
@@ -1085,8 +1169,8 @@ internal fun SourceDetailsHeader(
                 .upgradeAniListCoverUrl(posterUrl)
             var posterFailed by remember(realPoster) { mutableStateOf(false) }
             if (!realPoster.isNullOrBlank() && !posterFailed) {
-                val reqW = if (isTv) 330 else 260
-                val reqH = if (isTv) 495 else 390
+                val reqW = if (isTv) 420 else 290
+                val reqH = if (isTv) 630 else 435
                 AsyncImage(
                     model = coil.request.ImageRequest.Builder(
                         androidx.compose.ui.platform.LocalContext.current
@@ -1120,9 +1204,9 @@ internal fun SourceDetailsHeader(
             Text(
                 title,
                 color = TextPrimary,
-                fontSize = if (isTv) 32.sp else ad.sp(24f),
+                fontSize = if (isTv) 36.sp else ad.sp(24f),
                 fontWeight = FontWeight.Bold,
-                lineHeight = if (isTv) 37.sp else ad.sp(29f)
+                lineHeight = if (isTv) 41.sp else ad.sp(29f)
             )
             // One clean meta row: rating / status / year /
             // episodes (then author). Known facts only — an
@@ -1227,18 +1311,14 @@ internal fun SourceSynopsisBlock(
         ?.let { cleanSourceMeta(cleanSynopsisText(it)) }
         ?.takeIf { it.isNotBlank() }
     if (clean == null && detailsNote == null) return
+    // Plain text on the page (owner 2026-12-18: synopsis
+    // was a huge box) — same left line as the buttons,
+    // readable measure on TV, no card, no border. Not
+    // focusable: D-pad travel goes buttons -> episodes.
     Column(
         modifier = Modifier
             .padding(start = sidePad, end = sidePad, top = 22.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(SurfaceFill)
-            .border(
-                1.dp,
-                Accent.copy(alpha = 0.22f),
-                RoundedCornerShape(18.dp)
-            )
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .fillMaxWidth(if (isTv) 0.82f else 1f)
     ) {
         if (clean != null) {
             Text(
@@ -1662,4 +1742,19 @@ internal fun cleanSourceMeta(raw: String): String {
                 !(whole.contains("unknown") && seg.length < 40)
         }
         .joinToString("  •  ")
+}
+
+/**
+ * Explicit season marker in a source episode name
+ * ("Season 2 Episode 3", "S02E03") as a plain header
+ * label, else null — seasons are never invented for
+ * names that don't state one.
+ */
+internal fun episodeSeasonLabel(name: String): String? {
+    val m = Regex(
+        "(?i)\\b(?:season\\s*(\\d+)|s(\\d{1,2})e\\d+)\\b"
+    ).find(name) ?: return null
+    val n = (m.groupValues[1].ifBlank { m.groupValues[2] })
+        .toIntOrNull() ?: return null
+    return if (n > 0) "Season $n" else null
 }

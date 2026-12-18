@@ -22,6 +22,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -218,7 +220,56 @@ fun InstalledSourcesScreen(
         }
     }
 
-    val loaded = remember(installed) { LoadedExtensions.all() }
+    // Loaded registry as STATE, never a remember(installed)
+    // snapshot (owner 2026-12-18: Sources showed 0 after
+    // returning from chat while Manage had them). The registry
+    // is a plain in-memory object filled asynchronously at
+    // startup; on a cold return straight to this page it was
+    // still empty when `installed` last changed, and the empty
+    // snapshot was cached forever — Manage reads the database
+    // directly, so it told the truth this page didn't. Re-read
+    // on every resume, on every installed change, and keep
+    // re-checking (bounded) while the database says sources
+    // exist but the registry hasn't filled yet. An empty
+    // registry is never cached as the final word.
+    var loaded by remember {
+        mutableStateOf(LoadedExtensions.all())
+    }
+    LaunchedEffect(installed) {
+        loaded = LoadedExtensions.all()
+    }
+    LaunchedEffect(installed.isNotEmpty(), loaded.isEmpty()) {
+        if (installed.isNotEmpty() && loaded.isEmpty()) {
+            repeat(40) {
+                kotlinx.coroutines.delay(500)
+                val now = LoadedExtensions.all()
+                if (now.isNotEmpty()) {
+                    loaded = now
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
+    DisposableEffect(context) {
+        val activity =
+            context as? androidx.activity.ComponentActivity
+        if (activity == null) {
+            onDispose {}
+        } else {
+            val observer =
+                androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event ==
+                        androidx.lifecycle.Lifecycle.Event.ON_RESUME
+                    ) {
+                        loaded = LoadedExtensions.all()
+                    }
+                }
+            activity.lifecycle.addObserver(observer)
+            onDispose {
+                activity.lifecycle.removeObserver(observer)
+            }
+        }
+    }
     // Installed DB row per loaded source, matched by name (the same
     // join the management screen uses) for version/language/icon.
     val rows = loaded.distinctBy { it.id }.map { source ->
@@ -450,7 +501,14 @@ fun InstalledSourcesScreen(
             item {
                 Column(modifier = Modifier.padding(top = 24.dp)) {
                     Text(
-                        "No sources are installed yet. Sources are where the anime comes from — open Manage sources below and install one to start watching.",
+                        // Database has rows but the registry
+                        // is still loading (cold return): say
+                        // loading, never "none installed".
+                        if (installed.isNotEmpty()) {
+                            "Loading your sources…"
+                        } else {
+                            "No sources are installed yet. Sources are where the anime comes from — open Manage sources below and install one to start watching."
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp
                     )

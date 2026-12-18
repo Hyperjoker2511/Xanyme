@@ -57,7 +57,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -481,6 +483,29 @@ class MainActivity : ComponentActivity() {
                 "system" -> systemDark
                 else -> true
             }
+            // App size (owner, 2026-12-18): the SYSTEM text
+            // size must not make the app bigger — extra-large
+            // system text inflated every screen. The root
+            // density override replaces it: fontScale pinned
+            // to 1 (normal, whatever the system says) and
+            // density scaled by the in-app App size choice
+            // (Settings > Appearance, default Normal), so dp
+            // and sp grow together exactly once, app-wide,
+            // both faces. The base density is read ABOVE the
+            // provider, so it is always the system's own and
+            // a Settings pick recomposes live without
+            // compounding. TV's du/su scale multiplies by the
+            // same factor in TvShell (its window-dp measure
+            // would otherwise cancel the density change).
+            val baseDensity = LocalDensity.current
+            val appScale =
+                com.xanyme.app.ui.theme.AppearanceStore.appScale
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = baseDensity.density * appScale,
+                    fontScale = 1f
+                )
+            ) {
             XanymeTheme(
                 darkTheme = darkActive,
                 amoled = com.xanyme.app.ui.theme.AppearanceStore.amoled,
@@ -530,6 +555,7 @@ class MainActivity : ComponentActivity() {
                     com.xanyme.app.ui.components.SplashOverlay()
                 }
                 }
+            }
             }
         }
     }

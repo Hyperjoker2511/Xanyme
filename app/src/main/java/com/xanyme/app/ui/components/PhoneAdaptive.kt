@@ -18,25 +18,31 @@ import androidx.compose.ui.unit.sp
  * Details good, but Sources / Settings / Downloads / Browse /
  * History all big and the floating nav overlaps bottom
  * content). The pack design was sized on a ~411x915dp phone;
- * on a ~360x640dp phone (or any phone with a large system
- * font) the same fixed dp/sp reads oversized and the fixed
- * bottom clearances stop matching the nav + safe area.
+ * on a ~360x640dp phone the same fixed dp/sp reads oversized
+ * and the fixed bottom clearances stop matching the nav +
+ * safe area.
  *
  * The rule is tiered, and the NORMAL tier is byte-identical
  * to the shipped sizes — a phone like the owner's main one
  * sees no change at all:
  *  - normal:      width >= 380dp AND height >= 720dp AND
- *                 fontScale <= 1.15 -> shipped sizes.
+ *                 app size <= 1.15 -> shipped sizes.
  *  - compact:     width < 380dp OR height < 720dp OR
- *                 fontScale > 1.15 -> scale 0.90, gutter 16,
- *                 nav 60dp, fontScale capped at 1.15.
+ *                 app size > 1.15 -> scale 0.90, gutter 16,
+ *                 nav 60dp, text capped at 1.15 effective.
  *  - veryCompact: width < 340dp OR height < 600dp (small /
  *                 short / landscape phones) -> scale 0.84,
- *                 gutter 14, nav 58dp, fontScale capped 1.10.
- * Even on a normal phone fontScale is capped at 1.30 in the
- * adaptive screens, so a huge system font cannot inflate
- * rows past their cards; Home and Details are NOT wrapped
- * and keep the system font exactly as shipped.
+ *                 gutter 14, nav 58dp, text capped 1.10.
+ *
+ * App size (owner, 2026-12-18): the SYSTEM text size no
+ * longer reaches this rule at all — MainActivity's root
+ * override pins fontScale to 1 and scales density by the
+ * in-app App size choice (default Normal), so extra-large
+ * system text cannot make the app bigger. The tier's
+ * fontScale input is therefore that in-app scale: a viewer
+ * who picks Large/Extra large gets the compact layout help
+ * the old system-font rule gave, and the scope below caps
+ * the EFFECTIVE text scale so rows cannot outgrow cards.
  *
  * Phone only: every consumer gates on !isTv, and
  * [PhoneAdaptiveScope] is a pass-through on TV, so TV layout
@@ -78,7 +84,8 @@ data class PhoneAdaptive(
     /** Floating nav side margin. */
     val navSideMargin: Dp get() = if (compact) 10.dp else 12.dp
 
-    /** System fontScale, capped so text cannot outgrow cards. */
+    /** Effective text scale (the in-app App size), capped
+     *  so text cannot outgrow cards. */
     val cappedFontScale: Float get() = minOf(
         fontScale,
         when (tier) {
@@ -123,10 +130,15 @@ fun phoneGridColumns(widthDp: Int): Int = when {
 }
 
 /**
- * The current phone's tier. Reads LocalConfiguration (the
- * SYSTEM fontScale), never LocalDensity, so the capped
- * density [PhoneAdaptiveScope] provides cannot talk the tier
- * back down to normal.
+ * The current phone's tier. Width/height from
+ * LocalConfiguration; the fontScale input is the in-app
+ * App size scale, NEVER the system text size (the root
+ * override already replaced that — reading it here would
+ * let extra-large system text shrink the layout while the
+ * text itself stays normal). Width/height stay the
+ * configuration's own dp, mirroring the old system-font
+ * rule: the app-size input alone moves the tier, so Large
+ * gets compact help without double-shrinking.
  */
 @Composable
 fun rememberPhoneAdaptive(): PhoneAdaptive {
@@ -134,7 +146,8 @@ fun rememberPhoneAdaptive(): PhoneAdaptive {
     return phoneAdaptiveFor(
         widthDp = config.screenWidthDp,
         heightDp = config.screenHeightDp,
-        fontScale = config.fontScale
+        fontScale = com.xanyme.app.ui.theme.AppearanceStore
+            .appScale
     )
 }
 
@@ -156,11 +169,16 @@ fun rememberPhoneNavClearance(): Dp {
 }
 
 /**
- * Caps fontScale growth inside [content] on the phone (see
- * the tier rule above). Pass-through on TV and whenever the
- * system font is already under the cap, so the normal phone
- * composes exactly as shipped. Applied by MainActivity to
- * the adaptive routes only — never Home, Details or player.
+ * Caps effective text growth inside [content] on the phone
+ * (see the tier rule above). The root override already
+ * scaled density by the App size and pinned fontScale to
+ * 1, so the cap is applied as fontScale = cap / appScale
+ * (never above 1): effective text scale = appScale ×
+ * fontScale = the cap, while dp sizes keep the full App
+ * size. Pass-through on TV and whenever the App size is
+ * already under the cap, so the normal phone composes
+ * exactly as shipped. Applied by MainActivity to the
+ * adaptive routes only — never Home, Details or player.
  */
 @Composable
 fun PhoneAdaptiveScope(isTv: Boolean, content: @Composable () -> Unit) {
@@ -170,13 +188,15 @@ fun PhoneAdaptiveScope(isTv: Boolean, content: @Composable () -> Unit) {
     }
     val ad = rememberPhoneAdaptive()
     val density = LocalDensity.current
-    if (ad.cappedFontScale >= density.fontScale) {
+    val appScale = com.xanyme.app.ui.theme.AppearanceStore.appScale
+    if (ad.cappedFontScale >= appScale) {
         content()
     } else {
         CompositionLocalProvider(
             LocalDensity provides Density(
                 density = density.density,
-                fontScale = ad.cappedFontScale
+                fontScale = (ad.cappedFontScale / appScale)
+                    .coerceAtMost(1f)
             )
         ) { content() }
     }

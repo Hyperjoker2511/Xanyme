@@ -86,9 +86,78 @@ object ExternalPlayer {
     }
 
     fun label(mode: String): String = when (mode) {
-        MODE_EXTERNAL -> "Another player"
+        MODE_EXTERNAL -> "External player"
         MODE_ASK -> "Ask every time"
-        else -> "Xanyme player"
+        else -> "Our player"
+    }
+
+    // ── remembered external player ─────────────────────────
+    // Owner (2026-12-18): External player must REMEMBER the
+    // picked app and open it directly — asking every time
+    // is the Ask mode's job, and the old TV road asked on
+    // every episode whenever more than one handler existed
+    // (the picker had no memory at all). The pick is stored
+    // as package + activity + label; a stored player that
+    // is uninstalled/disabled or cannot take this stream
+    // simply does not match the live choices and the picker
+    // shows once more. Settings can forget it; a quick
+    // bounce (<5 s, no place reported) also forgets it, so
+    // a broken remembered player cannot loop forever.
+
+    const val KEY_PLAYER_PACKAGE = "external_player_package"
+    const val KEY_PLAYER_ACTIVITY = "external_player_activity"
+    const val KEY_PLAYER_LABEL = "external_player_label"
+
+    data class RememberedPlayer(
+        val packageName: String,
+        val activityName: String,
+        val label: String
+    )
+
+    fun rememberedPlayer(
+        prefs: SharedPreferences
+    ): RememberedPlayer? {
+        val pkg = prefs.getString(KEY_PLAYER_PACKAGE, null)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val activity = prefs.getString(KEY_PLAYER_ACTIVITY, null)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val label = prefs.getString(KEY_PLAYER_LABEL, null)
+            ?.takeIf { it.isNotBlank() } ?: pkg
+        return RememberedPlayer(pkg, activity, label)
+    }
+
+    fun rememberPlayer(
+        prefs: SharedPreferences,
+        choice: PlayerChoice
+    ) {
+        prefs.edit()
+            .putString(KEY_PLAYER_PACKAGE, choice.packageName)
+            .putString(KEY_PLAYER_ACTIVITY, choice.activityName)
+            .putString(KEY_PLAYER_LABEL, choice.label)
+            .apply()
+    }
+
+    fun forgetPlayer(prefs: SharedPreferences) {
+        prefs.edit()
+            .remove(KEY_PLAYER_PACKAGE)
+            .remove(KEY_PLAYER_ACTIVITY)
+            .remove(KEY_PLAYER_LABEL)
+            .apply()
+    }
+
+    /** The live choice matching the remembered player, or
+     *  null (never picked / gone / cannot take this stream).
+     *  Package match is enough — an app update may rename
+     *  its player activity, and the live handler list is
+     *  the truth for what opens. */
+    fun rememberedChoice(
+        prefs: SharedPreferences,
+        choices: List<PlayerChoice>
+    ): PlayerChoice? {
+        val remembered = rememberedPlayer(prefs) ?: return null
+        return choices.firstOrNull {
+            it.packageName == remembered.packageName
+        }
     }
 
     /** Outcome of building a launch intent. */
@@ -138,13 +207,21 @@ object ExternalPlayer {
                 "This episode can't be opened in another player."
             )
         }
-        val subs = link.subtitleUrls
+        val allSubs = link.subtitleUrls
             .filter { (_, subUrl) ->
                 subUrl.startsWith("http://", ignoreCase = true) ||
                     subUrl.startsWith("https://", ignoreCase = true)
             }
             .distinctBy { it.second }
             .map { (lang, subUrl) -> lang to Uri.parse(subUrl) }
+        // Chosen subtitle only (see prepareStreamIntent).
+        val subs = listOfNotNull(
+            allSubs.getOrNull(
+                preferredSubtitleIndex(
+                    allSubs.map { it.first }, preferredSubLang
+                )
+            )
+        )
         val headers = shareableHeaders(link.headers)
         val intent = baseIntent(
             data = Uri.parse(url),
@@ -179,7 +256,18 @@ object ExternalPlayer {
         link: VideoLink,
         title: String,
         resumeMs: Long,
-        preferredSubLang: String
+        preferredSubLang: String,
+        // TV HLS pass-through (owner research round,
+        // 2026-12-18): on TV an HLS stream rides the proxy
+        // even when it carries no source headers — VLC has
+        // no headers extra (its own UA fetch can be refused
+        // where ours was not), the stock Video player
+        // cannot play HLS at all, and the proxy hands every
+        // player a truthful stream.m3u8 whose master ->
+        // variant -> segment chain was proved before launch.
+        // Pass-through only: no remux, no whole-episode
+        // buffer, bounded proxy threads (low-end box).
+        forceProxy: Boolean = false
     ): Launch {
         val url = link.url.trim()
         if (!url.startsWith("http://", ignoreCase = true) &&
@@ -189,12 +277,26 @@ object ExternalPlayer {
                 "This episode can't be opened in another player."
             )
         }
-        val remoteSubs = link.subtitleUrls
+        // Chosen subtitle ONLY (owner research round,
+        // 2026-12-18): the old road downloaded and granted
+        // EVERY language file before launch — slow on a
+        // 2 GB box, and several players then enabled the
+        // wrong one. The viewer's chosen/preferred language
+        // is the one file that rides; switching language
+        // stays a Quality/Subtitles pick here, then hand
+        // over again.
+        val allRemoteSubs = link.subtitleUrls
             .filter { (_, subUrl) ->
                 subUrl.startsWith("http://", ignoreCase = true) ||
                     subUrl.startsWith("https://", ignoreCase = true)
             }
             .distinctBy { it.second }
+        val chosenSubIndex = preferredSubtitleIndex(
+            allRemoteSubs.map { it.first }, preferredSubLang
+        )
+        val remoteSubs = listOfNotNull(
+            allRemoteSubs.getOrNull(chosenSubIndex)
+        )
         val localSubs = if (remoteSubs.isEmpty()) {
             emptyList()
         } else {
@@ -219,7 +321,7 @@ object ExternalPlayer {
         var dataUri = Uri.parse(url)
         var droppedSensitive = false
         var keptHeaders: List<Pair<String, String>> = emptyList()
-        if (ExternalStreamProxy.needsProxy(link)) {
+        if (forceProxy || ExternalStreamProxy.needsProxy(link)) {
             if (StreamTyping.explicitMime(url) ==
                 androidx.media3.common.MimeTypes.APPLICATION_MPD
             ) {
@@ -341,11 +443,18 @@ object ExternalPlayer {
      * the link's own headers — the exact fetch the proxy
      * will make for the other player, guard included.
      * Returns what the body sniffed as (HLS / DASH /
-     * OTHER), or null when it did not answer as media:
-     * a playlist must actually be a playlist, a direct
-     * file's range must come back as media, not an HTML
-     * refusal page. Bounded at 15 s; any failure is a
-     * plain refusal upstream, never a black cone.
+     * OTHER), or null when it did not answer as media.
+     *
+     * HLS is proved END TO END (owner research round,
+     * 2026-12-18): master playlist -> best variant playlist
+     * -> first media segment (ranged head). The old proof
+     * stopped at the master answering, so a master whose
+     * variant/segment CDN refused still handed VLC a black
+     * screen. Serial, bounded reads only (playlists capped,
+     * segment head 8 KB) — one handoff, no background
+     * hammering, nothing buffered whole on a low-end box.
+     * Any failure is a plain refusal upstream, never a
+     * black cone.
      */
     private suspend fun preflight(
         link: VideoLink
@@ -355,7 +464,7 @@ object ExternalPlayer {
                 val client = eu.kanade.tachiyomi.network
                     .NetworkHelper.get().client.newBuilder()
                     .cache(null)
-                    .callTimeout(15, TimeUnit.SECONDS)
+                    .callTimeout(12, TimeUnit.SECONDS)
                     .build()
                 val playlist = ExternalStreamProxy
                     .isPlaylistUrl(link.url)
@@ -368,57 +477,89 @@ object ExternalPlayer {
                 // not leak what the proxy would not.
                 val credentialHosts = mutableSetOf<String>()
                 originalHost?.let { credentialHosts += it }
-                val res = ExternalStreamProxy.executeGuarded(
-                    client, link.url, link.headers,
-                    originalHost, credentialHosts,
-                    range = if (playlist) null else "bytes=0-8191"
+                fun fetch(
+                    url: String,
+                    maxBytes: Int,
+                    range: String?
+                ): PreflightFetch? = fetchGuardedHead(
+                    client, link, url, originalHost,
+                    credentialHosts, maxBytes, range
+                )
+                var first = fetch(
+                    link.url,
+                    if (playlist) MAX_PLAYLIST_HEAD else 8192,
+                    if (playlist) null else "bytes=0-8191"
                 ) ?: return@withContext null
-                res.use {
-                    if (!it.isSuccessful) return@use null
-                    val stream = it.body?.byteStream()
-                        ?: return@use null
-                    val buffer = ByteArray(8192)
-                    var filled = 0
-                    while (filled < buffer.size) {
-                        val read = stream.read(
-                            buffer, filled, buffer.size - filled
-                        )
-                        if (read <= 0) break
-                        filled += read
-                    }
-                    val head = buffer.copyOf(filled)
-                    val kind = ExternalStreamProxy.sniffKind(
-                        it.header("Content-Type"), head
+                var kind = ExternalStreamProxy.sniffKind(
+                    first.contentType, first.head
+                )
+                // Extension-less playlist caught by a ranged
+                // head: refetch whole (capped) so the
+                // variant/segment lines are really there.
+                if (kind == ExternalStreamProxy.SniffKind.HLS &&
+                    !playlist
+                ) {
+                    first = fetch(link.url, MAX_PLAYLIST_HEAD, null)
+                        ?: return@withContext null
+                    kind = ExternalStreamProxy.sniffKind(
+                        first.contentType, first.head
                     )
-                    when {
-                        // DASH by sniff, whatever the URL
-                        // claimed — the caller blocks it
-                        // with the plain DASH message.
-                        kind ==
-                            ExternalStreamProxy.SniffKind.DASH -> kind
-                        // A playlist by sniff (extension-less
-                        // variants included) passes as HLS.
-                        kind ==
-                            ExternalStreamProxy.SniffKind.HLS -> kind
-                        // URL said playlist, body is not one.
-                        playlist -> null
-                        else -> {
-                            val text = String(
-                                head, Charsets.UTF_8
-                            )
-                            val type = it.header("Content-Type")
-                                ?.lowercase() ?: ""
-                            if (text.isNotEmpty() &&
-                                !type.startsWith("text/html") &&
-                                !text.trimStart().lowercase()
-                                    .startsWith("<!doctype html") &&
-                                !text.trimStart().lowercase()
-                                    .startsWith("<html")
+                }
+                when {
+                    kind ==
+                        ExternalStreamProxy.SniffKind.DASH -> kind
+                    // URL said playlist, body is not one.
+                    playlist &&
+                        kind != ExternalStreamProxy.SniffKind.HLS ->
+                        null
+                    kind != ExternalStreamProxy.SniffKind.HLS ->
+                        if (isMediaHead(first)) {
+                            ExternalStreamProxy.SniffKind.OTHER
+                        } else {
+                            null
+                        }
+                    else -> {
+                        // HLS: master -> variant -> segment.
+                        val masterText = String(
+                            first.head, Charsets.UTF_8
+                        )
+                        val variantUrl = bestHlsVariantUrl(
+                            masterText, first.finalUrl
+                        )
+                        val mediaText: String
+                        val mediaBase: String
+                        if (variantUrl != null) {
+                            val variant = fetch(
+                                variantUrl,
+                                MAX_PLAYLIST_HEAD, null
+                            ) ?: return@withContext null
+                            if (ExternalStreamProxy.sniffKind(
+                                    variant.contentType,
+                                    variant.head
+                                ) != ExternalStreamProxy.SniffKind.HLS
                             ) {
-                                ExternalStreamProxy.SniffKind.OTHER
-                            } else {
-                                null
+                                return@withContext null
                             }
+                            mediaText = String(
+                                variant.head, Charsets.UTF_8
+                            )
+                            mediaBase = variant.finalUrl
+                        } else {
+                            mediaText = masterText
+                            mediaBase = first.finalUrl
+                        }
+                        val segmentUrl = firstHlsSegmentUrl(
+                            mediaText, mediaBase
+                        ) ?: return@withContext null
+                        val segment = fetch(
+                            segmentUrl, 8192, "bytes=0-8191"
+                        ) ?: fetch(segmentUrl, 8192, null)
+                        if (segment != null &&
+                            isMediaHead(segment)
+                        ) {
+                            ExternalStreamProxy.SniffKind.HLS
+                        } else {
+                            null
                         }
                     }
                 }
@@ -429,16 +570,154 @@ object ExternalPlayer {
             }
         }
 
+    private const val MAX_PLAYLIST_HEAD = 512 * 1024
+
+    private class PreflightFetch(
+        val finalUrl: String,
+        val contentType: String?,
+        val head: ByteArray
+    )
+
+    /** One guarded fetch, body read capped at [maxBytes];
+     *  null on any refusal/failure. Caller thread only. */
+    private fun fetchGuardedHead(
+        client: okhttp3.OkHttpClient,
+        link: VideoLink,
+        url: String,
+        originalHost: String?,
+        credentialHosts: MutableSet<String>,
+        maxBytes: Int,
+        range: String?
+    ): PreflightFetch? {
+        val res = ExternalStreamProxy.executeGuarded(
+            client, url, link.headers,
+            originalHost, credentialHosts,
+            range = range
+        ) ?: return null
+        return res.use {
+            if (!it.isSuccessful) return@use null
+            val stream = it.body?.byteStream()
+                ?: return@use null
+            val buffer = ByteArray(maxBytes)
+            var filled = 0
+            while (filled < buffer.size) {
+                val read = stream.read(
+                    buffer, filled, buffer.size - filled
+                )
+                if (read <= 0) break
+                filled += read
+            }
+            PreflightFetch(
+                finalUrl = it.request.url.toString(),
+                contentType = it.header("Content-Type"),
+                head = buffer.copyOf(filled)
+            )
+        }
+    }
+
+    /** Media, not an HTML refusal page wearing a 200. */
+    private fun isMediaHead(fetch: PreflightFetch): Boolean {
+        if (fetch.head.isEmpty()) return false
+        val type = fetch.contentType?.lowercase() ?: ""
+        if (type.startsWith("text/html")) return false
+        val text = String(
+            fetch.head.copyOf(minOf(fetch.head.size, 512)),
+            Charsets.UTF_8
+        ).trimStart().lowercase()
+        return !text.startsWith("<!doctype html") &&
+            !text.startsWith("<html")
+    }
+
+    /**
+     * The master playlist's best variant URL (highest
+     * BANDWIDTH; first when unstated), resolved against
+     * the playlist's final URL, or null for a media
+     * playlist. Pure, contract-tested.
+     */
+    internal fun bestHlsVariantUrl(
+        playlistText: String,
+        playlistUrl: String
+    ): String? {
+        var best: Pair<Long, String>? = null
+        var pendingBandwidth: Long? = null
+        for (raw in playlistText.lineSequence()) {
+            val line = raw.trim()
+            when {
+                line.startsWith("#EXT-X-STREAM-INF") -> {
+                    pendingBandwidth = Regex(
+                        """BANDWIDTH=(\d+)"""
+                    ).find(line)?.groupValues?.get(1)
+                        ?.toLongOrNull() ?: 0L
+                }
+                line.isNotEmpty() && !line.startsWith("#") -> {
+                    val bandwidth = pendingBandwidth
+                    pendingBandwidth = null
+                    if (bandwidth != null) {
+                        val resolved = ExternalStreamProxy
+                            .resolve(playlistUrl, line)
+                        if (resolved != null &&
+                            (best == null ||
+                                bandwidth > best!!.first)
+                        ) {
+                            best = bandwidth to resolved
+                        }
+                    }
+                }
+            }
+        }
+        return best?.second
+    }
+
+    /**
+     * A media playlist's first segment URL (the EXT-X-MAP
+     * init segment when no media segment line exists yet),
+     * resolved against the playlist's final URL. Pure,
+     * contract-tested.
+     */
+    internal fun firstHlsSegmentUrl(
+        playlistText: String,
+        playlistUrl: String
+    ): String? {
+        var mapUrl: String? = null
+        for (raw in playlistText.lineSequence()) {
+            val line = raw.trim()
+            when {
+                line.startsWith("#EXT-X-MAP") -> {
+                    if (mapUrl == null) {
+                        mapUrl = Regex("""URI="([^"]+)"""")
+                            .find(line)?.groupValues?.get(1)
+                            ?.let {
+                                ExternalStreamProxy.resolve(
+                                    playlistUrl, it
+                                )
+                            }
+                    }
+                }
+                line.isNotEmpty() && !line.startsWith("#") ->
+                    return ExternalStreamProxy.resolve(
+                        playlistUrl, line
+                    ) ?: mapUrl
+            }
+        }
+        return mapUrl
+    }
+
     /** One other player app that can take this episode,
-     *  with the explicit intent that opens exactly it. */
+     *  with the explicit intent that opens exactly it.
+     *  [known] = a real video player (the picker lists
+     *  these first); every other handler — gallery/photo
+     *  apps like JioPhotos that can play video, the stock
+     *  Video player — stays available under "Other apps",
+     *  never hidden, never promoted. */
     data class PlayerChoice(
         val label: String,
         val packageName: String,
         val activityName: String,
-        val intent: Intent
+        val intent: Intent,
+        val known: Boolean = false
     )
 
-    /** Well-known players first in the TV picker; every
+    /** Well-known players first in the picker; every
      *  other handler still follows, alphabetical. */
     private val KNOWN_PLAYER_PACKAGES = listOf(
         "org.videolan.vlc",
@@ -449,6 +728,27 @@ object ExternalPlayer {
         "com.brouken.player",
         "dev.anilbeesetti.nextplayer",
         "org.xbmc.kodi"
+    )
+
+    /**
+     * The activity that actually PLAYS in each known
+     * player. A package can expose several VIEW handlers
+     * (VLC alone declares more than its player screen);
+     * picking the first handler a rung returned could open
+     * a non-playing activity that bounces straight back —
+     * one shape of the owner's "VLC opens, returns in ~2 s,
+     * no picture". When a known activity is among the
+     * handlers it wins over rung order; otherwise the most
+     * specific rung's handler stands, as before.
+     */
+    private val KNOWN_PLAYER_ACTIVITIES = mapOf(
+        "org.videolan.vlc" to
+            "org.videolan.vlc.gui.video.VideoPlayerActivity",
+        "is.xyz.mpv" to "is.xyz.mpv.MPVActivity",
+        "com.brouken.player" to
+            "com.brouken.player.PlayerActivity",
+        "dev.anilbeesetti.nextplayer" to
+            "dev.anilbeesetti.nextplayer.MainActivity"
     )
 
     /**
@@ -548,7 +848,20 @@ object ExternalPlayer {
         for (rung in rungIntents(intent)) {
             for (info in queryHandlers(context, rung)) {
                 val pkg = info.activityInfo.packageName
-                if (byPackage.containsKey(pkg)) continue
+                val existing = byPackage[pkg]
+                // First (most specific rung) handler wins —
+                // unless this one is the package's known
+                // PLAYING activity and the stored one is not:
+                // a non-playing handler bounces straight back
+                // with no picture (see KNOWN_PLAYER_ACTIVITIES).
+                val knownActivity = KNOWN_PLAYER_ACTIVITIES[pkg]
+                if (existing != null &&
+                    !(knownActivity != null &&
+                        info.activityInfo.name == knownActivity &&
+                        existing.activityName != knownActivity)
+                ) {
+                    continue
+                }
                 val label = try {
                     info.loadLabel(pm)?.toString()
                         ?.takeIf { it.isNotBlank() } ?: pkg
@@ -562,7 +875,8 @@ object ExternalPlayer {
                     )
                 }
                 byPackage[pkg] = PlayerChoice(
-                    label, pkg, info.activityInfo.name, explicit
+                    label, pkg, info.activityInfo.name, explicit,
+                    known = pkg in KNOWN_PLAYER_PACKAGES
                 )
             }
         }
@@ -797,8 +1111,11 @@ object ExternalPlayer {
             )
         }
         // Only subtitle files that are really inside the
-        // downloads folder ride along, each granted exactly.
-        val subs = link.subtitleUrls.mapNotNull { (lang, subUrl) ->
+        // downloads folder ride along, each granted exactly —
+        // and only the CHOSEN language (see
+        // prepareStreamIntent): fewer grants, no wrong-
+        // language enable in the other player.
+        val allSubs = link.subtitleUrls.mapNotNull { (lang, subUrl) ->
             val subFile = localFile(subUrl)?.canonicalFile
                 ?: return@mapNotNull null
             if (!subFile.path.startsWith(
@@ -815,6 +1132,13 @@ object ExternalPlayer {
             }
             lang to uri
         }.distinctBy { it.second }
+        val subs = listOfNotNull(
+            allSubs.getOrNull(
+                preferredSubtitleIndex(
+                    allSubs.map { it.first }, preferredSubLang
+                )
+            )
+        )
         val intent = baseIntent(
             data = videoUri,
             mime = mimeForName(canonicalVideo.name),
@@ -953,6 +1277,13 @@ object ExternalPlayer {
      * path-only guess typed video-wildcard, one leg of the VLC
      * black cone) — then the path extension.
      */
+    /** Does this link declare itself HLS (path or query)?
+     *  The TV pass-through decision reads this; an
+     *  extension-less stream still proxies when it needs
+     *  its headers, exactly as before. */
+    fun isHlsStream(link: VideoLink): Boolean =
+        ExternalStreamProxy.isPlaylistUrl(link.url)
+
     internal fun mimeForStream(url: String): String =
         // Lowercase always: intent-filter MIME matching is
         // case-sensitive, and Media3's APPLICATION_M3U8

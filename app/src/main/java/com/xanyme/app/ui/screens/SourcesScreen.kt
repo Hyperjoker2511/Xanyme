@@ -142,9 +142,15 @@ fun repoDisplayName(repoUrl: String): String = when {
 }
 
 /** Our own built-in sources (owner: indistinguishable in
- *  Manage) — one test, used by every row/pill/filter. */
+ *  Manage) — one test, used by every row/pill/filter.
+ *  Public release builds (BUILTIN_SOURCES_INCLUDED=false,
+ *  owner order 2026-12-18) answer false for everything: no
+ *  Ours pill, no Ours mark, no Built-in section — a built-in
+ *  installed under an earlier proof build simply lists as a
+ *  normal installed source there. */
 internal fun isOurSourceRepo(repoUrl: String): Boolean =
-    repoUrl == REPO_BUILTIN
+    com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
+        repoUrl == REPO_BUILTIN
 
 /** Packages shipped in the built-in repo (assets/builtin-repo
  *  index). A healed installed row can carry repoUrl = ""
@@ -158,14 +164,16 @@ internal val BUILTIN_PACKAGES = setOf(
     "eu.kanade.tachiyomi.animeextension.all.animenest",
     "eu.kanade.tachiyomi.animeextension.all.watchanimeworld",
     "eu.kanade.tachiyomi.animeextension.all.toonplay",
-    "eu.kanade.tachiyomi.animeextension.all.animex"
+    "eu.kanade.tachiyomi.animeextension.all.animex",
+    "eu.kanade.tachiyomi.animeextension.all.miruro"
 )
 
 /** Our-source test for an installed row: built-in repo, or a
  *  built-in package whose healed record lost its repoUrl. */
 internal fun isOurSource(repoUrl: String?, pkg: String?): Boolean =
-    (repoUrl != null && isOurSourceRepo(repoUrl)) ||
-        (repoUrl.isNullOrBlank() && pkg in BUILTIN_PACKAGES)
+    com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
+        ((repoUrl != null && isOurSourceRepo(repoUrl)) ||
+            (repoUrl.isNullOrBlank() && pkg in BUILTIN_PACKAGES))
 
 /** Opaque card fill for Manage rows (ghosting fix): the old
  *  translucent SurfaceFill let text beneath print through
@@ -510,6 +518,47 @@ private fun SourcesScreenBody(
     // matching / resolving / playing without an app restart.
     LaunchedEffect(installed) {
         LoadedExtensions.applyEnabledStates(installed)
+    }
+    // Registry re-read tick (owner 2026-12-18, Sources 0 on
+    // return): LoadedExtensions is a plain object filled
+    // asynchronously at startup, so a plain read during
+    // composition can cache "0 loaded" on a cold return.
+    // Bump on every resume and keep re-checking (bounded)
+    // while the database has rows but the registry is empty;
+    // loadedCount below keys on this tick.
+    var registryTick by remember { mutableStateOf(0) }
+    DisposableEffect(context) {
+        val activity =
+            context as? androidx.activity.ComponentActivity
+        if (activity == null) {
+            onDispose {}
+        } else {
+            val observer =
+                androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event ==
+                        androidx.lifecycle.Lifecycle.Event.ON_RESUME
+                    ) {
+                        registryTick++
+                    }
+                }
+            activity.lifecycle.addObserver(observer)
+            onDispose {
+                activity.lifecycle.removeObserver(observer)
+            }
+        }
+    }
+    LaunchedEffect(installed.isNotEmpty(), registryTick) {
+        if (installed.isNotEmpty() &&
+            LoadedExtensions.all().isEmpty()
+        ) {
+            repeat(40) {
+                kotlinx.coroutines.delay(500)
+                if (LoadedExtensions.all().isNotEmpty()) {
+                    registryTick++
+                    return@LaunchedEffect
+                }
+            }
+        }
     }
     val healthStatuses by SourceHealth.statuses.collectAsState()
     // 1.22.9: start from the process catalogue cache so a
@@ -1076,7 +1125,11 @@ private fun SourcesScreenBody(
     // "install a source" must not show. All-disabled is its
     // own explanation, not "none installed". Before Room
     // first emits, neither shows (loading state below).
-    val loadedCount = LoadedExtensions.all().size
+    // Keyed on registryTick: resume / registry-filled
+    // re-reads this instead of trusting a stale 0.
+    val loadedCount = remember(registryTick, installed) {
+        LoadedExtensions.all().size
+    }
     val nothingInstalled = installed.isEmpty() && loadedCount == 0
     val allDisabled = installed.isNotEmpty() &&
         installed.none { it.enabled } &&
@@ -1192,6 +1245,10 @@ private fun SourcesScreenBody(
                     heightDp = 36
                 ) { manageFilter = ManageFilter.All }
             }
+            // No Ours pill at all in a public release build —
+            // the private built-ins are not in that APK
+            // (owner order 2026-12-18).
+            if (com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED) {
             item(key = "filter-ours") {
                 ManagePill(
                     "Ours",
@@ -1202,6 +1259,7 @@ private fun SourcesScreenBody(
                     manageFilter == ManageFilter.Our, isTv,
                     heightDp = 36
                 ) { manageFilter = ManageFilter.Our }
+            }
             }
             item(key = "filter-installed") {
                 ManagePill(

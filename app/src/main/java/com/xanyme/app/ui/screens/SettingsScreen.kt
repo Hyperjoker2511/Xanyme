@@ -229,6 +229,7 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "dns connection https cloudflare google adguard quad9 nextdns custom",
     "screen poster size",
     "poster size screen",
+    "app size text bigger smaller large",
     "theme accent colour color",
     "accent colour color theme",
     "amoled black oled theme",
@@ -440,12 +441,19 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         mutableStateOf(PlaybackSettings.preferredSubType(context))
     }
     // Player choice (external player): where episodes play —
-    // Xanyme's own player, another player app, or ask every
-    // time. PlayerCore reads this same key (ExternalPlayer)
-    // when an episode opens, on both faces; the TV hub keeps
-    // its own state over the same store, like default speed.
+    // our player, an external player app (the picked app is
+    // remembered and opens directly, never asked again), or
+    // ask every time. PlayerCore reads this same key
+    // (ExternalPlayer) when an episode opens, on both faces;
+    // the TV hub keeps its own state over the same store,
+    // like default speed.
     var playerChoice by remember {
         mutableStateOf(ExternalPlayer.mode(playerPrefs))
+    }
+    var rememberedPlayerLabel by remember {
+        mutableStateOf(
+            ExternalPlayer.rememberedPlayer(playerPrefs)?.label
+        )
     }
 
     // Entry focus: the TV hub owns it (hubGate inside
@@ -717,16 +725,33 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("player external mx vlc ask another app") && sectionVisible("playback")) item {
             SettingChoiceRow(
                 "Player",
-                "Where episodes play. Another player (like MX Player or VLC) is given the stream, subtitles and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there, and it may not report where you stopped. Downloads saved in pieces (HLS) always play in Xanyme.",
+                "Where episodes play. External player (like MX Player or VLC) is given the stream, your chosen subtitle and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there, and it may not report where you stopped. The external player you pick is remembered and opens directly next time; Ask every time shows the picker on every episode. Downloads saved in pieces (HLS) always play in Xanyme." +
+                    (rememberedPlayerLabel?.let {
+                        " Remembered player: $it."
+                    } ?: ""),
                 options = listOf(
-                    ExternalPlayer.MODE_INTERNAL to "Xanyme player",
-                    ExternalPlayer.MODE_EXTERNAL to "Another player",
+                    ExternalPlayer.MODE_INTERNAL to "Our player",
+                    ExternalPlayer.MODE_EXTERNAL to "External player",
                     ExternalPlayer.MODE_ASK to "Ask every time"
                 ),
                 selected = playerChoice
             ) {
                 playerChoice = it
                 ExternalPlayer.setMode(playerPrefs, it)
+            }
+        }
+        if (rememberedPlayerLabel != null &&
+            settingsMatches("player external forget remembered change") &&
+            sectionVisible("playback")
+        ) item {
+            SettingRow(
+                "Remembered player",
+                "${rememberedPlayerLabel} opens directly for External player. Tap to forget it — the next external play asks you to pick again.",
+                value = "Forget",
+                isTv = isTv
+            ) {
+                ExternalPlayer.forgetPlayer(playerPrefs)
+                rememberedPlayerLabel = null
             }
         }
         if (settingsMatches("autoplay next episode") && sectionVisible("playback")) item {
@@ -992,7 +1017,24 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
-        if (settingsMatches("screen poster size") && sectionVisible("appearance")) item { SettingGroup("Screen") }
+        if (settingsMatches("screen poster size app text bigger smaller") && sectionVisible("appearance")) item { SettingGroup("Screen") }
+        // App size (owner, 2026-12-18): system extra-large
+        // text must not make the app bigger — Xanyme stays
+        // Normal whatever the system text size says, and
+        // this row is the only size lever (root density
+        // override in MainActivity, both faces).
+        if (settingsMatches("app size text bigger smaller large") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "App size",
+                "How big everything in Xanyme is. The device text size does not change Xanyme — pick Large or Extra large here if you want it bigger.",
+                options = AppearanceStore.APP_SIZE_OPTIONS.map {
+                    it.toString() to AppearanceStore.appSizeLabel(it)
+                },
+                selected = AppearanceStore.appSizePercent.toString()
+            ) {
+                AppearanceStore.setAppSizePercent(context, it.toInt())
+            }
+        }
         // No phone "Screen edges" row: SafeMargins.margin() is a
         // fixed 20dp on phone, so the calibration changed
         // nothing here — a dead control. It stays on the TV
@@ -2915,6 +2957,11 @@ private fun TvSettingsHub(
     var tvPlayerChoice by remember {
         mutableStateOf(ExternalPlayer.mode(tvPlayerPrefs))
     }
+    var tvRememberedPlayerLabel by remember {
+        mutableStateOf(
+            ExternalPlayer.rememberedPlayer(tvPlayerPrefs)?.label
+        )
+    }
     var selfTestStatus by remember { mutableStateOf<String?>(null) }
     var updateAvailable by remember { mutableStateOf<String?>(null) }
     var updateChecked by remember { mutableStateOf(false) }
@@ -3450,8 +3497,14 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.PlayArrow,
                                         title = "Player",
-                                        subtitle = "Where episodes play. Another player (like MX Player or VLC) is given the stream, subtitles and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there. Downloads saved in pieces (HLS) always play in Xanyme.",
-                                        value = ExternalPlayer.label(tvPlayerChoice),
+                                        subtitle = "Where episodes play. External player (like MX Player or VLC) is given the stream, your chosen subtitle and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there. The external player you pick is remembered and opens directly next time; Ask every time shows the picker on every episode. Downloads saved in pieces (HLS) always play in Xanyme.",
+                                        value = ExternalPlayer.label(tvPlayerChoice) +
+                                            if (tvPlayerChoice == ExternalPlayer.MODE_EXTERNAL) {
+                                                tvRememberedPlayerLabel
+                                                    ?.let { " · $it" } ?: ""
+                                            } else {
+                                                ""
+                                            },
                                         modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
                                     if (state.isFocused) focusReporter?.invoke(pageGate)
                                 }
@@ -3460,8 +3513,8 @@ private fun TvSettingsHub(
                                             TvPickerRequest(
                                                 title = "Player",
                                                 options = listOf(
-                                                    ExternalPlayer.MODE_INTERNAL to "Xanyme player",
-                                                    ExternalPlayer.MODE_EXTERNAL to "Another player",
+                                                    ExternalPlayer.MODE_INTERNAL to "Our player",
+                                                    ExternalPlayer.MODE_EXTERNAL to "External player",
                                                     ExternalPlayer.MODE_ASK to "Ask every time"
                                                 ),
                                                 current = tvPlayerChoice,
@@ -3471,6 +3524,19 @@ private fun TvSettingsHub(
                                                 }
                                             )
                                         )
+                                    }
+                                    if (tvRememberedPlayerLabel != null) {
+                                        TvSettingDivider()
+                                        TvSettingRow(
+                                            icon = Icons.Filled.PlayArrow,
+                                            title = "Remembered player",
+                                            subtitle = "${tvRememberedPlayerLabel} opens directly for External player. Select to forget it — the next external play asks you to pick again.",
+                                            value = "Forget",
+                                            showChevron = false
+                                        ) {
+                                            ExternalPlayer.forgetPlayer(tvPlayerPrefs)
+                                            tvRememberedPlayerLabel = null
+                                        }
                                     }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
@@ -3763,6 +3829,26 @@ private fun TvSettingsHub(
                                                 onPick = { value ->
                                                     posterSizeValue = value
                                                     PosterSizeSetting.select(context, value)
+                                                }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "App size",
+                                        subtitle = "How big everything in Xanyme is. The device text size does not change Xanyme — pick Large or Extra large here if you want it bigger.",
+                                        value = AppearanceStore.appSizeLabel()
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "App size",
+                                                options = AppearanceStore.APP_SIZE_OPTIONS.map { value ->
+                                                    value.toString() to AppearanceStore.appSizeLabel(value)
+                                                },
+                                                current = AppearanceStore.appSizePercent.toString(),
+                                                onPick = { value ->
+                                                    AppearanceStore.setAppSizePercent(context, value.toInt())
                                                 }
                                             )
                                         )

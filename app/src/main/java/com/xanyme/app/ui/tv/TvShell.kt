@@ -249,7 +249,17 @@ fun TvShell(
         // overflowed the right edge on any window narrower
         // than 16:9 (design widths assumed 960 at 540 tall).
         // At 960x540 and 1280x720 this is unchanged.
-        val scale = minOf(maxHeight.value / 540f, maxWidth.value / 960f)
+        // App size (2026-12-18): MainActivity's root density
+        // override scales density by the in-app App size and
+        // pins fontScale to 1, which shrinks this box's dp
+        // measure by the same factor — du/su would cancel
+        // out and TV would ignore the setting. Multiplying
+        // the design scale by the App size restores exactly
+        // one application: du lengths and su text both grow
+        // by the picked factor, system text size never
+        // enters. Normal (1.0) is byte-identical to before.
+        val scale = minOf(maxHeight.value / 540f, maxWidth.value / 960f) *
+            com.xanyme.app.ui.theme.AppearanceStore.appScale
         // The real window (1.16.0 contract): dp from this box,
         // density from LocalDensity, physical px from the window
         // metrics — WindowManager.currentWindowMetrics on

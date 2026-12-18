@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1476,6 +1477,29 @@ fun DetailsScreen(
         // the SELECTED tab's body; it never selects the
         // focused-but-unselected tab (OK does that).
         fun handleTabDown(i: Int): Boolean = false
+        // Overview synopsis is plain text (owner
+        // 2026-12-18): never focusable/selectable. Down/Up
+        // from the last focusable above it (genre chips, or
+        // the tabs when there are no genres) scrolls the
+        // page instead; focus stays on buttons/tabs/
+        // episodes only. At the scroll ends the key is NOT
+        // consumed, so ordinary focus travel resumes.
+        fun overviewScroll(down: Boolean): Boolean {
+            if (tab != 0) return false
+            val can = if (down) {
+                tvListState.canScrollForward
+            } else {
+                tvListState.canScrollBackward
+            }
+            if (!can) return false
+            val stepPx = with(tvDensity) { du(170f).toPx() }
+            scope.launch {
+                tvListState.animateScrollBy(
+                    if (down) stepPx else -stepPx
+                )
+            }
+            return true
+        }
         // The pick write path (the same one the phone Sources
         // tab performs): the in-memory choice and the stored
         // per-anime pick move together.
@@ -1638,7 +1662,7 @@ fun DetailsScreen(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.62f),
+                            0f to TvColors.Bg.copy(alpha = 0.42f),
                             0.38f to TvColors.Bg.copy(alpha = 0.78f),
                             0.62f to TvColors.Bg,
                             1f to TvColors.Bg
@@ -1650,9 +1674,9 @@ fun DetailsScreen(
                 modifier = Modifier.fillMaxSize().background(
                     Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.94f),
+                            0f to TvColors.Bg.copy(alpha = 0.86f),
                             0.5f to TvColors.Bg.copy(alpha = 0.72f),
-                            1f to TvColors.Bg.copy(alpha = 0.45f)
+                            1f to TvColors.Bg.copy(alpha = 0.28f)
                         )
                     )
                 )
@@ -1719,14 +1743,14 @@ fun DetailsScreen(
                 item(key = "tv-details-header") {
                 Column(modifier = Modifier.fillMaxWidth()) {
                         // ---- Header (full, at body top) ----
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(24f))) {
-                            Column(modifier = Modifier.width(du(144f))) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(28f))) {
+                            Column(modifier = Modifier.width(du(190f))) {
                                 DetailsPoster(
                                     media = m,
-                                    widthPx = 288,
-                                    heightPx = 432,
+                                    widthPx = 380,
+                                    heightPx = 570,
                                     modifier = Modifier
-                                        .size(du(144f), du(216f))
+                                        .size(du(190f), du(285f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Surface2)
                                         .border(
@@ -1819,11 +1843,9 @@ fun DetailsScreen(
                                 Text(
                                     m.titleText(),
                                     color = TvColors.Text,
-                                    fontSize = su(32f),
-                                    lineHeight = su(37f),
+                                    fontSize = su(36f),
+                                    lineHeight = su(41f),
                                     fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth().padding(top = du(8f))
                                 )
                                 m.title?.romaji?.takeIf { it.isNotBlank() && it != m.titleText() }?.let { romaji ->
@@ -1836,10 +1858,29 @@ fun DetailsScreen(
                                         modifier = Modifier.padding(top = du(2f))
                                     )
                                 }
-                                // Synopsis lives in the
-                                // Overview tab only (1.22.21:
-                                // it was duplicated here in
-                                // the header AND in Overview).
+                                // Story in the header right
+                                // (owner 2026-12-18, README
+                                // proportions): plain text,
+                                // never focusable/selectable;
+                                // the full text lives in
+                                // Overview below.
+                                cleanSynopsis?.takeIf {
+                                    it.isNotBlank()
+                                }?.let { story ->
+                                    Text(
+                                        story,
+                                        color = TvColors.Text
+                                            .copy(alpha = 0.88f),
+                                        fontSize = su(14f),
+                                        lineHeight = su(20f),
+                                        maxLines = 5,
+                                        overflow =
+                                            TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.92f)
+                                            .padding(top = du(8f))
+                                    )
+                                }
                                 // Stats card: five stats, hairline
                                 // dividers, one glass surface.
                                 val statCells = listOf(
@@ -1858,8 +1899,7 @@ fun DetailsScreen(
                                 )
                                 Row(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = du(10f))
+                                        .padding(top = du(12f))
                                         .clip(RoundedCornerShape(du(16f)))
                                         .background(TvColors.Text.copy(alpha = 0.07f))
                                         .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(16f)))
@@ -1877,8 +1917,7 @@ fun DetailsScreen(
                                         }
                                         Column(
                                             modifier = Modifier
-                                                .weight(1f)
-                                                .padding(horizontal = du(10f))
+                                                .padding(horizontal = du(14f))
                                         ) {
                                             Text(
                                                 label.uppercase(),
@@ -1968,14 +2007,14 @@ fun DetailsScreen(
                             // resume-aware logic (detailsPlayLabel).
                             Row(
                                 modifier = Modifier
-                                    .weight(1.6f)
-                                    .height(du(40f))
+                                    .height(du(44f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
                                         RoundedCornerShape(percent = 50),
                                         focusedBorder = AccentStore.onColor,
-                                        focusedFill = Color.Transparent
+                                        focusedFill = Color.Transparent,
+                                        focusedScale = 1.03f
                                     )
                                     .focusGate(tvPlayGate)
                                     .clickable { playEpisode(nextEp) }
@@ -2007,11 +2046,10 @@ fun DetailsScreen(
                             if (trailerId != null) {
                                 Row(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .height(du(40f))
+                                        .height(du(44f))
                                         .clip(RoundedCornerShape(percent = 50))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
-                                        .tvBoxFocus(RoundedCornerShape(percent = 50))
+                                        .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
                                         .clickable { trailerOpen = true }
                                         .padding(horizontal = du(16f)),
                                     horizontalArrangement = Arrangement.Center,
@@ -2041,8 +2079,7 @@ fun DetailsScreen(
                             // why in plain words.
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(du(40f))
+                                    .height(du(44f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
@@ -2099,11 +2136,10 @@ fun DetailsScreen(
                             // setLibraryStatus).
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(du(40f))
+                                    .height(du(44f))
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
-                                    .tvBoxFocus(RoundedCornerShape(percent = 50))
+                                    .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
                                     .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
                                     .padding(horizontal = du(16f)),
@@ -2127,7 +2163,24 @@ fun DetailsScreen(
                     // ---- Tabs (OK/tap selects; focus only
                     // highlights — 1.22.21 owner rule) ----
                     Column(
-                        modifier = Modifier.onFocusChanged { state ->
+                        modifier = Modifier
+                            .onPreviewKeyEvent { event ->
+                                if (event.type ==
+                                    KeyEventType.KeyDown &&
+                                    m.genres.isNullOrEmpty()
+                                ) {
+                                    when (event.key) {
+                                        Key.DirectionDown ->
+                                            overviewScroll(true)
+                                        Key.DirectionUp ->
+                                            overviewScroll(false)
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                            .onFocusChanged { state ->
                             // Focus left the tab row (Down into
                             // the body, Up to actions) before
                             // the debounce settled: cancel the
@@ -2142,22 +2195,22 @@ fun DetailsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(du(8f))
                         ) {
-                            TvDetailsTab("Overview", tab == 0, Modifier.weight(1f), onImmediateSelect = { selectTab(0, immediate = true) }, onDownKey = { handleTabDown(0) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 0 else if (tvTabFocusedIndex[0] == 0) tvTabFocusedIndex[0] = -1 }) { selectTab(0) }
+                            TvDetailsTab("Overview", tab == 0, Modifier, onImmediateSelect = { selectTab(0, immediate = true) }, onDownKey = { handleTabDown(0) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 0 else if (tvTabFocusedIndex[0] == 0) tvTabFocusedIndex[0] = -1 }) { selectTab(0) }
                             TvDetailsTab(
                                 if (anchoredEps.isNotEmpty()) {
                                     "Episodes ${anchoredEps.size}"
                                 } else {
                                     "Episodes"
                                 },
-                                tab == 1, Modifier.weight(1f),
+                                tab == 1, Modifier,
                                 onImmediateSelect = { selectTab(1, immediate = true) }, onDownKey = { handleTabDown(1) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 1 else if (tvTabFocusedIndex[0] == 1) tvTabFocusedIndex[0] = -1 }
                             ) { selectTab(1) }
-                            TvDetailsTab("Sources", tab == 2, Modifier.weight(1f), onImmediateSelect = { selectTab(2, immediate = true) }, onDownKey = { handleTabDown(2) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 2 else if (tvTabFocusedIndex[0] == 2) tvTabFocusedIndex[0] = -1 }) { selectTab(2) }
+                            TvDetailsTab("Sources", tab == 2, Modifier, onImmediateSelect = { selectTab(2, immediate = true) }, onDownKey = { handleTabDown(2) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 2 else if (tvTabFocusedIndex[0] == 2) tvTabFocusedIndex[0] = -1 }) { selectTab(2) }
                             if (hasRelated) {
-                                TvDetailsTab("Related", tab == 3, Modifier.weight(1f), onImmediateSelect = { selectTab(3, immediate = true) }, onDownKey = { handleTabDown(3) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 3 else if (tvTabFocusedIndex[0] == 3) tvTabFocusedIndex[0] = -1 }) { selectTab(3) }
+                                TvDetailsTab("Related", tab == 3, Modifier, onImmediateSelect = { selectTab(3, immediate = true) }, onDownKey = { handleTabDown(3) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 3 else if (tvTabFocusedIndex[0] == 3) tvTabFocusedIndex[0] = -1 }) { selectTab(3) }
                             }
                             if (recommendationList.isNotEmpty()) {
-                                TvDetailsTab("Recommendations", tab == 4, Modifier.weight(1.45f), onImmediateSelect = { selectTab(4, immediate = true) }, onDownKey = { handleTabDown(4) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 4 else if (tvTabFocusedIndex[0] == 4) tvTabFocusedIndex[0] = -1 }) { selectTab(4) }
+                                TvDetailsTab("Recommendations", tab == 4, Modifier, onImmediateSelect = { selectTab(4, immediate = true) }, onDownKey = { handleTabDown(4) }, onFocusedChanged = { f -> if (f) tvTabFocusedIndex[0] = 4 else if (tvTabFocusedIndex[0] == 4) tvTabFocusedIndex[0] = -1 }) { selectTab(4) }
                             }
                         }
                         Box(
@@ -2181,7 +2234,28 @@ fun DetailsScreen(
                                     LocalBringIntoViewSpec provides platformBringIntoViewSpec
                                 ) {
                                 LazyRow(
-                                    modifier = Modifier.padding(top = du(6f)),
+                                    modifier = Modifier
+                                        .padding(top = du(6f))
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.type ==
+                                                KeyEventType.KeyDown
+                                            ) {
+                                                when (event.key) {
+                                                    Key.DirectionDown ->
+                                                        overviewScroll(true)
+                                                    Key.DirectionUp ->
+                                                        overviewScroll(false)
+                                                    else -> false
+                                                }
+                                            } else {
+                                                false
+                                            }
+                                        },
+                                    contentPadding =
+                                        androidx.compose.foundation
+                                            .layout.PaddingValues(
+                                                end = du(24f)
+                                            ),
                                     horizontalArrangement = Arrangement.spacedBy(du(6f))
                                 ) {
                                     itemsIndexed(
@@ -2255,10 +2329,11 @@ fun DetailsScreen(
                             }
                         }
                     }
-                    // Synopsis in focusable chunks (see
-                    // tvSynopsisChunks): Down from tabs/genres
-                    // lands on chunk 1 and walks to the last
-                    // line; normal scroll, poster untouched.
+                    // Synopsis plain text (owner
+                    // 2026-12-18): NOT focusable, NOT
+                    // selectable — Down from tabs/genres
+                    // scrolls the page (overviewScroll);
+                    // focus only on buttons/tabs/episodes.
                     item(key = "tv-overview-synopsis-label-$mediaId") {
                         TvDetailsSectionLabel("Synopsis")
                     }
@@ -2268,31 +2343,15 @@ fun DetailsScreen(
                             "tv-overview-synopsis-$mediaId-$index"
                         }
                     ) { _, chunk ->
-                        Box(
-                            modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(du(10f)))
-                                // Opaque chunk (ghosting fix):
-                                // scrolling synopsis text never
-                                // prints over the page beneath.
-                                .background(TvColors.Bg)
-                                .tvBoxFocus(
-                                    RoundedCornerShape(du(10f)),
-                                    focusedScale = 1f
-                                )
-                                .focusable()
-                                .padding(
-                                    horizontal = du(8f),
-                                    vertical = du(4f)
-                                )
-                        ) {
-                            Text(
-                                chunk,
-                                color = TvColors.Text.copy(alpha = 0.90f),
-                                fontSize = su(14f),
-                                lineHeight = su(20f),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
+                        Text(
+                            chunk,
+                            color = TvColors.Text.copy(alpha = 0.90f),
+                            fontSize = su(14f),
+                            lineHeight = su(20f),
+                            modifier = Modifier
+                                .fillMaxWidth(0.92f)
+                                .padding(vertical = du(4f))
+                        )
                     }
                     // Recommendations live in their own
                     // tab only (1.22.21: they were duplicated
@@ -3367,14 +3426,14 @@ fun DetailsScreen(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
-                            .alpha(0.45f)
+                            .alpha(0.80f)
                     )
                     Box(
                         modifier = Modifier.fillMaxSize().background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0f to Color.Black.copy(alpha = 0.35f),
-                                    0.55f to Color.Black.copy(alpha = 0.15f),
+                                    0f to Color.Black.copy(alpha = 0.20f),
+                                    0.55f to Color.Black.copy(alpha = 0.05f),
                                     1f to com.xanyme.app.ui.components.Pack.Bg
                                 )
                             )
@@ -6420,7 +6479,9 @@ private fun TvDetailsTab(
     var consumedDown by remember { mutableStateOf(false) }
     val bg by animateColorAsState(
         targetValue = when {
-            focused -> AccentStore.current.color
+            // Focus is a ring + soft wash, never a solid
+            // white/accent blow-out pill (owner 2026-12-18).
+            focused -> AccentStore.current.color.copy(alpha = 0.20f)
             selected -> AccentStore.current.color.copy(alpha = 0.22f)
             else -> Color.Transparent
         },
@@ -6442,7 +6503,12 @@ private fun TvDetailsTab(
             // full white pill. 1.22.18: colour springs between
             // states instead of snapping.
             .background(bg)
-            .tvPillFocus()
+            .tvBoxFocus(
+                RoundedCornerShape(percent = 50),
+                focusedFill = AccentStore.current.color
+                    .copy(alpha = 0.10f),
+                focusedScale = 1.03f
+            )
             .onFocusChanged { state ->
                 // 1.22.21 (owner): focus only HIGHLIGHTS the
                 // tab — the page changes on OK/tap only,
@@ -6465,14 +6531,12 @@ private fun TvDetailsTab(
                 }
             }
             .clickable { (onImmediateSelect ?: onSelect)() }
-            .padding(horizontal = du(6f), vertical = du(10f)),
+            .padding(horizontal = du(18f), vertical = du(10f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
-            color = if (focused) {
-                AccentStore.onColor
-            } else if (selected) {
+            color = if (focused || selected) {
                 TvColors.Text
             } else {
                 TvColors.Secondary

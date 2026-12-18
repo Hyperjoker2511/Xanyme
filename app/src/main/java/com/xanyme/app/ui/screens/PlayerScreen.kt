@@ -2868,6 +2868,129 @@ internal data class TrackOption(
     val key: String = label
 )
 
+/**
+ * One HLS master variant of the PLAYING stream, for the
+ * Quality panel's Resolution rows (owner, 2026-12-18:
+ * AnimeTadka/ToonPlay showed no quality selection while
+ * WatchAnimeWorld showed 720/480 — WAW's extension returns
+ * one Video per resolution, Tadka/ToonPlay return ONE
+ * Video whose master playlist carries the variants inside,
+ * and the host never surfaced them).
+ *
+ * The variants come from Media3's own track list for the
+ * stream already playing — zero extra network, no master
+ * fetch for servers not playing (serial/lazy extraction
+ * and the no-background-hammering rule stand). Picking a
+ * row pins that variant with a TrackSelectionOverride;
+ * Auto clears the override and adaptive selection picks
+ * the best for the connection (the default).
+ */
+internal data class VideoVariantOption(
+    val label: String,
+    val detail: String,
+    /** Format height, 0 when the master stated none. */
+    val height: Int,
+    val bitrate: Int,
+    val group: Tracks.Group?,
+    val trackIndex: Int,
+    /** The viewer's manual pick (not Auto). */
+    val selected: Boolean,
+    /** The variant actually playing right now. */
+    val playingNow: Boolean,
+    val key: String
+)
+
+/** "1080p", or the bitrate when the master hid the size. */
+internal fun variantLabel(height: Int, bitrate: Int): String =
+    when {
+        height > 0 -> "${height}p"
+        bitrate > 0 -> "%.1f Mbps".format(bitrate / 1_000_000.0)
+        else -> "Quality"
+    }
+
+/**
+ * The height a remembered manual pick lands on in a new
+ * stream: exact, else the highest below it (a data-saving
+ * 480 pick never jumps UP to 1080), else the lowest there
+ * is. Null when nothing is known. Pure, contract-tested.
+ */
+internal fun nearestVariantHeight(
+    heights: List<Int>,
+    wanted: Int
+): Int? {
+    val known = heights.filter { it > 0 }.distinct().sorted()
+    if (known.isEmpty() || wanted <= 0) return null
+    return known.lastOrNull { it <= wanted } ?: known.first()
+}
+
+/**
+ * Variant rows for [tracks]: supported video tracks,
+ * deduped by height (highest bitrate wins; the playing
+ * track wins a tie), best first. A single-variant master
+ * (or a direct file) yields one row — the panel then says
+ * plainly Auto / only quality instead of inventing rows.
+ */
+internal fun videoVariantOptions(
+    tracks: Tracks?,
+    manualHeight: Int
+): List<VideoVariantOption> {
+    val facts = tracks?.groups
+        ?.filter { it.type == C.TRACK_TYPE_VIDEO }
+        ?.flatMap { g ->
+            (0 until g.length)
+                .filter { g.isTrackSupported(it) }
+                .map { i ->
+                    Triple(g, i, g.getTrackFormat(i))
+                }
+        } ?: return emptyList()
+    val byHeight = facts.groupBy { (_, _, format) ->
+        if (format.height > 0) {
+            "h:${format.height}"
+        } else {
+            "b:${format.bitrate}"
+        }
+    }.values.map { dupes ->
+        dupes.sortedWith(
+            compareByDescending<Triple<Tracks.Group, Int, Format>> {
+                it.third.bitrate
+            }.thenByDescending { (g, i, _) ->
+                g.isTrackSelected(i)
+            }
+        ).first()
+    }
+    val manualLanded = nearestVariantHeight(
+        byHeight.map { it.third.height }, manualHeight
+    )
+    return byHeight.map { (g, i, format) ->
+        val height = format.height.coerceAtLeast(0)
+        val bitrate = format.bitrate.coerceAtLeast(0)
+        val playingNow = g.isTrackSelected(i)
+        val parts = mutableListOf<String>()
+        if (format.width > 0 && height > 0) {
+            parts += "${format.width}×$height"
+        }
+        if (bitrate > 0) {
+            parts += "%.1f Mbps".format(bitrate / 1_000_000.0)
+        }
+        if (playingNow) parts += "Playing now"
+        VideoVariantOption(
+            label = variantLabel(height, bitrate),
+            detail = parts.joinToString(" · "),
+            height = height,
+            bitrate = bitrate,
+            group = g,
+            trackIndex = i,
+            selected = manualHeight > 0 &&
+                height == manualLanded,
+            playingNow = playingNow,
+            key = "qv:$height:$bitrate"
+        )
+    }.sortedWith(
+        compareByDescending<VideoVariantOption> { it.height }
+            .thenByDescending { it.bitrate }
+    )
+}
+
 /** Dedupe ONLY exact same-track identity (same format id +
  *  language/label/codec/shape). Same-label DISTINCT tracks
  *  stay selectable, disambiguated "English", "English (2)".
@@ -4709,6 +4832,24 @@ private fun PlayerCore(
     // panel's "Open in external player" row stays available
     // either way.
     val playerChoice = remember { ExternalPlayer.mode(prefs) }
+    // Resolution variant pick (Quality panel): 0 = Auto
+    // (adaptive best, the default), else the manual height
+    // (1080/720/480…), remembered across episodes/servers
+    // and landed on the nearest height a new master offers
+    // (nearestVariantHeight). Applied as a video
+    // TrackSelectionOverride; prepare() clears the override
+    // so it can never pin a dead group from the old stream,
+    // and the effect beside the options re-applies it once
+    // per link when the new track list lands.
+    var variantManualHeight by remember {
+        mutableStateOf(
+            prefs.getInt("player_variant_height", 0)
+                .coerceAtLeast(0)
+        )
+    }
+    var appliedVariantLinkKey by remember {
+        mutableStateOf<String?>(null)
+    }
     // Saveable: if the process dies while the other player
     // is in front (a real risk on a 2 GB TV box), the return
     // must still land — and Stage 2 must not launch the
@@ -4768,6 +4909,33 @@ private fun PlayerCore(
     // it asks via this tick and an effect beside those
     // functions performs the restore.
     var externalPickerCancelTick by remember { mutableStateOf(0) }
+    // Remembered-player road (owner, 2026-12-18): External
+    // player opens the remembered app DIRECTLY (both faces);
+    // the picker shows only when nothing is remembered,
+    // Ask-every-time picked "Another player", the panel row
+    // asks to choose, or a quick bounce offered another
+    // road. The launched package/activity/road ride beside
+    // the handoff for the bounce check + Diagnostics
+    // (never a URL or token).
+    var externalLaunchedPackage by remember {
+        mutableStateOf<String?>(null)
+    }
+    var externalLaunchedLabel by remember {
+        mutableStateOf<String?>(null)
+    }
+    var externalLaunchedActivity by remember {
+        mutableStateOf<String?>(null)
+    }
+    var externalLaunchedRoad by remember {
+        mutableStateOf("")
+    }
+    var externalBounceOpen by remember { mutableStateOf(false) }
+    var externalBounceResumeMs by remember {
+        mutableLongStateOf(0L)
+    }
+    // Whether the open picker may show "Other apps" detail
+    // (HLS stream: stock/gallery players may not play it).
+    var externalPickerIsHls by remember { mutableStateOf(false) }
     // Buffered-ahead position for the seek bar's middle segment
     // (1.15.0, C-B8): the ticker keeps it beside positionMs.
     var bufferedMs by remember { mutableLongStateOf(0L) }
@@ -5611,6 +5779,11 @@ private fun PlayerCore(
             controlsVisible = true
             return
         }
+        if (externalBounceOpen) {
+            externalBounceOpen = false
+            controlsVisible = true
+            return
+        }
         if (externalMessage != null) {
             externalMessage = null
             controlsVisible = true
@@ -6117,7 +6290,14 @@ private fun PlayerCore(
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                // Resolution variant override likewise: it
+                // names the OLD stream's track group. The
+                // remembered height re-applies on the new
+                // stream's own variants (effect by the
+                // options); Auto needs nothing.
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                 .build()
+        appliedVariantLinkKey = null
         // 1.22.6: start position rides setMediaSource atomically.
         // The old prepare()+seekTo() pair could land the seek
         // before the item was ready on a fresh source/quality/
@@ -7860,6 +8040,25 @@ private fun PlayerCore(
     }
 
     /**
+     * External-handoff Diagnostics (owner research round):
+     * road (proxy/direct/local), player package/activity
+     * and status — NEVER a stream/proxy URL or token, so a
+     * Diagnostics screenshot leaks nothing.
+     */
+    fun recordExternalDiag(summary: String, detail: String) {
+        scope.launch {
+            com.xanyme.app.data.Diagnostics.record(
+                db,
+                activeSourceName ?: "External player",
+                "",
+                "External player",
+                summary,
+                detail
+            )
+        }
+    }
+
+    /**
      * The other player came back. A reported place is saved
      * through persist() (92%+ marks watched, exactly like
      * watching here) and the internal player is parked
@@ -7919,6 +8118,22 @@ private fun PlayerCore(
         val elapsedMs = android.os.SystemClock.elapsedRealtime() -
             externalLaunchedAtMs
         val returned = ExternalPlayer.parseReturned(data)
+        recordExternalDiag(
+            "External return: " + when {
+                returned?.completed == true -> "finished"
+                (returned?.positionMs ?: 0L) > 0L ->
+                    "place reported"
+                elapsedMs < 5_000L -> "quick bounce"
+                returned != null -> "start reported"
+                else -> "no report"
+            },
+            "road=${externalLaunchedRoad.ifBlank { "?" }} " +
+                "player=${externalLaunchedPackage ?: "?"} " +
+                "activity=${externalLaunchedActivity ?: "?"} " +
+                "elapsedMs=$elapsedMs " +
+                "positionMs=${returned?.positionMs ?: -1} " +
+                "completed=${returned?.completed == true}"
+        )
         val headerNote = if (externalDroppedHeaders) {
             " Sign-in headers weren't shared with the other " +
                 "player, so some streams may refuse there."
@@ -7955,6 +8170,31 @@ private fun PlayerCore(
                         "at ${ExternalPlayer.clock(pos)} is saved. " +
                         "Press play to continue here.$headerNote"
                 }
+            }
+            elapsedMs < 5_000L -> {
+                // Quick bounce (owner TV verdict: VLC opens,
+                // returns ~2 s, no picture): the other player
+                // did not play. Plain fallback offer — play
+                // here, or pick another player — instead of a
+                // dead note. A remembered player that bounces
+                // is forgotten, so External mode cannot loop
+                // into the same broken app every episode; the
+                // pick from "Choose another player" becomes
+                // the new remembered player.
+                if (externalStoppedInternal) {
+                    parkInternalAt(positionMs.coerceAtLeast(0L))
+                }
+                val remembered =
+                    ExternalPlayer.rememberedPlayer(prefs)
+                if (remembered != null &&
+                    remembered.packageName ==
+                    externalLaunchedPackage
+                ) {
+                    ExternalPlayer.forgetPlayer(prefs)
+                }
+                externalBounceResumeMs =
+                    positionMs.coerceAtLeast(0L)
+                externalBounceOpen = true
             }
             returned != null -> {
                 // The other player reported the start (or a
@@ -8035,12 +8275,37 @@ private fun PlayerCore(
         droppedHeaders: Boolean,
         resumeMs: Long,
         playsInternal: Boolean,
-        implicitFallback: android.content.Intent?
+        implicitFallback: android.content.Intent?,
+        choice: ExternalPlayer.PlayerChoice? = null,
+        localFile: Boolean = false
     ) {
         externalDroppedHeaders = droppedHeaders
         externalLaunchedAtMs =
             android.os.SystemClock.elapsedRealtime()
         externalAwaitingReturn = true
+        externalLaunchedPackage = choice?.packageName
+            ?: intent.component?.packageName
+        externalLaunchedLabel = choice?.label
+        externalLaunchedActivity = choice?.activityName
+            ?: intent.component?.className
+        externalLaunchedRoad = when {
+            localFile -> "local"
+            proxied -> "proxy"
+            else -> "direct"
+        }
+        recordExternalDiag(
+            "External launch: ${externalLaunchedRoad}",
+            "road=$externalLaunchedRoad " +
+                "player=${externalLaunchedPackage ?: "?"} " +
+                "activity=${externalLaunchedActivity ?: "?"} " +
+                "type=${intent.type ?: "?"} " +
+                "resumeMs=$resumeMs"
+        )
+        // Foreground guard BEFORE the other player opens,
+        // while Xanyme is still foreground (Android 12+
+        // FGS-start rule + the 2 GB box's low-memory
+        // killer): a proxied stream's only copy lives in
+        // this process.
         if (proxied) {
             ExternalPlayer.startStreamProxyGuard(context)
         }
@@ -8098,17 +8363,34 @@ private fun PlayerCore(
      * dialog): the resume place is the saved position the
      * internal player was about to start from. The panel
      * row passes false and hands over the live play head.
+     * [forcePicker] is the quick-bounce "choose another
+     * player" road; [resumeOverrideMs] pins its place.
+     *
+     * Which player opens (owner, 2026-12-18):
+     *  - External player mode: the REMEMBERED player opens
+     *    directly, both faces, never asked again. The
+     *    picker shows only when nothing is remembered yet
+     *    (or it is gone / cannot take this stream), and
+     *    that pick becomes the remembered player.
+     *  - Ask every time: the picker shows on every play.
+     *  - Panel row with Our player mode: remembered opens
+     *    directly; nothing remembered picks once.
+     * One handler only opens directly and is remembered.
      * A blocked handoff (HLS download, non-http link, no
      * player app) shows a plain message and plays here
      * instead of leaving a dead paused screen.
      */
-    fun launchExternalPlayer(fromStart: Boolean) {
+    fun launchExternalPlayer(
+        fromStart: Boolean,
+        forcePicker: Boolean = false,
+        resumeOverrideMs: Long? = null
+    ) {
         if (externalPreparing || externalPickerChoices != null) {
             return
         }
         val link = videos.getOrNull(currentIndex)
         val wasPlaying = exoPlayer.playWhenReady
-        val resumeMs = if (fromStart) {
+        val resumeMs = resumeOverrideMs ?: if (fromStart) {
             maxOf(pendingSeekMs, startAtMs ?: 0L)
         } else {
             exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -8155,7 +8437,8 @@ private fun PlayerCore(
         // The ranked link already honours the show's intent.
         // Off means NO subtitle files ride the handoff (the
         // other player must not re-enable them); otherwise
-        // the intent/per-show language is the enabled one.
+        // the chosen language's one file rides (chosen-only,
+        // ExternalPlayer).
         val externalLink = if (subPref == "off" ||
             subtitleIntentOff()
         ) {
@@ -8171,17 +8454,25 @@ private fun PlayerCore(
                 playbackIntent?.subtitleLang ?: prefSubLang
             else -> prefSubLang
         }
+        // TV HLS pass-through: proxy even a header-less HLS
+        // stream on TV (VLC has no headers extra, the stock
+        // Video player cannot play HLS, preflight proves
+        // master -> variant -> segment before launch).
+        val forceProxy = isTv && !localMode &&
+            ExternalPlayer.isHlsStream(externalLink)
         // STOP the internal player before anything else
         // (row 184): pause alone kept it buffering and
         // holding the decoder behind VLC — the lag while
-        // the other player played. The return/blocked
-        // roads re-prepare the link at the place.
+        // the other player played, and the low-end rule:
+        // no decoder/buffer held while the other player
+        // works. The return/blocked roads re-prepare.
         positionMs = resumeMs
         exoPlayer.stop()
         externalStoppedInternal = true
         settingsOpen = false
         controlsVisible = true
-        if (!localMode && (externalLink.subtitleUrls.isNotEmpty() ||
+        if (!localMode && (forceProxy ||
+                externalLink.subtitleUrls.isNotEmpty() ||
                 com.xanyme.app.data.ExternalStreamProxy
                     .needsProxy(externalLink))
         ) {
@@ -8197,12 +8488,13 @@ private fun PlayerCore(
                         resumeMs, externalSubLang
                     )
                 } else {
-                    // Downloads + grants the subtitle files
-                    // locally: VLC cannot fetch remote
+                    // Downloads + grants the chosen subtitle
+                    // file locally: VLC cannot fetch remote
                     // subtitle URLs (row 184).
                     ExternalPlayer.prepareStreamIntent(
                         context, externalLink, displayTitle,
-                        resumeMs, externalSubLang
+                        resumeMs, externalSubLang,
+                        forceProxy = forceProxy
                     )
                 }
             } catch (e: CancellationException) {
@@ -8228,19 +8520,24 @@ private fun PlayerCore(
                 is ExternalPlayer.Launch.Blocked ->
                     blocked(launch.message)
                 is ExternalPlayer.Launch.Ready -> {
-                    // Row 192 (TV): union every handler of
-                    // every MIME rung. On TV the viewer picks
-                    // from Xanyme's own D-pad picker and the
-                    // pick launches explicitly — no system
-                    // chooser (unreliable D-pad surface on TV
-                    // boxes), no silent broken default, and
-                    // VLC cannot be hidden behind a lone
-                    // exact-type handler. One TV player opens
-                    // directly. Phone keeps its road: set
-                    // default honoured, else system chooser.
+                    // Union every handler of every MIME rung
+                    // (row 192), known players first, other
+                    // apps after. The pick launches by
+                    // explicit component on BOTH faces — no
+                    // system chooser (unreliable D-pad surface
+                    // on TV, and its pick could never be
+                    // remembered on phone), no silent broken
+                    // default, VLC never hidden behind a lone
+                    // exact-type handler.
                     val choices = ExternalPlayer
                         .playerChoices(context, launch.intent)
                     val playsInternal = fromStart || wasPlaying
+                    val remembered = ExternalPlayer
+                        .rememberedChoice(prefs, choices)
+                    val mustPick = forcePicker ||
+                        playerChoice ==
+                        ExternalPlayer.MODE_ASK ||
+                        (remembered == null && choices.size > 1)
                     when {
                         choices.isEmpty() -> blocked(
                             "No other video player app on this " +
@@ -8248,7 +8545,7 @@ private fun PlayerCore(
                                 "Install one like VLC or MX " +
                                 "Player, or watch here in Xanyme."
                         )
-                        isTv && choices.size > 1 -> {
+                        mustPick -> {
                             externalPendingProxied = launch.proxied
                             externalPendingDropped =
                                 launch.droppedSensitiveHeaders
@@ -8257,48 +8554,36 @@ private fun PlayerCore(
                                 playsInternal
                             externalPendingImplicit = ExternalPlayer
                                 .launchableIntent(
-                                    context, launch.intent, true
+                                    context, launch.intent, isTv
                                 )
+                            externalPickerIsHls = !localMode &&
+                                ExternalPlayer
+                                    .isHlsStream(externalLink)
                             playerNote = null
                             externalPickerChoices = choices
                         }
-                        isTv -> performExternalLaunch(
-                            intent = choices.first().intent,
-                            proxied = launch.proxied,
-                            droppedHeaders =
-                                launch.droppedSensitiveHeaders,
-                            resumeMs = resumeMs,
-                            playsInternal = playsInternal,
-                            implicitFallback = ExternalPlayer
-                                .launchableIntent(
-                                    context, launch.intent, true
-                                )
-                        )
                         else -> {
-                            val launchable = ExternalPlayer
-                                .launchableIntent(
-                                    context, launch.intent, false
-                                )
-                            if (launchable == null) {
-                                blocked(
-                                    "No other video player app " +
-                                        "on this device can open " +
-                                        "this episode. Install " +
-                                        "one like VLC or MX " +
-                                        "Player, or watch here " +
-                                        "in Xanyme."
-                                )
-                            } else {
-                                performExternalLaunch(
-                                    intent = launchable,
-                                    proxied = launch.proxied,
-                                    droppedHeaders = launch
-                                        .droppedSensitiveHeaders,
-                                    resumeMs = resumeMs,
-                                    playsInternal = playsInternal,
-                                    implicitFallback = null
-                                )
-                            }
+                            // Remembered (or the only) player:
+                            // open it directly, no picker.
+                            val choice = remembered
+                                ?: choices.first()
+                            ExternalPlayer.rememberPlayer(
+                                prefs, choice
+                            )
+                            performExternalLaunch(
+                                intent = choice.intent,
+                                proxied = launch.proxied,
+                                droppedHeaders = launch
+                                    .droppedSensitiveHeaders,
+                                resumeMs = resumeMs,
+                                playsInternal = playsInternal,
+                                implicitFallback = ExternalPlayer
+                                    .launchableIntent(
+                                        context, launch.intent, isTv
+                                    ),
+                                choice = choice,
+                                localFile = localMode
+                            )
                         }
                     }
                 }
@@ -9645,6 +9930,42 @@ private fun PlayerCore(
             }
         }
     }
+    // Resolution variants of the playing stream (Quality
+    // panel): from Media3's track list only — no extra
+    // fetch for any server, playing or not.
+    val variantOptions = videoVariantOptions(
+        tracks, variantManualHeight
+    )
+    // Re-apply a remembered manual height once per link,
+    // when the new stream's variants land. Single-variant
+    // streams need no override (nothing to pin); the key
+    // is only claimed once a real choice existed, so a
+    // late-arriving variant list still gets its pick.
+    LaunchedEffect(tracks, currentIndex, variantManualHeight) {
+        if (variantManualHeight <= 0) return@LaunchedEffect
+        val linkKey = currentTracksKey
+            ?: return@LaunchedEffect
+        if (appliedVariantLinkKey == linkKey) {
+            return@LaunchedEffect
+        }
+        val options = videoVariantOptions(
+            tracks, variantManualHeight
+        )
+        if (options.size <= 1) return@LaunchedEffect
+        val target = options.firstOrNull { it.selected }
+            ?: return@LaunchedEffect
+        val group = target.group ?: return@LaunchedEffect
+        appliedVariantLinkKey = linkKey
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters.buildUpon()
+                .setOverrideForType(
+                    TrackSelectionOverride(
+                        group.mediaTrackGroup,
+                        listOf(target.trackIndex)
+                    )
+                )
+                .build()
+    }
     val audioOptions = buildList {
         if (currentLink?.audioUrls?.isNotEmpty() == true) {
             add(
@@ -9790,6 +10111,53 @@ private fun PlayerCore(
                 encodeQualityTypeMemory(updated)
             )
             .apply()
+    }
+
+    /**
+     * Resolution pick from the Quality panel: [height] 0 =
+     * Auto (clear the video override; adaptive best, the
+     * default), else pin that variant of the playing
+     * stream. Audio/text overrides are untouched
+     * (setOverrideForType replaces only the video type),
+     * so hard/soft/dub and Dub intent ride through. The
+     * height is remembered for later episodes/servers.
+     */
+    fun selectVariant(height: Int) {
+        variantManualHeight = height.coerceAtLeast(0)
+        prefs.edit()
+            .putInt(
+                "player_variant_height", variantManualHeight
+            )
+            .apply()
+        if (height <= 0) {
+            exoPlayer.trackSelectionParameters =
+                exoPlayer.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .build()
+            playerNote = "Quality: Auto (best for connection)"
+            return
+        }
+        val target = videoVariantOptions(tracks, height)
+            .firstOrNull { it.selected }
+        val group = target?.group
+        if (target == null || group == null) {
+            // Variants not landed yet: the remembered
+            // height applies when they do (effect above).
+            playerNote =
+                "Quality: ${variantLabel(height, 0)}"
+            return
+        }
+        appliedVariantLinkKey = currentTracksKey
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters.buildUpon()
+                .setOverrideForType(
+                    TrackSelectionOverride(
+                        group.mediaTrackGroup,
+                        listOf(target.trackIndex)
+                    )
+                )
+                .build()
+        playerNote = "Quality: ${target.label}"
     }
 
     fun selectAudio(option: TrackOption) {
@@ -10142,7 +10510,7 @@ private fun PlayerCore(
     // rides the transitions pack's TvPlayerChrome instead
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
-    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalAskOpen && !externalReturnAskOpen && externalMessage == null && externalPickerChoices == null
+    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalAskOpen && !externalReturnAskOpen && !externalBounceOpen && !externalBounceOpen && externalMessage == null && externalPickerChoices == null
     // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this
@@ -10231,7 +10599,7 @@ private fun PlayerCore(
         targetValue = if (playerNote != null && !screenLocked &&
             !inPip && !loading && streamError == null &&
             resumePrompt == null && !externalAskOpen &&
-            !externalReturnAskOpen && externalMessage == null &&
+            !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
             externalPickerChoices == null
         ) {
             1f
@@ -10844,7 +11212,7 @@ private fun PlayerCore(
                     episodeLabel
                 },
                 message = "Where do you want to watch this " +
-                    "episode? Another player is given the " +
+                    "episode? An external player is given the " +
                     "stream, subtitles and your place when it " +
                     "accepts them.",
                 primaryLabel = "Play in Xanyme",
@@ -10852,7 +11220,7 @@ private fun PlayerCore(
                     externalAskOpen = false
                     exoPlayer.play()
                 },
-                secondaryLabel = "Another player",
+                secondaryLabel = "External player",
                 onSecondary = {
                     externalAskOpen = false
                     launchExternalPlayer(fromStart = true)
@@ -10938,8 +11306,13 @@ private fun PlayerCore(
         externalPickerChoices?.let { choices ->
             ExternalPlayerPickerDialog(
                 choices = choices,
+                isTv = isTv,
+                isHls = externalPickerIsHls,
                 onPick = { choice ->
                     externalPickerChoices = null
+                    // The pick is remembered: External player
+                    // mode opens it directly from now on.
+                    ExternalPlayer.rememberPlayer(prefs, choice)
                     performExternalLaunch(
                         intent = choice.intent,
                         proxied = externalPendingProxied,
@@ -10947,10 +11320,53 @@ private fun PlayerCore(
                         resumeMs = externalPendingResumeMs,
                         playsInternal =
                             externalPendingPlaysInternal,
-                        implicitFallback = externalPendingImplicit
+                        implicitFallback = externalPendingImplicit,
+                        choice = choice,
+                        localFile = localMode
                     )
                 },
                 onCancel = { cancelExternalPicker() }
+            )
+        }
+
+        // Quick bounce: the other player came back in under
+        // 5 s with no place — it did not play. Plain
+        // fallback: play here, or choose another player
+        // (that pick becomes the remembered one).
+        if (externalBounceOpen) {
+            ExternalPlayerDialog(
+                isTv = isTv,
+                title = if (title.isNotBlank()) {
+                    "$title — $episodeLabel"
+                } else {
+                    episodeLabel
+                },
+                message = (externalLaunchedLabel
+                    ?.let { "$it came back without playing. " }
+                    ?: "The other player came back without " +
+                    "playing. ") +
+                    "Your place is kept. Play here in Xanyme, " +
+                    "or choose another player.",
+                primaryLabel = "Play in Xanyme",
+                onPrimary = {
+                    externalBounceOpen = false
+                    controlsVisible = true
+                    exoPlayer.play()
+                },
+                secondaryLabel = "Choose another player",
+                onSecondary = {
+                    externalBounceOpen = false
+                    launchExternalPlayer(
+                        fromStart = false,
+                        forcePicker = true,
+                        resumeOverrideMs =
+                            externalBounceResumeMs
+                    )
+                },
+                onBack = {
+                    externalBounceOpen = false
+                    controlsVisible = true
+                }
             )
         }
 
@@ -11131,7 +11547,7 @@ private fun PlayerCore(
             // Locked (1.22.9 fresh review): suppressed — the
             // Unlock pill is the only thing on a locked screen.
             if (!screenLocked && !externalAskOpen &&
-                !externalReturnAskOpen && externalMessage == null &&
+                !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
                 externalPickerChoices == null
             ) seekNote?.let { note ->
                 Box(
@@ -11150,7 +11566,7 @@ private fun PlayerCore(
                 }
             }
             if (!screenLocked && !externalAskOpen &&
-                !externalReturnAskOpen && externalMessage == null &&
+                !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
                 externalPickerChoices == null
             ) playerNote?.let { note ->
                 Box(
@@ -11549,7 +11965,7 @@ private fun PlayerCore(
         // 1.22.27): Another player / Back stay uncovered.
         if (!isTv && !screenLocked && !inPip && !loading &&
             streamError == null && resumePrompt == null &&
-            !externalAskOpen && !externalReturnAskOpen &&
+            !externalAskOpen && !externalReturnAskOpen && !externalBounceOpen &&
             externalMessage == null &&
             externalPickerChoices == null
         ) {
@@ -11796,6 +12212,9 @@ private fun PlayerCore(
                             }
                         }
                     },
+                    variantOptions = variantOptions,
+                    variantManualHeight = variantManualHeight,
+                    onVariant = { selectVariant(it) },
                     audioOptions = audioOptions,
                     onAudio = { selectAudio(it) },
                     // Hard suppression (effective type):
@@ -11972,7 +12391,7 @@ private fun PlayerCore(
         // focus fight with the seek claim).
         if ((loading || sourceSwitching || buffering) && !chromeWanted &&
             streamError == null && resumePrompt == null &&
-            !externalAskOpen && !externalReturnAskOpen &&
+            !externalAskOpen && !externalReturnAskOpen && !externalBounceOpen &&
             externalMessage == null &&
             externalPickerChoices == null && !screenLocked && !inPip
         ) {
@@ -12596,17 +13015,25 @@ private fun ExternalPlayerDialog(
 }
 
 /**
- * TV "Play with" picker (row 192): the other players that
- * can take this episode, as big D-pad rows — first row
- * claims focus, Up/Down walks the list, OK opens that
- * player explicitly, Back cancels. Replaces the system
- * chooser on TV, whose resolver is absent/unfocusable on
- * some boxes and whose silent default was the owner's
- * "doesn't open another player" error.
+ * "Play with" picker (row 192, remembered-player round):
+ * the other players that can take this episode, as big
+ * rows — known video players first under "Players", every
+ * other handler (JioPhotos and other gallery/photo apps
+ * that can play video, the stock Video player) under
+ * "Other apps", never hidden. On an HLS stream the Other
+ * apps rows say plainly they may not play it (the stock
+ * player cannot). First row claims focus on TV, Up/Down
+ * walks, OK/tap opens that player explicitly and
+ * remembers it; Back / "Watch in Xanyme" cancels.
+ * Replaces the system chooser on both faces: unreliable
+ * D-pad surface on TV, and its phone pick could never be
+ * remembered.
  */
 @Composable
 private fun ExternalPlayerPickerDialog(
     choices: List<ExternalPlayer.PlayerChoice>,
+    isTv: Boolean = true,
+    isHls: Boolean = false,
     onPick: (ExternalPlayer.PlayerChoice) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -12632,18 +13059,37 @@ private fun ExternalPlayerPickerDialog(
                     .FontWeight.Bold
             )
             Text(
-                "Choose the player for this episode.",
+                "Choose the player for this episode. " +
+                    "Your pick is remembered.",
                 color = Color(0xFFCCCCCC),
                 fontSize = 16.sp,
                 modifier = Modifier.padding(top = 6.dp, bottom = 20.dp)
             )
             Column(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState())
             ) {
+                var lastKnown: Boolean? = null
                 choices.forEachIndexed { index, choice ->
-                    if (index > 0) {
+                    if (choice.known != lastKnown) {
+                        lastKnown = choice.known
+                        Text(
+                            if (choice.known) {
+                                "PLAYERS"
+                            } else {
+                                "OTHER APPS"
+                            },
+                            color = Color(0xFFAAAAAA),
+                            fontSize = 13.sp,
+                            fontWeight = androidx.compose.ui.text
+                                .font.FontWeight.Bold,
+                            modifier = Modifier.padding(
+                                top = if (index == 0) 0.dp else 16.dp,
+                                bottom = 8.dp
+                            )
+                        )
+                    } else if (index > 0) {
                         Spacer(modifier = Modifier.height(10.dp))
                     }
                     OutlinedButton(
@@ -12652,27 +13098,39 @@ private fun ExternalPlayerPickerDialog(
                             .RoundedCornerShape(28.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp)
+                            .heightIn(min = 56.dp)
                             .then(
                                 if (index == 0) {
                                     Modifier
-                                        .tvClaimFocusUntilDelivered(true)
+                                        .tvClaimFocusUntilDelivered(isTv)
                                 } else {
                                     Modifier
                                 }
                             )
                             .tvFocus(
-                                true,
+                                isTv,
                                 androidx.compose.foundation.shape
                                     .RoundedCornerShape(28.dp),
                                 focusedScale = 1.03f
                             )
                     ) {
-                        Text(
-                            choice.label,
-                            fontSize = 18.sp,
-                            color = Color.White
-                        )
+                        Column(
+                            horizontalAlignment =
+                                Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                choice.label,
+                                fontSize = 18.sp,
+                                color = Color.White
+                            )
+                            if (!choice.known && isHls) {
+                                Text(
+                                    "May not play this stream type",
+                                    fontSize = 13.sp,
+                                    color = Color(0xFFCCCCCC)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -12680,7 +13138,7 @@ private fun ExternalPlayerPickerDialog(
             TextButton(
                 onClick = onCancel,
                 modifier = Modifier.tvFocus(
-                    true,
+                    isTv,
                     androidx.compose.foundation.shape
                         .RoundedCornerShape(28.dp),
                     focusedScale = 1.05f
@@ -12741,6 +13199,14 @@ private fun PlayerSettingsPanel(
     qualityDroppedNote: String? = null,
     currentQuality: Int,
     onQuality: (Int) -> Unit,
+    // Resolution variants of the PLAYING stream (HLS master
+    // variants inside one server link — Tadka/ToonPlay
+    // shape). Auto (height 0) is the adaptive-best default;
+    // a height pins that variant. One/zero options render
+    // the plain only-quality note, never invented rows.
+    variantOptions: List<VideoVariantOption> = emptyList(),
+    variantManualHeight: Int = 0,
+    onVariant: (Int) -> Unit = {},
     audioOptions: List<TrackOption>,
     onAudio: (TrackOption) -> Unit,
     subtitleOptions: List<TrackOption>,
@@ -12981,7 +13447,26 @@ private fun PlayerSettingsPanel(
                                         qualityGroups
                                             .getOrNull(currentQuality),
                                         qualities
-                                            .getOrNull(currentQuality)
+                                            .getOrNull(currentQuality),
+                                        // Resolution choice, when
+                                        // the stream carries
+                                        // variants to choose.
+                                        if (variantOptions.size > 1) {
+                                            if (variantManualHeight > 0) {
+                                                variantOptions
+                                                    .firstOrNull {
+                                                        it.selected
+                                                    }?.label
+                                                    ?: variantLabel(
+                                                        variantManualHeight,
+                                                        0
+                                                    )
+                                            } else {
+                                                "Auto"
+                                            }
+                                        } else {
+                                            null
+                                        }
                                     ).joinToString(" · "),
                                     expanded = expanded == "quality",
                                     isTv = isTv,
@@ -13003,10 +13488,117 @@ private fun PlayerSettingsPanel(
                                     PlayerSettingsNote(note, isTv)
                                 }
                             }
+                            // Resolution variants of the playing
+                            // stream FIRST (owner, 2026-12-18):
+                            // a master playlist's 1080/720/480
+                            // inside one server link, Auto =
+                            // adaptive best by default. A truly
+                            // single-variant stream says so
+                            // plainly; server rows follow below,
+                            // unchanged (WAW's per-resolution
+                            // servers keep working as before).
+                            if (variantOptions.size > 1) {
+                                item(key = "qv:header") {
+                                    PlayerSettingsGroupHeader(
+                                        "RESOLUTION — THIS SERVER",
+                                        isTv
+                                    )
+                                }
+                                item(key = "qv:auto") {
+                                    val playingLabel =
+                                        variantOptions
+                                            .firstOrNull {
+                                                it.playingNow
+                                            }?.label
+                                    PlayerSettingsRow(
+                                        label = "Auto",
+                                        selected =
+                                            variantManualHeight <= 0,
+                                        detail =
+                                            "Best for your " +
+                                                "connection" +
+                                                (playingLabel
+                                                    ?.let {
+                                                        " · Playing " +
+                                                            "$it now"
+                                                    } ?: ""),
+                                        isTv = isTv,
+                                        claimFocus = quick &&
+                                            variantManualHeight <= 0,
+                                        onClick = {
+                                            focusRestore
+                                                .onRowSelected(
+                                                    "qv:auto"
+                                                )
+                                            onVariant(0)
+                                        },
+                                        focusKey = "qv:auto",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor("qv:auto")
+                                    )
+                                }
+                                items(
+                                    variantOptions.size,
+                                    key = { vi ->
+                                        variantOptions[vi].key
+                                    }
+                                ) { vi ->
+                                    val variant =
+                                        variantOptions[vi]
+                                    PlayerSettingsRow(
+                                        label = variant.label,
+                                        selected = variant.selected,
+                                        detail = variant.detail
+                                            .ifBlank { null },
+                                        isTv = isTv,
+                                        claimFocus = quick &&
+                                            variant.selected,
+                                        onClick = {
+                                            focusRestore
+                                                .onRowSelected(
+                                                    variant.key
+                                                )
+                                            onVariant(
+                                                variant.height
+                                            )
+                                        },
+                                        focusKey = variant.key,
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor(
+                                            variant.key
+                                        )
+                                    )
+                                }
+                            } else {
+                                item(key = "qv:only") {
+                                    PlayerSettingsNote(
+                                        when {
+                                            variantOptions.size == 1 ->
+                                                "Auto · only quality " +
+                                                    "in this stream (" +
+                                                    variantOptions[0]
+                                                        .label + ")"
+                                            !tracksReady ->
+                                                "Loading quality " +
+                                                    "options…"
+                                            else ->
+                                                "Auto · only quality " +
+                                                    "in this stream"
+                                        },
+                                        isTv
+                                    )
+                                }
+                            }
                             if (qualities.size <= 1) {
                                 item {
                                     PlayerSettingsNote(
-                                        "Only one choice in this source.",
+                                        if (variantOptions.size > 1) {
+                                            "Only one server in " +
+                                                "this source."
+                                        } else {
+                                            "Only one choice in " +
+                                                "this source."
+                                        },
                                         isTv
                                     )
                                 }
@@ -13200,7 +13792,13 @@ private fun PlayerSettingsPanel(
                                             detail = qualityDetails
                                                 .getOrNull(e),
                                             isTv = isTv,
+                                            // With Resolution rows
+                                            // above, the selected
+                                            // variant/Auto row
+                                            // claims quick-door
+                                            // focus instead.
                                             claimFocus = quick &&
+                                                variantOptions.size <= 1 &&
                                                 e == currentQuality,
                                             onClick = {
                                                 focusRestore

@@ -35,7 +35,12 @@ import androidx.compose.ui.graphics.Color
  * the card carries it (Home/Library-grid/Search-AniList/
  * Schedule/Details-related/CW; source cards and library
  * rows store no poster colour and keep the accent,
- * labelled). Defaults/keys unchanged, so
+ * labelled); appSizePercent -> MainActivity's root
+ * LocalDensity override (density scaled, fontScale pinned
+ * to 1, so the SYSTEM text size — extra-large included —
+ * never inflates the app; the in-app App size choice is
+ * the only size lever, both faces, player included).
+ * Defaults/keys unchanged, so
  * switching back restores the previous screen.
  */
 object AppearanceStore {
@@ -64,6 +69,10 @@ object AppearanceStore {
     const val KEY_DYNAMIC_POSTER = "appearance_dynamic_poster_color"
     const val KEY_SUB_EDGE = "appearance_subtitle_edge"
     const val KEY_CONTROLS_AUTOHIDE = "appearance_controls_autohide_sec"
+    const val KEY_APP_SIZE = "appearance_app_size_percent"
+
+    /** App size choices (percent of normal), both faces. */
+    val APP_SIZE_OPTIONS = listOf(90, 100, 115, 130)
 
     var amoled by mutableStateOf(false)
         private set
@@ -175,6 +184,29 @@ object AppearanceStore {
     /** Player controls auto-hide seconds: 3 / 5 (shipped) / 8. */
     var controlsAutoHideSec by mutableStateOf(5)
         private set
+    /**
+     * App size: 90 smaller / 100 normal (default) / 115
+     * large / 130 extra large. This REPLACES the system
+     * text size inside Xanyme (owner, 2026-12-18: system
+     * extra-large text made the whole app big) — the root
+     * density override in MainActivity pins fontScale to
+     * 1 and scales density by [appScale], so dp and sp
+     * grow together exactly once and only when the viewer
+     * picks it here.
+     */
+    var appSizePercent by mutableStateOf(100)
+        private set
+
+    /** [appSizePercent] as the root density multiplier. */
+    val appScale: Float get() = appSizePercent / 100f
+
+    fun appSizeLabel(percent: Int = appSizePercent): String =
+        when (percent) {
+            90 -> "Smaller"
+            115 -> "Large"
+            130 -> "Extra large"
+            else -> "Normal"
+        }
 
     /**
      * Whether a Home row key shows. Keys are the loaders' own
@@ -254,6 +286,8 @@ object AppearanceStore {
         subtitleEdge = p.getInt(KEY_SUB_EDGE, 0).coerceIn(0, 2)
         controlsAutoHideSec = p.getInt(KEY_CONTROLS_AUTOHIDE, 5)
             .takeIf { it in listOf(3, 5, 8) } ?: 5
+        appSizePercent = p.getInt(KEY_APP_SIZE, 100)
+            .takeIf { it in APP_SIZE_OPTIONS } ?: 100
     }
 
     fun setAmoled(context: Context, value: Boolean) {
@@ -385,6 +419,13 @@ object AppearanceStore {
             value.takeIf { it in listOf(3, 5, 8) } ?: 5
         prefs(context).edit()
             .putInt(KEY_CONTROLS_AUTOHIDE, controlsAutoHideSec).apply()
+    }
+
+    fun setAppSizePercent(context: Context, value: Int) {
+        appSizePercent =
+            value.takeIf { it in APP_SIZE_OPTIONS } ?: 100
+        prefs(context).edit()
+            .putInt(KEY_APP_SIZE, appSizePercent).apply()
     }
 }
 

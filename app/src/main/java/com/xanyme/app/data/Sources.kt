@@ -22,7 +22,18 @@ const val REPO_SALMAN = "https://raw.githubusercontent.com/salmanbappi/extension
  *  to the public CI repo does not publish them in plain form —
  *  casual protection only (the key is in the app; see
  *  ExtensionLoader), so this tab must still not ride a public
- *  release while these extensions are private-only. */
+ *  release while these extensions are private-only.
+ *
+ *  Owner order 2026-12-18 ("In release version ours sources
+ *  in build should not be there it's for me private"): a
+ *  public release build (-Pxanyme.publicRelease=true, see
+ *  app/build.gradle.kts and xanyme-design/
+ *  RELEASE-NO-BUILTINS.md) strips assets/builtin-repo/ from
+ *  the APK entirely and sets
+ *  BuildConfig.BUILTIN_SOURCES_INCLUDED=false, which makes
+ *  [RepoIndex.builtinRows] return nothing — no Built-in tab
+ *  entries in the public build. Proof builds (the CI
+ *  default) keep the bundle and the tab. */
 const val REPO_BUILTIN = "builtin://xanyme/regional/index.min.json"
 const val BUILTIN_ASSET_DIR = "builtin-repo"
 
@@ -189,8 +200,15 @@ object RepoIndex {
      *  file ExtensionLoader decrypts from assets — no network
      *  is involved, so these rows list and install even when
      *  every network repo is down. */
-    fun builtinRows(context: android.content.Context): List<SourceInfo> =
-        try {
+    fun builtinRows(context: android.content.Context): List<SourceInfo> {
+        // Public release build: the private bundle is not in
+        // the APK and must not list even if a stale cache or
+        // a leftover asset somehow exists (owner order
+        // 2026-12-18). Proof builds carry the flag true.
+        if (!com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED) {
+            return emptyList()
+        }
+        return try {
             val body = context.assets
                 .open("$BUILTIN_ASSET_DIR/index.min.json")
                 .bufferedReader().use { it.readText() }
@@ -231,6 +249,7 @@ object RepoIndex {
         } catch (e: Exception) {
             emptyList()
         }
+    }
 
     /** All sources from both repos, as SourceInfo rows for the
      *  Sources screen. When [context] is given, the built-in

@@ -291,6 +291,17 @@ object ExtensionLoader {
         pkg: String,
         assetPath: String
     ): File = withContext(Dispatchers.IO) {
+        // Public release build (owner order 2026-12-18): the
+        // private bundle is stripped from the APK and bundled
+        // installs are refused outright, so a stale catalogue
+        // row or installed record carried over from a proof
+        // build can never resurrect a built-in source. Proof
+        // builds carry the flag true and install as before.
+        if (!com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED) {
+            throw java.io.IOException(
+                "Built-in sources are not included in this build"
+            )
+        }
         val file = apkFileFor(context, pkg)
             ?: throw java.io.IOException("Invalid extension package name: $pkg")
         if (!BUNDLED_APK_PATH.matches(assetPath) || assetPath.contains("..")) {
