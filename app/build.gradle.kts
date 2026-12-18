@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -94,13 +96,11 @@ android {
     // .apk.enc) out of the merged assets, so the APK/AAB
     // physically contains zero built-in extension files.
     // Proof builds keep assets exactly as before.
-    if (publicRelease) {
-        sourceSets {
-            getByName("main") {
-                assets.exclude("builtin-repo/**")
-            }
-        }
-    }
+    // NOTE: AndroidSourceDirectorySet has no exclude() in
+    // this AGP/Kotlin DSL (CI compile error 1.22.30 first
+    // push), so stripping happens in the
+    // stripBuiltinAssetsPublic task below, which deletes
+    // the merged builtin-repo assets before packaging.
 
     buildTypes {
         release {
@@ -354,11 +354,38 @@ dependencies {
 //          -Pxanyme.publicRelease=true
 //    Run by hand it refuses to pass vacuously: no artifact
 //    found is a failure, not a pass.
+val stripBuiltinAssetsPublic = tasks.register("stripBuiltinAssetsPublic") {
+    group = "build"
+    description = "Public release only: deletes merged private " +
+        "built-in source assets before packaging."
+    dependsOn("mergeReleaseAssets")
+    doLast {
+        val mergedAssets = layout.buildDirectory
+            .dir("intermediates/assets").get().asFile
+        if (mergedAssets.isDirectory) {
+            mergedAssets.walkTopDown()
+                .filter { it.isDirectory && it.name == "builtin-repo" }
+                .filter { "/release/" in it.invariantSeparatorsPath }
+                .toList()
+                .forEach { it.deleteRecursively() }
+            mergedAssets.walkTopDown()
+                .filter { it.isFile && it.name.endsWith(".apk.enc", true) }
+                .filter { "/release/" in it.invariantSeparatorsPath }
+                .toList()
+                .forEach { it.delete() }
+        }
+        logger.lifecycle(
+            "stripBuiltinAssetsPublic: private built-in assets " +
+                "removed from merged release assets."
+        )
+    }
+}
+
 val verifyNoBuiltinAssetsMerged = tasks.register("verifyNoBuiltinAssetsMerged") {
     group = "verification"
     description = "Fails a public release build if private " +
         "built-in sources survived into the merged release assets."
-    dependsOn("mergeReleaseAssets")
+    dependsOn(stripBuiltinAssetsPublic)
     doLast {
         val mergedAssets = layout.buildDirectory
             .dir("intermediates/assets").get().asFile
@@ -381,7 +408,7 @@ val verifyNoBuiltinAssetsMerged = tasks.register("verifyNoBuiltinAssetsMerged") 
                 "PUBLIC RELEASE LEAK: private built-in sources " +
                     "are in the merged release assets and would " +
                     "ship in the APK: $leaks. The " +
-                    "assets.exclude(\"builtin-repo/**\") in " +
+                    "stripBuiltinAssetsPublic task in " +
                     "app/build.gradle.kts is not taking effect — " +
                     "do not publish this build."
             )
@@ -425,7 +452,7 @@ val verifyNoBuiltinSourcesInApk = tasks.register("verifyNoBuiltinSourcesInApk") 
         }
         val leaks = mutableListOf<String>()
         for (artifact in artifacts) {
-            java.util.zip.ZipFile(artifact).use { zip ->
+            ZipFile(artifact).use { zip ->
                 val entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     val name = entries.nextElement().name
