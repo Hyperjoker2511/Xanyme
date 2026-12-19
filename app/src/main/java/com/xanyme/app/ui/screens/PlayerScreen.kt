@@ -1687,8 +1687,34 @@ private fun List<Video>.toLinks(
     baseUrl: String?,
     preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE
 ): List<VideoLink> {
-    val links = mapNotNull { v ->
+    val rawLinks = mapNotNull { v ->
         runCatching { v.toLink(baseUrl) }.getOrNull()
+    }
+    // Sibling inheritance (1.22.36): quality variants of one
+    // server often carry tracks on only one row; variants on
+    // the same host+server share audio/subtitle sets so Audio
+    // never shows Default-only when a sibling knows languages.
+    val links = rawLinks.map { link ->
+        val host = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)")
+            .find(link.url)?.groupValues?.get(1)?.lowercase() ?: ""
+        val siblings = rawLinks.filter { other ->
+            val otherHost = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)")
+                .find(other.url)?.groupValues?.get(1)?.lowercase() ?: ""
+            otherHost == host && host.isNotEmpty() &&
+                videoLinkServerName(other).equals(
+                    videoLinkServerName(link), ignoreCase = true
+                )
+        }
+        link.copy(
+            audioUrls = if (link.audioUrls.isEmpty()) {
+                siblings.flatMap { it.audioUrls }
+                    .distinctBy { it.first.lowercase() + "|" + it.second }
+            } else link.audioUrls,
+            subtitleUrls = if (link.subtitleUrls.isEmpty()) {
+                siblings.flatMap { it.subtitleUrls }
+                    .distinctBy { it.first.lowercase() + "|" + it.second }
+            } else link.subtitleUrls
+        )
     }
     // Global order for a show with no manual intent: the
     // preferred type first by EFFECTIVE type (a Dub carried

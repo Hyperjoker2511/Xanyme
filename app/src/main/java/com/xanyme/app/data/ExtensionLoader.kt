@@ -2240,13 +2240,147 @@ object ExtensionBridge {
         }
         return HosterOutcome(
             hoster.hosterName,
-            if (expandAuto) {
-                expandAutoRenditions(hoster.hosterName, out)
-            } else {
-                out
-            },
+            recoverMissingTracks(
+                if (expandAuto) {
+                    expandAutoRenditions(hoster.hosterName, out)
+                } else {
+                    out
+                }
+            ),
             dropped, errors
         )
+    }
+
+    // Master-playlist track recovery (1.22.36, owner
+    // KickAssAnime Mashle): some extensions split a master
+    // into quality variants and drop its EXT-X-MEDIA audio
+    // renditions, so Audio showed only Default while the
+    // master carried every language. When a video has
+    // subtitle files but no audio tracks (or the reverse),
+    // fetch its playlist once (bounded, cached, max 3
+    // distinct URLs per hoster) and attach the master's
+    // audio/subtitle renditions as tracks. Siblings on the
+    // same host inherit. Any failure returns videos as-is:
+    // recovery never blocks or breaks playback.
+    private val masterTrackCache =
+        ConcurrentHashMap<String, Pair<List<eu.kanade.tachiyomi.animesource.model.Track>, List<eu.kanade.tachiyomi.animesource.model.Track>>>()
+
+    private fun parseMasterTracks(
+        text: String,
+        base: okhttp3.HttpUrl
+    ): Pair<List<eu.kanade.tachiyomi.animesource.model.Track>, List<eu.kanade.tachiyomi.animesource.model.Track>> {
+        val audio = mutableListOf<eu.kanade.tachiyomi.animesource.model.Track>()
+        val subs = mutableListOf<eu.kanade.tachiyomi.animesource.model.Track>()
+        fun attr(line: String, name: String): String? =
+            Regex(name + "=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+                .find(line)?.groupValues?.get(1)
+                ?: Regex(name + "=([^,]+)", RegexOption.IGNORE_CASE)
+                    .find(line)?.groupValues?.get(1)?.trim()
+        for (raw in text.lineSequence()) {
+            val line = raw.trim()
+            if (line.startsWith("#EXT-X-MEDIA", true)) {
+                val type = attr(line, "TYPE")?.uppercase() ?: continue
+                val uri = attr(line, "URI") ?: continue
+                val resolved = base.resolve(uri)?.toString() ?: continue
+                val label = attr(line, "NAME")
+                    ?: attr(line, "LANGUAGE")
+                    ?: attr(line, "GROUP-ID") ?: continue
+                val track = eu.kanade.tachiyomi.animesource.model.Track(resolved, label)
+                when (type) {
+                    "AUDIO" -> audio += track
+                    "SUBTITLES" -> subs += track
+                }
+            }
+        }
+        // DASH: AdaptationSet audio/text with BaseURL.
+        if (audio.isEmpty() && subs.isEmpty() &&
+            text.contains("<MPD", true)
+        ) {
+            val sets = Regex(
+                "<AdaptationSet[^>]*>(.*?)</AdaptationSet>",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ).findAll(text)
+            for (m in sets) {
+                val head = m.value.substringBefore(">")
+                val mime = Regex("mimeType=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+                    .find(head)?.groupValues?.get(1)?.lowercase() ?: ""
+                val lang = Regex("lang=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+                    .find(head)?.groupValues?.get(1) ?: continue
+                val baseUrl = Regex("<BaseURL>([^<]+)</BaseURL>", RegexOption.IGNORE_CASE)
+                    .find(m.value)?.groupValues?.get(1)?.trim() ?: continue
+                val resolved = base.resolve(baseUrl)?.toString() ?: continue
+                val track = eu.kanade.tachiyomi.animesource.model.Track(resolved, lang)
+                when {
+                    mime.startsWith("audio") -> audio += track
+                    mime.startsWith("text") -> subs += track
+                }
+            }
+        }
+        return audio.distinctBy { it.lang.lowercase() + "|" + it.url } to
+            subs.distinctBy { it.lang.lowercase() + "|" + it.url }
+    }
+
+    private fun recoverMissingTracks(videos: List<Video>): List<Video> {
+        val needy = videos.filter {
+            (it.audioTracks.isEmpty() && it.subtitleTracks.isNotEmpty()) ||
+                (it.subtitleTracks.isEmpty() && it.audioTracks.isNotEmpty())
+        }
+        if (needy.isEmpty()) return videos
+        var found: Pair<List<eu.kanade.tachiyomi.animesource.model.Track>, List<eu.kanade.tachiyomi.animesource.model.Track>>? = null
+        var foundHost = ""
+        for (video in needy.distinctBy { it.videoUrl }.take(3)) {
+            val url = video.videoUrl.trim().toHttpUrlOrNull() ?: continue
+            val path = url.encodedPath.lowercase()
+            if (!path.endsWith(".m3u8") && !path.endsWith(".mpd")) continue
+            masterTrackCache[video.videoUrl]?.let {
+                if (it.first.isNotEmpty() || it.second.isNotEmpty()) {
+                    found = it; foundHost = url.host
+                }
+            }
+            if (found != null) break
+            try {
+                val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
+                    .client.newBuilder()
+                    .callTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                    .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val request = Request.Builder().url(url).apply {
+                    var hasUa = false
+                    video.headers?.forEach { (n, v) ->
+                        header(n, v)
+                        if (n.equals("User-Agent", true)) hasUa = true
+                    }
+                    if (!hasUa) header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36")
+                }.build()
+                val text = client.newCall(request).execute().use { res ->
+                    if (!res.isSuccessful) return@use ""
+                    val stream = res.body?.byteStream() ?: return@use ""
+                    val buf = ByteArray(262_144); var read = 0
+                    while (read < buf.size) {
+                        val n = stream.read(buf, read, buf.size - read)
+                        if (n < 0) break; read += n
+                    }
+                    String(buf, 0, read, Charsets.UTF_8)
+                }
+                if (text.isBlank()) continue
+                val parsed = parseMasterTracks(text, url)
+                masterTrackCache[video.videoUrl] = parsed
+                if (parsed.first.isNotEmpty() || parsed.second.isNotEmpty()) {
+                    found = parsed; foundHost = url.host; break
+                }
+            } catch (t: Throwable) {
+                // Recovery is best-effort only.
+            }
+        }
+        val tracks = found ?: return videos
+        return videos.map { video ->
+            val host = video.videoUrl.trim().toHttpUrlOrNull()?.host ?: ""
+            if (host != foundHost) video else video.copy(
+                audioTracks = if (video.audioTracks.isEmpty()) tracks.first else video.audioTracks,
+                subtitleTracks = if (video.subtitleTracks.isEmpty()) tracks.second else video.subtitleTracks
+            )
+        }
     }
 
     /**
