@@ -616,6 +616,7 @@ private fun SourcesScreenBody(
     var diskCodes by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     // The installed row whose Uninstall is being confirmed.
     var uninstallTarget by remember { mutableStateOf<InstalledSource?>(null) }
+    var sourceSettingsFor by remember { mutableStateOf<Pair<String, Long>?>(null) }
     // Catalogue search (1.2.0, item 6c): the standard TV pattern —
     // tap the box, the system keyboard opens, typing filters BOTH
     // the installed rows and the available catalogue (across both
@@ -2043,7 +2044,12 @@ private fun SourcesScreenBody(
                     onToggleEnabled = { en ->
                         scope.launch { db.source().upsert(src.copy(enabled = en)) }
                     },
-                    onUninstall = { uninstallTarget = src }
+                    onUninstall = { uninstallTarget = src },
+                    onSourceSettings = loadedSource
+                        ?.takeIf {
+                            it is eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+                        }
+                        ?.let { ls -> { sourceSettingsFor = ls.name to ls.id } }
                 )
                 // The extension's sections, filed under its row
                 // (1.3.0 fix): each section keeps its own name/
@@ -2633,6 +2639,34 @@ private fun SourcesScreenBody(
     } // fixed-header Column
     } // PhonePullToRefresh
 
+    sourceSettingsFor?.let { (srcName, srcId) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { sourceSettingsFor = null },
+            title = { Text("$srcName settings") },
+            text = {
+                Text(
+                    "This source has its own settings. " +
+                        "Reset clears its saved choices " +
+                        "(server, language, quality) back " +
+                        "to the source defaults."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    context.getSharedPreferences(
+                        "source_$srcId",
+                        android.content.Context.MODE_PRIVATE
+                    ).edit().clear().apply()
+                    sourceSettingsFor = null
+                }) { Text("Reset source settings") }
+            },
+            dismissButton = {
+                TextButton(onClick = { sourceSettingsFor = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
     // Uninstall confirmation (1.1.4): two big choices, and focus
     // starts on Cancel — removing a source is never one stray press
     // from the couch.
@@ -2809,7 +2843,8 @@ fun InstalledSourceRow(
     // the source is not loaded or has no web address.
     onUnlock: (() -> Unit)? = null,
     onToggleEnabled: (Boolean) -> Unit,
-    onUninstall: () -> Unit
+    onUninstall: () -> Unit,
+    onSourceSettings: (() -> Unit)? = null
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val testing = health is SourceStatus.Testing
@@ -2823,11 +2858,7 @@ fun InstalledSourceRow(
     when (health) {
         is SourceStatus.Working -> {
             // Proven use beats a stored failed summary.
-            healthText = if (healthPassed == false) {
-                "Working"
-            } else {
-                healthSummary ?: "Working"
-            }
+            healthText = "Working"
             healthColor = MaterialTheme.colorScheme.onBackground
         }
         is SourceStatus.Testing -> {
@@ -3034,7 +3065,7 @@ fun InstalledSourceRow(
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
-                    .height(if (isTv) 36.dp else ad.dp(34f))
+                    .height(if (isTv) 40.dp else ad.dp(38f))
                     .tvFocus(
                         isTv, RoundedCornerShape(24.dp),
                         focusedScale = 1f,
@@ -3063,7 +3094,7 @@ fun InstalledSourceRow(
             contentPadding = smallPadding,
             modifier = Modifier
                 .padding(end = 6.dp)
-                .height(if (isTv) 36.dp else ad.dp(34f))
+                .height(if (isTv) 40.dp else ad.dp(38f))
                 .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
         ) {
             Text(
@@ -3090,7 +3121,7 @@ fun InstalledSourceRow(
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
-                    .height(if (isTv) 36.dp else ad.dp(34f))
+                    .height(if (isTv) 40.dp else ad.dp(38f))
                     .tvFocus(
                         isTv, RoundedCornerShape(24.dp),
                         focusedScale = 1f
@@ -3102,6 +3133,19 @@ fun InstalledSourceRow(
                     maxLines = 1,
                     softWrap = false
                 )
+            }
+        }
+        if (onSourceSettings != null) {
+            OutlinedButton(
+                onClick = onSourceSettings,
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = smallPadding,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .height(if (isTv) 40.dp else ad.dp(38f))
+                    .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+            ) {
+                Text("Settings", fontSize = if (isTv) 12.sp else ad.sp(13f), maxLines = 1, softWrap = false)
             }
         }
         Switch(
@@ -3134,7 +3178,7 @@ fun InstalledSourceRow(
             contentPadding = smallPadding,
             modifier = Modifier
                 .padding(start = 6.dp)
-                .height(if (isTv) 36.dp else ad.dp(34f))
+                .height(if (isTv) 40.dp else ad.dp(38f))
                 .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
         ) {
             Text(
@@ -3152,12 +3196,12 @@ fun InstalledSourceRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 3.dp)
-                .heightIn(min = 56.dp)
+                .padding(vertical = 6.dp)
+                .heightIn(min = 64.dp)
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
                 .background(manageCardColor(isOurSource))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             textBlock(Modifier.weight(1f))
@@ -3173,7 +3217,7 @@ fun InstalledSourceRow(
                 .clip(RoundedCornerShape(14.dp))
                 .background(manageCardColor(isOurSource))
                 .padding(
-                    horizontal = ad.dp(12f), vertical = ad.dp(8f)
+                    horizontal = ad.dp(14f), vertical = ad.dp(12f)
                 )
         ) {
             textBlock(Modifier.fillMaxWidth())

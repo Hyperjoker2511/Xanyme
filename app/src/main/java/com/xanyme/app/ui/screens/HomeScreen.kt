@@ -4531,7 +4531,7 @@ private fun TvContinueWatchingCard(
         )
         }
         Text(
-            text = cwCardLabel(entry, cwTracker, tv = true),
+            text = cwCardLabel(entry, cwTracker, tv = true) + (exact?.let { timeLeftText(it.positionMs, it.durationMs) }?.let { " · $it" } ?: ""),
             color = TvColors.Secondary,
             fontSize = su(TvHomeSpec.CW_SUB),
             maxLines = 1,
