@@ -399,6 +399,53 @@ internal fun originalAudioPickIndex(trackLangs: List<String>): Int =
             .containsMatchIn(it.lowercase())
     }
 
+/** No-silent-variant invariant (1.22.35, Aniyomi/Anikku
+ * behaviour): when separate audio tracks exist, one is
+ * ALWAYS selected — preferred language, then intent
+ * (dub/original), then first real track. Generic labels
+ * count as real audio. -1 only when no separate track. */
+internal fun separateAudioPickIndex(
+    trackLangs: List<String>,
+    preferredLangs: List<String>,
+    intent: String?
+): Int {
+    if (trackLangs.isEmpty()) return -1
+    for (preferred in preferredLangs) {
+        if (preferred.isBlank()) continue
+        if (preferred == "orig") {
+            val orig = originalAudioPickIndex(trackLangs)
+            if (orig >= 0) return orig
+            continue
+        }
+        val hit = trackLangs.indices.firstOrNull {
+            languageMatches(preferred, trackLangs[it])
+        }
+        if (hit != null) return hit
+    }
+    return when (intent) {
+        "dub" -> dubAudioPickIndex(trackLangs, preferredLangs)
+            .takeIf { it >= 0 } ?: 0
+        "original" -> originalAudioPickIndex(trackLangs)
+            .takeIf { it >= 0 }
+            ?: trackLangs.indices.firstOrNull { !audioTrackIsDub(it.let(trackLangs::get)) }
+            ?: 0
+        else -> originalAudioPickIndex(trackLangs)
+            .takeIf { it >= 0 } ?: 0
+    }
+}
+
+/** Honest separate-audio menu label. */
+internal fun separateAudioLabel(raw: String): String {
+    val name = displayLanguageName(raw)
+    return when {
+        Regex("""\b(original|japanese|jpn|ja)\b""").containsMatchIn(raw.lowercase()) ->
+            if (name.contains("Original", true)) name else "$name (Original)"
+        audioTrackIsDub(raw) -> "$name Dub"
+        name.isBlank() -> "Audio track"
+        else -> name
+    }
+}
+
 /** Server-type audio intent for a link becoming current:
  *  "dub" / "original" / null (type unknown — no intent,
  *  the previous audio choice rides as before). */
@@ -1311,7 +1358,8 @@ internal fun videoLinkRowLabel(
     val server = videoLinkServerName(link, effectiveType)
         .ifBlank { "Server" }
     val res = videoLinkResolution(link)
-    return if (res != null) "$server · ${res}p" else server
+    val base = if (res != null) "$server · ${res}p" else server
+    return if (link.audioUrls.size > 1) "Multi-audio · $base" else base
 }
 
 /**
@@ -6200,28 +6248,17 @@ private fun PlayerCore(
             ?.let { prefs.getString(it, null) }
             ?.removePrefix("ext:")?.removePrefix("lang:")
             ?.takeIf { it.isNotBlank() && it != "orig" }
-        audioPick = when (serverAudioIntent) {
-            "dub" -> dubAudioPickIndex(
-                link.audioUrls.map { it.first },
-                listOfNotNull(
-                    manualAudioLang?.takeIf { it != "orig" },
-                    memoryLang,
-                    prefAudioLang.takeIf { it.isNotBlank() }
-                )
-            )
-            "original" -> if (manualAudioThisSession &&
-                prevDubLang != null
-            ) {
-                link.audioUrls.indexOfFirst { it.first == prevDubLang }
-            } else {
-                -1
-            }
-            else -> if (prevDubLang == null) {
-                -1
-            } else {
-                link.audioUrls.indexOfFirst { it.first == prevDubLang }
-            }
-        }
+        audioPick = separateAudioPickIndex(
+            link.audioUrls.map { it.first },
+            listOfNotNull(
+                manualAudioLang,
+                if (manualAudioThisSession) prevDubLang else null,
+                memoryLang,
+                prefAudioLang.takeIf { it.isNotBlank() },
+                prevDubLang
+            ),
+            serverAudioIntent
+        )
         if (audioPick >= 0) mergeFallbackUsed = false
     }
 
@@ -9416,11 +9453,16 @@ private fun PlayerCore(
                     // episode (the 1.1.6 breakage).
                     audioPick >= 0 && !mergeFallbackUsed -> {
                         mergeFallbackUsed = true
-                        // The dub file itself failed: intent
-                        // must not re-pick it on the retry.
+                        val nextAudio = failedLink?.audioUrls?.indices
+                            ?.firstOrNull { it != audioPick }
+                        if (nextAudio != null && failedLink != null) {
+                            audioPick = nextAudio
+                            playerNote = "That audio track wouldn't play — trying another audio track."
+                            prepare(failedLink, exoPlayer.currentPosition.coerceAtLeast(0L), true)
+                        } else {
                         serverAudioIntent = null
                         audioPick = -1
-                        playerNote = "That audio track wouldn't play — switched to the video's own audio."
+                        playerNote = "Those audio tracks wouldn't play — trying the video's own audio."
                         if (failedLink != null) {
                             prepare(failedLink, exoPlayer.currentPosition.coerceAtLeast(0L), true)
                         } else {
@@ -9432,6 +9474,7 @@ private fun PlayerCore(
                                 )
                             }
                             streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                        }
                         }
                     }
                     // The bytes defeated the extractors and this
@@ -10097,7 +10140,7 @@ private fun PlayerCore(
     val externalAudioOptions = run {
         val all = currentLink?.audioUrls?.mapIndexed { idx, entry ->
             TrackOption(
-                label = "Dub • ${displayLanguageName(entry.first)}",
+                label = separateAudioLabel(entry.first),
                 selected = audioPick == idx,
                 externalAudioIndex = idx,
                 key = "ext:$idx:${entry.first}"
@@ -10155,7 +10198,7 @@ private fun PlayerCore(
                 .build()
     }
     val audioOptions = buildList {
-        if (currentLink?.audioUrls?.isNotEmpty() == true) {
+        if (currentLink?.audioUrls?.isNotEmpty() == true && embeddedAudioOptions.isNotEmpty()) {
             add(
                 TrackOption(
                     label = "Original audio (in the video)",
@@ -10182,7 +10225,7 @@ private fun PlayerCore(
             ?: "Separate audio file"
         else -> embeddedAudioOptions.firstOrNull { it.selected }?.label
             ?: if (currentLink?.audioUrls?.isNotEmpty() == true) {
-                "Original audio (in the video)"
+                "Audio track"
             } else {
                 "Default"
             }
