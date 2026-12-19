@@ -261,7 +261,7 @@ internal fun ManagePill(
             )
             .tvFocus(
                 isTv, RoundedCornerShape(14.dp),
-                focusedScale = 1.06f,
+                focusedScale = 1.05f,
                 ringColor = if (selected) {
                     MaterialTheme.colorScheme.onPrimary
                 } else {
@@ -1427,7 +1427,7 @@ private fun SourcesScreenBody(
                                 down = searchGate.requester
                                 up = FocusRequester.Cancel
                             }
-                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.06f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "+ Add Repo",
@@ -1472,7 +1472,7 @@ private fun SourcesScreenBody(
                                 up = FocusRequester.Cancel
                             }
                             .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus && !inTvShell)
-                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.06f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             if (loading) "Checking…" else "↻ Refresh",

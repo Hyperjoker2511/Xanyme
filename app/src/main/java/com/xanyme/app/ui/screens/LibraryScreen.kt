@@ -1470,7 +1470,7 @@ internal fun TvMediaPosterCell(
                 // Search cells glowed picked-accent while
                 // Home followed the poster).
                 .tvFloatFocus(
-                    1.06f, posterShape,
+                    1.05f, posterShape,
                     glowColor = com.xanyme.app.ui.theme
                         .heroAccentColor(media.coverImage?.color)
                 )

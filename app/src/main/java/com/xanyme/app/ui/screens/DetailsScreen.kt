@@ -2503,19 +2503,16 @@ fun DetailsScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         if (selectMode) {
                                             Text(
-                                                "Select episodes · tick a range pill to take the whole range",
+                                                "Select episodes",
                                                 color = TvColors.Text,
                                                 fontSize = su(11f),
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         } else {
-                                            Text(
-                                                "Streaming from ${sel.source.name}" +
-                                                    (if (pickChoice == "auto" || pickChoice == null) " (Auto)" else "") +
-                                                    " · ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}",
-                                                color = TvColors.Text.copy(alpha = 0.60f),
-                                                fontSize = su(11f)
-                                            )
+                                            // 1.22.39 owner: no
+                                            // source-line clutter;
+                                            // episodes directly
+                                            // under tabs.
                                             if (showFailover) {
                                                 Text(
                                                     failoverNote!!,
@@ -5536,7 +5533,7 @@ internal fun DetailsTabButton(
     Box(
         modifier = modifier
             .height(if (isTv) 52.dp else 44.dp)
-            .tvFocus(isTv, shape, focusedScale = 1.04f)
+            .tvFocus(isTv, shape, focusedScale = 1.05f)
             .clip(shape)
             .background(bg)
             .onFocusChanged { state ->

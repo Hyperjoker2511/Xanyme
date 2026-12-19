@@ -95,7 +95,7 @@ private val RowShape: Shape = RoundedCornerShape(16.dp)
  */
 @Composable
 fun Modifier.tvFloatFocus(
-    targetScale: Float = 1.06f,
+    targetScale: Float = 1.05f,
     shape: Shape = FloatShape,
     // Card glow (1.22.11): when the option is on, the focused
     // shadow takes this colour (poster colour when dynamic
@@ -220,7 +220,7 @@ fun Modifier.tvPillFocus(
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
+        targetValue = if (focused) 1.05f else 1f,
         animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvPillScale"
     )

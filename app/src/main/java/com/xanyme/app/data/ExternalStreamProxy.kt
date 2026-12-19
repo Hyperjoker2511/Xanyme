@@ -995,12 +995,14 @@ object ExternalStreamProxy {
                 it.first.lowercase().substringBefore("[").trim()
             }
             val existingNames = Regex("NAME=\"([^\"]+)\"")
-                .findAll(out).map { it.groupValues[1].lowercase() }
-                .toSet()
+                .findAll(out).map {
+                    it.groupValues[1].lowercase()
+                        .substringBefore("[").trim()
+                }.toSet()
             val prefIdx = extraAudioDedup.indexOfFirst {
                 preferredAudioLang.isNotBlank() &&
                     it.first.contains(preferredAudioLang, true)
-            }.takeIf { it >= 0 } ?: 0
+            }.takeIf { it >= 0 } ?: -1
             fun trackUri(url: String): String =
                 if (isPlaylistUrl(url)) {
                     proxyForVariant?.invoke(url) ?: proxyFor(url)
@@ -1010,7 +1012,7 @@ object ExternalStreamProxy {
             val media = buildString {
                 for (group in audioGroups) {
                     extraAudioDedup.forEachIndexed { i, (label, url) ->
-                        if (label.lowercase() in existingNames) {
+                        if (label.lowercase().substringBefore("[").trim() in existingNames) {
                             return@forEachIndexed
                         }
                         append(
@@ -1025,7 +1027,7 @@ object ExternalStreamProxy {
                 }
                 for (group in subsGroups) {
                     extraSubsDedup.forEachIndexed { i, (label, url) ->
-                        if (label.lowercase() in existingNames) {
+                        if (label.lowercase().substringBefore("[").trim() in existingNames) {
                             return@forEachIndexed
                         }
                         append(
@@ -1041,7 +1043,57 @@ object ExternalStreamProxy {
                 }
             }
             if (media.isNotBlank()) {
-                out = out.lineSequence().joinToString("\n") { line ->
+                // Merge every existing rendition into the
+                // chosen group (reviewer P0: second-group
+                // tracks must stay reachable), dedupe
+                // identical TYPE+NAME lines, exactly one
+                // DEFAULT per type.
+                val seenMedia = mutableSetOf<String>()
+                var audioDefaultSeen = prefIdx >= 0
+                var subsDefaultSeen = subtitleRenditionUrl != null ||
+                    extraSubsDedup.isNotEmpty()
+                out = out.lineSequence().mapNotNull { raw ->
+                    var line = raw
+                    if (line.startsWith("#EXT-X-MEDIA")) {
+                        val isAudio = line.contains("TYPE=AUDIO")
+                        val isSubs = line.contains("TYPE=SUBTITLES")
+                        if (isAudio || isSubs) {
+                            val group = if (isAudio) {
+                                audioGroups.first()
+                            } else {
+                                subsGroups.first()
+                            }
+                            line = line.replace(
+                                Regex("GROUP-ID=\"[^\"]+\""),
+                                "GROUP-ID=\"$group\""
+                            )
+                            val name = Regex("NAME=\"([^\"]+)\"")
+                                .find(line)?.groupValues?.get(1)
+                                ?.lowercase()?.substringBefore("[")
+                                ?.trim().orEmpty()
+                            val key = (if (isAudio) "A:" else "S:") + name
+                            if (name.isNotBlank() && !seenMedia.add(key)) {
+                                return@mapNotNull null
+                            }
+                            val defaultSeen = if (isAudio) {
+                                audioDefaultSeen
+                            } else {
+                                subsDefaultSeen
+                            }
+                            if (defaultSeen) {
+                                line = line.replace(
+                                    "DEFAULT=YES", "DEFAULT=NO"
+                                ).replace(
+                                    "AUTOSELECT=YES", "AUTOSELECT=NO"
+                                )
+                            } else if (line.contains("DEFAULT=YES")) {
+                                if (isAudio) audioDefaultSeen = true
+                                else subsDefaultSeen = true
+                            }
+                        }
+                    }
+                    line
+                }.joinToString("\n") { line ->
                     when {
                         line.startsWith("#EXTM3U") ->
                             line + "\n" + media.trimEnd()

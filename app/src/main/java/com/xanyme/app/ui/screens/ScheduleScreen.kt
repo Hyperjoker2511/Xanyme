@@ -730,7 +730,7 @@ private fun TvScheduleCard(
                 // Dynamic glow reaches Schedule cards too
                 // (their AniList colour is already fetched).
                 .tvFloatFocus(
-                    1.06f,
+                    1.05f,
                     glowColor = com.xanyme.app.ui.theme
                         .heroAccentColor(media.coverImage?.color)
                 )

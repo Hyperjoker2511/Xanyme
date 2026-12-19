@@ -8342,22 +8342,29 @@ private fun PlayerCore(
         } else {
             ""
         }
+        // VLC reports position/duration, not completed:
+        // near-end position IS completion (reviewer P0).
+        val extDur = returned?.durationMs ?: externalKnownDurationMs()
+        val extPos = returned?.positionMs ?: 0L
+        val extFinished = returned?.completed == true ||
+            (extDur > 0L && extPos > 0L &&
+                extPos.toDouble() / extDur.toDouble() >= 0.92)
         when {
-            returned?.completed == true -> {
-                scope.launch { markWatchedFromExternal() }
-                // Owner flow (1.22.39): external mode +
-                // auto-next on = sync watched, then next
-                // episode opens directly in external.
-                // Manual next likewise stays external
-                // (mode is remembered, never re-asked).
-                if (prefAutoplayNext && onNext != null &&
+            extFinished -> {
+                val autoNext = prefAutoplayNext && onNext != null &&
                     playerChoice == ExternalPlayer.MODE_EXTERNAL
-                ) {
-                    playerNote = "Finished — opening next episode in external player."
-                    onNext.invoke()
+                playerNote = if (autoNext) {
+                    "Finished — opening next episode in external player."
                 } else {
-                    playerNote =
-                        "Finished in the other player — marked watched."
+                    "Finished in the other player — marked watched."
+                }
+                // Persist BEFORE navigating, non-cancellable
+                // so disposal cannot lose watched/history.
+                scope.launch {
+                    kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.NonCancellable
+                    ) { markWatchedFromExternal() }
+                    if (autoNext) onNext?.invoke()
                 }
             }
             (returned?.positionMs ?: 0L) > 0L -> {

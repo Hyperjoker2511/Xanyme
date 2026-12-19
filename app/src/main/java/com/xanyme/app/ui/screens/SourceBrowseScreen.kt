@@ -174,8 +174,8 @@ fun SourcePosterCard(
                 .height(height)
                 .graphicsLayer {
                     if (isTv && focused) {
-                        scaleX = 1.06f
-                        scaleY = 1.06f
+                        scaleX = 1.05f
+                        scaleY = 1.05f
                     }
                 }
                 .then(
