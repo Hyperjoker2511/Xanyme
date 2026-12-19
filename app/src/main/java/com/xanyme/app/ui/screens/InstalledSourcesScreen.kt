@@ -607,7 +607,7 @@ fun InstalledSourcesScreen(
                     // with repoUrl "" still marks OUR
                     // SOURCE (reviewer P2).
                     isOurSource = group.sections.any {
-                        isOurSource(it.second?.repoUrl, group.pkg)
+                        isOurSource(it.second?.repoUrl, group.pkg, it.second?.origin)
                     },
                     name = group.name,
                     subLine = subLine,
@@ -663,7 +663,7 @@ fun InstalledSourcesScreen(
                     ) {
                     InstalledSectionRow(
                         isOurSource = isOurSource(
-                            row?.repoUrl, group.pkg
+                            row?.repoUrl, group.pkg, row?.origin
                         ),
                         title = if (sectionName == group.name) langName
                         else "$sectionName  \u00b7  $langName",

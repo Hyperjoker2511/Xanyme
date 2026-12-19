@@ -2,6 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Add source from files, TV browser (1.22.43): on
+         pre-Android-13 boxes, listing Downloads/USB .apk
+         files needs this; requested at runtime only when
+         the TV browser opens. Phone uses the system picker
+         and never asks. No broad storage access. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- External-player proxy guard (row 191): while VLC/MX
          plays a stream Xanyme re-serves on loopback, a

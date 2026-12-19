@@ -123,6 +123,8 @@ fun languageName(code: String): String = when (code.lowercase()) {
  *  source installs from (plan Step 2). */
 fun repoDisplayName(repoUrl: String): String = when {
     repoUrl == REPO_BUILTIN -> "Built-in"
+    repoUrl == com.xanyme.app.data.SourcePackImport.REPO_PACK -> "Our pack"
+    repoUrl == com.xanyme.app.data.SourcePackImport.REPO_FILE -> "From file"
     repoUrl.contains("yuzono", ignoreCase = true) -> "Yuzono"
     repoUrl.contains("salmanbappi", ignoreCase = true) -> "Salman"
     else -> {
@@ -172,10 +174,25 @@ internal val BUILTIN_PACKAGES = setOf(
 
 /** Our-source test for an installed row: built-in repo, or a
  *  built-in package whose healed record lost its repoUrl. */
-internal fun isOurSource(repoUrl: String?, pkg: String?): Boolean =
-    com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
+internal fun isOurSource(
+    repoUrl: String?,
+    pkg: String?,
+    origin: String? = null
+): Boolean = when (origin) {
+    // Pack sources are ours in ANY build (1.22.43) — the
+    // viewer installed our pack themselves; the Ours mark
+    // and filter must not vanish in a public build.
+    com.xanyme.app.data.SourceOrigin.PACK -> true
+    com.xanyme.app.data.SourceOrigin.BUILTIN ->
+        com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED
+    // A repo/file source reusing one of our package names
+    // is not ours, whatever its package says.
+    com.xanyme.app.data.SourceOrigin.REPO,
+    com.xanyme.app.data.SourceOrigin.FILE -> false
+    else -> com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
         ((repoUrl != null && isOurSourceRepo(repoUrl)) ||
             (repoUrl.isNullOrBlank() && pkg in BUILTIN_PACKAGES))
+}
 
 /** Opaque card fill for Manage rows (ghosting fix): the old
  *  translucent SurfaceFill let text beneath print through
@@ -709,6 +726,10 @@ private fun SourcesScreenBody(
         try {
             val recordedPkgs = db.source().all().first()
                 .map { it.pkg }.toSet()
+            val packPkgs = db.sourcePacks().recordOnce()
+                ?.sourcePkgs?.split(',')
+                ?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?.toSet() ?: emptySet()
             val loadedPkgs = LoadedExtensions.all()
                 .mapNotNull { LoadedExtensions.pkgOf(it.id) }
                 .distinct()
@@ -740,7 +761,22 @@ private fun SourcesScreenBody(
                         enabled = true,
                         pkg = pkg,
                         apkUrl = cat?.apkUrl ?: "",
-                        versionCode = cat?.versionCode ?: 0
+                        versionCode = cat?.versionCode ?: 0,
+                        // Origin (1.22.43): a stranded pack
+                        // source heals as pack, a catalogue
+                        // match by its repo, a built-in
+                        // package with no match as builtin.
+                        origin = when {
+                            pkg in packPkgs ->
+                                com.xanyme.app.data.SourceOrigin.PACK
+                            cat != null ->
+                                com.xanyme.app.data.SourceOrigin
+                                    .derive(cat.repoUrl, pkg)
+                            pkg in BUILTIN_PACKAGES ->
+                                com.xanyme.app.data.SourceOrigin.BUILTIN
+                            else ->
+                                com.xanyme.app.data.SourceOrigin.FILE
+                        }
                     )
                 )
             }
@@ -898,7 +934,25 @@ private fun SourcesScreenBody(
                     for (row in rows) {
                         val match = loaded.firstOrNull { it.name.equals(row.name, ignoreCase = true) }
                         if (match != null) {
-                            db.source().upsert(row.copy(version = repo.version, versionCode = newCode))
+                            db.source().upsert(
+                                row.copy(
+                                    version = repo.version,
+                                    versionCode = newCode,
+                                    // The update road becomes the
+                                    // origin (1.22.43): a pack
+                                    // source updated from the
+                                    // built-in list is builtin
+                                    // now, a file plugin updated
+                                    // from a repo is repo now —
+                                    // never a stale origin/repo.
+                                    repoUrl = repo.repoUrl,
+                                    apkUrl = repo.apkUrl,
+                                    origin = com.xanyme.app.data
+                                        .SourceOrigin.derive(
+                                            repo.repoUrl, pkg
+                                        )
+                                )
+                            )
                         } else {
                             db.source().delete(row.id)
                             db.source().deletePick(row.id)
@@ -1078,6 +1132,263 @@ private fun SourcesScreenBody(
     var customRepos by remember {
         mutableStateOf(com.xanyme.app.data.CustomRepos.list(context))
     }
+
+    // ---- Add source from files (1.22.43) ----
+    // Our sources pack or one source plugin APK, picked
+    // inside the app: phone system picker (SAF, no storage
+    // permission), TV in-app Downloads/USB browser with the
+    // system picker as backup. One sheet walks browser ->
+    // preview (New/Update/Same/Older, checkboxes, downgrade
+    // unticked) -> sequential install -> plain result.
+    val packRecord by db.sourcePacks().record()
+        .collectAsState(initial = null)
+    val packInstalledCount = installed.count {
+        it.origin == com.xanyme.app.data.SourceOrigin.PACK
+    }
+    var importPhase by remember { mutableStateOf<ImportPhase?>(null) }
+    var importPreview by remember {
+        mutableStateOf<com.xanyme.app.data.SourcePackImport.ImportPreview?>(null)
+    }
+    var importSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var importProgress by remember { mutableStateOf("") }
+    var importResults by remember {
+        mutableStateOf<List<com.xanyme.app.data.SourcePackImport.ImportResult>>(
+            emptyList()
+        )
+    }
+    var importError by remember { mutableStateOf<String?>(null) }
+    var tvCandidates by remember {
+        mutableStateOf<List<com.xanyme.app.data.SourcePackImport.ImportFileCandidate>>(
+            emptyList()
+        )
+    }
+    var tvCandidatesLoading by remember { mutableStateOf(false) }
+    var showRemovePack by remember { mutableStateOf(false) }
+    var removingPack by remember { mutableStateOf(false) }
+    // Focus returns to this button when a sheet closes —
+    // never nowhere (the Add Repo rule).
+    val addFilesGate = remember { FocusGate() }
+    var addFilesArmedPressDownTime by remember { mutableStateOf(-1L) }
+    fun closeImport() {
+        com.xanyme.app.data.SourcePackImport.cleanup(importPreview)
+        importPreview = null
+        importPhase = null
+        importSelected = emptySet()
+        importResults = emptyList()
+        importError = null
+        importProgress = ""
+        addFilesArmedPressDownTime = -1L
+        if (isTv) scope.launch { addFilesGate.claim(1_000L) }
+    }
+    fun startPrepare(
+        prepare: suspend () -> com.xanyme.app.data.SourcePackImport.ImportPreview
+    ) {
+        importPhase = ImportPhase.Reading
+        importError = null
+        scope.launch {
+            try {
+                val preview = prepare()
+                importPreview = preview
+                importSelected = preview.items.filter {
+                    com.xanyme.app.data.importDefaultChecked(it.state)
+                }.map { it.pkg }.toSet()
+                importPhase = ImportPhase.Preview
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "Source file", "", "Add source from files", e
+                )
+                importError = e.userReason()
+                importPhase = ImportPhase.Error
+            }
+        }
+    }
+    val safPicker = androidx.activity.compose
+        .rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts
+                .OpenDocument()
+        ) { uri ->
+            if (uri == null) {
+                // Picker cancelled: back to Manage, focus home.
+                if (importPhase == ImportPhase.Browser) {
+                    importPhase = ImportPhase.Browser
+                } else {
+                    closeImport()
+                }
+            } else {
+                startPrepare {
+                    com.xanyme.app.data.SourcePackImport
+                        .prepareFromUri(context, uri, db)
+                }
+            }
+        }
+    fun launchSafPicker() {
+        runCatching {
+            safPicker.launch(
+                arrayOf(
+                    "application/vnd.android.package-archive",
+                    "application/zip",
+                    "application/octet-stream"
+                )
+            )
+        }.onFailure {
+            importError =
+                "This device has no file picker. Put the file in Downloads and try again."
+            importPhase = ImportPhase.Error
+        }
+    }
+    fun loadTvCandidates() {
+        tvCandidatesLoading = true
+        scope.launch {
+            tvCandidates = withContext(Dispatchers.IO) {
+                com.xanyme.app.data.SourcePackImport
+                    .listTvCandidates(context)
+            }
+            tvCandidatesLoading = false
+        }
+    }
+    val storagePermission = androidx.activity.compose
+        .rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts
+                .RequestPermission()
+        ) { loadTvCandidates() }
+    fun openAddFiles() {
+        if (!isTv) {
+            launchSafPicker()
+            return
+        }
+        importPhase = ImportPhase.Browser
+        loadTvCandidates()
+        // Pre-Android-13 boxes: reading Downloads/USB needs
+        // the storage permission (D-pad system dialog). The
+        // MediaStore road and system picker work either way.
+        if (android.os.Build.VERSION.SDK_INT <= 32 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.READ_EXTERNAL_STORAGE
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching {
+                storagePermission.launch(
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE
+                )
+            }
+        }
+    }
+    fun addFilesOpenKeyModifier(): Modifier =
+        if (!isTv) {
+            Modifier
+        } else {
+            // Same armed-press road as Add Repo: no half of
+            // the opening press can reach the sheet.
+            Modifier.onPreviewKeyEvent { event ->
+                val isCentre = event.key ==
+                    androidx.compose.ui.input.key.Key.DirectionCenter ||
+                    event.key == androidx.compose.ui.input.key.Key.Enter ||
+                    event.key == androidx.compose.ui.input.key.Key.NumPadEnter
+                if (!isCentre) {
+                    false
+                } else {
+                    when (event.type) {
+                        androidx.compose.ui.input.key.KeyEventType.KeyDown -> {
+                            if (event.nativeKeyEvent.repeatCount == 0) {
+                                addFilesArmedPressDownTime =
+                                    event.nativeKeyEvent.downTime
+                            }
+                            true
+                        }
+                        androidx.compose.ui.input.key.KeyEventType.KeyUp -> {
+                            val armed = addFilesArmedPressDownTime
+                            addFilesArmedPressDownTime = -1L
+                            if (armed != -1L &&
+                                armed == event.nativeKeyEvent.downTime
+                            ) {
+                                openAddFiles()
+                            }
+                            true
+                        }
+                        else -> true
+                    }
+                }
+            }
+        }
+    fun doImportInstall() {
+        val preview = importPreview ?: return
+        if (importSelected.isEmpty()) return
+        importPhase = ImportPhase.Installing
+        importProgress = "Installing…"
+        scope.launch {
+            try {
+                val results = com.xanyme.app.data.SourcePackImport
+                    .installSelected(
+                        context, db, preview, importSelected
+                    ) { done, total, item ->
+                        withContext(Dispatchers.Main) {
+                            importProgress =
+                                "Installing ${item.name}… ${done + 1} of $total"
+                        }
+                    }
+                importResults = results
+                LoadedExtensions.applyEnabledStates(
+                    db.source().all().first()
+                )
+                // Background check behind the result, same
+                // road as a repo install: Testing… on the
+                // row, verdict when it lands.
+                val loaded = results.flatMap { it.loaded }
+                loaded.forEach {
+                    SourceHealth.set(it.id, SourceStatus.Testing)
+                }
+                if (loaded.isNotEmpty()) {
+                    scope.launch {
+                        coroutineScope {
+                            loaded.map { src ->
+                                async(Dispatchers.IO) {
+                                    SourceHealth.selfTest(src, db)
+                                }
+                            }.awaitAll()
+                        }
+                    }
+                }
+                importPhase = ImportPhase.Result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                importError = e.userReason()
+                importPhase = ImportPhase.Error
+            }
+        }
+    }
+    fun doRemovePack() {
+        if (removingPack) return
+        removingPack = true
+        scope.launch {
+            try {
+                val rows = db.source().all().first()
+                val recordPkgs = packRecord?.sourcePkgs
+                    ?.split(',')?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }?.toSet()
+                    ?: emptySet()
+                val targets = rows.filter {
+                    it.origin == com.xanyme.app.data.SourceOrigin.PACK ||
+                        it.pkg in recordPkgs
+                }.distinctBy { it.pkg }
+                // Sequential, one extension at a time, same
+                // removal routine as per-source Uninstall.
+                for (target in targets) {
+                    uninstallExtensionEverywhere(
+                        context, db, db.source().all().first(), target
+                    )
+                }
+                db.sourcePacks().clear()
+            } finally {
+                removingPack = false
+                showRemovePack = false
+                if (isTv) addFilesGate.claim(1_000L)
+            }
+        }
+    }
     val selectedRepoUrl = selectedRepo?.takeIf { url -> repoSections.any { it.first == url } }
         ?: repoSections.firstOrNull { it.first == REPO_YUZONO }?.first
         ?: repoSections.firstOrNull()?.first
@@ -1162,7 +1473,7 @@ private fun SourcesScreenBody(
             // Installed stays on top in every view but Ours
             // (the previous behaviour); only Ours narrows it.
             (manageFilter != ManageFilter.Our ||
-                isOurSource(it.repoUrl, it.pkg))
+                isOurSource(it.repoUrl, it.pkg, it.origin))
     }.distinctBy {
         // One installed source, one card: a drifted-id twin
         // record for the same package + name is a duplicate
@@ -1298,8 +1609,10 @@ private fun SourcesScreenBody(
     }
     // Lazy index of the first installed row / available row,
     // for scroll-then-claim restores.
+    val packRowVisible = packRecord != null && packInstalledCount > 0
     val installedBase = (if (loadErrors.isNotEmpty()) 1 else 0) +
-        (if (guidanceVisible) 1 else 0) + 1 +
+        (if (guidanceVisible) 1 else 0) +
+        (if (packRowVisible) 1 else 0) + 1 +
         (if (updatePkgs.isNotEmpty()) 1 else 0)
 
     // 1.22.8 (row 79): pull down = the same refresh() the
@@ -1331,16 +1644,20 @@ private fun SourcesScreenBody(
                     heightDp = if (isTv) 42 else 36
                 ) { manageFilter = ManageFilter.All }
             }
-            // No Ours pill at all in a public release build —
-            // the private built-ins are not in that APK
-            // (owner order 2026-12-18).
-            if (com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED) {
+            // No Ours pill in a public release build with
+            // nothing of ours installed — the private
+            // built-ins are not in that APK (owner order
+            // 2026-12-18). A pack the viewer installed from
+            // a file brings the pill back (1.22.43).
+            if (com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED ||
+                packInstalledCount > 0
+            ) {
             item(key = "filter-ours") {
                 ManagePill(
                     "Ours",
                     availableShown.count { isOurSourceRepo(it.repoUrl) } +
                         installed.count {
-                            isOurSource(it.repoUrl, it.pkg)
+                            isOurSource(it.repoUrl, it.pkg, it.origin)
                         },
                     manageFilter == ManageFilter.Our, isTv,
                     heightDp = if (isTv) 42 else 36
@@ -1431,6 +1748,32 @@ private fun SourcesScreenBody(
                             .style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.size(10.dp))
+                    // Add source from files (1.22.43): our
+                    // pack / one plugin APK from Downloads or
+                    // USB — a big visible door, never buried.
+                    Button(
+                        onClick = { openAddFiles() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(40.dp)
+                            .focusGate(addFilesGate)
+                            .then(addFilesOpenKeyModifier())
+                            .focusProperties {
+                                down = searchGate.requester
+                                up = FocusRequester.Cancel
+                            }
+                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                    ) {
+                        Text(
+                            "Add source from files",
+                            fontWeight = FontWeight.Bold, fontSize = 13.5.sp,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
                     Spacer(modifier = Modifier.size(10.dp))
                     // One clean header row (owner: Add Repo's
                     // old lone row under the status line was
@@ -1556,6 +1899,48 @@ private fun SourcesScreenBody(
                             maxLines = 1, softWrap = false
                         )
                     }
+                }
+            }
+            if (!isTv) {
+                // Add source from files (1.22.43): one clean
+                // full-width door under the actions row —
+                // plain label, what it does in small words,
+                // no clutter.
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .heightIn(min = ad.dp(52f))
+                        .focusGate(addFilesGate)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SurfaceVariantDark)
+                        .clickable { openAddFiles() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Add source from files",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = ad.sp(14.5f),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            "Our sources pack or one source APK",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = ad.sp(12f),
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        "Pick ›",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = ad.sp(13.5f),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
             // Refresh result, plainly (1.22.7): checking / updates
@@ -1885,6 +2270,66 @@ private fun SourcesScreenBody(
         // bare number here said "4" while the Sources tab listed
         // the same install's 11+ sections — two true numbers that
         // read as a contradiction because neither named its unit.
+        // Our sources pack record (1.22.43): version +
+        // how many of its sources are installed, and the
+        // one Remove pack door. Per-source disable/remove
+        // stays on each row below.
+        if (packRowVisible) {
+            item(key = "pack-record") {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 2.dp)
+                        .heightIn(min = if (isTv) 60.dp else ad.dp(60f))
+                        .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SurfaceVariantDark)
+                        .padding(
+                            horizontal = if (isTv) 14.dp else ad.dp(14f),
+                            vertical = if (isTv) 10.dp else ad.dp(10f)
+                        ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Our sources pack ${packRecord?.version.orEmpty()}",
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontSize = if (isTv) 14.5.sp else ad.sp(14.5f),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text
+                                    .style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            OurSourceChip(Modifier.padding(start = 8.dp))
+                        }
+                        Text(
+                            "$packInstalledCount source" +
+                                (if (packInstalledCount == 1) "" else "s") +
+                                " installed from the pack",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = if (isTv) 12.sp else ad.sp(12f),
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { if (!removingPack) showRemovePack = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(if (isTv) 40.dp else ad.dp(40f))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
+                    ) {
+                        Text(
+                            if (removingPack) "Removing…" else "Remove pack",
+                            fontSize = if (isTv) 12.5.sp else ad.sp(13f),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
         item(key = "installed-head") {
             Text(
                 if (installedOrNull == null) {
@@ -2016,8 +2461,8 @@ private fun SourcesScreenBody(
                 // tested. See its own comment.
                 InstalledSourceRow(
                     name = src.name,
-                    isOurSource = isOurSource(src.repoUrl, src.pkg),
-                    metaLine = if (isOurSource(src.repoUrl, src.pkg)) {
+                    isOurSource = isOurSource(src.repoUrl, src.pkg, src.origin),
+                    metaLine = if (isOurSource(src.repoUrl, src.pkg, src.origin)) {
                         "${src.language.uppercase()}  \u2022  v${src.version}"
                     } else {
                         "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${repoDisplayName(src.repoUrl)}"
@@ -2129,7 +2574,7 @@ private fun SourcesScreenBody(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     manageCardColor(
-                                        isOurSource(src.repoUrl, src.pkg)
+                                        isOurSource(src.repoUrl, src.pkg, src.origin)
                                     )
                                 )
                                 .clickable { onOpenSourcePage(section.id) }
@@ -2420,7 +2865,11 @@ private fun SourcesScreenBody(
                                                 enabled = true,
                                                 pkg = src.pkg,
                                                 apkUrl = src.apkUrl,
-                                                versionCode = apkCode
+                                                versionCode = apkCode,
+                                                origin = com.xanyme.app.data
+                                                    .SourceOrigin.derive(
+                                                        src.repoUrl, src.pkg
+                                                    )
                                             )
                                         )
                                         // Installed NOW: clear the
@@ -2720,6 +3169,94 @@ private fun SourcesScreenBody(
     } // fixed-header Column
     } // PhonePullToRefresh
 
+    // Add source from files sheets (1.22.43).
+    if (importPhase == ImportPhase.Browser) {
+        ImportBrowserDialog(
+            isTv = isTv,
+            candidates = tvCandidates,
+            loading = tvCandidatesLoading,
+            onPick = { candidate ->
+                startPrepare {
+                    com.xanyme.app.data.SourcePackImport
+                        .prepareFromCandidate(context, candidate, db)
+                }
+            },
+            onSystemPicker = { launchSafPicker() },
+            onRefresh = { loadTvCandidates() },
+            onClose = { closeImport() }
+        )
+    } else if (importPhase != null) {
+        ImportFlowDialog(
+            isTv = isTv,
+            phase = importPhase ?: ImportPhase.Reading,
+            preview = importPreview,
+            selected = importSelected,
+            progressText = importProgress,
+            results = importResults,
+            errorText = importError,
+            onToggle = { pkg ->
+                importSelected = if (pkg in importSelected) {
+                    importSelected - pkg
+                } else {
+                    importSelected + pkg
+                }
+            },
+            onInstall = { doImportInstall() },
+            onClose = { closeImport() }
+        )
+    }
+    if (showRemovePack) {
+        AlertDialog(
+            onDismissRequest = { if (!removingPack) showRemovePack = false },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "Remove our sources pack?",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = if (isTv) 22.sp else 19.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "The $packInstalledCount source" +
+                            (if (packInstalledCount == 1) "" else "s") +
+                            " installed from the pack are removed from the app. " +
+                            "Your library and history stay. Pick the pack file again any time to bring them back.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 15.sp
+                    )
+                    Button(
+                        onClick = { showRemovePack = false },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
+                            .fillMaxWidth().height(50.dp)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                    ) { Text("Cancel", fontSize = 16.sp) }
+                    Button(
+                        onClick = { doRemovePack() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth().height(50.dp)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = Color.White)
+                    ) {
+                        Text(
+                            if (removingPack) "Removing…" else "Remove pack",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
+    }
     sourceSettingsFor?.let { (srcName, srcId) ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { sourceSettingsFor = null },

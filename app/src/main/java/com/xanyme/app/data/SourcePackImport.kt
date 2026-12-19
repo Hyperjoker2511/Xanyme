@@ -815,6 +815,14 @@ object SourcePackImport {
                 )
                 LoadedExtensions.register(loaded, item.pkg)
                 writeRows(db, item, loaded, origin)
+                // One source, one owner: our copy landing
+                // from the pack (or a file) retires the repo
+                // twin of the same source (en.* beside our
+                // all.*) instead of leaving two installed
+                // cards until the next app-start migration.
+                if (ExtensionLoader.isOurExtensionPackage(item.pkg)) {
+                    retireRepoTwins(context, db, item.pkg)
+                }
                 LoadedExtensions.clearLoadError(item.pkg)
                 results += ImportResult(
                     item = item,
@@ -867,6 +875,45 @@ object SourcePackImport {
             }
         }
         results
+    }
+
+    /** Remove repo twins of our just-installed package:
+     *  APK, registry entry, rows, picks, pairings and
+     *  verdicts — the uninstall routine's shape, core-side. */
+    private suspend fun retireRepoTwins(
+        context: Context,
+        db: AppDatabase,
+        ourPkg: String
+    ) {
+        val rows = db.source().all().first()
+        val twinPkgs = rows.map { it.pkg }.distinct().filter {
+            it != ourPkg &&
+                ExtensionLoader.builtinTwinOf(it) == ourPkg
+        }
+        for (twinPkg in twinPkgs) {
+            val twinRows = rows.filter { it.pkg == twinPkg }
+            val twinLoaded = LoadedExtensions.sourcesOfPkg(twinPkg)
+            ExtensionLoader.uninstall(context, twinPkg)
+            LoadedExtensions.unregister(twinLoaded)
+            LoadedExtensions.clearLoadError(twinPkg)
+            for (source in twinLoaded) {
+                SourceHealth.remove(source.id)
+                SourceTestStore.remove(source.id)
+                db.sourceTests().delete(source.id)
+                db.source().deletePick(source.id.toString())
+                db.sourceShow().deleteAllForSource(source.id)
+            }
+            for (row in twinRows) {
+                db.source().delete(row.id)
+                db.source().deletePick(row.id)
+                row.id.toLongOrNull()?.let { id ->
+                    SourceHealth.remove(id)
+                    SourceTestStore.remove(id)
+                    db.sourceTests().delete(id)
+                    db.sourceShow().deleteAllForSource(id)
+                }
+            }
+        }
     }
 
     /** DB rows for one installed extension: existing rows
