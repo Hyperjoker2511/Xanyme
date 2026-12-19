@@ -257,16 +257,54 @@ class NetworkHelper(context: Context) {
      */
     val cookieJar = AndroidCookieJar(appContext)
 
+    // Post-Unlock force-network (1.22.37, universal):
+    // hosts whose check was just passed in the WebView.
+    // The next requests to such a host bypass the HTTP
+    // cache (FORCE_NETWORK) so a cached browser-check
+    // page is never replayed as the catalog. Bounded:
+    // a host leaves the set after 8 forced requests or
+    // 2 minutes, whichever comes first.
+    private val forceNetworkHosts =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
+
+    fun forceNetworkForHost(host: String) {
+        val h = host.trim().lowercase()
+        if (h.isNotBlank()) {
+            forceNetworkHosts[h] =
+                8 to (System.currentTimeMillis() + 120_000L)
+        }
+    }
+
+    private fun consumeForceNetwork(host: String): Boolean {
+        val h = host.lowercase()
+        val entry = forceNetworkHosts[h] ?: return false
+        if (System.currentTimeMillis() > entry.second ||
+            entry.first <= 0
+        ) {
+            forceNetworkHosts.remove(h)
+            return false
+        }
+        if (entry.first <= 1) {
+            forceNetworkHosts.remove(h)
+        } else {
+            forceNetworkHosts[h] = (entry.first - 1) to entry.second
+        }
+        return true
+    }
+
     private val userAgentInterceptor = Interceptor { chain ->
         val request = chain.request()
-        val proceeded = if (request.header("User-Agent") == null) {
-            request.newBuilder()
+        var builder = request.newBuilder()
+        if (request.header("User-Agent") == null) {
+            builder = builder
                 .header("User-Agent", defaultUserAgentProvider())
-                .build()
-        } else {
-            request
         }
-        chain.proceed(proceeded)
+        if (consumeForceNetwork(request.url.host)) {
+            builder = builder.cacheControl(
+                okhttp3.CacheControl.FORCE_NETWORK
+            )
+        }
+        chain.proceed(builder.build())
     }
 
     // The DoH endpoints are reached through a plain bootstrap client

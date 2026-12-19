@@ -52,7 +52,11 @@ object SourceWebUnlock {
         val sourceId: Long,
         val sourceName: String,
         val cookieCount: Int,
-        val nonce: Long
+        val nonce: Long,
+        /** A known clearance cookie was captured
+         *  (yes/no only — never a value). */
+        val clearance: Boolean = false,
+        val host: String = ""
     )
 
     private val _pending = MutableStateFlow<UnlockRequest?>(null)
@@ -90,11 +94,18 @@ object SourceWebUnlock {
      *  record it so blocked screens retry, close overlay. */
     fun complete(request: UnlockRequest, cookieCount: Int) {
         nonce++
+        // Post-Unlock retry must FORCE_NETWORK (1.22.37):
+        // a cached check page must never answer it.
+        runCatching {
+            NetworkHelper.get().forceNetworkForHost(request.host)
+        }
         _completed.value = UnlockDone(
             sourceId = request.sourceId,
             sourceName = request.sourceName,
             cookieCount = cookieCount,
-            nonce = nonce
+            nonce = nonce,
+            clearance = clearanceFor(request.url),
+            host = request.host
         )
         if (_pending.value == request) _pending.value = null
     }
@@ -210,6 +221,29 @@ object SourceWebUnlock {
                 .build()
                 .toString()
         }
+    }
+
+    /** Clearance yes/no for [url] from the shared jar
+     *  (names only — values never leave the jar). */
+    fun clearanceFor(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        val jar = runCatching { NetworkHelper.get().cookieJar }
+            .getOrNull() ?: return false
+        return runCatching {
+            jar.cookiesFor(parsed).any {
+                it.name.lowercase() in CLEARANCE_COOKIES &&
+                    it.value.isNotBlank()
+            }
+        }.getOrDefault(false)
+    }
+
+    /** Cookie count for [url] in the shared jar. */
+    fun cookieCountFor(url: String): Int {
+        val parsed = url.toHttpUrlOrNull() ?: return 0
+        val jar = runCatching { NetworkHelper.get().cookieJar }
+            .getOrNull() ?: return 0
+        return runCatching { jar.cookiesFor(parsed).size }
+            .getOrDefault(0)
     }
 
     /**

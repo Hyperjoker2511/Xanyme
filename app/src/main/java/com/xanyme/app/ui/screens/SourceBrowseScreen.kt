@@ -541,6 +541,17 @@ fun SourceBrowseScreen(
             done.nonce != handledUnlockNonce
         ) {
             handledUnlockNonce = done.nonce
+            // Unlock evidence for Diagnostics (1.22.37):
+            // cookie count + clearance yes/no + host —
+            // never a cookie value or secret.
+            com.xanyme.app.data.Diagnostics.record(
+                db, source.name, source.id.toString(),
+                "Unlock site",
+                "Unlock finished — retrying catalog " +
+                    "(forced network)",
+                "host=${done.host} cookies=${done.cookieCount} " +
+                    "clearance=${if (done.clearance) "yes" else "no"}"
+            )
             if (loadError != null || items.isEmpty()) {
                 loadPage(1, true)
             }
