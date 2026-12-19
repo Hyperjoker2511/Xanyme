@@ -1760,9 +1760,11 @@ fun DetailsScreen(
                             tvBodyFocused[0] = state.hasFocus
                         },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = maxOf(du(36f), safeFrame.insetHDp.dp),
-                        end = maxOf(du(36f), safeFrame.insetHDp.dp),
-                        top = maxOf(du(28f), safeFrame.insetVDp.dp),
+                        // README margin 96px = 48du; safe
+                        // inset wins where larger (overscan).
+                        start = maxOf(du(48f), safeFrame.insetHDp.dp),
+                        end = maxOf(du(48f), safeFrame.insetHDp.dp),
+                        top = maxOf(du(31f), safeFrame.insetVDp.dp),
                         // Bottom room (72du + end spacer) lets
                         // the bring-into-view bottom margin
                         // scroll the last focusable row fully
@@ -1774,7 +1776,7 @@ fun DetailsScreen(
                             maxOf(du(72f), safeFrame.insetVDp.dp)
                         }
                     ),
-                    verticalArrangement = Arrangement.spacedBy(du(18f)) // README breathing 1.22.34
+                    verticalArrangement = Arrangement.spacedBy(du(14f)) // README breathing
                 ) {
                 // Header, actions and tabs are SEPARATE
                 // lazy items (1.22.21): one giant item made
@@ -1783,17 +1785,17 @@ fun DetailsScreen(
                 item(key = "tv-details-header") {
                 Column(modifier = Modifier.fillMaxWidth()) {
                         // ---- Header (full, at body top) ----
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(34f))) {
-                            // Poster 150x225: README-size pass
-                            // but poster less shrink (README
-                            // ~120x180, ours was 190x285).
-                            Column(modifier = Modifier.width(du(150f))) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(du(22f))) {
+                            // Poster 120x180: README measured
+                            // (240x360px in the 1920x1080
+                            // photo), full size, scrolls away.
+                            Column(modifier = Modifier.width(du(120f))) {
                                 DetailsPoster(
                                     media = m,
                                     widthPx = 300,
                                     heightPx = 450,
                                     modifier = Modifier
-                                        .size(du(150f), du(225f))
+                                        .size(du(120f), du(180f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Surface2)
                                         .border(
@@ -1914,13 +1916,13 @@ fun DetailsScreen(
                                         story,
                                         color = TvColors.Text
                                             .copy(alpha = 0.88f),
-                                        fontSize = su(11f),
-                                        lineHeight = su(15f),
+                                        fontSize = su(12.5f),
+                                        lineHeight = su(17f),
                                         maxLines = 3,
                                         overflow =
                                             TextOverflow.Ellipsis,
                                         modifier = Modifier
-                                            .fillMaxWidth(0.92f)
+                                            .fillMaxWidth()
                                             .padding(top = du(8f))
                                     )
                                 }
@@ -1946,7 +1948,7 @@ fun DetailsScreen(
                                         .clip(RoundedCornerShape(du(12f)))
                                         .background(TvColors.Text.copy(alpha = 0.07f))
                                         .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(12f)))
-                                        .padding(vertical = du(13f)),
+                                        .padding(vertical = du(8f)),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     statCells.forEachIndexed { idx, (label, value) ->
@@ -2042,7 +2044,7 @@ fun DetailsScreen(
                                 .onFocusChanged { state ->
                                     actionsFocused = state.hasFocus
                                 },
-                            horizontalArrangement = Arrangement.spacedBy(du(14f)),
+                            horizontalArrangement = Arrangement.spacedBy(du(10f)),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Resume/Play — white fill, black text;
@@ -2050,8 +2052,8 @@ fun DetailsScreen(
                             // resume-aware logic (detailsPlayLabel).
                             Row(
                                 modifier = Modifier
-                                    .height(du(38f))
-                                    .clip(RoundedCornerShape(percent = 50))
+                                    .height(du(30f))
+                                    .clip(RoundedCornerShape(du(10f)))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
                                         RoundedCornerShape(percent = 50),
@@ -2089,8 +2091,8 @@ fun DetailsScreen(
                             if (trailerId != null) {
                                 Row(
                                     modifier = Modifier
-                                        .height(du(38f))
-                                        .clip(RoundedCornerShape(percent = 50))
+                                        .height(du(30f))
+                                        .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
                                         .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
                                         .clickable { trailerOpen = true }
@@ -2122,8 +2124,8 @@ fun DetailsScreen(
                             // why in plain words.
                             Row(
                                 modifier = Modifier
-                                    .height(du(38f))
-                                    .clip(RoundedCornerShape(percent = 50))
+                                    .height(du(30f))
+                                    .clip(RoundedCornerShape(du(10f)))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
                                     )
@@ -2179,8 +2181,8 @@ fun DetailsScreen(
                             // setLibraryStatus).
                             Row(
                                 modifier = Modifier
-                                    .height(du(38f))
-                                    .clip(RoundedCornerShape(percent = 50))
+                                    .height(du(30f))
+                                    .clip(RoundedCornerShape(du(10f)))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
                                     .then(statusSheetOpenKeyModifier())
@@ -2589,7 +2591,9 @@ fun DetailsScreen(
                                                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                                                     keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
                                                 ),
-                                                modifier = Modifier.width(du(200f))
+                                                shape = RoundedCornerShape(du(10f)),
+                                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = su(11f)),
+                                                modifier = Modifier.width(du(150f)).height(du(44f))
                                             )
                                             Spacer(modifier = Modifier.width(du(12f)))
                                             TvSmallButton(
@@ -2628,7 +2632,9 @@ fun DetailsScreen(
                                                     unfocusedLabelColor = TvColors.Secondary,
                                                     cursorColor = TvColors.Text
                                                 ),
-                                                modifier = Modifier.width(du(320f))
+                                                shape = RoundedCornerShape(du(10f)),
+                                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = su(11f)),
+                                                modifier = Modifier.width(du(230f)).height(du(44f))
                                             )
                                             Spacer(modifier = Modifier.width(du(12f)))
                                             TvSmallButton(
@@ -6560,9 +6566,9 @@ private fun TvSmallButton(
     Box(
         modifier = modifier
             .height(du(30f))
-            .clip(RoundedCornerShape(percent = 50))
+            .clip(RoundedCornerShape(du(10f)))
             .background(TvColors.Surface2)
-            .tvBoxFocus(RoundedCornerShape(percent = 50))
+            .tvBoxFocus(RoundedCornerShape(du(10f)))
             .clickable { onClick() }
             .padding(horizontal = du(12f)),
         contentAlignment = Alignment.Center
@@ -6624,7 +6630,7 @@ private fun TvDetailsTab(
     )
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(du(24f)))
+            .clip(RoundedCornerShape(du(12f)))
             // 1.17.0: the SELECTED tab carries a white 12% fill
             // at rest, so the active tab reads even when focus
             // sits elsewhere on the page; focus still takes the
@@ -6632,7 +6638,7 @@ private fun TvDetailsTab(
             // states instead of snapping.
             .background(bg)
             .tvBoxFocus(
-                RoundedCornerShape(percent = 50),
+                RoundedCornerShape(du(12f)),
                 focusedFill = AccentStore.current.color
                     .copy(alpha = 0.10f),
                 focusedScale = 1.03f
@@ -6659,7 +6665,7 @@ private fun TvDetailsTab(
                 }
             }
             .clickable { (onImmediateSelect ?: onSelect)() }
-            .padding(horizontal = du(14f), vertical = du(6f)),
+            .padding(horizontal = du(16f), vertical = du(8f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -6671,7 +6677,7 @@ private fun TvDetailsTab(
             },
             // Long labels (Recommendations) shrink to fit
             // their segment instead of cutting (owner).
-            fontSize = if (label.length > 12) su(11f) else su(13f),
+            fontSize = if (label.length > 12) su(12f) else su(14f),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
