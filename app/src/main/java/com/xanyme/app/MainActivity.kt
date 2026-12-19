@@ -471,7 +471,18 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
-            val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(this@MainActivity)
+            // Origin map for the public-build quarantine
+            // (1.22.43): only builtin-origin leftovers
+            // quarantine; pack/file sources the viewer
+            // installed themselves load in any build.
+            val originRows = runCatching {
+                db.source().all().firstOrNull() ?: emptyList()
+            }.getOrDefault(emptyList())
+            val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(
+                this@MainActivity,
+                originRows.filter { it.pkg.isNotBlank() }
+                    .associate { it.pkg to it.origin }
+            )
             for (ext in installed) {
                 com.xanyme.app.data.LoadedExtensions.register(ext.sources, ext.pkg)
             }

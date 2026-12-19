@@ -117,7 +117,34 @@ data class InstalledSource(
     // the repo index's `code`). 0 = not recorded (installs made
     // before 1.1.4); update detection then reads the code from the
     // APK file on disk instead. See SourceUpdates.
-    val versionCode: Int = 0
+    val versionCode: Int = 0,
+    // Where this source came from (1.22.43, migration
+    // 6 -> 7): builtin | pack | repo | file. Decides the
+    // Ours mark/filter, twin suppression and the
+    // public-build quarantine (only builtin leftovers
+    // quarantine; pack/file sources the viewer installed
+    // themselves load in any build). The ColumnInfo
+    // default matches migration 6->7's ADD COLUMN
+    // exactly, so Room's schema check accepts the
+    // migrated table.
+    @ColumnInfo(defaultValue = "'repo'")
+    val origin: String = "repo"
+)
+
+/**
+ * The installed our-sources pack (1.22.43): one row,
+ * written when a pack install lands at least one source.
+ * Manage shows it ("Our sources pack <version>") with a
+ * Remove pack action; [sourcePkgs] is the comma-joined
+ * package list the pack road owns.
+ */
+@Entity(tableName = "source_packs")
+data class SourcePackRecord(
+    @PrimaryKey val id: Int = 1,
+    val version: String,
+    val versionCode: Long,
+    val installedAt: Long,
+    val sourcePkgs: String
 )
 
 @Entity(tableName = "anime_source_pick")
@@ -366,6 +393,21 @@ interface SourceDao {
 }
 
 @Dao
+interface SourcePackDao {
+    @Query("SELECT * FROM source_packs WHERE id = 1")
+    fun record(): Flow<SourcePackRecord?>
+
+    @Query("SELECT * FROM source_packs WHERE id = 1")
+    suspend fun recordOnce(): SourcePackRecord?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(record: SourcePackRecord)
+
+    @Query("DELETE FROM source_packs WHERE id = 1")
+    suspend fun clear()
+}
+
+@Dao
 interface SourceShowDao {
     /** The stored link/pairing of one title on one source (1.1.9:
      *  the key is the pair — a title can be paired with several
@@ -444,8 +486,8 @@ interface SourceTestDao {
     entities = [LibraryEntry::class, WatchProgress::class, HistoryEntry::class,
         RecentSearch::class, InstalledSource::class, AnimeSourcePick::class,
         SourceShowRef::class, DiagnosticEntry::class, SourceTestResult::class,
-        AniListSyncState::class],
-    version = 6,
+        AniListSyncState::class, SourcePackRecord::class],
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -455,6 +497,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun history(): HistoryDao
     abstract fun search(): SearchDao
     abstract fun source(): SourceDao
+    abstract fun sourcePacks(): SourcePackDao
     abstract fun sourceShow(): SourceShowDao
     abstract fun diagnostics(): DiagnosticsDao
     abstract fun sourceTests(): SourceTestDao
@@ -639,6 +682,45 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 6 -> 7 (1.22.43, Add source from files):
+         *  installed_sources gains [InstalledSource.origin]
+         *  (builtin | pack | repo | file) and the pack
+         *  record table appears. Existing rows backfill
+         *  from what they already say: the built-in repo
+         *  URL, or a built-in package whose healed row
+         *  lost its repoUrl, is builtin; everything else
+         *  is repo. Pack/file rows only exist from this
+         *  version on. Additive — nothing existing moves.
+         *  internal so the migration contract test can run
+         *  this exact object. */
+        internal val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE installed_sources ADD COLUMN origin TEXT NOT NULL DEFAULT 'repo'"
+                )
+                db.execSQL(
+                    "UPDATE installed_sources SET origin = 'builtin' WHERE " +
+                        "repoUrl = 'builtin://xanyme/regional/index.min.json' OR " +
+                        "((repoUrl = '' OR repoUrl IS NULL) AND pkg IN (" +
+                        "'eu.kanade.tachiyomi.animeextension.all.animetadka'," +
+                        "'eu.kanade.tachiyomi.animeextension.all.anihub'," +
+                        "'eu.kanade.tachiyomi.animeextension.all.watchanimeworld'," +
+                        "'eu.kanade.tachiyomi.animeextension.all.toonplay'," +
+                        "'eu.kanade.tachiyomi.animeextension.all.animex'," +
+                        "'eu.kanade.tachiyomi.animeextension.all.miruro'," +
+                        "'eu.kanade.tachiyomi.animeextension.all.kickassanime'," +
+                        "'eu.kanade.tachiyomi.animeextension.all.animepahe'))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS source_packs (" +
+                        "id INTEGER NOT NULL, version TEXT NOT NULL, " +
+                        "versionCode INTEGER NOT NULL, " +
+                        "installedAt INTEGER NOT NULL, " +
+                        "sourcePkgs TEXT NOT NULL, PRIMARY KEY(id))"
+                )
+            }
+        }
+
         @Volatile private var INSTANCE: AppDatabase? = null
         fun get(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
@@ -647,7 +729,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java, "xanyme.db"
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                    MIGRATION_4_5, MIGRATION_5_6
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7
                 )
                     // No destructive fallback (2026-12-11 review):
                     // a migration gap must fail loudly in testing,

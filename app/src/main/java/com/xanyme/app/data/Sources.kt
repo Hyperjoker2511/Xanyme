@@ -422,7 +422,12 @@ fun catalogueAvailable(rows: List<SourceInfo>, installed: List<InstalledSource>)
     // language under a different package is the same
     // source already installed — never a second card.
     val nameLang = installed.filter {
-        it.repoUrl == REPO_BUILTIN
+        // Our copy, however it arrived (bundled built-in
+        // or sources pack, 1.22.43), suppresses the repo
+        // twin card.
+        it.repoUrl == REPO_BUILTIN ||
+            it.origin == SourceOrigin.BUILTIN ||
+            it.origin == SourceOrigin.PACK
     }.map {
         it.name.lowercase().filter { c -> c.isLetterOrDigit() } +
             "|" + it.language.lowercase()

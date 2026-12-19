@@ -111,15 +111,27 @@ object ExtensionLoader {
         com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
             pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES
 
+    /** True when [pkg] is one of OUR source packages in
+     *  any build (1.22.43): the same packages arrive via
+     *  the bundled built-ins in proof builds and via the
+     *  sources pack the viewer installs from a file in
+     *  any build. Twin ownership and registry replacement
+     *  key on this, never on the build flag alone. */
+    internal fun isOurExtensionPackage(pkg: String?): Boolean =
+        pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES
+
     /** The built-in package a repo package twins (same
      *  final segment: en.kickassanime beside our
      *  all.kickassanime — same source id, reviewer P0
      *  1.22.40), or null. */
     internal fun builtinTwinOf(pkg: String): String? {
-        if (!com.xanyme.app.BuildConfig
-                .BUILTIN_SOURCES_INCLUDED ||
-            pkg in BUILTIN_EXTENSION_PACKAGES
-        ) {
+        // No build-flag gate (1.22.43): our copy can be
+        // installed from the sources pack in a public
+        // build too. Every caller checks the twin is
+        // actually installed before suppressing anything,
+        // so a public build with no pack installed still
+        // lets the repo copy install and load normally.
+        if (pkg in BUILTIN_EXTENSION_PACKAGES) {
             return null
         }
         val tail = pkg.substringAfterLast('.')
@@ -322,7 +334,7 @@ object ExtensionLoader {
     /** SHA-256 digests of an APK's signing certificates
      *  (empty when unreadable — caller treats that as
      *  no evidence, never as a match). */
-    private fun apkSignerDigests(
+    internal fun apkSignerDigests(
         context: Context,
         apkFile: File
     ): Set<String> = runCatching {
@@ -461,6 +473,77 @@ object ExtensionLoader {
             installBundledApk(context, pkg, apkUrl.removePrefix(ASSET_APK_PREFIX))
         } else {
             downloadApk(context, pkg, apkUrl)
+        }
+    }
+
+    /**
+     * Install one extension APK from a staged local file
+     * (1.22.43, Add source from files): the sources-pack
+     * and single-plugin roads land here, through the same
+     * [verifyAndReplace] choke point as downloads and
+     * bundled built-ins — manifest package match, signer
+     * continuity on update, stage-load rollback. The
+     * staged file is copied, never consumed, so the
+     * caller's staging cleanup stays its own.
+     */
+    fun installFromFile(
+        context: Context,
+        pkg: String,
+        staged: File,
+        origin: String
+    ): File {
+        if (pkg in REMOVED_EXTENSION_PACKAGES ||
+            isRemovedBuiltinCopy(context, staged, pkg)
+        ) {
+            throw java.io.IOException(
+                "This source was removed from Xanyme " +
+                    "and can no longer be installed."
+            )
+        }
+        // Repo-twin suppression at the choke point, same
+        // as obtainApk: a single plugin file that twins
+        // our installed copy (built-in or pack) does not
+        // install beside it. Our own pack packages are
+        // the twin target itself, never the twin.
+        if (origin == SourceOrigin.FILE) {
+            val twinBuiltin = builtinTwinOf(pkg)
+            if (twinBuiltin != null && isInstalled(context, twinBuiltin)) {
+                throw java.io.IOException(
+                    "Our version of this source is already " +
+                        "installed, so this file copy is not installed."
+                )
+            }
+        }
+        val file = apkFileFor(context, pkg)
+            ?: throw java.io.IOException("Invalid extension package name: $pkg")
+        if (!staged.isFile || staged.length() > MAX_APK_BYTES) {
+            throw java.io.IOException("Extension APK too large")
+        }
+        val tmp = File(
+            file.parentFile,
+            "$pkg.apk.${System.nanoTime()}.tmp"
+        )
+        try {
+            staged.inputStream().use { input ->
+                tmp.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_APK_BYTES) {
+                            throw java.io.IOException("Extension APK too large")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.flush()
+                }
+            }
+            return verifyAndReplace(context, pkg, tmp, file)
+        } catch (t: Throwable) {
+            runCatching { tmp.setWritable(true); tmp.delete() }
+            throw t
         }
     }
 
@@ -663,7 +746,10 @@ object ExtensionLoader {
      * in [LoadedExtensions.loadErrors] with its real reason instead of
      * being silently dropped.
      */
-    fun loadAllInstalled(context: Context): List<InstalledExtension> {
+    fun loadAllInstalled(
+        context: Context,
+        originsByPkg: Map<String, String> = emptyMap()
+    ): List<InstalledExtension> {
         val dir = extensionsDir(context)
         if (!dir.exists()) return emptyList()
         val apkFiles = dir.listFiles { f ->
@@ -725,14 +811,22 @@ object ExtensionLoader {
                 )
                 return@mapNotNull null
             }
-            // Public-build quarantine (1.22.34): private
-            // built-ins installed under a proof build must
-            // NOT load after upgrading to a public build.
-            // The file stays on disk (a proof reinstall
-            // restores it); it simply never runs here.
+            // Public-build quarantine (1.22.34, origin-aware
+            // 1.22.43): private built-ins installed under a
+            // proof build must NOT load after upgrading to
+            // a public build. Only origin=builtin (or an
+            // unknown-origin leftover with no row) is
+            // quarantined — the same package installed by
+            // the viewer from our sources pack or a single
+            // file is their own chosen source and loads in
+            // any build, exactly like a repo source. The
+            // file stays on disk; it simply never runs here.
             if (!com.xanyme.app.BuildConfig
                     .BUILTIN_SOURCES_INCLUDED &&
-                pkg in BUILTIN_EXTENSION_PACKAGES
+                pkg in BUILTIN_EXTENSION_PACKAGES &&
+                originsByPkg[pkg] != SourceOrigin.PACK &&
+                originsByPkg[pkg] != SourceOrigin.FILE &&
+                originsByPkg[pkg] != SourceOrigin.REPO
             ) {
                 LoadedExtensions.recordLoadError(
                     pkg,
@@ -911,8 +1005,8 @@ object LoadedExtensions {
             val replace = when {
                 pkg.isNullOrBlank() -> false
                 existingPkg == pkg -> true
-                ExtensionLoader.isBuiltinPackage(pkg) &&
-                    !ExtensionLoader.isBuiltinPackage(
+                ExtensionLoader.isOurExtensionPackage(pkg) &&
+                    !ExtensionLoader.isOurExtensionPackage(
                         existingPkg
                     ) -> true
                 else -> false
