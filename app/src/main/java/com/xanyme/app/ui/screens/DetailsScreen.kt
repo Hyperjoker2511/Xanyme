@@ -1302,7 +1302,9 @@ fun DetailsScreen(
                     totalEpisodes = total,
                     lastWatched = System.currentTimeMillis()
                 )
-                LibraryStore(db).upsert(
+                // 1.22.36 owner: Library explicit Add only.
+                // Marking/watching never creates a Library row.
+                if (entry != null) LibraryStore(db).upsert(
                     base.copy(
                         watchedEpisode = newWatched,
                         status = if (verifiedTotal != null && newWatched >= verifiedTotal) {
@@ -1321,14 +1323,7 @@ fun DetailsScreen(
                         lastWatched = System.currentTimeMillis()
                     )
                 )
-                if (entry == null) {
-                    inLibrary = true
-                    libraryStatus = if (verifiedTotal != null && newWatched >= verifiedTotal) {
-                        "COMPLETED"
-                    } else {
-                        "WATCHING"
-                    }
-                }
+                // No auto Watching/Library from watching.
                 watchedEp = newWatched
                 // Delete watched downloads (Round 1): a manual
                 // mark outside the player deletes that episode's

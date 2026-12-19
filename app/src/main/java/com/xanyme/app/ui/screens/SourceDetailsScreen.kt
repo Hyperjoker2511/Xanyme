@@ -515,7 +515,9 @@ fun SourceDetailsScreen(
                     totalEpisodes = total,
                     lastWatched = System.currentTimeMillis()
                 )
-                LibraryStore(db).upsert(
+                // 1.22.36 owner: Library explicit Add only.
+                // Marking/watching never creates a Library row.
+                if (entry != null) LibraryStore(db).upsert(
                     base.copy(
                         watchedEpisode = newWatched,
                         status = if (total != null && newWatched >= total) {
@@ -531,7 +533,6 @@ fun SourceDetailsScreen(
                         lastWatched = System.currentTimeMillis()
                     )
                 )
-                if (entry == null) inLibrary = true
                 watchedEp = newWatched
                 // Delete watched downloads (Round 1): manual
                 // mark outside the player — safe to delete this
