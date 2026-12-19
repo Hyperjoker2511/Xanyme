@@ -2898,7 +2898,7 @@ private fun trackKey(format: Format): String =
 private fun audioTrackLabel(format: Format): String {
     val base = format.label?.takeIf { it.isNotBlank() }
         ?: format.language?.let { displayLanguageName(it) }
-        ?: "Audio"
+        ?: "One audio track (language not stated)"
     val details = mutableListOf<String>()
     when (format.channelCount) {
         6 -> details += "5.1"

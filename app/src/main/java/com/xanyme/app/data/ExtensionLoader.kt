@@ -2320,7 +2320,14 @@ object ExtensionBridge {
         val needy = videos.filter { v ->
             val path = v.videoUrl.trim().toHttpUrlOrNull()
                 ?.encodedPath?.lowercase().orEmpty()
-            (path.endsWith(".m3u8") || path.endsWith(".mpd")) &&
+            // Universal (1.22.38): extension-less and
+            // query-typed stream URLs count too — only
+            // plain media files are exempt. Gating on
+            // .m3u8 meant some sources never recovered
+            // and left no diagnostics evidence at all.
+            !(path.endsWith(".mp4") || path.endsWith(".mkv") ||
+                path.endsWith(".webm")) &&
+                v.videoUrl.startsWith("http", true) &&
                 (v.audioTracks.isEmpty() ||
                     (v.subtitleTracks.isEmpty() && !isHard(v)))
         }
@@ -2402,8 +2409,14 @@ object ExtensionBridge {
                         text, candidate, probe.videoUrl
                     ) ?: continue
                     found = parsed; note = parsed.result
-                    if (masterTrackCache.size > 64) masterTrackCache.clear()
-                    masterTrackCache[candidate] = parsed
+                    if (parsed.audio.isNotEmpty() ||
+                        parsed.subs.isNotEmpty()
+                    ) {
+                        if (masterTrackCache.size > 64) {
+                            masterTrackCache.clear()
+                        }
+                        masterTrackCache[candidate] = parsed
+                    }
                     break
                 }
             }

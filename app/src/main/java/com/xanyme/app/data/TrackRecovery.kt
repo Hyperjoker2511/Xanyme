@@ -54,7 +54,15 @@ object TrackRecovery {
      */
     fun masterCandidates(url: String): List<String> {
         val parsed = url.trim().toHttpUrlOrNull() ?: return emptyList()
-        if (!parsed.encodedPath.endsWith(".m3u8", ignoreCase = true)) {
+        // Extension-less / query-typed variant URLs are a
+        // real shape (1.22.38): deriving only for .m3u8
+        // paths meant recovery never even tried and no
+        // diagnostics note was written. Derive the same
+        // bounded candidates for any non-file path.
+        val lowerPath = parsed.encodedPath.lowercase()
+        if (lowerPath.endsWith(".mp4") || lowerPath.endsWith(".mkv") ||
+            lowerPath.endsWith(".webm") || lowerPath.endsWith(".mpd")
+        ) {
             return listOf(url.trim())
         }
         val out = linkedSetOf<String>()
@@ -155,13 +163,42 @@ object TrackRecovery {
                 }
             }
         }
-        if (audio.isEmpty() && subs.isEmpty()) return null
         val variant = variantUrl.trim().toHttpUrlOrNull()
         val selfIsMaster = sameHostPath(candidateUrl, variantUrl)
+        // Verified: exact stream URI, or same host+directory
+        // with the same quality token (signed variant paths
+        // differ from the master's listed URI on some
+        // hosters; directory+quality is still proof, a
+        // guessed neighbour in another directory is not).
+        fun dirOf(u: String): String =
+            u.trim().toHttpUrlOrNull()?.let {
+                it.host + it.encodedPath.substringBeforeLast('/')
+            } ?: ""
+        fun qualityOf(u: String): String =
+            QUALITY_TOKEN.find(
+                u.trim().toHttpUrlOrNull()?.encodedPath ?: ""
+            )?.value?.lowercase() ?: ""
         val verified = selfIsMaster || streamUris.any { uri ->
-            variant != null && sameHostPath(uri, variantUrl)
+            variant != null && (sameHostPath(uri, variantUrl) ||
+                (dirOf(uri) == dirOf(variantUrl) &&
+                    dirOf(uri).isNotBlank() &&
+                    qualityOf(uri).isNotBlank() &&
+                    qualityOf(uri) == qualityOf(variantUrl)))
         }
         if (!verified) return null
+        if (audio.isEmpty() && subs.isEmpty()) {
+            // Verified master, no separate renditions:
+            // embedded audio is the honest answer, named
+            // in Diagnostics instead of silent Default.
+            return Recovered(
+                emptyList(), emptyList(),
+                "verified master, no separate audio/subtitle " +
+                    "renditions (embedded audio only)",
+                streamUris.mapNotNull { uri ->
+                    uri.toHttpUrlOrNull()?.let { it.host + it.encodedPath }
+                }
+            )
+        }
         return Recovered(
             audio.distinctBy { it.lang.lowercase() + "|" + it.url },
             subs.distinctBy { it.lang.lowercase() + "|" + it.url },
