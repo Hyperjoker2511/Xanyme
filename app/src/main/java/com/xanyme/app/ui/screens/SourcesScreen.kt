@@ -229,8 +229,22 @@ internal fun ManagePill(
     onClick: () -> Unit
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val pillFocus = androidx.compose.runtime.remember {
+        androidx.compose.ui.focus.FocusRequester()
+    }
+    var reclaim by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    androidx.compose.runtime.LaunchedEffect(reclaim, selected) {
+        if (reclaim && selected && isTv) {
+            kotlinx.coroutines.delay(80)
+            runCatching { pillFocus.requestFocus() }
+            reclaim = false
+        }
+    }
     Box(
         modifier = Modifier
+            .focusRequester(pillFocus)
             .height(
                 // TV pill honours heightDp (1.22.34
                 // breathing: Manage passes 42 on TV);
@@ -245,14 +259,14 @@ internal fun ManagePill(
             )
             .tvFocus(
                 isTv, RoundedCornerShape(50),
-                focusedScale = 1f,
+                focusedScale = 1.06f,
                 ringColor = if (selected) {
                     MaterialTheme.colorScheme.onPrimary
                 } else {
                     null
                 }
             )
-            .clickable { onClick() }
+            .clickable { reclaim = true; onClick() }
             .padding(horizontal = if (isTv) 12.dp else ad.dp(12f)),
         contentAlignment = Alignment.Center
     ) {
@@ -1403,7 +1417,7 @@ private fun SourcesScreenBody(
                                 down = searchGate.requester
                                 up = FocusRequester.Cancel
                             }
-                            .tvFocus(true, RoundedCornerShape(24.dp), focusedScale = 1f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(24.dp), focusedScale = 1.06f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "+ Add Repo",
@@ -1448,7 +1462,7 @@ private fun SourcesScreenBody(
                                 up = FocusRequester.Cancel
                             }
                             .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus && !inTvShell)
-                            .tvFocus(true, RoundedCornerShape(24.dp), focusedScale = 1f)
+                            .tvFocus(true, RoundedCornerShape(24.dp), focusedScale = 1.06f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             if (loading) "Checking…" else "↻ Refresh",
@@ -1763,7 +1777,7 @@ private fun SourcesScreenBody(
             ),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             top = if (isTv) 14.dp else 0.dp,
-            bottom = if (isTv) 32.dp else navClearance
+            bottom = if (isTv) 48.dp else navClearance + 24.dp
         ),
         verticalArrangement = Arrangement.spacedBy(
             if (isTv) 14.dp else 0.dp

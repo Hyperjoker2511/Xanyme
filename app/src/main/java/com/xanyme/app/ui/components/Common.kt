@@ -361,7 +361,7 @@ fun Modifier.tvFocus(
     // controls pass their on-accent ink as [ringColor] —
     // an accent ring on an accent fill is no focus cue at
     // all (appearance review P1).
-    val ring = ringColor ?: MaterialTheme.colorScheme.primary
+    val ring = ringColor ?: MaterialTheme.colorScheme.onSurface
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .graphicsLayer {
