@@ -717,6 +717,7 @@ object ExternalStreamProxy {
         preferredAudioLang: String = "",
         extraAudio: List<Pair<String, String>> = emptyList(),
         extraSubs: List<Pair<String, String>> = emptyList(),
+        proxyForTrack: ((String) -> String)? = null,
         proxyFor: (String) -> String
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
@@ -895,18 +896,30 @@ object ExternalStreamProxy {
             (extraAudio.isNotEmpty() || extraSubs.isNotEmpty())
         ) {
             fun esc(v: String) = v.replace("\"", "'")
+            val audioGroup = Regex("""AUDIO="([^"]+)"""").find(out)?.groupValues?.get(1) ?: "xanyme-audio"
+            val subsGroup = Regex("""SUBTITLES="([^"]+)"""").find(out)?.groupValues?.get(1) ?: "xanyme-subs-all"
+            val prefIdx = extraAudio.indexOfFirst {
+                preferredAudioLang.isNotBlank() &&
+                    it.first.contains(preferredAudioLang, true)
+            }.takeIf { it >= 0 } ?: 0
+            fun trackUri(url: String): String =
+                if (isPlaylistUrl(url)) {
+                    proxyForVariant?.invoke(url) ?: proxyFor(url)
+                } else {
+                    proxyForTrack?.invoke(url) ?: proxyFor(url)
+                }
             val media = buildString {
                 extraAudio.forEachIndexed { i, (label, url) ->
-                    append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"xanyme-audio\",")
+                    append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"$audioGroup\",")
                     append("NAME=\"${esc(label.ifBlank { "Audio ${i + 1}" })}\",")
-                    append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
-                    append("URI=\"${proxyFor(url)}\"\n")
+                    append(if (i == prefIdx) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
+                    append("URI=\"${trackUri(url)}\"\n")
                 }
                 extraSubs.forEachIndexed { i, (label, url) ->
-                    append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"xanyme-subs-all\",")
+                    append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"$subsGroup\",")
                     append("NAME=\"${esc(label.ifBlank { "Subtitle ${i + 1}" })}\",")
-                    append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
-                    append("URI=\"${proxyFor(url)}\"\n")
+                    append(if (i == 0 && subtitleRenditionUrl == null) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
+                    append("URI=\"${trackUri(url)}\"\n")
                 }
             }
             out = out.lineSequence().joinToString("\n") { line ->
@@ -914,8 +927,8 @@ object ExternalStreamProxy {
                     line.startsWith("#EXTM3U") -> line + "\n" + media.trimEnd()
                     line.startsWith("#EXT-X-STREAM-INF") -> {
                         var l = line
-                        if (extraAudio.isNotEmpty() && !l.contains("AUDIO=")) l += ",AUDIO=\"xanyme-audio\""
-                        if (extraSubs.isNotEmpty() && !l.contains("SUBTITLES=")) l += ",SUBTITLES=\"xanyme-subs-all\""
+                        if (extraAudio.isNotEmpty() && !l.contains("AUDIO=")) l += ",AUDIO=\"$audioGroup\""
+                        if (extraSubs.isNotEmpty() && !l.contains("SUBTITLES=")) l += ",SUBTITLES=\"$subsGroup\""
                         l
                     }
                     else -> line
@@ -1091,14 +1104,14 @@ object ExternalStreamProxy {
         // (1.22.34): a master cached before the subtitle
         // registered (or for another audio language) must
         // never serve as this handoff's playlist.
-        private fun playlistCacheKey(target: String): String =
-            target + "|sub:" +
+        private fun playlistCacheKey(target: String, name: String = ""): String =
+            target + "|name:" + name + "|sub:" +
                 (subtitleFile?.absolutePath ?: "") +
                 "|aud:" + preferredAudioLang.lowercase()
 
         @Synchronized
-        private fun cachedPlaylist(rawTarget: String): ByteArray? {
-            val target = playlistCacheKey(rawTarget)
+        private fun cachedPlaylist(rawTarget: String, name: String = ""): ByteArray? {
+            val target = playlistCacheKey(rawTarget, name)
             val hit = playlistCache[target] ?: return null
             if (System.currentTimeMillis() - hit.first >
                 PLAYLIST_CACHE_TTL_MS
@@ -1111,8 +1124,8 @@ object ExternalStreamProxy {
         }
 
         @Synchronized
-        private fun cachePlaylist(rawTarget: String, bytes: ByteArray) {
-            val target = playlistCacheKey(rawTarget)
+        private fun cachePlaylist(rawTarget: String, bytes: ByteArray, name: String = "") {
+            val target = playlistCacheKey(rawTarget, name)
             if (bytes.size > MAX_PLAYLIST_CACHE_BYTES) return
             playlistCache.remove(target)?.let {
                 playlistCacheBytes -= it.second.size
@@ -1360,12 +1373,28 @@ object ExternalStreamProxy {
             target: String
         ): Response {
             val headOnly = session.method == Method.HEAD
+            if (session.uri.contains("track.m3u8") &&
+                !isPlaylistUrl(target)
+            ) {
+                val body = "#EXTM3U\n#EXT-X-TARGETDURATION:86400\n" +
+                    "#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:86400.000,\n" +
+                    proxyUrl(target) + "\n#EXT-X-ENDLIST\n"
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                return newFixedLengthResponse(
+                    Response.Status.OK,
+                    "application/vnd.apple.mpegurl",
+                    ByteArrayInputStream(bytes), bytes.size.toLong()
+                ).apply {
+                    addHeader("Connection", "close")
+                    addHeader("Cache-Control", "no-cache")
+                }
+            }
             // Brief playlist cache: preflight already proved
             // (and cached) this exact rewritten playlist;
             // the player's first fetch must not re-consume
             // a one-time signed upstream URL.
             if (!headOnly) {
-                cachedPlaylist(target)?.let { bytes ->
+                cachedPlaylist(target, session.uri.substringAfterLast('/'))?.let { bytes ->
                     return newFixedLengthResponse(
                         Response.Status.OK,
                         "application/vnd.apple.mpegurl",
@@ -1512,12 +1541,12 @@ object ExternalStreamProxy {
                             extraAudio.forEachIndexed { i, (label, url) ->
                                 append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"xanyme-audio\",NAME=\"${esc(label.ifBlank { "Audio ${i + 1}" })}\",")
                                 append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
-                                append("URI=\"${proxyUrl(url, proxyVariantFileName(url))}\"\n")
+                                append("URI=\"${proxyUrl(url, if (isPlaylistUrl(url)) proxyVariantFileName(url) else "track.m3u8")}\"\n")
                             }
                             extraSubs.forEachIndexed { i, (label, url) ->
                                 append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"xanyme-subs-all\",NAME=\"${esc(label.ifBlank { "Subtitle ${i + 1}" })}\",")
                                 append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
-                                append("URI=\"${proxyUrl(url)}\"\n")
+                                append("URI=\"${proxyUrl(url, if (isPlaylistUrl(url)) proxyVariantFileName(url) else "track.m3u8")}\"\n")
                             }
                             append("#EXT-X-STREAM-INF:BANDWIDTH=5000000")
                             if (extraAudio.isNotEmpty()) append(",AUDIO=\"xanyme-audio\"")
@@ -1548,10 +1577,11 @@ object ExternalStreamProxy {
                         },
                         preferredAudioLang = preferredAudioLang,
                         extraAudio = extraAudio,
-                        extraSubs = extraSubs
+                        extraSubs = extraSubs,
+                        proxyForTrack = { proxyUrl(it, "track.m3u8") }
                     ) { proxyUrl(it) }
                     val bytes = rewritten.toByteArray(Charsets.UTF_8)
-                    cachePlaylist(target, bytes)
+                    cachePlaylist(target, bytes, session.uri.substringAfterLast('/'))
                     return newFixedLengthResponse(
                         Response.Status.OK,
                         "application/vnd.apple.mpegurl",

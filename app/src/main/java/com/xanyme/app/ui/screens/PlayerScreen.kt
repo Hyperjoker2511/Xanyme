@@ -1698,6 +1698,8 @@ private fun List<Video>.toLinks(
             val otherHost = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)")
                 .find(other.url)?.groupValues?.get(1)?.lowercase() ?: ""
             otherHost == host && host.isNotEmpty() &&
+                videoLinkServerName(link).isNotBlank() &&
+                other.subType == link.subType &&
                 videoLinkServerName(other).equals(
                     videoLinkServerName(link), ignoreCase = true
                 )
@@ -1707,7 +1709,7 @@ private fun List<Video>.toLinks(
                 siblings.flatMap { it.audioUrls }
                     .distinctBy { it.first.lowercase() + "|" + it.second }
             } else link.audioUrls,
-            subtitleUrls = if (link.subtitleUrls.isEmpty()) {
+            subtitleUrls = if (link.subtitleUrls.isEmpty() && !link.hardSubbed) {
                 siblings.flatMap { it.subtitleUrls }
                     .distinctBy { it.first.lowercase() + "|" + it.second }
             } else link.subtitleUrls
@@ -9655,7 +9657,7 @@ private fun PlayerCore(
         // 1.22.36 owner: Resume always resumes directly.
         // Only a FINISHED episode may ask Resume/Start over.
         val worthAsking = saved != null && saved.durationMs > 0 &&
-            saved.positionMs >= saved.durationMs - 30_000 &&
+            saved.durationMs > 0 && saved.positionMs >= saved.durationMs * 92 / 100 &&
             saved.positionMs > 10_000
         if (worthAsking) {
             resumePrompt = saved

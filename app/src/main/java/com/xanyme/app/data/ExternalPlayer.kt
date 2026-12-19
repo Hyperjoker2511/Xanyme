@@ -607,8 +607,8 @@ object ExternalPlayer {
                 .lowercase().endsWith(".mpd")
         if (isDash) return false
         // Full tracks to VLC via proxy master (1.22.36).
-        if (link.audioUrls.isNotEmpty() ||
-            link.subtitleUrls.size > 1
+        if (isHlsStream(link) && (link.audioUrls.isNotEmpty() ||
+            link.subtitleUrls.size > 1)
         ) return true
         if (hasHeadersOutsideAllowlist(link.headers)) return true
         val capable = targetPackage in HEADER_CAPABLE_PACKAGES

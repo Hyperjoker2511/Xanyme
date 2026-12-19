@@ -2329,13 +2329,15 @@ object ExtensionBridge {
         if (needy.isEmpty()) return videos
         var found: Pair<List<eu.kanade.tachiyomi.animesource.model.Track>, List<eu.kanade.tachiyomi.animesource.model.Track>>? = null
         var foundHost = ""
-        for (video in needy.distinctBy { it.videoUrl }.take(3)) {
+        for (video in needy.distinctBy { it.videoUrl }.take(1)) {
             val url = video.videoUrl.trim().toHttpUrlOrNull() ?: continue
             val path = url.encodedPath.lowercase()
             if (!path.endsWith(".m3u8") && !path.endsWith(".mpd")) continue
             masterTrackCache[video.videoUrl]?.let {
                 if (it.first.isNotEmpty() || it.second.isNotEmpty()) {
                     found = it; foundHost = url.host
+                } else {
+                    return videos
                 }
             }
             if (found != null) break
@@ -2365,7 +2367,8 @@ object ExtensionBridge {
                     String(buf, 0, read, Charsets.UTF_8)
                 }
                 if (text.isBlank()) continue
-                val parsed = parseMasterTracks(text, url)
+                val parsed = if (text.contains("#EXT-X-STREAM-INF") || text.contains("<MPD")) parseMasterTracks(text, url) else emptyList<eu.kanade.tachiyomi.animesource.model.Track>() to emptyList()
+                if (masterTrackCache.size > 64) masterTrackCache.clear()
                 masterTrackCache[video.videoUrl] = parsed
                 if (parsed.first.isNotEmpty() || parsed.second.isNotEmpty()) {
                     found = parsed; foundHost = url.host; break
@@ -2377,7 +2380,7 @@ object ExtensionBridge {
         val tracks = found ?: return videos
         return videos.map { video ->
             val host = video.videoUrl.trim().toHttpUrlOrNull()?.host ?: ""
-            if (host != foundHost) video else video.copy(
+            if (host != foundHost || video !in needy || video.videoTitle.contains("hard", true)) video else video.copy(
                 audioTracks = if (video.audioTracks.isEmpty()) tracks.first else video.audioTracks,
                 subtitleTracks = if (video.subtitleTracks.isEmpty()) tracks.second else video.subtitleTracks
             )

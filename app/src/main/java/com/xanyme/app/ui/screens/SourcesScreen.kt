@@ -3146,7 +3146,7 @@ fun InstalledSourceRow(
                     .height(if (isTv) 40.dp else ad.dp(38f))
                     .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
             ) {
-                Text("Settings", fontSize = if (isTv) 12.sp else ad.sp(13f), maxLines = 1, softWrap = false)
+                Text("Reset settings", fontSize = if (isTv) 12.sp else ad.sp(13f), maxLines = 1, softWrap = false)
             }
         }
         Switch(
