@@ -617,10 +617,8 @@ fun XanymeApp(db: AppDatabase) {
         currentRouteBase
     }
     fun homeActivationAllowed(): Boolean =
-        // Mutable latest route, not the captured value:
-        // an exiting Home tree's stale lambda must not
-        // read its old "home" after navigation away.
         homeEntryGuard.route == "home" &&
+            com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed() &&
             android.os.SystemClock.uptimeMillis() -
                 homeEntryGuard.enteredAtMs > 800L
     val isPlayer = currentRoute.startsWith("player")
@@ -1170,7 +1168,7 @@ fun XanymeApp(db: AppDatabase) {
                     com.xanyme.app.ui.screens.InstalledSourcesScreen(
                         isTv = isTv,
                         db = db,
-                        onOpenSourcePage = { sourceId -> navController.navigate("source/$sourceId") },
+                        onOpenSourcePage = { sourceId -> if (!isTv || com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed()) navController.navigate("source/$sourceId") },
                         onManageSources = { navController.navigate("sources") },
                         onBack = { navController.popBackStack() }
                     )
@@ -1189,7 +1187,7 @@ fun XanymeApp(db: AppDatabase) {
                     SourcesScreen(
                         isTv = isTv,
                         db = db,
-                        onOpenSourcePage = { sourceId -> navController.navigate("source/$sourceId") },
+                        onOpenSourcePage = { sourceId -> if (!isTv || com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed()) navController.navigate("source/$sourceId") },
                         highlightGuidance = entry.arguments?.getBoolean("highlight") ?: false,
                         onBack = { navController.popBackStack() }
                     )

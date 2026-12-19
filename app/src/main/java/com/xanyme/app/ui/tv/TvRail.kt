@@ -229,6 +229,7 @@ fun TvRail(
     val doorClaimScope = rememberCoroutineScope()
     val doorClaimJob = remember { arrayOfNulls<Job>(1) }
     fun handleKey(index: Int, key: TvRailKey) {
+        if (key == TvRailKey.CENTRE) TvRailPressGuard.arm()
         doorClaimJob[0]?.cancel()
         doorClaimJob[0] = null
         val item = TV_RAIL_ITEMS[index]

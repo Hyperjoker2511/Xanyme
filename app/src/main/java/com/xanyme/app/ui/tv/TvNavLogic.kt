@@ -281,3 +281,14 @@ fun tvIsDuplicateEnter(
         entryIntent == intent && !delivered &&
         !cancelledByUser &&
         (claimInFlight || tokenAgeMs < 350L)
+
+/** Last rail Centre/Navigate press time. Page activations
+ * within 1200ms are leaked presses, never user intent:
+ * nav taps only navigate (owner 2026-12-19: Home tap
+ * played video, Sources tap opened browse). */
+object TvRailPressGuard {
+    @Volatile var lastPressMs: Long = 0L
+    fun arm() { lastPressMs = android.os.SystemClock.uptimeMillis() }
+    fun activationAllowed(): Boolean =
+        android.os.SystemClock.uptimeMillis() - lastPressMs > 1200L
+}
