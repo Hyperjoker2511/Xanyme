@@ -2178,8 +2178,9 @@ object ExtensionBridge {
         }
         return hosters.withIndex()
             .sortedWith(
-                compareBy({ rank(types[it.index]) })
-                    .thenBy { it.index }
+                compareBy<IndexedValue<Hoster>> {
+                    rank(types[it.index])
+                }.thenBy { it.index }
             )
             .map { it.value }
     }
