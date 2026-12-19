@@ -950,14 +950,9 @@ fun XanymeApp(db: AppDatabase) {
             // at rest, from frame one; focus ring unmoved.
             Box(
                 modifier = Modifier.fillMaxSize()
-                    .then(
-                        if (isTv) {
-                            Modifier.background(
-                                com.xanyme.app.ui.tv.TvColors.Bg
-                            )
-                        } else {
-                            Modifier
-                        }
+                    .background(
+                        if (isTv) com.xanyme.app.ui.tv.TvColors.Bg
+                        else com.xanyme.app.ui.theme.BackgroundDark
                     )
             ) {
             NavHost(navController = navController, startDestination = "home") {

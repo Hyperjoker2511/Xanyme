@@ -719,13 +719,16 @@ fun DetailsScreen(
         // behind the slowest source.
         val generation = ++matchGeneration
         matches = sources.map { source -> SourceMatch.Checking(source) }
+        val matchGate = kotlinx.coroutines.sync.Semaphore(3)
         for (source in sources) {
             scope.launch {
+                matchGate.acquire()
+                try {
                 val health = SourceHealth.statusOf(source.id)
                 val chosenManual = chosenId != null &&
                     source.id.toString() == chosenId
                 val out = withTimeoutOrNull(
-                    if (chosenManual) 110_000L else 45_000L
+                    if (chosenManual) 45_000L else 20_000L
                 ) {
                     // The viewer's CHOSEN source probes as
                     // manual (never gate-blocked); the rest
@@ -755,6 +758,7 @@ fun DetailsScreen(
                 matches = matches.map {
                     if (it.source.id == source.id) result else it
                 }
+                } finally { matchGate.release() }
             }
         }
     }
@@ -1656,9 +1660,9 @@ fun DetailsScreen(
                     // first else poster, loaded SMALL and
                     // stretched = very blurry colour glow,
                     // not a sharp photo killed by scrims.
-                    .data(m.bannerImage ?: m.coverUrl()).size(240, 135)
+                    .data(m.bannerImage ?: m.coverUrl()).size(96, 54)
                     .precision(coil.size.Precision.EXACT)
-                    .memoryCacheKey("${m.bannerImage ?: m.coverUrl()}@240x135")
+                    .memoryCacheKey("${m.bannerImage ?: m.coverUrl()}@96x54")
                     .crossfade(false).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
@@ -1687,8 +1691,8 @@ fun DetailsScreen(
                         // (0.18->0.08, 0.52->0.35) so art
                         // shows; bottom stays solid for rows.
                         colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.08f),
-                            0.42f to TvColors.Bg.copy(alpha = 0.35f),
+                            0f to TvColors.Bg.copy(alpha = 0.35f),
+                            0.42f to TvColors.Bg.copy(alpha = 0.62f),
                             0.78f to TvColors.Bg.copy(alpha = 0.82f),
                             1f to TvColors.Bg
                         )
@@ -3441,7 +3445,7 @@ fun DetailsScreen(
         ) ?: BackgroundDark,
         0.18f
     ).copy(alpha = 1f)
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(sheetColor),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
         // Pack Details hero (phone, 1.22.13 poster fit):
         // the WHOLE poster, ContentScale.Fit in a 2:3 frame
