@@ -6244,6 +6244,16 @@ private fun PlayerCore(
         // proof) plays its dub audio, Soft/Hard original.
         serverAudioIntent =
             serverAudioIntentFor(effectiveTypeForLink(link))
+        // Per-user default wins on multi-audio links: hard/soft
+        // default means original audio + subtitles, never forced
+        // dub just because dub tracks exist (AniHub verdict).
+        val userDefault = com.xanyme.app.data.PlaybackSettings
+            .preferredSubType(context)
+        if ((userDefault == "hard" || userDefault == "soft") &&
+            manualAudioLang == null && link.subtitleUrls.isNotEmpty()
+        ) {
+            serverAudioIntent = "original"
+        }
         val memoryLang = showAudioKey
             ?.let { prefs.getString(it, null) }
             ?.removePrefix("ext:")?.removePrefix("lang:")
