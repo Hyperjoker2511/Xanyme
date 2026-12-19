@@ -248,6 +248,23 @@ class MainActivity : ComponentActivity() {
         com.xanyme.app.data.AniListSync.onForeground(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Automatic cache care under memory pressure too
+        // (app start is the other trigger).
+        if (level >= android.content.ComponentCallbacks2
+                .TRIM_MEMORY_RUNNING_LOW
+        ) {
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() +
+                    kotlinx.coroutines.Dispatchers.IO
+            ).launch {
+                com.xanyme.app.data.CacheCare
+                    .clean(this@MainActivity)
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -355,7 +372,13 @@ class MainActivity : ComponentActivity() {
         // their real reason in SourceHealth / LoadedExtensions.loadErrors.
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             try {
-            com.xanyme.app.data.CacheCare.clean(this@MainActivity)
+            com.xanyme.app.data.CacheCare
+                .clean(this@MainActivity)?.let { note ->
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, "Xanyme", "", "Cache care",
+                        "Automatic cache cleanup", note
+                    )
+                }
             runCatching { db.diagnostics().trim() }
             val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(this@MainActivity)
             for (ext in installed) {

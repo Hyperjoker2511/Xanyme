@@ -16,6 +16,16 @@ import kotlinx.coroutines.CancellationException
  */
 object Diagnostics {
 
+    /** Bounded retention (verified, 1.22.37): newest
+     *  [MAX_ENTRIES] entries, [MAX_AGE_DAYS] days,
+     *  summary truncated to [SUMMARY_MAX] chars, detail
+     *  to [DETAIL_MAX] — worst case about 0.9 MB.
+     *  Trim runs on every insert and at app start. */
+    const val MAX_ENTRIES = 200
+    const val MAX_AGE_DAYS = 30L
+    const val SUMMARY_MAX = 300
+    const val DETAIL_MAX = 4000
+
     suspend fun record(
         db: AppDatabase,
         sourceName: String,
@@ -30,8 +40,8 @@ object Diagnostics {
                     sourceName = sourceName,
                     sourceId = sourceId,
                     stage = stage,
-                    summary = summary.take(300),
-                    detail = detail.take(4000)
+                    summary = summary.take(SUMMARY_MAX),
+                    detail = detail.take(DETAIL_MAX)
                 )
             )
             db.diagnostics().trim()

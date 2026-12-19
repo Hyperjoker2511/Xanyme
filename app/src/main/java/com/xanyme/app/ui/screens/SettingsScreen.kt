@@ -841,7 +841,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("playback cache clear storage") && sectionVisible("playback")) item {
             SettingRow(
                 "Playback cache",
-                "Video kept on this device for smoother replay",
+                "Cleans itself automatically. Clear is extra.",
                 tvFormatBytes(phoneCacheBytes),
                 isTv = isTv,
                 trailingButton = "Clear"
@@ -1273,7 +1273,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("diagnostics help") && sectionVisible("about")) item {
             SettingRow(
                 "Diagnostics",
-                "Saved details of source and playback problems — the app keeps the evidence itself",
+                "Newest 200 records, kept 30 days",
                 "View",
                 isTv = isTv,
                 trailingButton = "View"
@@ -4153,7 +4153,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.BugReport,
                                         title = "Diagnostics",
-                                        subtitle = "Saved details of source and playback problems — the app keeps the evidence itself",
+                                        subtitle = "Newest 200 records, kept 30 days",
                                         value = "View",
                                         showChevron = false
                                     ) { onOpenDiagnostics() }
