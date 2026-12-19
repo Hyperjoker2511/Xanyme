@@ -380,8 +380,10 @@ object ExternalPlayer {
         targetPackage: String? = null,
         durationMs: Long = 0L,
         preferredAudioLang: String = "",
-        serverLinks: List<VideoLink> = emptyList(),
         subtitlesOff: Boolean = false,
+        // Exact separate-audio pick from the player
+        // (-1 original/embedded, >=0 that entry).
+        chosenAudioIndex: Int = -2,
         // Total handoff budget (reviewer fix): the
         // shape fallback shares this deadline instead
         // of earning a second full preflight.
@@ -396,6 +398,11 @@ object ExternalPlayer {
                 "This episode can't be opened in another player."
             )
         }
+        // Blank preference = English first, everywhere
+        // (proxy rendition DEFAULT included — blank
+        // used to promote the first language instead).
+        val prefSubLang = preferredSubLang
+            .ifBlank { "English" }
         val allRemoteSubs = link.subtitleUrls
             .filter { (_, subUrl) ->
                 subUrl.startsWith("http://", ignoreCase = true) ||
@@ -407,7 +414,7 @@ object ExternalPlayer {
         } else {
             preferredSubtitleIndex(
                 allRemoteSubs.map { it.first },
-                preferredSubLang
+                prefSubLang
             )
         }
         val remoteSubs = listOfNotNull(
@@ -429,6 +436,34 @@ object ExternalPlayer {
             lang to (downloadedByUrl[subUrl]?.uri
                 ?: Uri.parse(subUrl))
         }
+        // Chosen-only shape (1.22.42, universal): ONE
+        // server, ONE chosen audio, ONE chosen
+        // subtitle. The full shape (every server in a
+        // VLC playlist, every language as a rendition,
+        // sibling qualities) is what bounced on
+        // KickAss while AniDB's simpler shape played,
+        // and the servers playlist also swallowed the
+        // resume position. Server/audio/subtitle
+        // choice happens in Xanyme before handoff;
+        // the other player just plays it.
+        val chosenAudio = chosenAudioEntry(
+            link.audioUrls, chosenAudioIndex,
+            preferredAudioLang
+        )
+        val slaveAudioUrl = chosenAudio?.second
+            ?.takeIf {
+                targetPackage == VLC_PACKAGE &&
+                    audioFileNeedsSlave(it)
+            }
+        val effectiveLink = link.copy(
+            audioUrls = if (slaveAudioUrl != null) {
+                emptyList()
+            } else {
+                listOfNotNull(chosenAudio)
+            },
+            subtitleUrls = remoteSubs,
+            siblingVariants = emptyList()
+        )
         val isDash = StreamTyping.explicitMime(url) ==
             androidx.media3.common.MimeTypes.APPLICATION_MPD ||
             url.substringBefore('?').substringBefore('#')
@@ -450,17 +485,15 @@ object ExternalPlayer {
         var keptHeaders: List<Pair<String, String>> = emptyList()
         var subtitleLocation: String? = null
         var diagNote = ""
-        if (shouldProxy(link, targetPackage)) {
+        if (shouldProxy(effectiveLink, targetPackage)) {
             val proxyUrl = withContext(Dispatchers.IO) {
                 ExternalStreamProxy.start(
-                    link, isHlsStream(link),
-                    preferredAudioLang,
-                    preferredSubLang = preferredSubLang,
-                    serverLinks = serverLinks.filter {
-                        isHlsStream(it) ||
-                            it.audioUrls.isNotEmpty() ||
-                            it.subtitleUrls.isNotEmpty()
-                    },
+                    effectiveLink, isHlsStream(effectiveLink),
+                    chosenAudio?.first
+                        ?.takeIf { it.isNotBlank() }
+                        ?: preferredAudioLang,
+                    preferredSubLang = prefSubLang,
+                    serverLinks = emptyList(),
                     durationMs = durationMs,
                     resumeMs = resumeMs,
                     subtitlesOff = subtitlesOff
@@ -490,55 +523,11 @@ object ExternalPlayer {
                 proxyUrl, deadlineMs
             )
             val kind = preflight.kind
-            if (kind == null &&
-                // Shape failures only (reviewer fix):
-                // a 429 / Cloudflare challenge answer
-                // must not earn a second full-shape
-                // attempt against a refusing host.
-                !preflight.refused &&
-                System.currentTimeMillis() < deadlineMs - 3_000L &&
-                (serverLinks.size > 1 ||
-                    link.subtitleUrls.size > 1 ||
-                    link.siblingVariants.isNotEmpty())
-            ) {
-                // Universal shape fallback (1.22.41): the
-                // full shape (every server in a playlist,
-                // every subtitle language as a rendition,
-                // sibling qualities) failed its check —
-                // the KickAssAnime master-only shape
-                // bounced in VLC while AniDB's simpler
-                // shape played. Retry ONCE with the
-                // simplest honest shape: chosen server
-                // only, chosen subtitle only, audio kept.
-                // Only if that also fails does the plain
-                // blocked message below speak.
-                ExternalStreamProxy.stop()
-                val fallback = prepareStreamIntent(
-                    context,
-                    link.copy(
-                        subtitleUrls = remoteSubs,
-                        siblingVariants = emptyList()
-                    ),
-                    title, resumeMs, preferredSubLang,
-                    targetPackage = targetPackage,
-                    durationMs = durationMs,
-                    preferredAudioLang = preferredAudioLang,
-                    serverLinks = emptyList(),
-                    subtitlesOff = subtitlesOff,
-                    deadlineMs = deadlineMs
-                )
-                return if (fallback is Launch.Ready) {
-                    fallback.copy(
-                        diagNote = listOf(
-                            fallback.diagNote,
-                            "shapeFallback=simplest"
-                        ).filter { it.isNotBlank() }
-                            .joinToString(" ")
-                    )
-                } else {
-                    fallback
-                }
-            }
+            // No shape fallback retry (1.22.42): the
+            // chosen-only shape IS the simplest honest
+            // shape now; retrying it only added the
+            // changed-server delay. A failed check is
+            // the plain blocked dialog below.
             if (kind == null ||
                 kind == ExternalStreamProxy.SniffKind.DASH
             ) {
@@ -561,56 +550,61 @@ object ExternalPlayer {
             proxied = true
             if (kind == ExternalStreamProxy.SniffKind.HLS) {
                 mime = "application/x-mpegurl"
-                // Servers-as-playlist (1.22.38, owner):
-                // VLC gets every server as a labelled
-                // playlist entry, chosen first; switching
-                // server happens inside VLC. Preflight
-                // already proved the chosen entry fast.
-                val playlistServers = serverLinks.filter {
-                    isHlsStream(it) || it.audioUrls.isNotEmpty() ||
-                        it.subtitleUrls.isNotEmpty()
-                }
-                val playlistUrl = if (
-                    targetPackage == VLC_PACKAGE &&
-                    playlistServers.size > 1
-                ) ExternalStreamProxy.serversPlaylistUrl()
-                    ?.takeIf { url ->
-                        // Preflight the ACTUAL playlist VLC
-                        // opens, not only the chosen master.
-                        withContext(Dispatchers.IO) {
-                            fetchLoopback(
-                                url, 65536, null,
-                                System.currentTimeMillis() + 5000
-                            )?.body?.let {
-                                String(it, Charsets.UTF_8)
-                                    .contains("#EXTINF")
-                            } == true
-                        }
-                    } else null
-                if (playlistUrl != null) {
-                    mime = "audio/x-mpegurl"
-                } else if (
-                    targetPackage == VLC_PACKAGE &&
-                    playlistServers.size > 1
-                ) {
-                    // Plain Diagnostics note (reviewer
-                    // fix): the servers playlist was
-                    // dropped after its check and only
-                    // the chosen server rides — shape
-                    // only, never a URL.
-                    diagNote = "serversPlaylist=dropped " +
-                        "servers=${playlistServers.size}"
-                }
                 dataUri = Uri.parse(
-                    playlistUrl ?: (if (link.audioUrls.isNotEmpty() ||
-                        link.subtitleUrls.isNotEmpty() ||
-                        link.siblingVariants.isNotEmpty()
-                    ) proxyUrl else ExternalStreamProxy.currentUrl(
-                        link.url, "stream.m3u8"
-                    ) ?: proxyUrl)
+                    if (effectiveLink.audioUrls.isNotEmpty() ||
+                        effectiveLink.subtitleUrls.isNotEmpty()
+                    ) {
+                        proxyUrl
+                    } else {
+                        ExternalStreamProxy.currentUrl(
+                            effectiveLink.url, "stream.m3u8"
+                        ) ?: proxyUrl
+                    }
                 )
             } else {
                 dataUri = Uri.parse(proxyUrl)
+            }
+            if (slaveAudioUrl != null) {
+                // Separate audio FILE to VLC: one
+                // playlist item, audio as input-slave
+                // (see audioFileNeedsSlave). Prove
+                // the slave road through the proxy
+                // first — silent dub is a bounce
+                // with picture, never acceptable.
+                val slaveProxyUrl =
+                    ExternalStreamProxy.currentUrl(
+                        slaveAudioUrl,
+                        ExternalStreamProxy
+                            .proxyFileName(slaveAudioUrl)
+                    )
+                val slaveOk = slaveProxyUrl != null &&
+                    withContext(Dispatchers.IO) {
+                        fetchLoopback(
+                            slaveProxyUrl, 2048,
+                            "bytes=0-1023", deadlineMs
+                        )?.let { isMediaHead(it) } == true
+                    }
+                val itemUrl = if (slaveOk) {
+                    ExternalStreamProxy
+                        .singleItemPlaylistUrl(
+                            slaveAudioUrl
+                        )
+                } else {
+                    null
+                }
+                if (itemUrl == null) {
+                    ExternalStreamProxy.stop()
+                    return Launch.Blocked(
+                        "The chosen audio wouldn't " +
+                            "answer Xanyme's check, so " +
+                            "another player would play " +
+                            "without sound. It will " +
+                            "play here in Xanyme instead."
+                    )
+                }
+                mime = "audio/x-mpegurl"
+                dataUri = Uri.parse(itemUrl)
+                diagNote = "audioSlave=1"
             }
             // Subtitle already registered above, before
             // preflight (converted to SRT for VLC there).
@@ -655,7 +649,7 @@ object ExternalPlayer {
                 -1
             } else {
                 preferredSubtitleIndex(
-                    subs.map { it.first }, preferredSubLang
+                    subs.map { it.first }, prefSubLang
                 )
             },
             headers = keptHeaders,
@@ -765,6 +759,10 @@ object ExternalPlayer {
             url.substringBefore('?').substringBefore('#')
                 .lowercase().endsWith(".mpd")
         if (isDash) return false
+        // Chosen separate audio must ride (1.22.42):
+        // a clean direct video would play the wrong
+        // or no audio in the other player.
+        if (link.audioUrls.isNotEmpty()) return true
         // Full tracks to VLC via proxy master (1.22.36).
         if (isHlsStream(link) && (link.audioUrls.isNotEmpty() ||
             link.subtitleUrls.isNotEmpty() ||
@@ -971,7 +969,14 @@ object ExternalPlayer {
                                     audioSeg, 2048, "bytes=0-1023"
                                 )
                                 if (seg == null ||
-                                    !isMediaHead(seg)
+                                    !isMediaHead(seg) ||
+                                    isInvalidHlsSegment(
+                                        seg,
+                                        String(
+                                            audio.body,
+                                            Charsets.UTF_8
+                                        )
+                                    )
                                 ) {
                                     return@withContext Preflight(null, refused)
                                 }
@@ -1068,7 +1073,10 @@ object ExternalPlayer {
                             segmentUrl, 2048, "bytes=0-1023"
                         ) ?: fetch(segmentUrl, 2048, null)
                         if (segment != null &&
-                            isMediaHead(segment)
+                            isMediaHead(segment) &&
+                            !isInvalidHlsSegment(
+                                segment, mediaText
+                            )
                         ) {
                             Preflight(
                                 ExternalStreamProxy
@@ -1172,6 +1180,25 @@ object ExternalPlayer {
         }
     }
 
+    /** An MP4/M4A file head (ftyp box) as an HLS
+     *  segment with no EXT-X-MAP init is a shape VLC
+     *  rejects after loading — preflight must not
+     *  pass it as media (1.22.42). */
+    private fun isInvalidHlsSegment(
+        fetch: LoopbackFetch,
+        playlistText: String
+    ): Boolean {
+        if (playlistText.contains("#EXT-X-MAP")) {
+            return false
+        }
+        val b = fetch.body
+        return b.size > 8 &&
+            b[4] == 'f'.code.toByte() &&
+            b[5] == 't'.code.toByte() &&
+            b[6] == 'y'.code.toByte() &&
+            b[7] == 'p'.code.toByte()
+    }
+
     /** Media, not an HTML refusal page wearing a 200. */
     private fun isMediaHead(fetch: LoopbackFetch): Boolean {
         if (fetch.body.isEmpty()) return false
@@ -1191,21 +1218,27 @@ object ExternalPlayer {
         playlistText: String,
         playlistUrl: String
     ): String? {
+        var first: String? = null
         for (raw in playlistText.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXT-X-MEDIA") &&
                 line.contains("TYPE=AUDIO")
             ) {
-                val uri = Regex("""URI="([^"]+)"""")
+                val uri = Regex("""URI="([^"]+)""")
                     .find(line)?.groupValues?.get(1)
-                if (uri != null) {
-                    return ExternalStreamProxy.resolve(
-                        playlistUrl, uri
-                    )
+                    ?: continue
+                val resolved = ExternalStreamProxy.resolve(
+                    playlistUrl, uri
+                ) ?: continue
+                // DEFAULT is the chosen rendition:
+                // preflight proves THAT road.
+                if (line.contains("DEFAULT=YES")) {
+                    return resolved
                 }
+                if (first == null) first = resolved
             }
         }
-        return null
+        return first
     }
 
     /** First subtitle rendition playlist URI
@@ -1214,6 +1247,7 @@ object ExternalPlayer {
         playlistText: String,
         playlistUrl: String
     ): String? {
+        var first: String? = null
         for (raw in playlistText.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXT-X-MEDIA") &&
@@ -1221,14 +1255,19 @@ object ExternalPlayer {
             ) {
                 val uri = Regex("""URI="([^"]+)""")
                     .find(line)?.groupValues?.get(1)
-                if (uri != null) {
-                    return ExternalStreamProxy.resolve(
-                        playlistUrl, uri
-                    )
+                    ?: continue
+                val resolved = ExternalStreamProxy.resolve(
+                    playlistUrl, uri
+                ) ?: continue
+                // DEFAULT is the chosen rendition:
+                // preflight proves THAT road.
+                if (line.contains("DEFAULT=YES")) {
+                    return resolved
                 }
+                if (first == null) first = resolved
             }
         }
-        return null
+        return first
     }
 
     /** First AES key URI (EXT-X-KEY), resolved. Pure. */
@@ -2062,6 +2101,72 @@ object ExternalPlayer {
         return Returned(clampedPosition, duration, completed)
     }
 
+    /**
+     * What a return from the other player means
+     * (1.22.42, KickAss bounce root cause): the old
+     * rule needed ZERO new segments or a sub-5 s
+     * return, so VLC loading, fetching a few
+     * segments, then bouncing at 0:04 read as a
+     * watch — silent note, place overwritten by the
+     * 4 s report. Now: a quick return with no place,
+     * or a place far behind the resume place, is a
+     * bounce (plain fallback dialog, place kept)
+     * however many segments were fetched. A place
+     * at/ahead of resume, or a long watch, is real.
+     * Pure, contract-tested.
+     */
+    enum class ReturnVerdict { FINISHED, PLACE, BOUNCE, ASK }
+
+    internal fun returnVerdict(
+        elapsedMs: Long,
+        returnedPosMs: Long?,
+        resumeMs: Long,
+        completed: Boolean
+    ): ReturnVerdict = when {
+        completed -> ReturnVerdict.FINISHED
+        returnedPosMs != null && returnedPosMs > 0L &&
+            elapsedMs < 60_000L &&
+            resumeMs > returnedPosMs + 30_000L ->
+            ReturnVerdict.BOUNCE
+        returnedPosMs != null && returnedPosMs > 0L ->
+            ReturnVerdict.PLACE
+        elapsedMs < 30_000L -> ReturnVerdict.BOUNCE
+        else -> ReturnVerdict.ASK
+    }
+
+    /** Chosen separate-audio entry for the handoff:
+     *  exact index wins, -1 = original/embedded (no
+     *  separate rendition), -2 = legacy unknown
+     *  (preferred language, else first). Pure. */
+    internal fun chosenAudioEntry(
+        audioUrls: List<Pair<String, String>>,
+        chosenAudioIndex: Int,
+        preferredAudioLang: String
+    ): Pair<String, String>? = when {
+        chosenAudioIndex >= 0 ->
+            audioUrls.getOrNull(chosenAudioIndex)
+        chosenAudioIndex == -1 -> null
+        else -> audioUrls.firstOrNull {
+            preferredAudioLang.isNotBlank() &&
+                it.first.contains(preferredAudioLang, true)
+        } ?: audioUrls.firstOrNull()
+    }
+
+    /** A separate audio FILE (mp4/m4a/…) cannot ride
+     *  as an HLS rendition segment — VLC's HLS demux
+     *  rejects it after loading (preflight's
+     *  not-HTML head check passed it). Playlists and
+     *  TS/AAC segment shapes can. Pure. */
+    internal fun audioFileNeedsSlave(url: String): Boolean {
+        val ext = url.substringBefore('?')
+            .substringBefore('#')
+            .substringAfterLast('.', "").lowercase()
+        return ext in setOf(
+            "mp4", "m4a", "mkv", "webm", "mp3", "flac",
+            "ogg", "wav", "opus"
+        )
+    }
+
     /** "12:34" / "1:02:03" for plain notes. */
     fun clock(ms: Long): String {
         if (ms <= 0L) return "0:00"
@@ -2307,7 +2412,7 @@ object ExternalPlayer {
         return if (index > 0) out.toString() else null
     }
 
-    private fun preferredSubtitleIndex(
+    internal fun preferredSubtitleIndex(
         langs: List<String>,
         preferredSubLang: String
     ): Int {
@@ -2418,6 +2523,7 @@ object ExternalPlayer {
                     // under the same name is ignored by its
                     // typed getter, losing the resume place.
                     putExtra("position", resumeMs)
+                    putExtra("extra_position", resumeMs)
                     if (durationMs > 0L) {
                         putExtra("extra_duration", durationMs)
                         putExtra("duration", durationMs)

@@ -77,9 +77,8 @@ class Proof12241ContractTest {
             listOf(subServer, dubServer)
         )[1]
         val detail = videoLinkDetail(dub, "dub")
-        assertTrue(detail.contains("Subtitles from"))
+        assertTrue(detail.contains("from another server"))
         assertTrue(detail.contains("English"))
-        assertTrue(detail.contains("timing may differ"))
     }
 
     @Test fun startOffsetRidesMediaPlaylistOnly() {

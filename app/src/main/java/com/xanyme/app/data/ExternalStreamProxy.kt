@@ -248,10 +248,14 @@ object ExternalStreamProxy {
     fun currentUrl(target: String, fileName: String): String? =
         server?.proxyUrl(target, fileName)
 
-    /** VLC servers playlist (1.22.38): every server is a
-     *  labelled playlist entry, chosen first. */
+    /** VLC single-item playlist (1.22.42): ONE item
+     *  (the chosen server) with the chosen separate
+     *  audio file as input-slave. The old every-server
+     *  playlist swallowed the resume position and
+     *  multiplied the shape VLC had to accept. */
     @Synchronized
-    fun serversPlaylistUrl(): String? = server?.serversUrl()
+    fun singleItemPlaylistUrl(audioUrl: String): String? =
+        server?.singleItemUrl(audioUrl)
 
     /** Serve [file] (the chosen subtitle) on loopback and
      *  return its URL, or null when no proxy is running.
@@ -1055,7 +1059,14 @@ object ExternalStreamProxy {
         // rendition is promoted DEFAULT — embedded or
         // injected. Renditions stay listed/selectable
         // in VLC; Off only means none starts on.
-        val extraSubsDedup = if (subtitlesOff) {
+        // Chosen subtitle file already rides as its
+        // own DEFAULT rendition below; injecting the
+        // same language again from extraSubs made a
+        // duplicate rendition VLC could pick instead
+        // (1.22.42).
+        val extraSubsDedup = if (subtitlesOff ||
+            subtitleRenditionUrl != null
+        ) {
             emptyList()
         } else {
             extraSubs.distinctBy { normName(it.first) }
@@ -1618,6 +1629,7 @@ object ExternalStreamProxy {
             emptyMap()
     ) : NanoHTTPD("127.0.0.1", 0) {
 
+        private val originalTarget: String = originalUrl
         private val originalHost: String? = hostOf(originalUrl)
 
         // Hosts credentials may travel to: the original
@@ -1768,8 +1780,9 @@ object ExternalStreamProxy {
             }
         }
 
-        fun serversUrl(): String =
-            "http://127.0.0.1:$listeningPort/pl/$token/servers.m3u"
+        fun singleItemUrl(audioUrl: String): String =
+            "http://127.0.0.1:$listeningPort/pl/$token/" +
+                "item.m3u?u=${encodeTarget(audioUrl)}"
 
         private fun trackDurationSec(): Long =
             if (durationMs > 0) (durationMs / 1000).coerceAtLeast(1) else 3600L
@@ -1780,27 +1793,47 @@ object ExternalStreamProxy {
         private fun serveInner(session: IHTTPSession): Response {
             if (!subtitleOnly &&
                 session.uri.startsWith("/pl/$token/")) {
-                setKind("servers-playlist")
+                setKind("single-item-playlist")
+                val audioTarget = session.parameters["u"]
+                    ?.firstOrNull()?.let { decodeTarget(it) }
+                    ?: return text(
+                        Response.Status.BAD_REQUEST,
+                        "bad request"
+                    )
                 val body = buildString {
                     append("#EXTM3U\n")
-                    for (l in serverLinks) {
-                        val label = l.serverLabel.ifBlank { l.quality }
-                            .replace("\n", " ").replace("\r", " ")
-                        append("#EXTINF:-1,$label\n")
-                        // Finish returns to Xanyme; never
-                        // auto-advance into another server
-                        // version of the same episode.
-                        append("#EXTVLCOPT:play-and-stop\n")
-                        // Resume rides TWO mechanisms only
-                        // (reviewer fix): the intent
-                        // position extra + EXT-X-START in
-                        // each media playlist. The old
-                        // third, #EXTVLCOPT:start-time
-                        // here, could double-land with
-                        // EXT-X-START in VLC.
-                        append(proxyUrl(l.url, "master.m3u8"))
-                        append("\n")
+                    append("#EXTINF:-1,Xanyme episode\n")
+                    append("#EXTVLCOPT:play-and-stop\n")
+                    if (resumeMs > 0L) {
+                        append(
+                            "#EXTVLCOPT:start-time=" +
+                                (resumeMs / 1000L) + "\n"
+                        )
                     }
+                    append(
+                        "#EXTVLCOPT:input-slave=" +
+                            proxyUrl(
+                                audioTarget,
+                                proxyFileName(audioTarget)
+                            ) + "\n"
+                    )
+                    append(
+                        proxyUrl(
+                            originalTarget,
+                            when {
+                                !isPlaylistUrl(
+                                    originalTarget
+                                ) -> proxyFileName(
+                                    originalTarget
+                                )
+                                extraAudio.isNotEmpty() ||
+                                    extraSubs.isNotEmpty() ->
+                                    "master.m3u8"
+                                else -> "stream.m3u8"
+                            }
+                        )
+                    )
+                    append("\n")
                 }
                 val bytes = body.toByteArray(Charsets.UTF_8)
                 return newFixedLengthResponse(
@@ -1826,7 +1859,8 @@ object ExternalStreamProxy {
                         "#EXT-X-PLAYLIST-TYPE:VOD\n" +
                         "#EXTINF:${trackDurationSec()}.000,\n" +
                         "subtitle.vtt\n#EXT-X-ENDLIST\n"
-                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    val bytes = withStartOffset(body, resumeMs)
+                        .toByteArray(Charsets.UTF_8)
                     return newFixedLengthResponse(
                         Response.Status.OK,
                         "application/vnd.apple.mpegurl",
@@ -2011,7 +2045,8 @@ object ExternalStreamProxy {
                     "#EXTINF:${trackDurationSec()}.000,\n" +
                     proxyUrl(target, "subseg.vtt") +
                     "\n#EXT-X-ENDLIST\n"
-                val bytes = body.toByteArray(Charsets.UTF_8)
+                val bytes = withStartOffset(body, resumeMs)
+                    .toByteArray(Charsets.UTF_8)
                 return newFixedLengthResponse(
                     Response.Status.OK,
                     "application/vnd.apple.mpegurl",
@@ -2085,7 +2120,8 @@ object ExternalStreamProxy {
                     "#EXT-X-PLAYLIST-TYPE:VOD\n" +
                     "#EXTINF:${trackDurationSec()}.000,\n" +
                     proxyUrl(target) + "\n#EXT-X-ENDLIST\n"
-                val bytes = body.toByteArray(Charsets.UTF_8)
+                val bytes = withStartOffset(body, resumeMs)
+                    .toByteArray(Charsets.UTF_8)
                 return newFixedLengthResponse(
                     Response.Status.OK,
                     "application/vnd.apple.mpegurl",
@@ -2267,15 +2303,33 @@ object ExternalStreamProxy {
                         fun heightOf(label: String): Int? =
                             Regex("(\\d{3,4})").find(label)
                                 ?.groupValues?.get(1)?.toIntOrNull()
-                        val prefIdx = effAudio.indexOfFirst {
+                        val prefIdx = synthAudio.indexOfFirst {
                             preferredAudioLang.isNotBlank() &&
                                 it.first.contains(
                                     preferredAudioLang, true
                                 )
                         }.takeIf { it >= 0 } ?: 0
+                        // One rendition per language name
+                        // (1.22.42): duplicate NAMEs in a
+                        // group are invalid HLS and a VLC
+                        // bounce shape. Chosen-only
+                        // handoff normally sends one each;
+                        // this guards every other caller.
+                        val synthAudio = effAudio
+                            .distinctBy {
+                                it.first.lowercase()
+                                    .substringBefore("[")
+                                    .trim()
+                            }
+                        val synthSubs = effSubs
+                            .distinctBy {
+                                it.first.lowercase()
+                                    .substringBefore("[")
+                                    .trim()
+                            }
                         val synthetic = buildString {
                             append("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n")
-                            effAudio.forEachIndexed { i, (label, url) ->
+                            synthAudio.forEachIndexed { i, (label, url) ->
                                 append(
                                     mediaLine(
                                         "AUDIO", "xanyme-audio",
@@ -2293,12 +2347,38 @@ object ExternalStreamProxy {
                                 )
                                 append("\n")
                             }
+                            // Chosen subtitle FILE is the
+                            // one rendition when registered
+                            // (downloaded + converted in
+                            // Xanyme); the remote file is
+                            // not injected beside it.
+                            if (!subtitlesOff &&
+                                subtitleFile != null
+                            ) {
+                                append(
+                                    mediaLine(
+                                        "SUBTITLES",
+                                        "xanyme-subs-all",
+                                        preferredSubLang
+                                            .ifBlank {
+                                                "Subtitles"
+                                            },
+                                        true,
+                                        "http://127.0.0.1:" +
+                                            "$listeningPort" +
+                                            "/s/$token/" +
+                                            "subtitle.m3u8"
+                                    )
+                                )
+                                append("\n")
+                            }
                             val chosenSubIdx = if (
-                                subtitlesOff
+                                subtitlesOff ||
+                                subtitleFile != null
                             ) {
                                 -1
                             } else {
-                                effSubs.indexOfFirst {
+                                synthSubs.indexOfFirst {
                                     (label, _) ->
                                     preferredSubLang
                                         .isNotBlank() &&
@@ -2311,7 +2391,11 @@ object ExternalStreamProxy {
                                         ))
                                     }
                                 }
-                            effSubs.forEachIndexed { i, (label, url) ->
+                            (if (subtitleFile != null) {
+                                emptyList()
+                            } else {
+                                synthSubs
+                            }).forEachIndexed { i, (label, url) ->
                                 append(
                                     mediaLine(
                                         "SUBTITLES", "xanyme-subs-all",
@@ -2369,10 +2453,12 @@ object ExternalStreamProxy {
                                     )
                                 }
                                 append(",NAME=\"${label.replace("\"", "'")}\"")
-                                if (effAudio.isNotEmpty()) {
+                                if (synthAudio.isNotEmpty()) {
                                     append(",AUDIO=\"xanyme-audio\"")
                                 }
-                                if (effSubs.isNotEmpty()) {
+                                if (synthSubs.isNotEmpty() ||
+                                    subtitleFile != null
+                                ) {
                                     append(",SUBTITLES=\"xanyme-subs-all\"")
                                 }
                                 append("\n")
@@ -2381,6 +2467,14 @@ object ExternalStreamProxy {
                             }
                         }
                         val bytes = synthetic.toByteArray(Charsets.UTF_8)
+                        // Cache like rewritten playlists:
+                        // preflight proved this master;
+                        // VLC's first fetch must not
+                        // re-consume a signed upstream.
+                        cachePlaylist(
+                            target, bytes,
+                            session.uri.substringAfterLast('/')
+                        )
                         return newFixedLengthResponse(
                             Response.Status.OK,
                             "application/vnd.apple.mpegurl",

@@ -294,20 +294,20 @@ class PlayerPlaybackIntentContractTest {
     fun qualityDetailSeparatesStatedProvedAndDead() {
         val link = dub("Reanime", 1080)
         val stated = videoLinkDetail(link, "dub")
-        assertTrue(stated.contains("source-stated, not checked yet"))
+        assertTrue(stated.contains("Subtitles:"))
         assertTrue(stated.contains("English"))
         val proven = videoLinkDetail(
             link, "dub", subtitleProofState = "proven"
         )
-        assertTrue(proven.contains("proved working"))
+        assertTrue(proven.contains("English"))
         val dead = videoLinkDetail(
             link, "dub", subtitleProofState = "dead"
         )
-        assertTrue(dead.contains("gave none last check"))
+        assertTrue(dead.contains("didn't load last time"))
         val unstated = videoLinkDetail(
             dub("Reanime", 1080, subs = emptyList()), "dub"
         )
-        assertTrue(unstated.contains("not stated by source"))
+        assertTrue(unstated.contains("no subtitles from source"))
         val hardDetail = videoLinkDetail(
             hard("Reanime", 1080), "hard"
         )
