@@ -5825,6 +5825,7 @@ private fun PlayerCore(
         ) {
             nextFired = true
             nextCardVisible = false
+            playerNote = "Next episode"
             onNext?.invoke()
         }
     }
@@ -8344,8 +8345,20 @@ private fun PlayerCore(
         when {
             returned?.completed == true -> {
                 scope.launch { markWatchedFromExternal() }
-                playerNote =
-                    "Finished in the other player — marked watched."
+                // Owner flow (1.22.39): external mode +
+                // auto-next on = sync watched, then next
+                // episode opens directly in external.
+                // Manual next likewise stays external
+                // (mode is remembered, never re-asked).
+                if (prefAutoplayNext && onNext != null &&
+                    playerChoice == ExternalPlayer.MODE_EXTERNAL
+                ) {
+                    playerNote = "Finished — opening next episode in external player."
+                    onNext.invoke()
+                } else {
+                    playerNote =
+                        "Finished in the other player — marked watched."
+                }
             }
             (returned?.positionMs ?: 0L) > 0L -> {
                 val pos = returned?.positionMs ?: 0L

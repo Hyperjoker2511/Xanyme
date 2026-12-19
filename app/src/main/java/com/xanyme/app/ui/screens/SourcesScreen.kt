@@ -643,7 +643,14 @@ private fun SourcesScreenBody(
         com.xanyme.app.ui.components.rememberPhoneNavClearance()
     val sidePad = when {
         inTvShell -> 0.dp
-        isTv -> com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
+        // 1.22.39 Manage balloon fix: full-screen Manage
+        // keeps the Installed column edges (126dp at the
+        // 960dp reference) so opening it never jumps
+        // +22% wider in one frame.
+        isTv -> maxOf(
+            com.xanyme.app.ui.components.SafeMargins.margin(context, isTv),
+            126.dp
+        )
         else -> ad.gutter
     }
     // Deep-scroll return (1.22.11): the list place survives

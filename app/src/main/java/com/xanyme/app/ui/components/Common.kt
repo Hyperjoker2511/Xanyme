@@ -325,7 +325,7 @@ fun Modifier.cardGlowShadow(
 fun Modifier.tvFocus(
     isTv: Boolean,
     shape: Shape = RoundedCornerShape(16.dp),
-    focusedScale: Float = 1.06f,
+    focusedScale: Float = 1.05f,
     // Accent-on-accent (appearance review P1): primary/
     // accent-filled buttons pass their on-accent ink, so
     // the ring contrasts with the fill. Null = the picked
@@ -471,7 +471,7 @@ fun Modifier.tvPackFocusRing(
     ring: Dp,
     ringOffset: Dp,
     shape: Shape,
-    focusedScale: Float = 1.06f
+    focusedScale: Float = 1.05f
 ): Modifier = this
     .graphicsLayer {
         scaleX = if (focused) focusedScale else 1f
@@ -917,7 +917,7 @@ fun PosterCard(
     // to its focused size instead of snapping — same end
     // state, same focus chain, ColorOS-style motion.
     val focusScale by animateFloatAsState(
-        targetValue = if (isTv && focused) 1.06f else 1f,
+        targetValue = if (isTv && focused) 1.05f else 1f,
         animationSpec = if (AppearanceStore.reduceAnimations) {
             androidx.compose.animation.core.snap()
         } else {
@@ -1979,7 +1979,7 @@ fun TvChip(
     onClick: () -> Unit
 ) {
     val ad = rememberPhoneAdaptive()
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
             .height(if (isTv) 52.dp else ad.dp(40f))

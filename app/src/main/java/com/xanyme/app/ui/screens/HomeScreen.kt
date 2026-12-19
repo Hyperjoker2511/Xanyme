@@ -2028,7 +2028,12 @@ private fun TvHomeScreen(
         ) return@LaunchedEffect
         while (true) {
             delay(TvHomeSpec.ROTATE_MS)
-            if (heroList.size > 1) {
+            // 1.22.39 owner bug: rotating while focus is
+            // in Continue Watching / any row changed the
+            // hero and focus jumped to hero (sometimes).
+            // Rotate only while focus is inside hero;
+            // browsing rows never moves focus.
+            if (heroList.size > 1 && heroFocusInside) {
                 heroIndex = (heroIndex + 1) % heroList.size
             }
         }
@@ -3800,7 +3805,7 @@ private fun TvHeroButton(
                 } else {
                     TvColors.FocusRing.copy(alpha = 0.08f)
                 },
-                focusedScale = 1.06f
+                focusedScale = 1.05f
             )
             .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
             .focusLink(
@@ -4124,7 +4129,7 @@ private fun TvPosterCard(
                 // clipped the glow to the card bounds and it
                 // never showed.
                 .tvFloatFocus(
-                    1.06f, artShape,
+                    1.05f, artShape,
                     glowColor = com.xanyme.app.ui.theme
                         .heroAccentColor(media.coverImage?.color)
                 )
@@ -4656,7 +4661,7 @@ fun TvHomeLoading(modifier: Modifier = Modifier) {
                     val pulse = rememberInfiniteTransition(label = "lockupPulse")
                     val pulseScale by pulse.animateFloat(
                         initialValue = 1f,
-                        targetValue = 1.06f,
+                        targetValue = 1.05f,
                         animationSpec = infiniteRepeatable(
                             animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
                             repeatMode = RepeatMode.Reverse
@@ -5178,7 +5183,7 @@ fun HeroBanner(
                 // Premium art (1.22.2): new art settles from
                 // 1.06 scale while crossfading (transform only).
                 val artScale = remember(stageMedia.id) {
-                    Animatable(if (TvMotion.reduced) 1f else 1.06f)
+                    Animatable(if (TvMotion.reduced) 1f else 1.05f)
                 }
                 LaunchedEffect(stageMedia.id) {
                     if (!TvMotion.reduced) {

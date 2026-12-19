@@ -977,14 +977,27 @@ object ExternalStreamProxy {
             fun groupsOf(attr: String): List<String> =
                 Regex(attr + "=\"([^\"]+)\"").findAll(out)
                     .map { it.groupValues[1] }.distinct().toList()
-            val audioGroups = groupsOf("AUDIO")
-                .ifEmpty { listOf("xanyme-audio") }
-            val subsGroups = groupsOf("SUBTITLES")
-                .ifEmpty { listOf("xanyme-subs-all") }
+            // 1.22.39 dedupe: injecting into EVERY group
+            // multiplied VLC's track list (Hindi/Tamil/...
+            // repeated per group, owner video). One group
+            // only; variant attrs rewritten to it below.
+            // Tracks deduped one per language label.
+            val audioGroups = listOf(
+                groupsOf("AUDIO").firstOrNull() ?: "xanyme-audio"
+            )
+            val subsGroups = listOf(
+                groupsOf("SUBTITLES").firstOrNull() ?: "xanyme-subs-all"
+            )
+            val extraAudioDedup = extraAudio.distinctBy {
+                it.first.lowercase().substringBefore("[").trim()
+            }
+            val extraSubsDedup = extraSubs.distinctBy {
+                it.first.lowercase().substringBefore("[").trim()
+            }
             val existingNames = Regex("NAME=\"([^\"]+)\"")
                 .findAll(out).map { it.groupValues[1].lowercase() }
                 .toSet()
-            val prefIdx = extraAudio.indexOfFirst {
+            val prefIdx = extraAudioDedup.indexOfFirst {
                 preferredAudioLang.isNotBlank() &&
                     it.first.contains(preferredAudioLang, true)
             }.takeIf { it >= 0 } ?: 0
@@ -996,7 +1009,7 @@ object ExternalStreamProxy {
                 }
             val media = buildString {
                 for (group in audioGroups) {
-                    extraAudio.forEachIndexed { i, (label, url) ->
+                    extraAudioDedup.forEachIndexed { i, (label, url) ->
                         if (label.lowercase() in existingNames) {
                             return@forEachIndexed
                         }
@@ -1011,7 +1024,7 @@ object ExternalStreamProxy {
                     }
                 }
                 for (group in subsGroups) {
-                    extraSubs.forEachIndexed { i, (label, url) ->
+                    extraSubsDedup.forEachIndexed { i, (label, url) ->
                         if (label.lowercase() in existingNames) {
                             return@forEachIndexed
                         }
@@ -1034,15 +1047,25 @@ object ExternalStreamProxy {
                             line + "\n" + media.trimEnd()
                         line.startsWith("#EXT-X-STREAM-INF") -> {
                             var l = line
-                            if (extraAudio.isNotEmpty() &&
-                                !l.contains("AUDIO=")
-                            ) {
-                                l += ",AUDIO=\"${audioGroups.first()}\""
+                            if (extraAudioDedup.isNotEmpty()) {
+                                l = if (l.contains("AUDIO=")) {
+                                    l.replace(
+                                        Regex("AUDIO=\"[^\"]+\""),
+                                        "AUDIO=\"${audioGroups.first()}\""
+                                    )
+                                } else {
+                                    l + ",AUDIO=\"${audioGroups.first()}\""
+                                }
                             }
-                            if (extraSubs.isNotEmpty() &&
-                                !l.contains("SUBTITLES=")
-                            ) {
-                                l += ",SUBTITLES=\"${subsGroups.first()}\""
+                            if (extraSubsDedup.isNotEmpty()) {
+                                l = if (l.contains("SUBTITLES=")) {
+                                    l.replace(
+                                        Regex("SUBTITLES=\"[^\"]+\""),
+                                        "SUBTITLES=\"${subsGroups.first()}\""
+                                    )
+                                } else {
+                                    l + ",SUBTITLES=\"${subsGroups.first()}\""
+                                }
                             }
                             l
                         }
