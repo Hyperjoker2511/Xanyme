@@ -3800,7 +3800,7 @@ private fun TvHeroButton(
                 } else {
                     TvColors.FocusRing.copy(alpha = 0.08f)
                 },
-                focusedScale = 1.14f
+                focusedScale = 1.06f
             )
             .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
             .focusLink(

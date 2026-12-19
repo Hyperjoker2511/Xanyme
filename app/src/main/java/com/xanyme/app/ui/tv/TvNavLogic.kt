@@ -118,18 +118,20 @@ fun tvRailAction(
         )
         TvRailKey.CENTRE ->
             if (focusedRoute == currentRoute) {
-                TvRailAction.EnterPage(
-                    route = currentRoute,
-                    intent = if (currentRoute == "home") {
-                        TvEnterIntent.FRESH_TOP
-                    } else {
-                        TvEnterIntent.RESTORE
-                    }
-                )
+                // 1.22.36 owner: Home tap lands safely on
+                // nav, never arms hero Play under next OK.
+                if (currentRoute == "home") {
+                    TvRailAction.Stay
+                } else {
+                    TvRailAction.EnterPage(
+                        route = currentRoute,
+                        intent = TvEnterIntent.RESTORE
+                    )
+                }
             } else {
                 TvRailAction.Navigate(
                     route = focusedRoute,
-                    armFreshTop = focusedRoute == "home"
+                    armFreshTop = false
                 )
             }
     }
