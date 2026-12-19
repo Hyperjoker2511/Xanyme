@@ -76,7 +76,8 @@
 - The Sources door shows only the sources you have installed;
   Manage Sources is where you add, update, enable, disable or
   remove them
-- Add your own sources from repositories you choose
+- Add your own sources from repositories you choose, or from a
+  source file you pick inside the app — no sideloading needed
 - Auto source picking with failover and an on-screen note when the
   source changes
 - Download episodes from plain, unprotected streams for offline
