@@ -1809,7 +1809,7 @@ fun DetailsScreen(
                                 val progressTotal = m.episodes ?: matchedCount
                                 if ((watchedEp > 0 || epProgress.isNotEmpty()) && progressTotal > 0) {
                                     Text(
-                                        "Your progress — $watchedEp of $progressTotal",
+                                        "Watching $watchedEp of $progressTotal · Next Episode ${watchedEp + 1}",
                                         color = TvColors.Text.copy(alpha = 0.85f),
                                         fontSize = su(10f),
                                         fontWeight = FontWeight.Medium,
@@ -3671,7 +3671,7 @@ fun DetailsScreen(
                         }
                         if (watchedEp > 0 && (m.episodes ?: 0) > 0) {
                             Text(
-                                "Your progress — $watchedEp of ${m.episodes}",
+                                "Watching $watchedEp of ${m.episodes} · Next Episode ${watchedEp + 1}",
                                 color = com.xanyme.app.ui.components.Pack.Muted,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(top = 10.dp)
@@ -5949,7 +5949,7 @@ internal fun DetailsEpisodeRow(
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                 .onFocusChanged { rowFocused = it.isFocused || it.hasFocus }
                 .clickable { onUnavailable(epNum) }
-                .padding(horizontal = 10.dp, vertical = if (isTv) 5.dp else 10.dp)
+                .padding(horizontal = 10.dp, vertical = if (isTv) 7.dp else 10.dp)
                 .alpha(0.62f),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -5991,7 +5991,7 @@ internal fun DetailsEpisodeRow(
                 Text(
                     if (realTitle != null) "E$epNum - $realTitle" else "Episode $epNum",
                     color = TextSecondary,
-                    fontSize = if (isTv) 13.sp else 16.sp,
+                    fontSize = if (isTv) 14.sp else 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -6056,7 +6056,7 @@ internal fun DetailsEpisodeRow(
             .clip(RoundedCornerShape(14.dp))
             .background(SurfaceDark)
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = if (isTv) 5.dp else 10.dp),
+            .padding(horizontal = 10.dp, vertical = if (isTv) 7.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
       Row(
@@ -6207,7 +6207,7 @@ internal fun DetailsEpisodeRow(
             Text(
                 if (epTitle != null) "E$epNum - $epTitle" else "Episode $epNum",
                 color = com.xanyme.app.ui.theme.TextPrimary,
-                fontSize = if (isTv) 13.sp else 16.sp,
+                fontSize = if (isTv) 14.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
                 // Two lines on phone (1.12.0): with the tags
                 // moved above, a long title wraps instead of
@@ -6323,8 +6323,8 @@ internal fun EpisodeSynopsis(
         Text(
             text,
             color = TextSecondary,
-            fontSize = if (isTv) 11.sp else 14.sp,
-            lineHeight = if (isTv) 14.sp else 18.sp,
+            fontSize = if (isTv) 12.sp else 14.sp,
+            lineHeight = if (isTv) 16.sp else 18.sp,
             maxLines = when {
                 !isTv && expanded -> Int.MAX_VALUE
                 isTv -> 2
