@@ -180,7 +180,8 @@ object ExternalStreamProxy {
         playlistHint: Boolean = false,
         preferredAudioLang: String = "",
         serverLinks: List<VideoLink> = emptyList(),
-        durationMs: Long = 0L
+        durationMs: Long = 0L,
+        resumeMs: Long = 0L
     ): String? {
         stopLocked()
         val token = UUID.randomUUID().toString().replace("-", "")
@@ -193,7 +194,8 @@ object ExternalStreamProxy {
             chosenLabel = link.resolution?.let { "${it}p" }
                 ?: link.quality,
             serverLinks = serverLinks,
-            durationMs = durationMs
+            durationMs = durationMs,
+            resumeMs = resumeMs
         )
         // Bounded threads (low-end box): NanoHTTPD's default
         // runner is an unbounded cached pool — a player
@@ -1182,7 +1184,8 @@ object ExternalStreamProxy {
         private val siblingVariants: List<Pair<String, String>> = emptyList(),
         private val chosenLabel: String = "",
         private val serverLinks: List<VideoLink> = emptyList(),
-        private val durationMs: Long = 0L
+        private val durationMs: Long = 0L,
+        private val resumeMs: Long = 0L
     ) : NanoHTTPD("127.0.0.1", 0) {
 
         private val originalHost: String? = hostOf(originalUrl)
@@ -1315,7 +1318,8 @@ object ExternalStreamProxy {
             serverLinks.firstOrNull { it.url == target }
 
         private fun serveInner(session: IHTTPSession): Response {
-            if (session.uri.startsWith("/pl/$token/")) {
+            if (!subtitleOnly &&
+                session.uri.startsWith("/pl/$token/")) {
                 lastKind = "servers-playlist"
                 val body = buildString {
                     append("#EXTM3U\n")
@@ -1327,6 +1331,12 @@ object ExternalStreamProxy {
                         // auto-advance into another server
                         // version of the same episode.
                         append("#EXTVLCOPT:play-and-stop\n")
+                        if (resumeMs > 0) {
+                            append(
+                                "#EXTVLCOPT:start-time=" +
+                                    (resumeMs / 1000) + "\n"
+                            )
+                        }
                         append(proxyUrl(l.url, "master.m3u8"))
                         append("\n")
                     }

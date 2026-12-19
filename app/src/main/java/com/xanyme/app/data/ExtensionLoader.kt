@@ -2269,6 +2269,12 @@ object ExtensionBridge {
     private val masterTrackCache =
         ConcurrentHashMap<String, TrackRecovery.Recovered>()
 
+    /** Negative recovery cache (10 min): an embedded-only
+     *  source must not pay the recovery tax every episode
+     *  (protected fast playback). */
+    private val recoveryNegativeCache =
+        ConcurrentHashMap<String, Long>()
+
     /** Recovery result words per link shape, drained into
      *  Diagnostics by the player's link-list record. No
      *  signed URLs or secrets: host + redacted path shape. */
@@ -2326,7 +2332,10 @@ object ExtensionBridge {
             // .m3u8 meant some sources never recovered
             // and left no diagnostics evidence at all.
             !(path.endsWith(".mp4") || path.endsWith(".mkv") ||
-                path.endsWith(".webm")) &&
+                path.endsWith(".webm") || path.endsWith(".ts") ||
+                path.endsWith(".avi") || path.endsWith(".mov") ||
+                path.endsWith(".flv") || path.endsWith(".wmv") ||
+                path.endsWith(".3gp") || path.endsWith(".m4v")) &&
                 v.videoUrl.startsWith("http", true) &&
                 (v.audioTracks.isEmpty() ||
                     (v.subtitleTracks.isEmpty() && !isHard(v)))
@@ -2340,11 +2349,19 @@ object ExtensionBridge {
             (u?.host ?: "") + "|" +
                 (u?.pathSegments?.dropLast(1)?.joinToString("/") ?: "")
         }.values.take(3)
-        val deadline = System.currentTimeMillis() + 9_000L
+        val deadline = System.currentTimeMillis() + 3_500L
         var result = videos
         for (group in groups) {
           try {
             val probe = group.first()
+            val negKey = probe.videoUrl.trim()
+                .toHttpUrlOrNull()?.let { it.host + it.encodedPath } ?: ""
+            val negAt = recoveryNegativeCache[negKey]
+            if (negAt != null &&
+                System.currentTimeMillis() - negAt < 600_000L
+            ) {
+                continue
+            }
             val shape = TrackRecovery.redactedShape(probe.videoUrl)
             var found: TrackRecovery.Recovered? = null
             var note = "no verified master found"
@@ -2394,7 +2411,8 @@ object ExtensionBridge {
                             note = cached.result + " (cached)"
                             break
                         }
-                        continue
+                        // Re-verify failed: fall through and
+                        // fetch this candidate fresh.
                     }
                     val left = deadline - System.currentTimeMillis()
                     if (left <= 400) {
@@ -2408,16 +2426,20 @@ object ExtensionBridge {
                     val parsed = TrackRecovery.parseVerifiedMaster(
                         text, candidate, probe.videoUrl
                     ) ?: continue
-                    found = parsed; note = parsed.result
+                    note = parsed.result
                     if (parsed.audio.isNotEmpty() ||
                         parsed.subs.isNotEmpty()
                     ) {
+                        found = parsed
                         if (masterTrackCache.size > 64) {
                             masterTrackCache.clear()
                         }
                         masterTrackCache[candidate] = parsed
+                        break
                     }
-                    break
+                    // Verified but empty: keep looking at
+                    // remaining candidates.
+                    continue
                 }
             }
             synchronized(trackRecoveryNotes) {
@@ -2428,12 +2450,21 @@ object ExtensionBridge {
                     trackRecoveryNotes.removeAt(0)
                 }
             }
+            if (found == null && negKey.isNotBlank()) {
+                if (recoveryNegativeCache.size > 128) {
+                    recoveryNegativeCache.clear()
+                }
+                recoveryNegativeCache[negKey] =
+                    System.currentTimeMillis()
+            }
             val tracks = found ?: continue
-            val host = probe.videoUrl.trim().toHttpUrlOrNull()?.host ?: ""
+            fun hostDir(u: String): String =
+                u.trim().toHttpUrlOrNull()?.let {
+                    it.host + it.encodedPath.substringBeforeLast('/')
+                } ?: ""
+            val probeDir = hostDir(probe.videoUrl)
             result = result.map { video ->
-                val vHost = video.videoUrl.trim()
-                    .toHttpUrlOrNull()?.host ?: ""
-                if (vHost != host) {
+                if (hostDir(video.videoUrl) != probeDir) {
                     video
                 } else {
                     video.copy(

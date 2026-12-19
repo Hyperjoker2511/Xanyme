@@ -767,7 +767,7 @@ private fun TvScheduleCard(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = du(6f), top = du(6f))
-                    .clip(RoundedCornerShape(du(999f)))
+                    .clip(RoundedCornerShape(du(12f)))
                     .background(pillBg)
                     .padding(horizontal = du(7f), vertical = du(3f))
             ) {

@@ -1167,7 +1167,7 @@ private fun TvSearchContent(
                     )
                     // Query field: pill radius 999, 16u text,
                     // accent 2-wide border while active.
-                    val fieldShape = RoundedCornerShape(du(999f))
+                    val fieldShape = RoundedCornerShape(du(12f))
                     BasicTextField(
                         value = query,
                         onValueChange = onQueryChange,
@@ -1284,9 +1284,9 @@ private fun TvSearchContent(
                 Box(
                     modifier = Modifier
                         .padding(bottom = du(12f))
-                        .clip(RoundedCornerShape(du(999f)))
+                        .clip(RoundedCornerShape(du(12f)))
                         .background(TvColors.Surface2)
-                        .tvFloatFocus(1.0f, RoundedCornerShape(du(999f)))
+                        .tvFloatFocus(1.0f, RoundedCornerShape(du(12f)))
                         .focusGate(reopenGate)
                         .clickable {
                             keyboardVisible = true

@@ -404,8 +404,13 @@ object ExternalPlayer {
                 ExternalStreamProxy.start(
                     link, isHlsStream(link),
                     preferredAudioLang,
-                    serverLinks = serverLinks,
-                    durationMs = durationMs
+                    serverLinks = serverLinks.filter {
+                        isHlsStream(it) ||
+                            it.audioUrls.isNotEmpty() ||
+                            it.subtitleUrls.isNotEmpty()
+                    },
+                    durationMs = durationMs,
+                    resumeMs = resumeMs
                 )
             }
             if (proxyUrl == null) {
@@ -456,10 +461,30 @@ object ExternalPlayer {
                 // playlist entry, chosen first; switching
                 // server happens inside VLC. Preflight
                 // already proved the chosen entry fast.
+                val playlistServers = serverLinks.filter {
+                    isHlsStream(it) || it.audioUrls.isNotEmpty() ||
+                        it.subtitleUrls.isNotEmpty()
+                }
                 val playlistUrl = if (
                     targetPackage == VLC_PACKAGE &&
-                    serverLinks.size > 1
-                ) ExternalStreamProxy.serversPlaylistUrl() else null
+                    playlistServers.size > 1
+                ) ExternalStreamProxy.serversPlaylistUrl()
+                    ?.takeIf { url ->
+                        // Preflight the ACTUAL playlist VLC
+                        // opens, not only the chosen master.
+                        withContext(Dispatchers.IO) {
+                            fetchLoopback(
+                                url, 65536, null,
+                                System.currentTimeMillis() + 5000
+                            )?.body?.let {
+                                String(it, Charsets.UTF_8)
+                                    .contains("#EXTINF")
+                            } == true
+                        }
+                    } else null
+                if (playlistUrl != null) {
+                    mime = "audio/x-mpegurl"
+                }
                 dataUri = Uri.parse(
                     playlistUrl ?: (if (link.audioUrls.isNotEmpty() ||
                         link.subtitleUrls.isNotEmpty() ||
