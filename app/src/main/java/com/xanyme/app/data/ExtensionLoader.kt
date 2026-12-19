@@ -62,7 +62,8 @@ object ExtensionLoader {
         "eu.kanade.tachiyomi.animeextension.all.animex",
         "eu.kanade.tachiyomi.animeextension.all.miruro",
         "eu.kanade.tachiyomi.animeextension.all.kickassanime",
-        "eu.kanade.tachiyomi.animeextension.all.anizone"
+        "eu.kanade.tachiyomi.animeextension.all.anizone",
+        "eu.kanade.tachiyomi.animeextension.all.animepahe"
     )
 
     /** Built-ins removed from the bundle (1.22.40:
