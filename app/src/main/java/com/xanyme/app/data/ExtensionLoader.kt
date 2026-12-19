@@ -2336,6 +2336,7 @@ object ExtensionBridge {
         val deadline = System.currentTimeMillis() + 9_000L
         var result = videos
         for (group in groups) {
+          try {
             val probe = group.first()
             val shape = TrackRecovery.redactedShape(probe.videoUrl)
             var found: TrackRecovery.Recovered? = null
@@ -2438,6 +2439,9 @@ object ExtensionBridge {
                     )
                 }
             }
+          } catch (t: Throwable) {
+            // Recovery is best-effort only.
+          }
         }
         return result
     }
