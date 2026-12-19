@@ -1525,7 +1525,8 @@ internal fun videoLinkDetail(
                     "in this stream"
                 else -> "source-stated, not checked yet"
             }
-            parts += "Subtitles $evidence (${subLangs.size}): " +
+            parts += "Subtitles $evidence " +
+                "(${link.subtitleUrls.size.coerceAtLeast(subLangs.size)}): " +
                 subLangs.joinToString(", ")
         }
         else -> parts += "Subtitles: not stated by source"
@@ -1536,10 +1537,24 @@ internal fun videoLinkDetail(
         } else {
             "source-stated"
         }
-        parts += "Audio $evidence (${audioLangs.size}): " +
+        parts += "Audio $evidence " +
+            "(${link.audioUrls.size.coerceAtLeast(audioLangs.size)}): " +
             audioLangs.joinToString(", ")
     } else {
         parts += "Audio: not stated by source"
+    }
+    // Per-server honesty (1.22.37): a dub language with
+    // no matching subtitle language ON THIS SERVER says
+    // so before the tap (Hindi audio, no Hindi subs) —
+    // another server may carry them, this one does not.
+    if (effectiveType != "hard" && audioLangs.isNotEmpty()) {
+        val missing = audioLangs.filter { a ->
+            subLangs.none { it.equals(a, ignoreCase = true) }
+        }
+        if (missing.isNotEmpty() && subLangs.isNotEmpty()) {
+            parts += "No ${missing.joinToString(", ")} " +
+                "subtitles on this server"
+        }
     }
     return parts.joinToString(" · ")
 }
@@ -12583,6 +12598,11 @@ private fun PlayerCore(
                                 "Servers that didn't answer: " +
                                     names.joinToString(", ")
                             },
+                    qualityDroppedServers =
+                        currentDroppedHosters
+                            .map { it.hosterName.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct(),
                     currentQuality = qualityRowIdx
                         .indexOf(currentIndex).coerceAtLeast(0),
                     onQuality = { idx ->
@@ -13639,6 +13659,7 @@ private fun PlayerSettingsPanel(
     // Dropped hosters of the current set, named at the
     // Quality header — aggregate, never just the first.
     qualityDroppedNote: String? = null,
+    qualityDroppedServers: List<String> = emptyList(),
     currentQuality: Int,
     onQuality: (Int) -> Unit,
     // Resolution variants of the PLAYING stream (HLS master
@@ -13944,9 +13965,42 @@ private fun PlayerSettingsPanel(
                             }
                         }
                         if (expanded == "quality") {
-                            qualityDroppedNote?.let { note ->
-                                item(key = "q:dropped") {
-                                    PlayerSettingsNote(note, isTv)
+                            // Servers that didn't answer stay
+                            // VISIBLE as Error rows (1.22.37):
+                            // every server the source named is
+                            // accounted for in Quality, never
+                            // silently missing.
+                            if (qualityDroppedServers.isNotEmpty()) {
+                                item(key = "q:dropped-head") {
+                                    PlayerSettingsGroupHeader(
+                                        "DIDN'T ANSWER — " +
+                                            qualityDroppedServers.size,
+                                        isTv
+                                    )
+                                }
+                                items(
+                                    qualityDroppedServers.size,
+                                    key = { "q:dropped:$it" }
+                                ) { di ->
+                                    PlayerSettingsRow(
+                                        label = qualityDroppedServers[di],
+                                        selected = false,
+                                        detail = "Error — this server " +
+                                            "didn't answer. The " +
+                                            "servers below still play.",
+                                        isTv = isTv,
+                                        claimFocus = false,
+                                        onClick = {},
+                                        focusKey = "q:dropped:$di",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor("q:dropped:$di")
+                                    )
+                                }
+                            } else {
+                                qualityDroppedNote?.let { note ->
+                                    item(key = "q:dropped") {
+                                        PlayerSettingsNote(note, isTv)
+                                    }
                                 }
                             }
                             // Resolution variants of the playing

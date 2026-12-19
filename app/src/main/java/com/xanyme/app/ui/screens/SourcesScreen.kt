@@ -2645,12 +2645,11 @@ private fun SourcesScreenBody(
             onDismissRequest = { sourceSettingsFor = null },
             title = { Text("$srcName settings") },
             text = {
-                Text(
-                    "This source has its own settings. " +
-                        "Reset clears its saved choices " +
-                        "(server, language, quality) back " +
-                        "to the source defaults."
-                )
+                // Generic per-source settings (1.22.37):
+                // the source's own preference screen
+                // (preferred audio/server/quality…),
+                // rendered for every configurable source.
+                SourceSettingsPanel(srcId, isTv)
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -2662,7 +2661,7 @@ private fun SourcesScreenBody(
                 }) { Text("Reset source settings") }
             },
             dismissButton = {
-                TextButton(onClick = { sourceSettingsFor = null }) {
+                TextButton(onClick = { sourceSettingsFor = null }, shape = RoundedCornerShape(12.dp)) {
                     Text("Close")
                 }
             }
