@@ -182,7 +182,8 @@ object ExternalStreamProxy {
         preferredSubLang: String = "",
         serverLinks: List<VideoLink> = emptyList(),
         durationMs: Long = 0L,
-        resumeMs: Long = 0L
+        resumeMs: Long = 0L,
+        subtitlesOff: Boolean = false
     ): String? {
         stopLocked()
         val token = UUID.randomUUID().toString().replace("-", "")
@@ -197,7 +198,9 @@ object ExternalStreamProxy {
                 ?: link.quality,
             serverLinks = serverLinks,
             durationMs = durationMs,
-            resumeMs = resumeMs
+            resumeMs = resumeMs,
+            subtitlesOff = subtitlesOff,
+            borrowedSubHeaders = link.borrowedSubtitleHeaders
         )
         // Bounded threads (low-end box): NanoHTTPD's default
         // runner is an unbounded cached pool — a player
@@ -947,38 +950,30 @@ object ExternalStreamProxy {
         val lines = text.lineSequence()
             .map { it.trimEnd('\r') }
             .filter { !it.startsWith("#EXT-X-START") }
-            .toList()
-        val out = mutableListOf<String>()
-        var inserted = false
-        for (line in lines) {
-            out += line
-            if (!inserted &&
-                (line.startsWith("#EXTM3U") ||
-                    line.startsWith("#EXT-X-VERSION") ||
-                    line.startsWith("#EXT-X-TARGETDURATION") ||
-                    line.startsWith("#EXT-X-PLAYLIST-TYPE"))
-            ) {
-                // After the last header line seen so far;
-                // simplest correct spot is right before
-                // the first segment tag, handled below if
-                // no header matched.
-                if (line.startsWith("#EXT-X-PLAYLIST-TYPE") ||
-                    lines.none {
-                        it.startsWith("#EXT-X-PLAYLIST-TYPE")
-                    }
-                ) {
-                    out += offset
-                    inserted = true
-                }
-            }
+            .toMutableList()
+        // Insert AFTER #EXT-X-VERSION when present
+        // (reviewer fix: the old walk inserted right
+        // after #EXTM3U, before VERSION), else after
+        // #EXTM3U, always before the first segment.
+        val versionIdx = lines.indexOfFirst {
+            it.startsWith("#EXT-X-VERSION")
         }
-        if (!inserted) {
-            val idx = out.indexOfFirst {
-                it.startsWith("#EXTINF")
-            }
-            if (idx >= 0) out.add(idx, offset)
+        val extm3uIdx = lines.indexOfFirst {
+            it.startsWith("#EXTM3U")
         }
-        return out.joinToString("\n") +
+        val firstSegIdx = lines.indexOfFirst {
+            it.startsWith("#EXTINF")
+        }
+        var insertAt = when {
+            versionIdx >= 0 -> versionIdx + 1
+            extm3uIdx >= 0 -> extm3uIdx + 1
+            else -> 0
+        }
+        if (firstSegIdx >= 0 && insertAt > firstSegIdx) {
+            insertAt = firstSegIdx
+        }
+        lines.add(insertAt, offset)
+        return lines.joinToString("\n") +
             if (text.endsWith("\n")) "\n" else ""
     }
 
@@ -994,6 +989,7 @@ object ExternalStreamProxy {
         proxyForTrack: ((String) -> String)? = null,
         proxyForSubTrack: ((String) -> String)? = null,
         resumeMs: Long = 0L,
+        subtitlesOff: Boolean = false,
         proxyFor: (String) -> String
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
@@ -1055,8 +1051,14 @@ object ExternalStreamProxy {
         val extraAudioDedup = extraAudio.distinctBy {
             normName(it.first)
         }
-        val extraSubsDedup = extraSubs.distinctBy {
-            normName(it.first)
+        // Remembered Off (reviewer fix): no subtitle
+        // rendition is promoted DEFAULT — embedded or
+        // injected. Renditions stay listed/selectable
+        // in VLC; Off only means none starts on.
+        val extraSubsDedup = if (subtitlesOff) {
+            emptyList()
+        } else {
+            extraSubs.distinctBy { normName(it.first) }
         }
         val prefExtraAudioIdx = extraAudioDedup.indexOfFirst {
             labelMatches(it.first, preferredAudioLang)
@@ -1068,7 +1070,8 @@ object ExternalStreamProxy {
         // into a master that does not already carry our
         // group; only then do embedded subtitles all
         // demote for it.
-        val willInjectChosenSub = subtitleRenditionUrl != null &&
+        val willInjectChosenSub = !subtitlesOff &&
+            subtitleRenditionUrl != null &&
             text.contains("#EXT-X-STREAM-INF") &&
             !text.contains("xanyme-subs")
         // Extra tracks only inject into a master; on a
@@ -1104,10 +1107,14 @@ object ExternalStreamProxy {
         val embeddedAudioTarget = embeddedTarget(
             "AUDIO", preferredAudioLang, extraAudioWillDefault
         )
-        val embeddedSubTarget = embeddedTarget(
-            "SUBTITLES", preferredSubLang,
-            willInjectChosenSub || extraSubWillDefault
-        )
+        val embeddedSubTarget = if (subtitlesOff) {
+            -1
+        } else {
+            embeddedTarget(
+                "SUBTITLES", preferredSubLang,
+                willInjectChosenSub || extraSubWillDefault
+            )
+        }
         var nextLineIsVariant = false
         val rewritten = rawLines.withIndex()
             .joinToString("\n") { (index, raw) ->
@@ -1174,7 +1181,8 @@ object ExternalStreamProxy {
         // subtitles_location slave for http HLS). The
         // rendition playlist serves the same chosen file
         // as WebVTT; the slave extra still rides too.
-        if (subtitleRenditionUrl != null &&
+        if (!subtitlesOff &&
+            subtitleRenditionUrl != null &&
             out.contains("#EXT-X-STREAM-INF") &&
             !out.contains("xanyme-subs")
         ) {
@@ -1284,6 +1292,7 @@ object ExternalStreamProxy {
                 }
             }
             if (subInjectedDefault < 0 &&
+                !subtitlesOff &&
                 subtitleRenditionUrl == null &&
                 injectedSubs.isNotEmpty() &&
                 (preferredSubLang.isBlank() ||
@@ -1378,9 +1387,14 @@ object ExternalStreamProxy {
             val audioExistingTarget = existingTarget(
                 "AUDIO", preferredAudioLang, audioInjectedDefault
             )
-            val subExistingTarget = existingTarget(
-                "SUBTITLES", preferredSubLang, subInjectedDefault
-            )
+            val subExistingTarget = if (subtitlesOff) {
+                -1
+            } else {
+                existingTarget(
+                    "SUBTITLES", preferredSubLang,
+                    subInjectedDefault
+                )
+            }
             // Merge every existing rendition of a type
             // that gained tracks into the chosen group,
             // dedupe identical TYPE+NAME lines, exactly
@@ -1598,7 +1612,10 @@ object ExternalStreamProxy {
         private val chosenLabel: String = "",
         private val serverLinks: List<VideoLink> = emptyList(),
         private val durationMs: Long = 0L,
-        private val resumeMs: Long = 0L
+        private val resumeMs: Long = 0L,
+        private val subtitlesOff: Boolean = false,
+        private val borrowedSubHeaders: Map<String, String> =
+            emptyMap()
     ) : NanoHTTPD("127.0.0.1", 0) {
 
         private val originalHost: String? = hostOf(originalUrl)
@@ -1621,6 +1638,17 @@ object ExternalStreamProxy {
 
         fun segmentRequests(): Int = segmentCount.get()
         @Volatile private var lastKind: String = "none"
+        // Per-request kind (reviewer fix): lastKind is
+        // shared across the worker pool, so a playlist
+        // request landing beside a segment request
+        // could steal/forge the segment count the
+        // bounce check reads. Counting reads THIS
+        // request's kind only.
+        private val requestKind = ThreadLocal<String>()
+        private fun setKind(kind: String) {
+            lastKind = kind
+            requestKind.set(kind)
+        }
 
         fun diagnostics(): String =
             "proxyRequests=${requestCount.get()} " +
@@ -1714,35 +1742,34 @@ object ExternalStreamProxy {
 
         override fun serve(session: IHTTPSession): Response {
             requestCount.incrementAndGet()
-            val response = try {
-                serveInner(session)
-            } catch (t: Throwable) {
-                lastKind = "error"
-                text(
-                    Response.Status.INTERNAL_ERROR, "proxy error"
+            requestKind.remove()
+            try {
+                val response = try {
+                    serveInner(session)
+                } catch (t: Throwable) {
+                    setKind("error")
+                    text(
+                        Response.Status.INTERNAL_ERROR,
+                        "proxy error"
+                    )
+                }
+                lastStatus.set(
+                    response.status.requestStatus
                 )
+                if (requestKind.get() == "segment" &&
+                    response.status.requestStatus in
+                    setOf(200, 206)
+                ) {
+                    segmentCount.incrementAndGet()
+                }
+                return response
+            } finally {
+                requestKind.remove()
             }
-            lastStatus.set(response.status.requestStatus)
-            if (lastKind == "segment" &&
-                response.status.requestStatus in setOf(200, 206)
-            ) {
-                segmentCount.incrementAndGet()
-            }
-            return response
         }
 
         fun serversUrl(): String =
             "http://127.0.0.1:$listeningPort/pl/$token/servers.m3u"
-
-        private fun startOffsetLine(): String =
-            if (resumeMs > 0L) {
-                "#EXT-X-START:TIME-OFFSET=" +
-                    "%.3f".format(
-                        java.util.Locale.US, resumeMs / 1000.0
-                    ) + ",PRECISE=YES\n"
-            } else {
-                ""
-            }
 
         private fun trackDurationSec(): Long =
             if (durationMs > 0) (durationMs / 1000).coerceAtLeast(1) else 3600L
@@ -1753,7 +1780,7 @@ object ExternalStreamProxy {
         private fun serveInner(session: IHTTPSession): Response {
             if (!subtitleOnly &&
                 session.uri.startsWith("/pl/$token/")) {
-                lastKind = "servers-playlist"
+                setKind("servers-playlist")
                 val body = buildString {
                     append("#EXTM3U\n")
                     for (l in serverLinks) {
@@ -1764,15 +1791,13 @@ object ExternalStreamProxy {
                         // auto-advance into another server
                         // version of the same episode.
                         append("#EXTVLCOPT:play-and-stop\n")
-                        if (resumeMs > 0) {
-                            append(
-                                "#EXTVLCOPT:start-time=" +
-                                    "%.3f".format(
-                                        java.util.Locale.US,
-                                        resumeMs / 1000.0
-                                    ) + "\n"
-                            )
-                        }
+                        // Resume rides TWO mechanisms only
+                        // (reviewer fix): the intent
+                        // position extra + EXT-X-START in
+                        // each media playlist. The old
+                        // third, #EXTVLCOPT:start-time
+                        // here, could double-land with
+                        // EXT-X-START in VLC.
                         append(proxyUrl(l.url, "master.m3u8"))
                         append("\n")
                     }
@@ -1788,7 +1813,7 @@ object ExternalStreamProxy {
             }
             // Chosen subtitle on loopback (VLC road).
             if (session.uri.startsWith("/s/$token/")) {
-                lastKind = "subtitle"
+                setKind("subtitle")
                 val file = subtitleFile
                 if (file == null || !file.isFile) {
                     return text(
@@ -1799,7 +1824,6 @@ object ExternalStreamProxy {
                     val body = "#EXTM3U\n" +
                         "#EXT-X-TARGETDURATION:${trackDurationSec()}\n" +
                         "#EXT-X-PLAYLIST-TYPE:VOD\n" +
-                        startOffsetLine() +
                         "#EXTINF:${trackDurationSec()}.000,\n" +
                         "subtitle.vtt\n#EXT-X-ENDLIST\n"
                     val bytes = body.toByteArray(Charsets.UTF_8)
@@ -1900,22 +1924,22 @@ object ExternalStreamProxy {
             if (subtitleOnly ||
                 !session.uri.startsWith("/p/$token/")
             ) {
-                lastKind = "error"
+                setKind("error")
                 return text(Response.Status.NOT_FOUND, "not found")
             }
             val target = session.parameters["u"]?.firstOrNull()
                 ?.let { decodeTarget(it) }
                 ?: run {
-                    lastKind = "error"
+                    setKind("error")
                     return text(
                         Response.Status.BAD_REQUEST, "bad request"
                     )
                 }
-            lastKind = kindOf(session.uri, target)
+            setKind(kindOf(session.uri, target))
             return try {
                 fetch(session, target)
             } catch (t: Throwable) {
-                lastKind = "error"
+                setKind("error")
                 text(Response.Status.INTERNAL_ERROR, "proxy error")
             }
         }
@@ -1984,7 +2008,6 @@ object ExternalStreamProxy {
                 val body = "#EXTM3U\n#EXT-X-VERSION:3\n" +
                     "#EXT-X-TARGETDURATION:${trackDurationSec()}\n" +
                     "#EXT-X-PLAYLIST-TYPE:VOD\n" +
-                    startOffsetLine() +
                     "#EXTINF:${trackDurationSec()}.000,\n" +
                     proxyUrl(target, "subseg.vtt") +
                     "\n#EXT-X-ENDLIST\n"
@@ -2005,8 +2028,21 @@ object ExternalStreamProxy {
                 // ASS/TTML shape is never parsed by VLC
                 // (selectable track, no cues — owner
                 // 1.22.39). Bounded fetch, link headers.
+                // Borrowed subtitle files fetch with
+                // the donor server's headers (reviewer
+                // fix), whichever server entry they
+                // rode in on.
+                val donorHeaders = serverLinks
+                    .firstOrNull { l ->
+                        l.subtitleUrls.any {
+                            it.second == target
+                        }
+                    }?.borrowedSubtitleHeaders
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: borrowedSubHeaders
                 val upstream = executeGuarded(
-                    client, target, effHeaders,
+                    client, target,
+                    effHeaders + donorHeaders,
                     originalHost, credentialHosts,
                     range = null, headOnly = false,
                     callTimeoutMs = 30_000L
@@ -2046,7 +2082,7 @@ object ExternalStreamProxy {
                 !isPlaylistUrl(target)
             ) {
                 val body = "#EXTM3U\n#EXT-X-TARGETDURATION:${trackDurationSec()}\n" +
-                    "#EXT-X-PLAYLIST-TYPE:VOD\n" + startOffsetLine() +
+                    "#EXT-X-PLAYLIST-TYPE:VOD\n" +
                     "#EXTINF:${trackDurationSec()}.000,\n" +
                     proxyUrl(target) + "\n#EXT-X-ENDLIST\n"
                 val bytes = body.toByteArray(Charsets.UTF_8)
@@ -2257,8 +2293,13 @@ object ExternalStreamProxy {
                                 )
                                 append("\n")
                             }
-                            val chosenSubIdx = effSubs
-                                .indexOfFirst { (label, _) ->
+                            val chosenSubIdx = if (
+                                subtitlesOff
+                            ) {
+                                -1
+                            } else {
+                                effSubs.indexOfFirst {
+                                    (label, _) ->
                                     preferredSubLang
                                         .isNotBlank() &&
                                         (label.contains(
@@ -2268,13 +2309,22 @@ object ExternalStreamProxy {
                                         ) == languageCodeOf(
                                             preferredSubLang
                                         ))
+                                    }
                                 }
                             effSubs.forEachIndexed { i, (label, url) ->
                                 append(
                                     mediaLine(
                                         "SUBTITLES", "xanyme-subs-all",
                                         label.ifBlank { "Subtitle ${i + 1}" },
-                                        if (chosenSubIdx >= 0) {
+                                        // Off: none DEFAULT.
+                                        // No chosen language:
+                                        // first only when
+                                        // subtitles are on.
+                                        if (subtitlesOff) {
+                                            false
+                                        } else if (
+                                            chosenSubIdx >= 0
+                                        ) {
                                             i == chosenSubIdx
                                         } else {
                                             i == 0
@@ -2358,7 +2408,8 @@ object ExternalStreamProxy {
                         proxyForSubTrack = {
                             proxyUrl(it, "subtrack.m3u8")
                         },
-                        resumeMs = resumeMs
+                        resumeMs = resumeMs,
+                        subtitlesOff = subtitlesOff
                     ) { proxyUrl(it) }
                     val bytes = rewritten.toByteArray(Charsets.UTF_8)
                     cachePlaylist(target, bytes, session.uri.substringAfterLast('/'))

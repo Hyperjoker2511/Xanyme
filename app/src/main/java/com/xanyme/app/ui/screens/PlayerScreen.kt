@@ -1391,6 +1391,63 @@ internal fun videoLinkLabel(
 }
 
 /**
+ * Quality section header (1.22.41 reviewer fix): the
+ * AUDIO language first when it is actually known —
+ * an explicit "<lang> audio" title phrase (KickAssAnime
+ * "Japanese Soft sub · Japanese audio"), a single
+ * stated audio language, a Dub title language, or a
+ * bare language-code server name (AniDB jpn/eng).
+ * A Soft/Hard title language alone is the SUBTITLE
+ * language ("English Soft sub" = Japanese audio,
+ * English text) and is named as such, never grouped
+ * as if English were heard. Subtitle languages ride
+ * the row detail either way.
+ */
+internal fun qualityGroupLabel(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String {
+    val titleLang = titleLanguageOf(link)
+    val explicitAudio = TITLE_LANGUAGES.firstOrNull { lang ->
+        Regex(
+            "\\b" + lang + "\\s+audio\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(link.quality)
+    }
+    val statedAudio = link.audioUrls
+        .mapNotNull { canonicalLanguageName(it.first) }
+        .distinct()
+    val bareCodeServer = titleLang != null &&
+        link.quality.lowercase()
+            .split(Regex("[^a-z]+"))
+            .any {
+                it in setOf(
+                    "jpn", "eng", "chi", "zho", "kor",
+                    "hin", "tam", "tel", "spa", "por",
+                    "fra", "deu", "ita", "rus", "ara",
+                    "ind", "tha", "vie"
+                )
+            }
+    val audioLang = explicitAudio
+        ?: statedAudio.singleOrNull()
+        ?: titleLang?.takeIf {
+            effectiveType == "dub" || bareCodeServer
+        }
+    return when {
+        audioLang != null ->
+            "$audioLang · ${subTypeLabel(effectiveType)}"
+        statedAudio.size > 1 ->
+            "Multi-audio · ${subTypeLabel(effectiveType)}"
+        titleLang != null &&
+            (effectiveType == "soft" ||
+                effectiveType == "hard") ->
+            "${subTypeLabel(effectiveType)} · " +
+                "$titleLang subtitles"
+        else -> subTypeLabel(effectiveType)
+    }
+}
+
+/**
  * Quality rows after collapsing exact duplicates (1.22.15,
  * row 126; reviewer P1-3): same server + same type + same
  * resolution + same stated subtitle-language set + same
@@ -1493,8 +1550,19 @@ internal fun videoLinkDetail(
     // Stated files plus (current row only) observed
     // embedded languages — neither hides the other.
     val titleLang = titleLanguageOf(link)
+    // Remembered-hard + borrowed files (reviewer fix):
+    // borrowed files never ride a hard-sub picture, so
+    // their languages are not this row's subtitle claim.
+    val statedSubFiles = if (
+        effectiveType == "hard" &&
+        link.borrowedSubtitlesFrom.isNotBlank()
+    ) {
+        emptyList()
+    } else {
+        link.subtitleUrls
+    }
     val subLangs = langs(
-        link.subtitleUrls.map { it.first } + embeddedSubtitleLangs +
+        statedSubFiles.map { it.first } + embeddedSubtitleLangs +
             if (effectiveType == "soft" || effectiveType == "hard") {
                 listOfNotNull(titleLang)
             } else {
@@ -1543,7 +1611,7 @@ internal fun videoLinkDetail(
                 else -> "source-stated, not checked yet"
             }
             parts += "Subtitles $evidence " +
-                "(${link.subtitleUrls.size.coerceAtLeast(subLangs.size)}): " +
+                "(${statedSubFiles.size.coerceAtLeast(subLangs.size)}): " +
                 subLangs.joinToString(", ")
         }
         else -> parts += "Subtitles: not stated by source"
@@ -1740,42 +1808,64 @@ internal fun borrowSiblingSubtitles(
             !it.hardSubbed && it.subType != "hard"
     }
     if (donors.isEmpty()) return links
-    fun donorRank(link: VideoLink): Int {
-        val type = effectiveSubType(link)
-        val japanese = titleLanguageOf(link) == "Japanese" ||
+    fun languageCount(link: VideoLink): Int =
+        link.subtitleUrls.map { sub ->
+            (canonicalLanguageName(sub.first)
+                ?: sub.first).lowercase()
+        }.distinct().size
+    // Donor choice (reviewer fix): a Soft donor first,
+    // then the MOST subtitle languages (the owner rule
+    // is the same languages as sub — a 1-language
+    // Japanese-audio donor must not beat an 8-language
+    // Soft donor), Japanese audio only as tie-break.
+    fun donorTypeRank(link: VideoLink): Int =
+        when (effectiveSubType(link)) {
+            "soft" -> 0
+            "" -> 1
+            else -> 2
+        }
+    fun donorJapanese(link: VideoLink): Boolean =
+        titleLanguageOf(link) == "Japanese" ||
             link.audioUrls.any {
                 languageMatches("Japanese", it.first)
             }
-        return when {
-            type == "soft" && japanese -> 0
-            type == "soft" -> 1
-            japanese -> 2
-            type.isEmpty() -> 3
-            else -> 4
-        }
-    }
     val donor = donors.sortedWith(
-        compareBy<VideoLink> { donorRank(it) }
-            .thenByDescending {
-                it.subtitleUrls.map { sub ->
-                    (canonicalLanguageName(sub.first)
-                        ?: sub.first).lowercase()
-                }.distinct().size
-            }
+        compareBy<VideoLink> { donorTypeRank(it) }
+            .thenByDescending { languageCount(it) }
+            .thenBy { if (donorJapanese(it)) 0 else 1 }
     ).first()
     val donorName = videoLinkLabel(donor).ifBlank {
         "the sub server"
     }
     return links.map { link ->
+        // Recipients (reviewer fix): ONLY a server with
+        // Dub evidence borrows. A Soft/unknown server
+        // with no files usually carries its subtitles
+        // embedded in the stream — borrowing files on
+        // top doubles them. A remembered-hard server
+        // (type unknown here) likewise never borrows;
+        // prepare/external also strip borrowed files
+        // when the remembered type proves hard.
+        val dubEvidence = link.subType == "dub" ||
+            link.audioUrls.any { audioTrackIsDub(it.first) } ||
+            Regex(
+                """\b(dub|dubbed)\b""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(link.quality)
         if (link.subtitleUrls.isNotEmpty() ||
             link.hardSubbed || link.subType == "hard" ||
+            !dubEvidence ||
             link.url == donor.url
         ) {
             link
         } else {
             link.copy(
                 subtitleUrls = donor.subtitleUrls,
-                borrowedSubtitlesFrom = donorName
+                borrowedSubtitlesFrom = donorName,
+                // Donor headers ride with the files: the
+                // subtitle host may refuse the recipient
+                // server's Referer/Origin.
+                borrowedSubtitleHeaders = donor.headers
             )
         }
     }
@@ -6504,6 +6594,39 @@ private fun PlayerCore(
         if (videos.getOrNull(currentIndex) == link) {
             triedLinkIndices = triedLinkIndices + currentIndex
         }
+        // Remembered-hard exclusion (reviewer fix): a
+        // server whose type memory proves Hard sub
+        // never plays borrowed subtitle files over its
+        // burned-in text, whatever borrowing attached
+        // before the memory was read.
+        val playLink = if (
+            link.borrowedSubtitlesFrom.isNotBlank() &&
+            effectiveTypeForLink(link) == "hard"
+        ) {
+            link.copy(
+                subtitleUrls = emptyList(),
+                borrowedSubtitlesFrom = "",
+                borrowedSubtitleHeaders = emptyMap()
+            )
+        } else {
+            link
+        }
+        // Borrowed subtitle files fetch with the DONOR
+        // server's Referer/Origin/User-Agent (the
+        // subtitle host may refuse the recipient's);
+        // every other header stays the link's own.
+        val playHeaders = if (
+            playLink.borrowedSubtitleHeaders.isEmpty()
+        ) {
+            playLink.headers
+        } else {
+            playLink.headers + playLink
+                .borrowedSubtitleHeaders.filterKeys { name ->
+                    name.equals("Referer", true) ||
+                        name.equals("Origin", true) ||
+                        name.equals("User-Agent", true)
+                }
+        }
         // Streams ride the shared OkHttp client (1.1.4) — the same
         // client the sources resolve with, including its
         // DNS-over-HTTPS resolver — instead of a separate HTTP stack
@@ -6523,7 +6646,7 @@ private fun PlayerCore(
         } else {
             val httpFactory = OkHttpDataSource.Factory(
                 eu.kanade.tachiyomi.network.NetworkHelper.get().client
-            ).setDefaultRequestProperties(link.headers)
+            ).setDefaultRequestProperties(playHeaders)
             // Playback cache (1.15.0, C-B8): the factory above is
             // wrapped at the DataSource.Factory level in a
             // CacheDataSource over the shared SimpleCache, so the
@@ -6545,8 +6668,8 @@ private fun PlayerCore(
         // The link's headers ride the same data-source
         // factory for subtitle files as for the video.
         val item = buildVideoMediaItem(
-            link, mimeOverride,
-            subtitleMimeOverrides = link.subtitleUrls.indices
+            playLink, mimeOverride,
+            subtitleMimeOverrides = playLink.subtitleUrls.indices
                 .mapNotNull { idx ->
                     subtitleMimeOverrides["${link.url}|$idx"]
                         ?.let { idx to it }
@@ -6558,7 +6681,7 @@ private fun PlayerCore(
         // intends audioTracks to be heard. audioPick < 0 plays the
         // video's own audio untouched.
         val rawAudioEntry = if (audioPick >= 0) {
-            link.audioUrls.getOrNull(audioPick)
+            playLink.audioUrls.getOrNull(audioPick)
         } else {
             null
         }
@@ -8503,10 +8626,12 @@ private fun PlayerCore(
                 returned?.completed == true -> "finished"
                 (returned?.positionMs ?: 0L) > 0L ->
                     "place reported"
-                elapsedMs < 5_000L ||
-                    (elapsedMs < 20_000L &&
-                        newSegments <= 0 &&
-                        externalLaunchedRoad == "proxy") ->
+                (elapsedMs < 20_000L &&
+                    returned == null &&
+                    (externalLaunchedRoad != "proxy" &&
+                        elapsedMs < 5_000L ||
+                        externalLaunchedRoad == "proxy" &&
+                        newSegments <= 0)) ->
                     "bounce (no segment served)"
                 returned != null -> "start reported"
                 else -> "no report"
@@ -8524,12 +8649,25 @@ private fun PlayerCore(
         // then-back return with no segment served is a
         // bounce too (1.22.41 KickAssAnime shape), not a
         // watch that clears the mark.
-        val bounced = elapsedMs < 5_000L ||
-            (elapsedMs < 20_000L && newSegments <= 0 &&
-                externalLaunchedRoad == "proxy" &&
-                (returned?.positionMs ?: 0L) <= 0L &&
-                returned?.completed != true)
-        if (!bounced && elapsedMs >= 5_000L) {
+        // Reviewer fix: the old bare "<5 s = bounce"
+        // marked a quick deliberate Back (segments
+        // already served, or a start/place reported) as
+        // a scoped player failure. On the proxy road a
+        // bounce now requires ZERO new segments; any
+        // report from the other player is a watch, not
+        // a bounce. Direct/local has no segment
+        // evidence, so only a sub-5 s return with no
+        // report at all still counts there.
+        val bounced = elapsedMs < 20_000L &&
+            returned == null &&
+            if (externalLaunchedRoad == "proxy") {
+                newSegments <= 0
+            } else {
+                elapsedMs < 5_000L
+            }
+        if (!bounced &&
+            (elapsedMs >= 5_000L || newSegments > 0)
+        ) {
             externalLaunchedPackage?.let { pkg ->
                 ExternalPlayer.clearPlayerFailure(
                     prefs, pkg, externalLaunchedSourceKey
@@ -8716,7 +8854,8 @@ private fun PlayerCore(
         implicitFallback: android.content.Intent?,
         choice: ExternalPlayer.PlayerChoice? = null,
         localFile: Boolean = false,
-        sourceKey: String = ""
+        sourceKey: String = "",
+        diagNote: String = ""
     ) {
         externalDroppedHeaders = droppedHeaders
         externalPreparing = false
@@ -8741,7 +8880,12 @@ private fun PlayerCore(
                 "player=${externalLaunchedPackage ?: "?"} " +
                 "activity=${externalLaunchedActivity ?: "?"} " +
                 "type=${intent.type ?: "?"} " +
-                "resumeMs=$resumeMs"
+                "resumeMs=$resumeMs" +
+                if (diagNote.isNotBlank()) {
+                    " $diagNote"
+                } else {
+                    ""
+                }
         )
         fun doLaunch() {
             externalLaunchedAtMs =
@@ -8880,7 +9024,10 @@ private fun PlayerCore(
                                         .joinToString("/")
                                     val subs = if (
                                         subPref == "off" ||
-                                        subtitleIntentOff()
+                                        subtitleIntentOff() ||
+                                        (type == "hard" &&
+                                            l.borrowedSubtitlesFrom
+                                                .isNotBlank())
                                     ) {
                                         ""
                                     } else {
@@ -8892,7 +9039,10 @@ private fun PlayerCore(
                                     l.copy(
                                         subtitleUrls = if (
                                             subPref == "off" ||
-                                            subtitleIntentOff()
+                                            subtitleIntentOff() ||
+                                            (type == "hard" &&
+                                                l.borrowedSubtitlesFrom
+                                                    .isNotBlank())
                                         ) {
                                             emptyList()
                                         } else {
@@ -8919,7 +9069,13 @@ private fun PlayerCore(
                         preferredAudioLang =
                             manualAudioLang
                                 ?.takeIf { it != "orig" }
-                                ?: prefAudioLang
+                                ?: prefAudioLang,
+                        // Remembered Off must not promote
+                        // an embedded rendition in VLC.
+                        subtitlesOff =
+                            subLang.equals("off", true) ||
+                                subPref == "off" ||
+                                subtitleIntentOff()
                     )
                 }
             } catch (e: CancellationException) {
@@ -8943,6 +9099,7 @@ private fun PlayerCore(
                 return@launch
             }
             externalPreparing = false
+            try {
             when (launch) {
                 is ExternalPlayer.Launch.Blocked ->
                     externalBlocked(
@@ -8984,9 +9141,22 @@ private fun PlayerCore(
                             ),
                         choice = choice,
                         localFile = localMode,
-                        sourceKey = sourceKey
+                        sourceKey = sourceKey,
+                        diagNote = launch.diagNote
                     )
                 }
+            }
+            } catch (t: Throwable) {
+                // Launch-completion throw must not strand
+                // awaiting/preparing (reviewer fix).
+                externalPreparing = false
+                externalAwaitingReturn = false
+                externalBlocked(
+                    "That player wouldn't open this " +
+                        "episode. It will play here in " +
+                        "Xanyme instead.",
+                    resumeMs, playsInternal
+                )
             }
         }
     }
@@ -9003,7 +9173,7 @@ private fun PlayerCore(
      * remembered player on THIS source shows the picker
      * for this source without forgetting it globally.
      */
-    fun launchExternalPlayer(
+    fun launchExternalPlayerInner(
         fromStart: Boolean,
         forcePicker: Boolean = false,
         resumeOverrideMs: Long? = null,
@@ -9084,13 +9254,20 @@ private fun PlayerCore(
             episodeLabel
         }
         val externalLink = if (subPref == "off" ||
-            subtitleIntentOff()
+            subtitleIntentOff() ||
+            (link.borrowedSubtitlesFrom.isNotBlank() &&
+                effectiveTypeForLink(link) == "hard")
         ) {
-            link.copy(subtitleUrls = emptyList())
+            link.copy(
+                subtitleUrls = emptyList(),
+                borrowedSubtitlesFrom = "",
+                borrowedSubtitleHeaders = emptyMap()
+            )
         } else {
             link
         }
         val externalSubLang = when {
+            subPref == "off" || subtitleIntentOff() -> "off"
             subPref.startsWith("track:") -> subPref
                 .removePrefix("track:").substringBefore("|")
             playbackIntent?.subtitleMode == "auto" ||
@@ -9198,6 +9375,39 @@ private fun PlayerCore(
                 playsInternal = playsInternal,
                 sourceKey = sourceKey
             )
+        }
+    }
+
+    /**
+     * Duplicate-guard wrapper (reviewer fix): the
+     * inner road sets externalPreparing=true, then
+     * probes/choices/stop run synchronously — any
+     * throw there stranded the guard true forever
+     * and every later tap read "Opening…". The
+     * wrapper clears the guard on a synchronous
+     * failure; an async prepare already launched
+     * owns the guard itself.
+     */
+    fun launchExternalPlayer(
+        fromStart: Boolean,
+        forcePicker: Boolean = false,
+        resumeOverrideMs: Long? = null,
+        typeConfirmed: Boolean = false
+    ) {
+        try {
+            launchExternalPlayerInner(
+                fromStart, forcePicker,
+                resumeOverrideMs, typeConfirmed
+            )
+        } catch (t: Throwable) {
+            if (externalPickerChoices == null) {
+                externalPreparing = false
+            }
+            externalAwaitingReturn = false
+            controlsVisible = true
+            playerNote =
+                "That player wouldn't open this episode. " +
+                    "Press play to watch here in Xanyme."
         }
     }
 
@@ -9762,14 +9972,44 @@ private fun PlayerCore(
                 }
             }
 
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                // A deliberate seek supersedes a pending
+                // resume seek (reviewer fix): seeking
+                // back while buffering was undone at
+                // STATE_READY by the stored place.
+                if (reason ==
+                    Player.DISCONTINUITY_REASON_SEEK &&
+                    pendingSeekMs > 0L &&
+                    kotlin.math.abs(
+                        newPosition.positionMs - pendingSeekMs
+                    ) > 2_000L
+                ) {
+                    pendingSeekMs = 0L
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY && pendingSeekMs > 5_000) {
-                    val dur = exoPlayer.duration
-                    if (dur == C.TIME_UNSET || pendingSeekMs < dur - 30_000) {
-                        exoPlayer.seekTo(pendingSeekMs)
-                    }
+                if (state == Player.STATE_READY) {
+                    // Clear ALWAYS at ready (reviewer
+                    // fix): a <=5 s pending place used
+                    // to survive and later win over the
+                    // live head in external handoff /
+                    // source-switch capture.
+                    val target = pendingSeekMs
                     pendingSeekMs = 0L
+                    if (target > 5_000) {
+                        val dur = exoPlayer.duration
+                        if (dur == C.TIME_UNSET ||
+                            target < dur - 30_000
+                        ) {
+                            exoPlayer.seekTo(target)
+                        }
+                    }
                 }
                 if (state == Player.STATE_ENDED) {
                     scope.launch {
@@ -10633,21 +10873,42 @@ private fun PlayerCore(
     }
     val audioOptions = buildList {
         if (currentLink?.audioUrls?.isNotEmpty() == true) {
-            if (embeddedAudioOptions.isNotEmpty()) {
-            add(
-                TrackOption(
-                    label = "Original audio (in the video)",
-                    // Single selected state: when an embedded
-                    // track row is the selected one, Original
-                    // does not also claim selected.
-                    selected = audioPick == -1 &&
-                        embeddedAudioOptions.none { it.selected },
-                    externalAudioIndex = -1,
-                    key = "ext:-1:original"
+            // One row per language (reviewer fix):
+            // embedded rows ARE the video's own audio,
+            // so no synthetic Original row beside them;
+            // Original appears only while a separate
+            // file is merged in (embedded list hidden)
+            // as the way back. A separate file whose
+            // language the stream already carries
+            // embedded is the same choice — the
+            // in-stream track wins, no twin row.
+            if (audioPick >= 0) {
+                add(
+                    TrackOption(
+                        label = "Original audio (in the video)",
+                        selected = false,
+                        externalAudioIndex = -1,
+                        key = "ext:-1:original"
+                    )
                 )
-            )
             }
-            addAll(externalAudioOptions)
+            val embeddedLangs = embeddedAudioOptions
+                .mapNotNull { option ->
+                    canonicalLanguageName(
+                        option.format?.language
+                    ) ?: canonicalLanguageName(
+                        option.format?.label
+                    )
+                }.map { it.lowercase() }.toSet()
+            addAll(
+                externalAudioOptions.filter { option ->
+                    val lang = canonicalLanguageName(
+                        option.label
+                    )?.lowercase()
+                    lang == null || lang !in embeddedLangs ||
+                        option.selected
+                }
+            )
         }
         addAll(embeddedAudioOptions)
     }
@@ -12972,24 +13233,15 @@ private fun PlayerCore(
                     // sections with counts, never one mixed
                     // "Dub" list.
                     qualityGroups = qualityRowIdx.map { idx ->
-                        val rowType = qualityTypes.getOrNull(idx)
-                            ?: effectiveSubType(videos[idx])
-                        // Audio language first, Aniyomi-clear
-                        // (1.22.41): "Japanese · Soft sub",
-                        // "English · Dub" — the language the
-                        // viewer hears, then the honest type.
-                        // Stated evidence only: title language,
-                        // else a single stated audio language.
-                        val audioLang = titleLanguageOf(
-                            videos[idx]
-                        ) ?: videos[idx].audioUrls
-                            .mapNotNull {
-                                canonicalLanguageName(it.first)
-                            }.distinct().singleOrNull()
-                        listOfNotNull(
-                            audioLang,
-                            subTypeLabel(rowType)
-                        ).joinToString(" · ")
+                        // Honest group header (reviewer
+                        // fix): audio language only when
+                        // known; a Soft/Hard title
+                        // language is named as subtitles.
+                        qualityGroupLabel(
+                            videos[idx],
+                            qualityTypes.getOrNull(idx)
+                                ?: effectiveSubType(videos[idx])
+                        )
                     },
                     qualityServers = qualityRowIdx.map { idx ->
                         videoLinkServerName(
@@ -14692,6 +14944,23 @@ private fun PlayerSettingsPanel(
                             val orderedPositions = qualities.indices
                                 .sortedWith(
                                     compareBy<Int> { groupRank(it) }
+                                        // Group-contiguous
+                                        // inside the type rank
+                                        // (P0): sorting only by
+                                        // rank then server
+                                        // interleaved groups
+                                        // (Japanese Soft /
+                                        // English Soft /
+                                        // Japanese Soft) and
+                                        // the header key
+                                        // repeated in the
+                                        // LazyColumn — a crash.
+                                        .thenBy {
+                                            (qualityGroups
+                                                .getOrNull(it)
+                                                ?: "")
+                                                .lowercase()
+                                        }
                                         .thenBy {
                                             if (qualityPreferredServer
                                                     .isNotBlank() &&
@@ -14750,12 +15019,21 @@ private fun PlayerSettingsPanel(
                             val qualityEntries: List<Any> = buildList {
                                 var lastGroup: String? = null
                                 var lastServer: String? = null
+                                var headerSeq = 0
                                 for (pos in orderedPositions) {
                                     val group = qualityGroups
                                         .getOrNull(pos)
                                         ?: "Type not stated"
                                     if (group != lastGroup) {
-                                        add("qg:$group")
+                                        // Unique key belt
+                                        // (P0): even if a
+                                        // group ever repeats,
+                                        // no LazyColumn key
+                                        // can collide.
+                                        add(
+                                            "qg:$group\u0001" +
+                                                headerSeq++
+                                        )
                                         lastGroup = group
                                         lastServer = null
                                     }
@@ -14773,7 +15051,9 @@ private fun PlayerSettingsPanel(
                                         ) {
                                             add(
                                                 "qs:$serverKey|" +
-                                                    serverOf(pos)
+                                                    serverOf(pos) +
+                                                    "\u0001" +
+                                                    headerSeq++
                                             )
                                         }
                                     }
@@ -14787,7 +15067,8 @@ private fun PlayerSettingsPanel(
                                         is String -> e
                                         is Int -> "q:" +
                                             (qualityIndices
-                                                .getOrNull(e) ?: e)
+                                                .getOrNull(e) ?: e) +
+                                            ":" + e
                                         else -> "q:$ei"
                                     }
                                 }
@@ -14796,7 +15077,9 @@ private fun PlayerSettingsPanel(
                                     is String -> if (
                                         e.startsWith("qg:")
                                     ) {
-                                        val group = e.removePrefix("qg:")
+                                        val group = e
+                                            .removePrefix("qg:")
+                                            .substringBefore("\u0001")
                                         PlayerSettingsGroupHeader(
                                             group.uppercase() + " — " +
                                                 (groupCounts[group] ?: 0) +
@@ -14810,10 +15093,13 @@ private fun PlayerSettingsPanel(
                                             isTv
                                         )
                                     } else {
+                                        val qsBody = e
+                                            .removePrefix("qs:")
+                                            .substringBefore("\u0001")
                                         val server =
-                                            e.substringAfterLast("|")
+                                            qsBody.substringAfterLast("|")
                                         val count = serverCounts[
-                                            e.removePrefix("qs:")
+                                            qsBody
                                                 .substringBeforeLast("|")
                                         ] ?: 0
                                         PlayerSettingsNote(

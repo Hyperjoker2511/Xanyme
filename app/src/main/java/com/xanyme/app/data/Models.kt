@@ -234,6 +234,14 @@ data class VideoLink(
     // files are this server's own. Borrowed files never
     // prove this server is Soft sub, and the Quality /
     // Subtitles panels label them honestly.
-    val borrowedSubtitlesFrom: String = ""
+    val borrowedSubtitlesFrom: String = "",
+    // Donor server's headers for the borrowed subtitle
+    // files (1.22.41 reviewer fix): the files may need
+    // the donor's Referer/Origin/UA, not the recipient
+    // server's. Empty when the files are this server's
+    // own. Used only on subtitle roads, never to fetch
+    // the video itself with another server's identity
+    // beyond Referer/Origin/UA in prepare.
+    val borrowedSubtitleHeaders: Map<String, String> = emptyMap()
 )
 

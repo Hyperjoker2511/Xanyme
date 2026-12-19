@@ -263,7 +263,11 @@ object ExternalPlayer {
             /** True when the stream rides the loopback proxy
              *  (row 191) — stop it when the other player
              *  returns / the handoff is abandoned. */
-            val proxied: Boolean = false
+            val proxied: Boolean = false,
+            /** Plain Diagnostics shape notes (no URLs):
+             *  e.g. servers playlist dropped after its
+             *  check, simplest-shape fallback used. */
+            val diagNote: String = ""
         ) : Launch
 
         /** Cannot hand off; [message] is viewer-plain. */
@@ -376,7 +380,13 @@ object ExternalPlayer {
         targetPackage: String? = null,
         durationMs: Long = 0L,
         preferredAudioLang: String = "",
-        serverLinks: List<VideoLink> = emptyList()
+        serverLinks: List<VideoLink> = emptyList(),
+        subtitlesOff: Boolean = false,
+        // Total handoff budget (reviewer fix): the
+        // shape fallback shares this deadline instead
+        // of earning a second full preflight.
+        deadlineMs: Long =
+            System.currentTimeMillis() + 20_000L
     ): Launch {
         val url = link.url.trim()
         if (!url.startsWith("http://", ignoreCase = true) &&
@@ -392,16 +402,27 @@ object ExternalPlayer {
                     subUrl.startsWith("https://", ignoreCase = true)
             }
             .distinctBy { it.second }
-        val chosenSubIndex = preferredSubtitleIndex(
-            allRemoteSubs.map { it.first }, preferredSubLang
-        )
+        val chosenSubIndex = if (subtitlesOff) {
+            -1
+        } else {
+            preferredSubtitleIndex(
+                allRemoteSubs.map { it.first },
+                preferredSubLang
+            )
+        }
         val remoteSubs = listOfNotNull(
             allRemoteSubs.getOrNull(chosenSubIndex)
         )
         val downloaded = if (remoteSubs.isEmpty()) {
             emptyList()
         } else {
-            downloadSubtitles(context, remoteSubs, link.headers, link.url)
+            // Borrowed files download with the donor
+            // server's headers (reviewer fix).
+            downloadSubtitles(
+                context, remoteSubs,
+                link.headers + link.borrowedSubtitleHeaders,
+                link.url
+            )
         }
         val downloadedByUrl = downloaded.associateBy { it.remoteUrl }
         val subs = remoteSubs.map { (lang, subUrl) ->
@@ -428,6 +449,7 @@ object ExternalPlayer {
         var droppedSensitive = false
         var keptHeaders: List<Pair<String, String>> = emptyList()
         var subtitleLocation: String? = null
+        var diagNote = ""
         if (shouldProxy(link, targetPackage)) {
             val proxyUrl = withContext(Dispatchers.IO) {
                 ExternalStreamProxy.start(
@@ -440,7 +462,8 @@ object ExternalPlayer {
                             it.subtitleUrls.isNotEmpty()
                     },
                     durationMs = durationMs,
-                    resumeMs = resumeMs
+                    resumeMs = resumeMs,
+                    subtitlesOff = subtitlesOff
                 )
             }
             if (proxyUrl == null) {
@@ -463,8 +486,17 @@ object ExternalPlayer {
                     ExternalStreamProxy.registerSubtitle(vlcFile)
             }
             // Prove the exact road the player will use.
-            val kind = preflightThroughProxy(proxyUrl)
+            val preflight = preflightThroughProxy(
+                proxyUrl, deadlineMs
+            )
+            val kind = preflight.kind
             if (kind == null &&
+                // Shape failures only (reviewer fix):
+                // a 429 / Cloudflare challenge answer
+                // must not earn a second full-shape
+                // attempt against a refusing host.
+                !preflight.refused &&
+                System.currentTimeMillis() < deadlineMs - 3_000L &&
                 (serverLinks.size > 1 ||
                     link.subtitleUrls.size > 1 ||
                     link.siblingVariants.isNotEmpty())
@@ -481,7 +513,7 @@ object ExternalPlayer {
                 // Only if that also fails does the plain
                 // blocked message below speak.
                 ExternalStreamProxy.stop()
-                return prepareStreamIntent(
+                val fallback = prepareStreamIntent(
                     context,
                     link.copy(
                         subtitleUrls = remoteSubs,
@@ -491,8 +523,21 @@ object ExternalPlayer {
                     targetPackage = targetPackage,
                     durationMs = durationMs,
                     preferredAudioLang = preferredAudioLang,
-                    serverLinks = emptyList()
+                    serverLinks = emptyList(),
+                    subtitlesOff = subtitlesOff,
+                    deadlineMs = deadlineMs
                 )
+                return if (fallback is Launch.Ready) {
+                    fallback.copy(
+                        diagNote = listOf(
+                            fallback.diagNote,
+                            "shapeFallback=simplest"
+                        ).filter { it.isNotBlank() }
+                            .joinToString(" ")
+                    )
+                } else {
+                    fallback
+                }
             }
             if (kind == null ||
                 kind == ExternalStreamProxy.SniffKind.DASH
@@ -544,6 +589,17 @@ object ExternalPlayer {
                     } else null
                 if (playlistUrl != null) {
                     mime = "audio/x-mpegurl"
+                } else if (
+                    targetPackage == VLC_PACKAGE &&
+                    playlistServers.size > 1
+                ) {
+                    // Plain Diagnostics note (reviewer
+                    // fix): the servers playlist was
+                    // dropped after its check and only
+                    // the chosen server rides — shape
+                    // only, never a URL.
+                    diagNote = "serversPlaylist=dropped " +
+                        "servers=${playlistServers.size}"
                 }
                 dataUri = Uri.parse(
                     playlistUrl ?: (if (link.audioUrls.isNotEmpty() ||
@@ -595,9 +651,13 @@ object ExternalPlayer {
             title = title,
             resumeMs = resumeMs,
             subs = subs,
-            enableIndex = preferredSubtitleIndex(
-                subs.map { it.first }, preferredSubLang
-            ),
+            enableIndex = if (subtitlesOff) {
+                -1
+            } else {
+                preferredSubtitleIndex(
+                    subs.map { it.first }, preferredSubLang
+                )
+            },
             headers = keptHeaders,
             targetPackage = targetPackage,
             durationMs = durationMs,
@@ -631,7 +691,8 @@ object ExternalPlayer {
         return Launch.Ready(
             intent, droppedSensitive,
             localSubtitles = granted.size,
-            proxied = proxied
+            proxied = proxied,
+            diagNote = diagNote
         )
     }
 
@@ -797,38 +858,88 @@ object ExternalPlayer {
      * any leg fails. Total deadline ~15 s, serial, few
      * requests — no hammering, nothing buffered whole.
      */
+    /** Preflight outcome: [refused] = the host
+     *  answered 429 / a Cloudflare challenge shape —
+     *  no shape fallback may retry against it. */
+    private class Preflight(
+        val kind: ExternalStreamProxy.SniffKind?,
+        val refused: Boolean = false
+    )
+
     private suspend fun preflightThroughProxy(
-        proxyUrl: String
-    ): ExternalStreamProxy.SniffKind? =
+        proxyUrl: String,
+        overallDeadlineMs: Long =
+            System.currentTimeMillis() + 20_000L
+    ): Preflight =
         withContext(Dispatchers.IO) {
+            var refused = false
             try {
-                val deadline =
-                    System.currentTimeMillis() + 15_000L
+                val deadline = minOf(
+                    System.currentTimeMillis() + 15_000L,
+                    overallDeadlineMs
+                )
                 fun fetch(
                     url: String,
                     maxBytes: Int,
                     range: String?
-                ): LoopbackFetch? = fetchLoopback(
-                    url, maxBytes, range, deadline
-                )
+                ): LoopbackFetch? {
+                    val got = fetchLoopback(
+                        url, maxBytes, range, deadline
+                    ) ?: return null
+                    if (got.status !in setOf(200, 206)) {
+                        val bodyText = String(
+                            got.body, Charsets.UTF_8
+                        ).lowercase()
+                        if (got.status == 429 ||
+                            "cloudflare" in bodyText ||
+                            "just a moment" in bodyText ||
+                            "challenge" in bodyText ||
+                            "captcha" in bodyText
+                        ) {
+                            refused = true
+                        }
+                        return null
+                    }
+                    // A 200 HTML challenge page wearing a
+                    // playlist URL is a refusal too.
+                    val head = String(
+                        got.body.copyOf(
+                            minOf(got.body.size, 2048)
+                        ),
+                        Charsets.UTF_8
+                    ).lowercase()
+                    if ("just a moment" in head ||
+                        "challenges.cloudflare.com" in head ||
+                        "/cdn-cgi/challenge" in head
+                    ) {
+                        refused = true
+                        return null
+                    }
+                    return got
+                }
                 // Ranged head first: a playlist answer comes
                 // back whole from the proxy (it refetches
                 // upstream un-ranged), a media file answers
                 // 206 with just the head.
                 val first = fetch(
                     proxyUrl, MAX_PLAYLIST_HEAD, "bytes=0-8191"
-                ) ?: return@withContext null
+                ) ?: return@withContext Preflight(null, refused)
                 val kind = ExternalStreamProxy.sniffKind(
                     first.contentType, first.body
                 )
                 when {
                     kind ==
-                        ExternalStreamProxy.SniffKind.DASH -> kind
+                        ExternalStreamProxy.SniffKind.DASH ->
+                        Preflight(kind, refused)
                     kind != ExternalStreamProxy.SniffKind.HLS ->
                         if (isMediaHead(first)) {
-                            ExternalStreamProxy.SniffKind.OTHER
+                            Preflight(
+                                ExternalStreamProxy
+                                    .SniffKind.OTHER,
+                                refused
+                            )
                         } else {
-                            null
+                            Preflight(null, refused)
                         }
                     else -> {
                         val masterText = String(
@@ -843,13 +954,13 @@ object ExternalPlayer {
                         if (audioUrl != null) {
                             val audio = fetch(
                                 audioUrl, MAX_PLAYLIST_HEAD, null
-                            ) ?: return@withContext null
+                            ) ?: return@withContext Preflight(null, refused)
                             if (ExternalStreamProxy.sniffKind(
                                     audio.contentType, audio.body
                                 ) !=
                                 ExternalStreamProxy.SniffKind.HLS
                             ) {
-                                return@withContext null
+                                return@withContext Preflight(null, refused)
                             }
                             val audioSeg = firstHlsSegmentUrl(
                                 String(audio.body, Charsets.UTF_8),
@@ -862,7 +973,7 @@ object ExternalPlayer {
                                 if (seg == null ||
                                     !isMediaHead(seg)
                                 ) {
-                                    return@withContext null
+                                    return@withContext Preflight(null, refused)
                                 }
                             }
                         }
@@ -879,13 +990,13 @@ object ExternalPlayer {
                         if (subUrl != null) {
                             val sub = fetch(
                                 subUrl, MAX_PLAYLIST_HEAD, null
-                            ) ?: return@withContext null
+                            ) ?: return@withContext Preflight(null, refused)
                             if (ExternalStreamProxy.sniffKind(
                                     sub.contentType, sub.body
                                 ) !=
                                 ExternalStreamProxy.SniffKind.HLS
                             ) {
-                                return@withContext null
+                                return@withContext Preflight(null, refused)
                             }
                             val subSeg = firstHlsSegmentUrl(
                                 String(sub.body, Charsets.UTF_8),
@@ -898,7 +1009,7 @@ object ExternalPlayer {
                                 if (seg == null ||
                                     !isMediaHead(seg)
                                 ) {
-                                    return@withContext null
+                                    return@withContext Preflight(null, refused)
                                 }
                             }
                         }
@@ -911,14 +1022,14 @@ object ExternalPlayer {
                             val variant = fetch(
                                 variantUrl,
                                 MAX_PLAYLIST_HEAD, null
-                            ) ?: return@withContext null
+                            ) ?: return@withContext Preflight(null, refused)
                             if (ExternalStreamProxy.sniffKind(
                                     variant.contentType,
                                     variant.body
                                 ) !=
                                 ExternalStreamProxy.SniffKind.HLS
                             ) {
-                                return@withContext null
+                                return@withContext Preflight(null, refused)
                             }
                             mediaText = String(
                                 variant.body, Charsets.UTF_8
@@ -938,7 +1049,7 @@ object ExternalPlayer {
                             if (key == null || key.body.isEmpty() ||
                                 !isMediaHead(key)
                             ) {
-                                return@withContext null
+                                return@withContext Preflight(null, refused)
                             }
                         }
                         val mapUrl = hlsMapUrl(mediaText, mediaBase)
@@ -947,28 +1058,32 @@ object ExternalPlayer {
                                 mapUrl, 2048, "bytes=0-1023"
                             )
                             if (map == null || !isMediaHead(map)) {
-                                return@withContext null
+                                return@withContext Preflight(null, refused)
                             }
                         }
                         val segmentUrl = firstHlsSegmentUrl(
                             mediaText, mediaBase
-                        ) ?: return@withContext null
+                        ) ?: return@withContext Preflight(null, refused)
                         val segment = fetch(
                             segmentUrl, 2048, "bytes=0-1023"
                         ) ?: fetch(segmentUrl, 2048, null)
                         if (segment != null &&
                             isMediaHead(segment)
                         ) {
-                            ExternalStreamProxy.SniffKind.HLS
+                            Preflight(
+                                ExternalStreamProxy
+                                    .SniffKind.HLS,
+                                refused
+                            )
                         } else {
-                            null
+                            Preflight(null, refused)
                         }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                null
+                Preflight(null, refused)
             }
         }
 
@@ -976,7 +1091,8 @@ object ExternalPlayer {
 
     private class LoopbackFetch(
         val contentType: String?,
-        val body: ByteArray
+        val body: ByteArray,
+        val status: Int = 200
     )
 
     /** One bounded loopback GET; null on any failure.
@@ -1005,7 +1121,28 @@ object ExternalPlayer {
                 range?.let { setRequestProperty("Range", it) }
             }
             val code = conn.responseCode
-            if (code != 200 && code != 206) return null
+            if (code != 200 && code != 206) {
+                // Status + a small error head ride back
+                // so preflight can tell a 429/challenge
+                // refusal from a shape failure.
+                val err = runCatching {
+                    conn.errorStream?.use { stream ->
+                        val buf = ByteArray(8192)
+                        var filled = 0
+                        while (filled < buf.size) {
+                            val n = stream.read(
+                                buf, filled, buf.size - filled
+                            )
+                            if (n <= 0) break
+                            filled += n
+                        }
+                        buf.copyOf(filled)
+                    }
+                }.getOrNull() ?: ByteArray(0)
+                return LoopbackFetch(
+                    conn.contentType, err, code
+                )
+            }
             val stream = conn.inputStream
             val buffer = ByteArray(maxBytes)
             var filled = 0
@@ -1025,7 +1162,8 @@ object ExternalPlayer {
                 return null
             }
             LoopbackFetch(
-                conn.contentType, buffer.copyOf(filled)
+                conn.contentType, buffer.copyOf(filled),
+                code
             )
         } catch (t: Throwable) {
             null
@@ -2174,6 +2312,8 @@ object ExternalPlayer {
         preferredSubLang: String
     ): Int {
         if (langs.isEmpty()) return -1
+        // Remembered Off: no chosen file rides at all.
+        if (preferredSubLang.equals("off", true)) return -1
         val wanted = preferredSubLang.ifBlank { "English" }
         // Language codes too: "en" must match "English"
         // (the old contains-only test missed it and the
