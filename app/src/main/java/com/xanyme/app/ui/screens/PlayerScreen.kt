@@ -1193,17 +1193,14 @@ internal fun noSubtitlePanelNote(
         "This file carries no subtitles — " +
             "nothing for the app to show."
     subType == "dub" ->
-        "This Dub server carries no playable subtitles — " +
-            "nothing for the app to show. Try a Soft sub " +
-            "or Hard sub server in Quality."
+        "No subtitles on this Dub server. " +
+            "Change server in Quality for subtitles."
     subType == "soft" ->
-        "No playable subtitles in this stream on " +
-            "this Soft sub server. Try another Soft " +
-            "sub or a Hard sub server in Quality."
+        "No subtitles on this server. " +
+            "Change server in Quality for subtitles."
     else ->
-        "This server carries no playable subtitles — " +
-            "nothing for the app to show. Try a Soft sub " +
-            "or Hard sub server in Quality."
+        "No subtitles on this server. " +
+            "Change server in Quality for subtitles."
 }
 
 /**
@@ -7365,7 +7362,7 @@ private fun PlayerCore(
             noSubWatchSinceMs = 0L
             return
         }
-        val key = "$mediaId:$episodeNumber|${link.url}#$currentIndex"
+        val key = "$mediaId:$episodeNumber"
         if (noSubNoteLinkKey == key) return
         val nowMs = android.os.SystemClock.elapsedRealtime()
         if (noSubWatchLinkKey != key || noSubWatchSinceMs == 0L) {
@@ -9986,9 +9983,10 @@ private fun PlayerCore(
             }
         if (stillTrue) {
             playerNote = text
-        } else if (key.startsWith("nosub:")) {
-            noSubNoteLinkKey = null
         }
+        // 1.22.36: never free the once-key — owner saw the
+        // subtitle-missing message repeat over the video.
+        // Once per episode at most; menu carries the rest.
     }
 
     // Position ticker + periodic progress save while playing.
