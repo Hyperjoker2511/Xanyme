@@ -4552,14 +4552,14 @@ private fun TvAccountActionPill(
     var focused by remember { mutableStateOf(false) }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(12.dp))
             .background(TvColors.Surface2)
             .then(
                 if (primary && !focused) {
                     Modifier.border(
                         1.dp,
                         TvColors.Text.copy(alpha = 0.35f),
-                        RoundedCornerShape(50)
+                        RoundedCornerShape(12.dp)
                     )
                 } else {
                     Modifier
@@ -4572,7 +4572,7 @@ private fun TvAccountActionPill(
                     Modifier.border(
                         3.dp,
                         TvColors.FocusRing,
-                        RoundedCornerShape(50)
+                        RoundedCornerShape(12.dp)
                     )
                 } else {
                     Modifier
@@ -4653,7 +4653,7 @@ private fun TvPrimaryTrackerSegmented(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = du(10f))
-                .clip(RoundedCornerShape(50))
+                .clip(RoundedCornerShape(12.dp))
                 .background(TvColors.Surface2)
                 .padding(du(4f))
         ) {
@@ -4673,7 +4673,7 @@ private fun TvPrimaryTrackerSegmented(
                                 malModifier
                             }
                         )
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(12.dp))
                         // Normal button at rest, selected or
                         // not (1.22.13): no resting fill —
                         // the track shows through, the check
@@ -4686,7 +4686,7 @@ private fun TvPrimaryTrackerSegmented(
                                 Modifier.border(
                                     3.dp,
                                     TvColors.FocusRing,
-                                    RoundedCornerShape(50)
+                                    RoundedCornerShape(12.dp)
                                 )
                             } else {
                                 Modifier

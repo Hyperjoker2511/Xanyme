@@ -69,7 +69,7 @@ import androidx.compose.ui.unit.dp
 val TvEaseOutCubic: CubicBezierEasing = CubicBezierEasing(0.33f, 1.0f, 0.68f, 1.0f)
 
 private val FloatShape: Shape = RoundedCornerShape(16.dp)
-private val PillShape: Shape = RoundedCornerShape(50)
+private val PillShape: Shape = RoundedCornerShape(12.dp)
 private val BoxShape: Shape = RoundedCornerShape(16.dp)
 private val RowShape: Shape = RoundedCornerShape(16.dp)
 

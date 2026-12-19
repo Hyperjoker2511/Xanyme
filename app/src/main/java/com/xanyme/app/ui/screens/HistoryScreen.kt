@@ -416,7 +416,7 @@ private fun HistoryRow(
                                 else Modifier.weight(1f)
                             )
                             .height(if (isTv) du(5f) else 5.dp)
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Color.Black.copy(alpha = 0.55f))
                     ) {
                         Box(
@@ -520,7 +520,7 @@ private fun PhoneHistory(
                     {
                         Box(
                             modifier = Modifier.size(ad.dp(44f))
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(com.xanyme.app.ui.components.Pack.Card2)
                                 .clickable { clearOpen = true },
                             contentAlignment = Alignment.Center
@@ -534,7 +534,7 @@ private fun PhoneHistory(
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().height(ad.dp(48f))
-                    .clip(RoundedCornerShape(50))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(com.xanyme.app.ui.components.Pack.Card)
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -647,7 +647,7 @@ private fun PhoneHistory(
                         }
                         Box(
                             modifier = Modifier.size(ad.dp(36f))
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(Color.White.copy(alpha = 0.9f)),
                             contentAlignment = Alignment.Center
                         ) {

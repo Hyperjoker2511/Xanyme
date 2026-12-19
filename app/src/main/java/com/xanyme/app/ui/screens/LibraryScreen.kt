@@ -629,7 +629,7 @@ fun LibraryScreen(
                     if (aniSignedIn) {
                         Box(
                             modifier = Modifier.height(40.dp)
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.primary)
                                 .padding(horizontal = 16.dp),
                             contentAlignment = Alignment.Center
@@ -669,7 +669,7 @@ fun LibraryScreen(
                     ).forEach { (key, label) ->
                         Box(
                             modifier = Modifier.height(32.dp)
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (phoneSort == key) com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.20f)
                                     else Color.Transparent
@@ -808,7 +808,7 @@ fun LibraryScreen(
                             Box(
                                 modifier = Modifier.align(Alignment.TopStart)
                                     .padding(6.dp)
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(MaterialTheme.colorScheme.primary)
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
@@ -871,7 +871,7 @@ fun LibraryScreen(
                             Box(
                                 modifier = Modifier.fillMaxWidth()
                                     .padding(top = 8.dp).height(6.dp)
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.20f))
                             ) {
                                 Box(
@@ -879,7 +879,7 @@ fun LibraryScreen(
                                         (e.watchedEpisode.toFloat() / total)
                                             .coerceIn(0f, 1f)
                                     ).height(6.dp)
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.primary)
                                 )
                             }
@@ -889,7 +889,7 @@ fun LibraryScreen(
                     // episode, no Details stop.
                     Box(
                         modifier = Modifier.padding(start = 8.dp)
-                            .size(44.dp).clip(RoundedCornerShape(50))
+                            .size(44.dp).clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.primary)
                             .clickable { quickPlay(e) },
                         contentAlignment = Alignment.Center

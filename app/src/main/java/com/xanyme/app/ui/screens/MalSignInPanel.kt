@@ -536,12 +536,12 @@ fun MalSignInPanel(
                         containerColor = AccentStore.current.color,
                         contentColor = AccentStore.onColor
                     ),
-                    shape = RoundedCornerShape(50.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .alpha(if (busy) 0.55f else 1f)
                         .height(60.dp)
                         .fillMaxWidth()
-                        .tvFocus(isTv, RoundedCornerShape(50.dp), ringColor = AccentStore.onColor)
+                        .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = AccentStore.onColor)
                         .then(if (isTv) Modifier.tvInitialFocusIf(true) else Modifier)
                 ) {
                     Text(
@@ -557,12 +557,12 @@ fun MalSignInPanel(
                 // approves this one.
                 OutlinedButton(
                     onClick = { if (!busy) showQr = true },
-                    shape = RoundedCornerShape(50.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .alpha(if (busy) 0.55f else 1f)
                         .fillMaxWidth()
                         .height(54.dp)
-                        .tvFocus(isTv, RoundedCornerShape(50.dp))
+                        .tvFocus(isTv, RoundedCornerShape(12.dp))
                 ) {
                     Text(
                         if (isTv) "Sign in with phone QR"

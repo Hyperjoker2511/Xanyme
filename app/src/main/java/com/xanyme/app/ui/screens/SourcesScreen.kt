@@ -1731,7 +1731,7 @@ private fun SourcesScreenBody(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(32.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),

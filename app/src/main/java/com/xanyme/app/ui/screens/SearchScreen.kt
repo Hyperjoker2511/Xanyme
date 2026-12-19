@@ -543,7 +543,7 @@ fun SearchScreen(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(32.dp),
+            shape = RoundedCornerShape(14.dp),
             // The field's focus is a thick violet outline
             // (Crunchyroll study A9): the focused border is the
             // accent's focus job, at the field's full 2dp weight.

@@ -1071,7 +1071,7 @@ fun PosterCard(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp)
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Color.Black.copy(alpha = 0.60f))
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
@@ -1979,7 +1979,7 @@ fun TvChip(
     onClick: () -> Unit
 ) {
     val ad = rememberPhoneAdaptive()
-    val shape = RoundedCornerShape(26.dp)
+    val shape = RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
             .height(if (isTv) 52.dp else ad.dp(40f))

@@ -1206,12 +1206,12 @@ internal fun SourceDetailsHeader(
                         start = sidePad, end = sidePad,
                         top = if (isTv) 30.dp else 20.dp
                     )
-                    .clip(RoundedCornerShape(50))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black.copy(alpha = 0.55f))
                     .border(
                         1.dp,
                         Accent.copy(alpha = 0.75f),
-                        RoundedCornerShape(50)
+                        RoundedCornerShape(12.dp)
                     )
                     .padding(horizontal = 13.dp, vertical = 6.dp)
             ) {
@@ -1323,7 +1323,7 @@ internal fun SourceDetailsHeader(
                         val isRating = chip.startsWith("★")
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(SurfaceFillRaised)
                                 .border(
                                     1.dp,
@@ -1332,7 +1332,7 @@ internal fun SourceDetailsHeader(
                                     } else {
                                         TextPrimary.copy(alpha = 0.14f)
                                     },
-                                    RoundedCornerShape(50)
+                                    RoundedCornerShape(12.dp)
                                 )
                                 .padding(horizontal = 11.dp, vertical = 5.dp)
                         ) {
@@ -1658,7 +1658,7 @@ internal fun SourceEpisodeRow(
             Box(
                 modifier = Modifier
                     .padding(start = 8.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(SurfaceVariantDark)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {

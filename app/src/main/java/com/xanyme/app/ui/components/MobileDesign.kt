@@ -200,7 +200,7 @@ fun MobileChip(
     Row(
         modifier = modifier
             .height(ad.dp(if (count != null) 44f else 40f))
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (selected) accent else Pack.Card2)
             .packPress(onClick)
             .padding(horizontal = ad.dp(16f)),
@@ -218,7 +218,7 @@ fun MobileChip(
         if (count != null) {
             Spacer(modifier = Modifier.width(8.dp))
             Box(
-                modifier = Modifier.clip(RoundedCornerShape(50))
+                modifier = Modifier.clip(RoundedCornerShape(12.dp))
                     .background(
                         if (selected) Color.Black.copy(alpha = 0.15f)
                         else Pack.Text.copy(alpha = 0.10f)
@@ -243,7 +243,7 @@ fun MobileSecondaryAction(
 ) {
     val ad = rememberPhoneAdaptive()
     Box(
-        modifier = modifier.height(ad.dp(40f)).clip(RoundedCornerShape(50))
+        modifier = modifier.height(ad.dp(40f)).clip(RoundedCornerShape(12.dp))
             .background(Pack.Card2).packPress(onClick)
             .padding(horizontal = ad.dp(16f)),
         contentAlignment = Alignment.Center
@@ -273,7 +273,7 @@ fun MobileSectionTitle(
         )
         if (action != null && onAction != null) {
             Box(
-                modifier = Modifier.clip(RoundedCornerShape(50))
+                modifier = Modifier.clip(RoundedCornerShape(12.dp))
                     .packPress(onAction).padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(action, color = Pack.Muted, fontSize = ad.sp(13f),
@@ -295,7 +295,7 @@ fun MobilePrimaryButton(
     val accent = MaterialTheme.colorScheme.primary
     val onAccent = MaterialTheme.colorScheme.onPrimary
     Box(
-        modifier = modifier.height(ad.dp(52f)).clip(RoundedCornerShape(50))
+        modifier = modifier.height(ad.dp(52f)).clip(RoundedCornerShape(12.dp))
             .background(if (enabled) accent else accent.copy(alpha = 0.4f))
             .packPress { if (enabled) onClick() }
             .padding(horizontal = ad.dp(20f)),
@@ -318,7 +318,7 @@ fun MobileSoftButton(
 ) {
     val ad = rememberPhoneAdaptive()
     Box(
-        modifier = modifier.height(ad.dp(heightDp.toFloat())).clip(RoundedCornerShape(50))
+        modifier = modifier.height(ad.dp(heightDp.toFloat())).clip(RoundedCornerShape(12.dp))
             .background(
                 if (danger) Color(0xFFEF4444).copy(alpha = 0.15f) else Pack.Card2
             )
@@ -344,14 +344,14 @@ fun MobileSegmented(
 ) {
     val ad = rememberPhoneAdaptive()
     Row(
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(50))
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(Pack.Card).padding(4.dp)
     ) {
         options.forEachIndexed { i, label ->
             val selected = i == selectedIndex
             Box(
                 modifier = Modifier.weight(1f).height(ad.dp(40f))
-                    .clip(RoundedCornerShape(50))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
                     .packPress { onSelect(i) }
                     .padding(horizontal = 8.dp),

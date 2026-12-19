@@ -578,7 +578,7 @@ private fun DownloadPhoneCard(
                 if (isDone) {
                     Box(
                         modifier = Modifier.size(ad.dp(36f))
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(
                                 com.xanyme.app.ui.components.Pack.Text
                                     .copy(alpha = 0.9f)

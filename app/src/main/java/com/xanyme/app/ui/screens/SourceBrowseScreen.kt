@@ -842,7 +842,7 @@ internal fun SourceBrowseHeader(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(32.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f).height(52.dp).then(searchModifier)
                 )
                 if (!searching) {
@@ -930,7 +930,7 @@ internal fun SourceBrowseHeader(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(32.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = sidePad, vertical = ad.dp(12f))

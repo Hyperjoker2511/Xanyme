@@ -762,7 +762,7 @@ fun InstalledSourcesScreen(
                         softWrap = false,
                         modifier = if (isTv) {
                             Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     MaterialTheme.colorScheme
                                         .onBackground
@@ -1100,7 +1100,7 @@ internal fun InstalledEntryRow(
                                 // Open above): no white-on-
                                 // white primary pill.
                                 Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(
                                         MaterialTheme.colorScheme
                                             .onBackground
@@ -1206,7 +1206,7 @@ internal fun InstalledSectionRow(
                 Box(
                     modifier = Modifier
                         .size(if (isTv) 8.dp else ad.dp(8f))
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
                             MaterialTheme.colorScheme
                                 .onSurfaceVariant
@@ -1259,7 +1259,7 @@ internal fun InstalledSectionRow(
                     .then(
                         if (isTv) {
                             Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     MaterialTheme.colorScheme
                                         .onBackground
