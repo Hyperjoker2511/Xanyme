@@ -1206,13 +1206,6 @@ fun DetailsScreen(
     }
 
     var pendingPlayEp by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(selected?.source?.id, pendingPlayEp) {
-        val ep = pendingPlayEp
-        if (ep != null && selected != null) {
-            pendingPlayEp = null
-            playEpisode(ep)
-        }
-    }
     fun playEpisode(epNum: Int) {
         if (selected != null) {
             // Cap to an episode the source actually has
@@ -1262,6 +1255,13 @@ fun DetailsScreen(
             // visible.
             tab = 2
             focusPickerTick++
+        }
+    }
+    LaunchedEffect(selected?.source?.id, pendingPlayEp) {
+        val ep = pendingPlayEp
+        if (ep != null && selected != null) {
+            pendingPlayEp = null
+            playEpisode(ep)
         }
     }
 
