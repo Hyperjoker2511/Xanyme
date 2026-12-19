@@ -8669,17 +8669,9 @@ private fun PlayerCore(
         // Owner: external must let him select Hard/Soft/Dub
         // first. When this episode carries more than one
         // type, ask before any player opens.
-        if (!typeConfirmed && !localMode && videos.size > 1) {
-            val types = videos.map { effectiveTypeForLink(it) }.distinct()
-            if (types.size > 1) {
-                externalFromStart = fromStart
-                externalTypeStep = 1
-                externalTypeOpen = true
-                exoPlayer.pause()
-                controlsVisible = true
-                return
-            }
-        }
+        // 1.22.36 owner: no messy double options. Full
+        // stream goes to VLC; audio/subtitle/quality are
+        // selected inside VLC. One clean player confirm.
         val link = videos.getOrNull(currentIndex)
         val wasPlaying = exoPlayer.playWhenReady
         val resumeMs = resumeOverrideMs ?: if (fromStart) {
@@ -8693,16 +8685,8 @@ private fun PlayerCore(
             blocked("This episode can't be opened in another player.")
             return
         }
-        if (!localMode && audioPick >= 0 &&
-            link.audioUrls.getOrNull(audioPick) != null
-        ) {
-            blocked(
-                "This server's audio is a separate file " +
-                    "another player can't be given, so it " +
-                    "will play here in Xanyme."
-            )
-            return
-        }
+        // Separate audio rides the proxy master as audio
+        // renditions (1.22.36) — never refused, never silent.
         if (!ExternalPlayer.hasAnyVideoPlayer(context)) {
             blocked(
                 "No other video player app found on this " +

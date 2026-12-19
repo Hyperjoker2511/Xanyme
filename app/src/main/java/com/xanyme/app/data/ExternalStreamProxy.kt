@@ -184,7 +184,9 @@ object ExternalStreamProxy {
         val token = UUID.randomUUID().toString().replace("-", "")
         val srv = ProxyServer(
             token, link.url, link.headers,
-            preferredAudioLang = preferredAudioLang
+            preferredAudioLang = preferredAudioLang,
+            extraAudio = link.audioUrls,
+            extraSubs = link.subtitleUrls
         )
         // Bounded threads (low-end box): NanoHTTPD's default
         // runner is an unbounded cached pool — a player
@@ -206,7 +208,10 @@ object ExternalStreamProxy {
                 server = srv
                 srv.proxyUrl(
                     link.url,
-                    if (playlistHint) "stream.m3u8"
+                    if (link.audioUrls.isNotEmpty() ||
+                        link.subtitleUrls.size > 1
+                    ) "master.m3u8"
+                    else if (playlistHint) "stream.m3u8"
                     else proxyFileName(link.url)
                 )
             }
@@ -710,6 +715,8 @@ object ExternalStreamProxy {
         proxyForVariant: ((String) -> String)? = null,
         subtitleRenditionUrl: String? = null,
         preferredAudioLang: String = "",
+        extraAudio: List<Pair<String, String>> = emptyList(),
+        extraSubs: List<Pair<String, String>> = emptyList(),
         proxyFor: (String) -> String
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
@@ -880,6 +887,41 @@ object ExternalStreamProxy {
                 }
             }
         }
+        // Full-stream handoff (1.22.36): every separate
+        // audio/subtitle track becomes a rendition in the
+        // master, selectable inside VLC. Variant lines gain
+        // AUDIO/SUBTITLES group refs when missing.
+        if (out.contains("#EXT-X-STREAM-INF") &&
+            (extraAudio.isNotEmpty() || extraSubs.isNotEmpty())
+        ) {
+            fun esc(v: String) = v.replace("\"", "'")
+            val media = buildString {
+                extraAudio.forEachIndexed { i, (label, url) ->
+                    append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"xanyme-audio\",")
+                    append("NAME=\"${esc(label.ifBlank { "Audio ${i + 1}" })}\",")
+                    append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
+                    append("URI=\"${proxyFor(url)}\"\n")
+                }
+                extraSubs.forEachIndexed { i, (label, url) ->
+                    append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"xanyme-subs-all\",")
+                    append("NAME=\"${esc(label.ifBlank { "Subtitle ${i + 1}" })}\",")
+                    append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
+                    append("URI=\"${proxyFor(url)}\"\n")
+                }
+            }
+            out = out.lineSequence().joinToString("\n") { line ->
+                when {
+                    line.startsWith("#EXTM3U") -> line + "\n" + media.trimEnd()
+                    line.startsWith("#EXT-X-STREAM-INF") -> {
+                        var l = line
+                        if (extraAudio.isNotEmpty() && !l.contains("AUDIO=")) l += ",AUDIO=\"xanyme-audio\""
+                        if (extraSubs.isNotEmpty() && !l.contains("SUBTITLES=")) l += ",SUBTITLES=\"xanyme-subs-all\""
+                        l
+                    }
+                    else -> line
+                }
+            }
+        }
         return ensureVodEndlist(out)
     }
 
@@ -1007,7 +1049,9 @@ object ExternalStreamProxy {
         originalUrl: String,
         private val headers: Map<String, String>,
         private val subtitleOnly: Boolean = false,
-        private val preferredAudioLang: String = ""
+        private val preferredAudioLang: String = "",
+        private val extraAudio: List<Pair<String, String>> = emptyList(),
+        private val extraSubs: List<Pair<String, String>> = emptyList()
     ) : NanoHTTPD("127.0.0.1", 0) {
 
         private val originalHost: String? = hostOf(originalUrl)
@@ -1456,6 +1500,43 @@ object ExternalStreamProxy {
                             "not a playlist"
                         )
                     }
+                    val isMediaPlaylist = textBody.contains("#EXTINF") &&
+                        !textBody.contains("#EXT-X-STREAM-INF")
+                    if (isMediaPlaylist &&
+                        session.uri.contains("master.m3u8") &&
+                        (extraAudio.isNotEmpty() || extraSubs.isNotEmpty())
+                    ) {
+                        fun esc(v: String) = v.replace("\"", "'")
+                        val synthetic = buildString {
+                            append("#EXTM3U\n#EXT-X-VERSION:3\n")
+                            extraAudio.forEachIndexed { i, (label, url) ->
+                                append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"xanyme-audio\",NAME=\"${esc(label.ifBlank { "Audio ${i + 1}" })}\",")
+                                append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
+                                append("URI=\"${proxyUrl(url, proxyVariantFileName(url))}\"\n")
+                            }
+                            extraSubs.forEachIndexed { i, (label, url) ->
+                                append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"xanyme-subs-all\",NAME=\"${esc(label.ifBlank { "Subtitle ${i + 1}" })}\",")
+                                append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
+                                append("URI=\"${proxyUrl(url)}\"\n")
+                            }
+                            append("#EXT-X-STREAM-INF:BANDWIDTH=5000000")
+                            if (extraAudio.isNotEmpty()) append(",AUDIO=\"xanyme-audio\"")
+                            if (extraSubs.isNotEmpty()) append(",SUBTITLES=\"xanyme-subs-all\"")
+                            append("\n")
+                            append(proxyUrl(target, "stream.m3u8"))
+                            append("\n")
+                        }
+                        val bytes = synthetic.toByteArray(Charsets.UTF_8)
+                        return newFixedLengthResponse(
+                            Response.Status.OK,
+                            "application/vnd.apple.mpegurl",
+                            ByteArrayInputStream(bytes),
+                            bytes.size.toLong()
+                        ).apply {
+                            addHeader("Connection", "close")
+                            addHeader("Cache-Control", "no-cache")
+                        }
+                    }
                     val rewritten = rewritePlaylist(
                         textBody, finalUrl,
                         proxyForVariant = {
@@ -1465,7 +1546,9 @@ object ExternalStreamProxy {
                             "http://127.0.0.1:$listeningPort" +
                                 "/s/$token/subtitle.m3u8"
                         },
-                        preferredAudioLang = preferredAudioLang
+                        preferredAudioLang = preferredAudioLang,
+                        extraAudio = extraAudio,
+                        extraSubs = extraSubs
                     ) { proxyUrl(it) }
                     val bytes = rewritten.toByteArray(Charsets.UTF_8)
                     cachePlaylist(target, bytes)

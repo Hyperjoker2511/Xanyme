@@ -449,7 +449,9 @@ object ExternalPlayer {
             if (kind == ExternalStreamProxy.SniffKind.HLS) {
                 mime = "application/x-mpegurl"
                 dataUri = Uri.parse(
-                    ExternalStreamProxy.currentUrl(
+                    if (link.audioUrls.isNotEmpty() ||
+                        link.subtitleUrls.size > 1
+                    ) proxyUrl else ExternalStreamProxy.currentUrl(
                         link.url, "stream.m3u8"
                     ) ?: proxyUrl
                 )
@@ -604,6 +606,10 @@ object ExternalPlayer {
             url.substringBefore('?').substringBefore('#')
                 .lowercase().endsWith(".mpd")
         if (isDash) return false
+        // Full tracks to VLC via proxy master (1.22.36).
+        if (link.audioUrls.isNotEmpty() ||
+            link.subtitleUrls.size > 1
+        ) return true
         if (hasHeadersOutsideAllowlist(link.headers)) return true
         val capable = targetPackage in HEADER_CAPABLE_PACKAGES
         if (isHlsStream(link)) return !capable
