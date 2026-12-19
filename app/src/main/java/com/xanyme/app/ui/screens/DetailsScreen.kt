@@ -1205,6 +1205,14 @@ fun DetailsScreen(
         }
     }
 
+    var pendingPlayEp by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(selected?.source?.id, pendingPlayEp) {
+        val ep = pendingPlayEp
+        if (ep != null && selected != null) {
+            pendingPlayEp = null
+            playEpisode(ep)
+        }
+    }
     fun playEpisode(epNum: Int) {
         if (selected != null) {
             // Cap to an episode the source actually has
@@ -1239,6 +1247,11 @@ fun DetailsScreen(
             // so installed-but-failed sources go to the picker,
             // where they can be picked and tried.)
             onOpenSources()
+        } else if (matches.any { it is SourceMatch.Checking }) {
+            // Resume direct: wait for matching, then play
+            // automatically — no source-select extra step.
+            pendingPlayEp = epNum
+            epTapNote = "Finding your source…"
         } else {
             // No effective source: since 1.17.1 (Defect 6) a
             // no-pick title resolves through Auto, so this

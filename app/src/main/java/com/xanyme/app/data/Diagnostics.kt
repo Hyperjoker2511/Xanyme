@@ -30,8 +30,8 @@ object Diagnostics {
                     sourceName = sourceName,
                     sourceId = sourceId,
                     stage = stage,
-                    summary = summary,
-                    detail = detail
+                    summary = summary.take(300),
+                    detail = detail.take(4000)
                 )
             )
             db.diagnostics().trim()

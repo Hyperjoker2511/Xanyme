@@ -355,6 +355,8 @@ class MainActivity : ComponentActivity() {
         // their real reason in SourceHealth / LoadedExtensions.loadErrors.
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             try {
+            com.xanyme.app.data.CacheCare.clean(this@MainActivity)
+            runCatching { db.diagnostics().trim() }
             val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(this@MainActivity)
             for (ext in installed) {
                 com.xanyme.app.data.LoadedExtensions.register(ext.sources, ext.pkg)

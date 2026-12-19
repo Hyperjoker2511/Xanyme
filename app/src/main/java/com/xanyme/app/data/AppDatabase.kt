@@ -416,10 +416,10 @@ interface DiagnosticsDao {
 
     /** Keep only the newest 200 entries — evidence, not a log pile. */
     @Query(
-        "DELETE FROM diagnostic_entries WHERE id NOT IN " +
+        "DELETE FROM diagnostic_entries WHERE at < :cutoff OR id NOT IN " +
             "(SELECT id FROM diagnostic_entries ORDER BY at DESC LIMIT 200)"
     )
-    suspend fun trim()
+    suspend fun trim(cutoff: Long = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000)
 
     @Query("DELETE FROM diagnostic_entries")
     suspend fun clear()

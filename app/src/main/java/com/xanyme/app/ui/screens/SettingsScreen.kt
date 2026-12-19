@@ -744,7 +744,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("player external mx vlc ask another app") && sectionVisible("playback")) item {
             SettingChoiceRow(
                 "Player",
-                "Where episodes play. External player (like MX Player or VLC) is given the stream, your chosen subtitle and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there, and it may not report where you stopped. The external player you pick is remembered and opens directly next time; Ask every time shows the picker on every episode. Downloads saved in pieces (HLS) always play in Xanyme." +
+                "Where episodes play." +
                     (rememberedPlayerLabel?.let {
                         " Remembered player: $it."
                     } ?: ""),
@@ -3535,7 +3535,7 @@ private fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.PlayArrow,
                                         title = "Player",
-                                        subtitle = "Where episodes play. External player (like MX Player or VLC) is given the stream, your chosen subtitle and your place when it accepts them — sign-in headers are never shared, so some streams may refuse there, and it may not report where you stopped. The external player you pick is remembered and opens directly next time; Ask every time shows the picker on every episode. Downloads saved in pieces (HLS) always play in Xanyme.",
+                                        subtitle = "Where episodes play.",
                                         value = ExternalPlayer.label(tvPlayerChoice) +
                                             if (tvPlayerChoice == ExternalPlayer.MODE_EXTERNAL) {
                                                 tvRememberedPlayerLabel

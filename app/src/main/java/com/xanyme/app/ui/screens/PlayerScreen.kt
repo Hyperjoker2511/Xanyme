@@ -8023,19 +8023,8 @@ private fun PlayerCore(
                     lastWatched = now
                 )
             )
-        } else {
-            LibraryStore(db).upsert(
-                LibraryEntry(
-                    mediaId = mid,
-                    title = title,
-                    coverUrl = coverUrl,
-                    status = status,
-                    watchedEpisode = episodeNumber,
-                    totalEpisodes = verifiedTotalEpisodes,
-                    lastWatched = now
-                )
-            )
         }
+        // Library explicit only: watching never adds.
     }
 
     suspend fun persist(pos: Long, dur: Long) {
@@ -8055,19 +8044,6 @@ private fun PlayerCore(
             db.history().insert(
                 HistoryEntry(mediaId = mid, title = title, coverUrl = coverUrl, episode = episodeNumber)
             )
-            if (db.library().get(mid) == null) {
-                LibraryStore(db).upsert(
-                    LibraryEntry(
-                        mediaId = mid,
-                        title = title,
-                        coverUrl = coverUrl,
-                        status = "WATCHING",
-                        watchedEpisode = 0,
-                        totalEpisodes = verifiedTotalEpisodes,
-                        lastWatched = System.currentTimeMillis()
-                    )
-                )
-            }
         }
         if (dur > 0 && pos.toDouble() / dur.toDouble() >= 0.92) markWatched()
     }
@@ -9933,7 +9909,7 @@ private fun PlayerCore(
     // The failover note (1.1.7) fades on its own.
     LaunchedEffect(playerNote) {
         if (playerNote != null) {
-            delay(6000)
+            delay(3500)
             playerNote = null
         }
     }
@@ -11398,7 +11374,7 @@ private fun PlayerCore(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.78f)),
+                    .background(Color.Black.copy(alpha = 0.45f)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -11942,7 +11918,7 @@ private fun PlayerCore(
                         .align(Alignment.BottomCenter)
                         .padding(bottom = du(120f))
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(20f)))
-                        .background(Color.Black.copy(alpha = 0.78f))
+                        .background(Color.Black.copy(alpha = 0.45f))
                         .padding(horizontal = du(20f), vertical = du(10f))
                 ) {
                     Text(
@@ -11961,7 +11937,7 @@ private fun PlayerCore(
                         .align(Alignment.BottomCenter)
                         .padding(bottom = du(120f))
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(20f)))
-                        .background(Color.Black.copy(alpha = 0.78f))
+                        .background(Color.Black.copy(alpha = 0.45f))
                         .padding(horizontal = du(20f), vertical = du(10f))
                 ) {
                     Text(note, color = Color.White, fontSize = su(15f))
@@ -12372,7 +12348,7 @@ private fun PlayerCore(
                             }
                         )
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                        .background(Color.Black.copy(alpha = 0.78f))
+                        .background(Color.Black.copy(alpha = 0.45f))
                         .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
                     Text(note, color = Color.White, fontSize = 15.sp)
@@ -13321,7 +13297,7 @@ private fun ExternalPlayerDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f)),
+            .background(Color.Black.copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -17314,7 +17290,7 @@ private fun PlayerGestureOverlay(
                     .align(Alignment.TopCenter)
                     .padding(top = 48.dp)
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
+                    .background(Color.Black.copy(alpha = 0.45f))
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
                 Text(
