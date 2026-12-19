@@ -416,9 +416,12 @@ internal fun separateAudioPickIndex(
     for (preferred in preferredLangs) {
         if (preferred.isBlank()) continue
         if (preferred == "orig") {
-            val orig = originalAudioPickIndex(trackLangs)
-            if (orig >= 0) return orig
-            continue
+            // Original means original (reviewer P1):
+            // no original separate track = the
+            // embedded/original audio (-1), never a
+            // fall-through to a preferred-language
+            // dub file or the first dub track.
+            return originalAudioPickIndex(trackLangs)
         }
         val hit = trackLangs.indices.firstOrNull {
             languageMatches(preferred, trackLangs[it])
@@ -547,6 +550,21 @@ internal fun parseSubType(
     if (softTitle) return "soft"
     if (audioTrackLangs.any { audioTrackIsDub(it) }) return "dub"
     if (Regex("""\bsub(titles?|bed|s)?\b""").containsMatchIn(s)) {
+        // AnimePahe/Kwik honesty (reviewer P1): a
+        // generic "Sub" with NO subtitle files/tracks
+        // proves nothing about soft vs burned-in —
+        // type not stated until embedded tracks
+        // prove it at play time. The row still reads
+        // "Sub" (qualityGroupLabel), never "Soft sub".
+        val kwikShape = "kwik" in s ||
+            "kwik" in urlEvidence.lowercase() ||
+            "animepahe" in s ||
+            "animepahe" in urlEvidence.lowercase()
+        if (kwikShape && !hasSubtitleFiles &&
+            subtitleTrackLangs.isEmpty()
+        ) {
+            return ""
+        }
         return "soft"
     }
     // URL path tokens: whole tokens only (split on every
@@ -851,8 +869,23 @@ internal fun rankLinkIndices(
     preferredSubtitleLang: String = "English",
     preferredAudioLang: String = ""
 ): List<Int> {
-    fun typeOf(idx: Int): String =
-        types?.getOrNull(idx) ?: effectiveSubType(links[idx])
+    fun typeOf(idx: Int): String {
+        val stated = types?.getOrNull(idx)
+            ?: effectiveSubType(links[idx])
+        // A generic "Sub" server (AnimePahe/Kwik,
+        // type unproven) still ranks with the sub
+        // side for the Hard/Soft/Dub default — the
+        // LABEL stays "Sub · type not stated", the
+        // ordering honours the viewer's default
+        // instead of sinking it below Dub.
+        return if (stated.isEmpty() &&
+            genericSubLabel(links[idx]) != null
+        ) {
+            "soft"
+        } else {
+            stated
+        }
+    }
     fun score(idx: Int): Int {
         val link = links[idx]
         val type = typeOf(idx)
@@ -1158,6 +1191,26 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
     else -> "Type not stated"
 }
 
+/** The source's own generic "Sub" word, type unproven
+ *  (AnimePahe/Kwik shape): the label says Sub and
+ *  plainly that the kind is not stated — the same
+ *  words in the group header, the row label and
+ *  Diagnostics (Quality consistent, reviewer P1). */
+internal fun genericSubLabel(link: VideoLink): String? =
+    if (Regex(
+            """\bsub(titles?|bed|s)?\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(link.quality) &&
+        !Regex(
+            """\b(h-?sub|hard\s?-?sub|soft\s?-?sub|multi\s?-?sub)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(link.quality)
+    ) {
+        "Sub · type not stated"
+    } else {
+        null
+    }
+
 /**
  * The settings panel's no-subtitle note (1.22.16): the
  * panel used to say "hard subs" for EVERY empty subtitle
@@ -1393,7 +1446,11 @@ internal fun videoLinkLabel(
     val parts = mutableListOf<String>()
     // Every standalone label names its type — or plainly
     // that the source didn't state one (1.22.11, row 98).
-    parts += subTypeLabel(effectiveType)
+    parts += if (effectiveType.isEmpty()) {
+        genericSubLabel(link) ?: subTypeLabel(effectiveType)
+    } else {
+        subTypeLabel(effectiveType)
+    }
     titleLanguageOf(link)?.let { parts += it }
     val server = videoLinkServerName(link, effectiveType)
     if (server.isNotEmpty()) parts += server
@@ -1454,15 +1511,19 @@ internal fun qualityGroupLabel(
         ?: titleLang?.takeIf {
             effectiveType == "dub" || bareCodeServer
         }
+    val typeWords = if (effectiveType.isEmpty()) {
+        genericSubLabel(link) ?: subTypeLabel(effectiveType)
+    } else {
+        subTypeLabel(effectiveType)
+    }
     return when {
-        audioLang != null ->
-            "$audioLang · ${subTypeLabel(effectiveType)}"
+        audioLang != null -> "$audioLang · $typeWords"
         titleLang != null &&
             (effectiveType == "soft" ||
                 effectiveType == "hard") ->
             "${subTypeLabel(effectiveType)} · " +
                 "$titleLang subtitles"
-        else -> subTypeLabel(effectiveType)
+        else -> typeWords
     }
 }
 
@@ -1554,7 +1615,13 @@ internal fun videoLinkDetail(
     // language is just named (1.22.42 — no
     // "source-stated, not checked yet" jargon, no
     // counts: the group header already counts rows).
-    subtitleProofState: String? = null
+    subtitleProofState: String? = null,
+    // "No subtitles" is claimed only when KNOWN
+    // (reviewer P1): the AniDB shape — a hard-sub
+    // sibling and no soft donor to borrow from.
+    // Otherwise the detail says not stated; an
+    // embedded track may still carry subtitles.
+    knownNoSubtitles: Boolean = false
 ): String {
     fun langs(raws: List<String>): List<String> = raws
         .mapNotNull { raw ->
@@ -1598,10 +1665,15 @@ internal fun videoLinkDetail(
     // say exactly that, before the tap.
     if (effectiveType == "dub" && subLangs.isEmpty()) {
         val dubLang = audioLangs.firstOrNull()
-        return if (dubLang != null) {
-            "$dubLang dub · no subtitles from source"
+        val claim = if (knownNoSubtitles) {
+            "no subtitles from source"
         } else {
-            "Dub · no subtitles from source"
+            "subtitles not stated by source"
+        }
+        return if (dubLang != null) {
+            "$dubLang dub · $claim"
+        } else {
+            "Dub · $claim"
         }
     }
     val parts = mutableListOf<String>()
@@ -1629,7 +1701,11 @@ internal fun videoLinkDetail(
                 } else {
                     ""
                 }
-        else -> parts += "Subtitles: none from source"
+        else -> parts += if (knownNoSubtitles) {
+            "Subtitles: none from source"
+        } else {
+            "Subtitles: not stated by source"
+        }
     }
     return parts.joinToString(" · ")
 }
@@ -8790,14 +8866,16 @@ private fun PlayerCore(
         val extDur = returned?.durationMs
             ?: externalKnownDurationMs()
         val extPos = returned?.positionMs ?: 0L
-        val extFinished = returned?.completed == true ||
-            (extDur > 0L && extPos > 0L &&
-                extPos.toDouble() / extDur.toDouble() >= 0.92)
+        // >=92% finished is judged inside returnVerdict
+        // with elapsed sanity (reviewer P1) — a bounce
+        // reporting near the end seconds after a
+        // mid-episode handoff is not a finish.
         val verdict = ExternalPlayer.returnVerdict(
             elapsedMs = elapsedMs,
             returnedPosMs = returned?.positionMs,
             resumeMs = externalResumeAtLaunchMs,
-            completed = extFinished
+            completed = returned?.completed == true,
+            durationMs = extDur
         )
         val bounced =
             verdict == ExternalPlayer.ReturnVerdict.BOUNCE
@@ -10012,23 +10090,29 @@ private fun PlayerCore(
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
-                // A deliberate seek supersedes a pending
-                // resume seek (reviewer fix): seeking
-                // back while buffering was undone at
-                // STATE_READY by the stored place.
+                // A deliberate seek is the new truth
+                // (P0, 1.22.42): seeking back — while a
+                // resume seek is pending OR long after
+                // it landed — updates the carried place
+                // and the paused display at once, so
+                // neither the ticker nor an external
+                // handoff can undo the viewer's seek
+                // with the old carried place.
                 if (reason ==
-                    Player.DISCONTINUITY_REASON_SEEK &&
-                    pendingSeekMs > 0L &&
-                    kotlin.math.abs(
-                        newPosition.positionMs - pendingSeekMs
-                    ) > 2_000L
+                    Player.DISCONTINUITY_REASON_SEEK
                 ) {
-                    pendingSeekMs = 0L
-                    // Deliberate seek is the new truth:
-                    // the carried place must never undo
-                    // it in an external handoff.
+                    if (pendingSeekMs > 0L &&
+                        kotlin.math.abs(
+                            newPosition.positionMs -
+                                pendingSeekMs
+                        ) > 2_000L
+                    ) {
+                        pendingSeekMs = 0L
+                    }
                     carriedPlaceMs =
-                        newPosition.positionMs.coerceAtLeast(0L)
+                        newPosition.positionMs
+                            .coerceAtLeast(0L)
+                    positionMs = carriedPlaceMs
                 }
             }
 
@@ -10697,9 +10781,15 @@ private fun PlayerCore(
             ) {
                 carriedPlaceMs = livePos
             }
+            // Paused display is the LIVE place (P0):
+            // the carried place shows only while the
+            // stream is still buffering toward it —
+            // a deliberate seek back while paused
+            // must read where the viewer put it.
             positionMs = if (
                 carriedPlaceMs > livePos + 2_000L &&
-                !exoPlayer.isPlaying
+                !exoPlayer.isPlaying &&
+                (buffering || loading)
             ) {
                 carriedPlaceMs
             } else {
@@ -13352,7 +13442,23 @@ private fun PlayerCore(
                             } else {
                                 emptyList()
                             },
-                            subtitleProofState = proofState
+                            subtitleProofState = proofState,
+                            knownNoSubtitles =
+                                rowType == "dub" &&
+                                videos.any {
+                                    effectiveSubType(it) ==
+                                        "hard"
+                                } &&
+                                videos.none {
+                                    it.subtitleUrls
+                                        .isNotEmpty() &&
+                                        it.borrowedSubtitlesFrom
+                                            .isBlank() &&
+                                        effectiveSubType(it) !=
+                                        "dub" &&
+                                        effectiveSubType(it) !=
+                                        "hard"
+                                }
                         )
                         // Mark the show's saved manual choice
                         // on its exact row.
@@ -14985,6 +15091,11 @@ private fun PlayerSettingsPanel(
                                             ?.contains("Hard sub") == true -> "hard"
                                         qualityGroups.getOrNull(pos)
                                             ?.contains("Soft sub") == true -> "soft"
+                                        // Generic Sub (type
+                                        // unproven) ranks with
+                                        // the sub side.
+                                        qualityGroups.getOrNull(pos)
+                                            ?.contains("Sub ·") == true -> "soft"
                                         qualityGroups.getOrNull(pos)
                                             ?.contains("Dub") == true -> "dub"
                                         else -> ""

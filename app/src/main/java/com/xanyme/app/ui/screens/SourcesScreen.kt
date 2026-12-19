@@ -1094,13 +1094,22 @@ private fun SourcesScreenBody(
     // ghost; in All the first repo in repo order wins
     // (built-in, then Yuzono, then Salman).
     fun dedupeSources(rows: List<SourceInfo>): List<SourceInfo> =
-        rows.distinctBy {
-            if (it.pkg.isBlank()) {
-                "id|" + it.id + "|" + it.repoUrl
+        rows.withIndex().distinctBy { (index, it) ->
+            // Blank name/id rows key uniquely —
+            // never collapsed into a twin ghost.
+            if (it.pkg.isBlank() || it.name.isBlank()) {
+                "row|" + it.repoUrl + "|" + it.id +
+                    "|" + it.pkg + "|" +
+                    it.language.lowercase() + "|" +
+                    if (it.id.isBlank()) {
+                        index.toString()
+                    } else {
+                        ""
+                    }
             } else {
                 sourceIdentityKey(it.pkg, it.name)
             }
-        }.let { rows ->
+        }.map { it.value }.let { rows ->
             // Built-in vs repo twin (owner ghosting
             // 2026-12-18): our bundled copy and a repo
             // copy of the same source carry different
@@ -1954,11 +1963,15 @@ private fun SourcesScreenBody(
             }
         } else {
             itemsIndexed(installedShown, key = { _, it ->
-                "inst-" + if (it.pkg.isBlank()) {
-                    it.id
-                } else {
-                    sourceIdentityKey(it.pkg, it.name)
-                }
+                // Repo + id in the key (reviewer P1):
+                // a built-in/repo twin (AnimePahe)
+                // can never collide in the list.
+                "inst-" + it.repoUrl + "|" + it.id +
+                    "|" + if (it.pkg.isBlank()) {
+                        it.name
+                    } else {
+                        sourceIdentityKey(it.pkg, it.name)
+                    }
             }) { instIndex, src ->
                 // 1.17.9: the wrapper reports this row's focus
                 // to the neighbour-focus memory; the row
@@ -2271,7 +2284,7 @@ private fun SourcesScreenBody(
                     // keeps its identity across All/repo
                     // filter switches (no duplicate ghost
                     // placement while scrolling).
-                    itemsIndexed(langSources, key = { _, it -> "avail-" + sourceIdentityKey(it.pkg, it.name) + "|" + it.language.lowercase() }) { availIndex, src ->
+                    itemsIndexed(langSources, key = { _, it -> "avail-" + it.repoUrl + "|" + it.id + "|" + sourceIdentityKey(it.pkg, it.name) + "|" + it.language.lowercase() }) { availIndex, src ->
                         val availGate = rowGate(
                             "avail-" + sourceIdentityKey(src.pkg, src.name) +
                                 "|" + src.language.lowercase()

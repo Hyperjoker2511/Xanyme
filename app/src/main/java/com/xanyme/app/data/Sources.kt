@@ -233,11 +233,21 @@ object RepoIndex {
                 ) continue
                 if (!ExtensionLoader.isValidPackageName(ext.pkg)) continue
                 for (src in ext.sources) {
-                    if (src.name.isBlank()) continue
+                    // Gson nulls (reviewer P1): a JSON
+                    // null name/id lands in a non-null
+                    // Kotlin field — blank-title rows
+                    // are skipped, a null id falls back
+                    // to package+name, never a crash or
+                    // a shared blank identity.
+                    val srcName: String? = src.name
+                    if (srcName.isNullOrBlank()) continue
+                    val srcId: String? = src.id
+                    val srcLang: String? = src.lang
                     out += SourceInfo(
-                        id = src.id.ifBlank { ext.pkg + "|" + src.name },
-                        name = src.name,
-                        language = src.lang,
+                        id = srcId?.takeIf { it.isNotBlank() }
+                            ?: (ext.pkg + "|" + srcName),
+                        name = srcName,
+                        language = srcLang.orEmpty(),
                         version = ext.version,
                         repoUrl = REPO_BUILTIN,
                         implemented = true,
@@ -289,11 +299,21 @@ object RepoIndex {
                     else -> apkBase + ext.apk
                 }
                 for (src in ext.sources) {
-                    if (src.name.isBlank()) continue
+                    // Gson nulls (reviewer P1): a JSON
+                    // null name/id lands in a non-null
+                    // Kotlin field — blank-title rows
+                    // are skipped, a null id falls back
+                    // to package+name, never a crash or
+                    // a shared blank identity.
+                    val srcName: String? = src.name
+                    if (srcName.isNullOrBlank()) continue
+                    val srcId: String? = src.id
+                    val srcLang: String? = src.lang
                     out += SourceInfo(
-                        id = src.id.ifBlank { ext.pkg + "|" + src.name },
-                        name = src.name,
-                        language = src.lang,
+                        id = srcId?.takeIf { it.isNotBlank() }
+                            ?: (ext.pkg + "|" + srcName),
+                        name = srcName,
+                        language = srcLang.orEmpty(),
                         version = ext.version,
                         repoUrl = repo,
                         implemented = true, // any extension from the repo can be installed + run by the loader
@@ -368,10 +388,21 @@ fun sourceIdentityKey(pkg: String, name: String): String =
  */
 fun mergeCatalogueRows(rows: List<SourceInfo>): List<SourceInfo> {
     val best = LinkedHashMap<String, SourceInfo>()
-    for (row in rows) {
-        // A row with no package cannot be identity-matched safely;
-        // it keeps its index id as its key (pre-#7 behaviour).
-        val key = if (row.pkg.isBlank()) "id|" + row.id else sourceIdentityKey(row.pkg, row.name)
+    for ((index, row) in rows.withIndex()) {
+        // Blank-title / blank-id rows (reviewer P1):
+        // identity needs a real name; a blank name
+        // under a shared package, or a blank id with
+        // no package, must never collapse distinct
+        // rows into one — they key by repo+id+index.
+        val key = when {
+            row.name.isBlank() || row.pkg.isBlank() ->
+                "row|" + row.repoUrl + "|" + row.id +
+                    "|" + row.pkg + "|" +
+                    row.language.lowercase() + "|" +
+                    if (row.id.isBlank()) index.toString()
+                    else ""
+            else -> sourceIdentityKey(row.pkg, row.name)
+        }
         val cur = best[key]
         if (cur == null || row.versionCode > cur.versionCode) best[key] = row
     }

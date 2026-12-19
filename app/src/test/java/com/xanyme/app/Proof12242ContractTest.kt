@@ -49,6 +49,36 @@ class Proof12242ContractTest {
                 120_000L, null, 612_000L, false
             )
         )
+        // Slow bounce: >60 s loading, back at 0:04.
+        assertEquals(
+            ExternalPlayer.ReturnVerdict.BOUNCE,
+            ExternalPlayer.returnVerdict(
+                95_000L, 4_000L, 612_000L, false
+            )
+        )
+        // Deliberate rewind into the episode stands.
+        assertEquals(
+            ExternalPlayer.ReturnVerdict.PLACE,
+            ExternalPlayer.returnVerdict(
+                20_000L, 180_000L, 612_000L, false
+            )
+        )
+        // Fake finish seconds after mid-episode.
+        assertEquals(
+            ExternalPlayer.ReturnVerdict.BOUNCE,
+            ExternalPlayer.returnVerdict(
+                8_000L, 1_350_000L, 612_000L, false,
+                durationMs = 1_380_000L
+            )
+        )
+        // Real finish near the end.
+        assertEquals(
+            ExternalPlayer.ReturnVerdict.FINISHED,
+            ExternalPlayer.returnVerdict(
+                120_000L, 1_350_000L, 1_200_000L,
+                false, durationMs = 1_380_000L
+            )
+        )
     }
 
     @Test fun carriedPlaceBeatsBufferingHead() {
@@ -146,6 +176,14 @@ class Proof12242ContractTest {
         assertTrue(out[1].subtitleUrls.isEmpty())
         assertEquals(
             "English dub · no subtitles from source",
+            videoLinkDetail(
+                out[1], "dub", knownNoSubtitles = true
+            )
+        )
+        // Unknown shape: not stated, never claimed.
+        assertEquals(
+            "English dub · subtitles not stated " +
+                "by source",
             videoLinkDetail(out[1], "dub")
         )
     }

@@ -784,15 +784,23 @@ object ExternalStreamProxy {
         group: String,
         label: String,
         isDefault: Boolean,
-        uri: String
+        uri: String,
+        // Subtitles Off (1.22.42 reviewer P1): no
+        // rendition may AUTOSELECT — VLC must not
+        // turn subtitles back on by itself. The
+        // renditions stay listed for a manual pick.
+        autoSelect: Boolean = true
     ): String {
         fun esc(v: String) = v.replace("\"", "'")
         val lang = languageCodeOf(label)
         return "#EXT-X-MEDIA:TYPE=$type,GROUP-ID=\"$group\"," +
             "NAME=\"${esc(label)}\"," +
             (lang?.let { "LANGUAGE=\"$it\"," } ?: "") +
-            (if (isDefault) {
+            (if (isDefault && autoSelect) {
                 "DEFAULT=YES,AUTOSELECT=YES,"
+            } else if (!autoSelect) {
+                "DEFAULT=NO,AUTOSELECT=NO," +
+                    if (type == "SUBTITLES") "FORCED=NO," else ""
             } else if (type == "SUBTITLES") {
                 // Non-default renditions stay AUTOSELECT
                 // so VLC lists them and can select by
@@ -1035,20 +1043,40 @@ object ExternalStreamProxy {
         // AUTOSELECT=YES so VLC still lists it and can
         // select it by language; DEFAULT alone names the
         // chosen one.
-        fun withDefault(line: String, isDefault: Boolean): String {
+        fun withDefault(
+            line: String,
+            isDefault: Boolean,
+            // Off (reviewer P1): subtitle renditions
+            // get AUTOSELECT=NO so VLC cannot turn
+            // subtitles back on by itself; they stay
+            // listed for a manual pick in VLC.
+            autoSelect: Boolean = true
+        ): String {
+            val auto = if (autoSelect) {
+                "AUTOSELECT=YES"
+            } else {
+                "AUTOSELECT=NO"
+            }
             var out = line.replace(
                 Regex("""DEFAULT=(YES|NO)"""),
-                if (isDefault) "DEFAULT=YES" else "DEFAULT=NO"
+                if (isDefault && autoSelect) {
+                    "DEFAULT=YES"
+                } else {
+                    "DEFAULT=NO"
+                }
             ).replace(
                 Regex("""AUTOSELECT=(YES|NO)"""),
-                "AUTOSELECT=YES"
+                auto
             )
             if (!out.contains("DEFAULT=")) {
-                out += if (isDefault) ",DEFAULT=YES"
-                else ",DEFAULT=NO"
+                out += if (isDefault && autoSelect) {
+                    ",DEFAULT=YES"
+                } else {
+                    ",DEFAULT=NO"
+                }
             }
             if (!out.contains("AUTOSELECT=")) {
-                out += ",AUTOSELECT=YES"
+                out += ",$auto"
             }
             return out
         }
@@ -1155,7 +1183,9 @@ object ExternalStreamProxy {
                         line.startsWith("#EXT-X-MEDIA") &&
                             line.contains("TYPE=SUBTITLES") ->
                             withDefault(
-                                line, index == embeddedSubTarget
+                                line,
+                                index == embeddedSubTarget,
+                                autoSelect = !subtitlesOff
                             )
                         else -> line
                     }
@@ -1347,7 +1377,8 @@ object ExternalStreamProxy {
                             "SUBTITLES", subsGroup,
                             label.ifBlank { "Subtitle ${i + 1}" },
                             i == subInjectedDefault,
-                            subTrackUri(url)
+                            subTrackUri(url),
+                            autoSelect = !subtitlesOff
                         )
                     )
                     append("\n")
@@ -1450,7 +1481,9 @@ object ExternalStreamProxy {
                                 audioExistingTarget
                             } else {
                                 subExistingTarget
-                            }
+                            },
+                            autoSelect = isAudio ||
+                                !subtitlesOff
                         )
                     }
                 }
@@ -1488,7 +1521,76 @@ object ExternalStreamProxy {
                 }
             }
         }
-        return withStartOffset(ensureVodEndlist(out), resumeMs)
+        return withStartOffset(
+            ensureVodEndlist(
+                dedupeMediaRenditions(
+                    out, subtitleRenditionUrl
+                )
+            ),
+            resumeMs
+        )
+    }
+
+    /**
+     * Duplicate EXT-X-MEDIA NAMEs in one group are
+     * invalid HLS and a VLC bounce shape (reviewer
+     * P1, 1.22.42): dedupe ALWAYS — embedded twins,
+     * an injected chosen subtitle beside its embedded
+     * twin, chosen-only or full shape alike. The
+     * chosen subtitle file's own rendition wins its
+     * name; else a DEFAULT=YES twin wins; else the
+     * first. Pure, contract-tested.
+     */
+    internal fun dedupeMediaRenditions(
+        text: String,
+        preferredUri: String? = null
+    ): String {
+        fun attr(line: String, name: String): String =
+            Regex(name + "=\"([^\"]*)\"")
+                .find(line)?.groupValues?.get(1).orEmpty()
+        val lines = text.lineSequence().toList()
+        val winner = mutableMapOf<String, Int>()
+        lines.forEachIndexed { i, line ->
+            val t = line.trimEnd('\r')
+            if (!t.startsWith("#EXT-X-MEDIA")) {
+                return@forEachIndexed
+            }
+            val name = attr(t, "NAME").lowercase()
+                .substringBefore("[").trim()
+            if (name.isBlank()) return@forEachIndexed
+            val key = attr(t, "TYPE") + "|" +
+                attr(t, "GROUP-ID") + "|" + name
+            val cur = winner[key]
+            if (cur == null) {
+                winner[key] = i
+            } else {
+                val curLine = lines[cur]
+                val thisChosen = preferredUri != null &&
+                    attr(t, "URI") == preferredUri
+                val curChosen = preferredUri != null &&
+                    attr(curLine, "URI") == preferredUri
+                if ((thisChosen && !curChosen) ||
+                    (!curChosen &&
+                        t.contains("DEFAULT=YES") &&
+                        !curLine.contains("DEFAULT=YES"))
+                ) {
+                    winner[key] = i
+                }
+            }
+        }
+        if (winner.isEmpty()) return text
+        val keep = winner.values.toSet()
+        return lines.withIndex().filter { (i, raw) ->
+            val t = raw.trimEnd('\r')
+            if (!t.startsWith("#EXT-X-MEDIA")) {
+                true
+            } else {
+                val name = attr(t, "NAME").lowercase()
+                    .substringBefore("[").trim()
+                name.isBlank() || i in keep
+            }
+        }.joinToString("\n") { it.value } +
+            if (text.endsWith("\n")) "\n" else ""
     }
 
     /**
@@ -2303,12 +2405,6 @@ object ExternalStreamProxy {
                         fun heightOf(label: String): Int? =
                             Regex("(\\d{3,4})").find(label)
                                 ?.groupValues?.get(1)?.toIntOrNull()
-                        val prefIdx = synthAudio.indexOfFirst {
-                            preferredAudioLang.isNotBlank() &&
-                                it.first.contains(
-                                    preferredAudioLang, true
-                                )
-                        }.takeIf { it >= 0 } ?: 0
                         // One rendition per language name
                         // (1.22.42): duplicate NAMEs in a
                         // group are invalid HLS and a VLC
@@ -2327,6 +2423,12 @@ object ExternalStreamProxy {
                                     .substringBefore("[")
                                     .trim()
                             }
+                        val prefIdx = synthAudio.indexOfFirst {
+                            preferredAudioLang.isNotBlank() &&
+                                it.first.contains(
+                                    preferredAudioLang, true
+                                )
+                        }.takeIf { it >= 0 } ?: 0
                         val synthetic = buildString {
                             append("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n")
                             synthAudio.forEachIndexed { i, (label, url) ->
@@ -2420,7 +2522,8 @@ object ExternalStreamProxy {
                                             } else {
                                                 "subtrack.m3u8"
                                             }
-                                        )
+                                        ),
+                                        autoSelect = !subtitlesOff
                                     )
                                 )
                                 append("\n")

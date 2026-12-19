@@ -485,7 +485,29 @@ object ExternalPlayer {
         var keptHeaders: List<Pair<String, String>> = emptyList()
         var subtitleLocation: String? = null
         var diagNote = ""
-        if (shouldProxy(effectiveLink, targetPackage)) {
+        // Chosen separate audio on a non-HLS video to a
+        // non-VLC player has no honest road (input-slave
+        // is VLC's; a rendition needs an HLS master):
+        // plain block, never wrong/no audio (P0).
+        if (chosenAudio != null &&
+            targetPackage != VLC_PACKAGE &&
+            !isHlsStream(link)
+        ) {
+            return Launch.Blocked(
+                "The chosen audio can't be handed to " +
+                    "that player with this stream, so " +
+                    "it will play here in Xanyme " +
+                    "instead of playing the wrong audio."
+            )
+        }
+        // The slave was stripped from effectiveLink, so
+        // a clean direct MP4/MKV read as "no proxy
+        // needed" and the chosen audio was silently
+        // dropped (P0): a slave ALWAYS forces the
+        // proxy + single-item input-slave playlist.
+        if (slaveAudioUrl != null ||
+            shouldProxy(effectiveLink, targetPackage)
+        ) {
             val proxyUrl = withContext(Dispatchers.IO) {
                 ExternalStreamProxy.start(
                     effectiveLink, isHlsStream(effectiveLink),
@@ -758,11 +780,15 @@ object ExternalPlayer {
             androidx.media3.common.MimeTypes.APPLICATION_MPD ||
             url.substringBefore('?').substringBefore('#')
                 .lowercase().endsWith(".mpd")
-        if (isDash) return false
         // Chosen separate audio must ride (1.22.42):
         // a clean direct video would play the wrong
-        // or no audio in the other player.
+        // or no audio in the other player. Checked
+        // BEFORE the DASH direct road — DASH with a
+        // chosen separate audio proxies, preflight
+        // names it DASH, and the handoff blocks
+        // plainly instead of dropping the audio (P0).
         if (link.audioUrls.isNotEmpty()) return true
+        if (isDash) return false
         // Full tracks to VLC via proxy master (1.22.36).
         if (isHlsStream(link) && (link.audioUrls.isNotEmpty() ||
             link.subtitleUrls.isNotEmpty() ||
@@ -2121,17 +2147,53 @@ object ExternalPlayer {
         elapsedMs: Long,
         returnedPosMs: Long?,
         resumeMs: Long,
-        completed: Boolean
-    ): ReturnVerdict = when {
-        completed -> ReturnVerdict.FINISHED
-        returnedPosMs != null && returnedPosMs > 0L &&
-            elapsedMs < 60_000L &&
-            resumeMs > returnedPosMs + 30_000L ->
-            ReturnVerdict.BOUNCE
-        returnedPosMs != null && returnedPosMs > 0L ->
-            ReturnVerdict.PLACE
-        elapsedMs < 30_000L -> ReturnVerdict.BOUNCE
-        else -> ReturnVerdict.ASK
+        completed: Boolean,
+        durationMs: Long = 0L
+    ): ReturnVerdict {
+        // Finished sanity (reviewer P1): a >=92% /
+        // completed report seconds after a mid-episode
+        // handoff is a bounce wearing a finish, not a
+        // watch — unless the resume place was already
+        // near the end. A real seek-to-end-and-finish
+        // takes longer than the loading bounce.
+        val nearEndAtLaunch = durationMs > 0L &&
+            resumeMs.toDouble() >=
+            durationMs.toDouble() * 0.85
+        val atEnd = completed ||
+            (durationMs > 0L &&
+                (returnedPosMs ?: 0L) > 0L &&
+                (returnedPosMs ?: 0L).toDouble() >=
+                durationMs.toDouble() * 0.92)
+        if (atEnd) {
+            return if (nearEndAtLaunch ||
+                elapsedMs >= 30_000L
+            ) {
+                ReturnVerdict.FINISHED
+            } else {
+                ReturnVerdict.BOUNCE
+            }
+        }
+        return when {
+            // Slow bounce (reviewer P1): VLC loading
+            // for over a minute, then back at 0:04
+            // from the middle, is still a bounce —
+            // elapsed alone never acquits a near-start
+            // report far behind the resume place.
+            returnedPosMs != null &&
+                returnedPosMs in 1L..20_000L &&
+                resumeMs > returnedPosMs + 30_000L &&
+                elapsedMs < 600_000L ->
+                ReturnVerdict.BOUNCE
+            // Deliberate rewind (reviewer P1): a place
+            // well into the episode, behind the resume
+            // place, is the viewer's own seek back —
+            // honoured as their place, never bounced.
+            returnedPosMs != null &&
+                returnedPosMs > 0L ->
+                ReturnVerdict.PLACE
+            elapsedMs < 30_000L -> ReturnVerdict.BOUNCE
+            else -> ReturnVerdict.ASK
+        }
     }
 
     /** Chosen separate-audio entry for the handoff:

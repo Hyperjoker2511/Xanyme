@@ -476,7 +476,16 @@ fun SourceBrowseScreen(
                 latest = tab != 0
             )
             if (reset) {
-                val first = result.animes.distinctBy { it.url }
+                // Blank-title / blank-url rows never
+                // collapse into one ghost card and
+                // never list (reviewer P1): dedupe
+                // only real identities.
+                val first = result.animes
+                    .filter {
+                        it.title.isNotBlank() &&
+                            it.url.isNotBlank()
+                    }
+                    .distinctBy { it.url.trim() }
                 items = first
                 loading = false
                 // Manual browse listed shows: Working,
@@ -493,8 +502,13 @@ fun SourceBrowseScreen(
                 // source's flag alone (1.2.0, item 4).
                 hasNext = nextPageExists(result.hasNextPage, result.animes.size, first.size)
             } else {
-                val known = items.map { it.url }.toHashSet()
-                val fresh = result.animes.filter { it.url !in known }
+                val known = items.map { it.url.trim() }
+                    .toHashSet()
+                val fresh = result.animes.filter {
+                    it.title.isNotBlank() &&
+                        it.url.isNotBlank() &&
+                        it.url.trim() !in known
+                }.distinctBy { it.url.trim() }
                 items = items + fresh
                 loadingMore = false
                 hasNext = nextPageExists(result.hasNextPage, result.animes.size, fresh.size)

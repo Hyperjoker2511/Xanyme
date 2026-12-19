@@ -2128,10 +2128,60 @@ object ExtensionBridge {
         // the stable shape. Reordering by guessed type/
         // language/lazy put dead servers ahead of the
         // working first server and every source felt slow.
-        // preferredType/preferredLanguage stay accepted for
-        // callers but only break ties among videos already
-        // extracted (player side), never extraction order.
-        return hosters
+        //
+        // One narrow exception (reviewer P1, 1.22.42):
+        // the AnimePahe shape — every hoster STATES its
+        // type in its name/titles (Sub vs Dub, one
+        // hoster per quality) and extraction stops at
+        // the first success, so source order alone
+        // played Dub to a Hard/Soft-default viewer.
+        // When at least two hosters state DIFFERENT
+        // types, the viewer's preferred type leads
+        // (Hard/Soft default: sub side first; Dub
+        // default: dub first), source order kept
+        // inside each type. Unstated shapes keep the
+        // exact stable source order.
+        val pref = preferredType?.lowercase()
+            ?.takeIf { it in setOf("hard", "soft", "dub") }
+            ?: return hosters
+        fun statedType(hoster: Hoster): String {
+            val hay = hoster.hosterName + " " +
+                hoster.videoList.orEmpty()
+                    .joinToString(" ") { it.videoTitle }
+            return typeOfText(hay)
+        }
+        val types = hosters.map { statedType(it) }
+        if (types.filter { it.isNotEmpty() }
+                .distinct().size < 2
+        ) {
+            return hosters
+        }
+        fun rank(type: String): Int = when (pref) {
+            "dub" -> when (type) {
+                "dub" -> 0
+                "soft" -> 1
+                "hard" -> 2
+                else -> 3
+            }
+            "soft" -> when (type) {
+                "soft" -> 0
+                "hard" -> 1
+                "dub" -> 2
+                else -> 3
+            }
+            else -> when (type) {
+                "hard" -> 0
+                "soft" -> 1
+                "dub" -> 2
+                else -> 3
+            }
+        }
+        return hosters.withIndex()
+            .sortedWith(
+                compareBy({ rank(types[it.index]) })
+                    .thenBy { it.index }
+            )
+            .map { it.value }
     }
 
     /**
