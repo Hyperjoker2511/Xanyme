@@ -1789,13 +1789,13 @@ fun DetailsScreen(
                             // Poster 120x180: README measured
                             // (240x360px in the 1920x1080
                             // photo), full size, scrolls away.
-                            Column(modifier = Modifier.width(du(140f))) {
+                            Column(modifier = Modifier.width(du(120f))) {
                                 DetailsPoster(
                                     media = m,
                                     widthPx = 300,
                                     heightPx = 450,
                                     modifier = Modifier
-                                        .size(du(140f), du(210f))
+                                        .size(du(120f), du(180f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Surface2)
                                         .border(
@@ -1888,8 +1888,8 @@ fun DetailsScreen(
                                 Text(
                                     m.titleText(),
                                     color = TvColors.Text,
-                                    fontSize = su(32f),
-                                    lineHeight = su(36f),
+                                    fontSize = su(26f),
+                                    lineHeight = su(31f),
                                     fontWeight = FontWeight.ExtraBold,
                                     modifier = Modifier.fillMaxWidth().padding(top = du(8f))
                                 )
@@ -1897,7 +1897,7 @@ fun DetailsScreen(
                                     Text(
                                         romaji,
                                         color = TvColors.Text.copy(alpha = 0.78f),
-                                        fontSize = su(13f),
+                                        fontSize = su(12f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = du(2f))
@@ -1916,8 +1916,8 @@ fun DetailsScreen(
                                         story,
                                         color = TvColors.Text
                                             .copy(alpha = 0.88f),
-                                        fontSize = su(14f),
-                                        lineHeight = su(19f),
+                                        fontSize = su(11f),
+                                        lineHeight = su(15f),
                                         maxLines = 3,
                                         overflow =
                                             TextOverflow.Ellipsis,
@@ -2056,7 +2056,7 @@ fun DetailsScreen(
                             // resume-aware logic (detailsPlayLabel).
                             Row(
                                 modifier = Modifier
-                                    .height(du(34f))
+                                    .height(du(27f))
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
@@ -2095,7 +2095,7 @@ fun DetailsScreen(
                             if (trailerId != null) {
                                 Row(
                                     modifier = Modifier
-                                        .height(du(34f))
+                                        .height(du(27f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
                                         .tvBoxFocus(RoundedCornerShape(12.dp), focusedScale = 1.03f)
@@ -2128,7 +2128,7 @@ fun DetailsScreen(
                             // why in plain words.
                             Row(
                                 modifier = Modifier
-                                    .height(du(34f))
+                                    .height(du(27f))
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
@@ -2185,7 +2185,7 @@ fun DetailsScreen(
                             // setLibraryStatus).
                             Row(
                                 modifier = Modifier
-                                    .height(du(34f))
+                                    .height(du(27f))
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(12.dp), focusedScale = 1.03f)
@@ -2569,160 +2569,8 @@ fun DetailsScreen(
                                 }
                             }
                             }
-                            if (epChunks.size > 1) {
-                                item {
-                                    Column {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            OutlinedTextField(
-                                                value = jumpText,
-                                                onValueChange = { jumpText = it.filter { c -> c.isDigit() }.take(5) },
-                                                label = { Text("Go to episode") },
-                                                singleLine = true,
-                                                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                                    focusedContainerColor = TvColors.Surface,
-                                                    unfocusedContainerColor = TvColors.Surface,
-                                                    focusedBorderColor = TvColors.Text,
-                                                    unfocusedBorderColor = TvColors.Surface2,
-                                                    focusedTextColor = TvColors.Text,
-                                                    unfocusedTextColor = TvColors.Text,
-                                                    focusedLabelColor = TvColors.Text,
-                                                    unfocusedLabelColor = TvColors.Secondary,
-                                                    cursorColor = TvColors.Text
-                                                ),
-                                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                                                ),
-                                                shape = RoundedCornerShape(du(10f)),
-                                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = su(11f)),
-                                                modifier = Modifier.width(du(130f)).height(du(36f))
-                                            )
-                                            Spacer(modifier = Modifier.width(du(12f)))
-                                            TvSmallButton(
-                                                "Go",
-                                                onClick = {
-                                                    val n = jumpText.toIntOrNull()
-                                                    if (n != null) {
-                                                        val ci = epChunks.indexOfFirst { ch ->
-                                                            ch.any { it.number == n }
-                                                        }
-                                                        if (ci >= 0) {
-                                                            epRangeIdx = ci
-                                                            pendingJumpEp = n
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                            Spacer(modifier = Modifier.width(du(16f)))
-                                            OutlinedTextField(
-                                                value = epSearchText,
-                                                onValueChange = { epSearchText = it.take(60) },
-                                                label = { Text("Search episodes") },
-                                                singleLine = true,
-                                                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                                                    focusedContainerColor = TvColors.Surface,
-                                                    unfocusedContainerColor = TvColors.Surface,
-                                                    focusedBorderColor = TvColors.Text,
-                                                    unfocusedBorderColor = TvColors.Surface2,
-                                                    focusedTextColor = TvColors.Text,
-                                                    unfocusedTextColor = TvColors.Text,
-                                                    focusedLabelColor = TvColors.Text,
-                                                    unfocusedLabelColor = TvColors.Secondary,
-                                                    cursorColor = TvColors.Text
-                                                ),
-                                                shape = RoundedCornerShape(du(10f)),
-                                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = su(11f)),
-                                                modifier = Modifier.width(du(200f)).height(du(36f))
-                                            )
-                                            Spacer(modifier = Modifier.width(du(12f)))
-                                            TvSmallButton(
-                                                "Search",
-                                                onClick = {
-                                                    val q = epSearchText.trim()
-                                                    if (q.isEmpty()) {
-                                                        epSearchNote = null
-                                                    } else {
-                                                        val found =
-                                                            com.xanyme.app.data.episodeSearchMatches(q, anchoredEps)
-                                                        val first = found.firstOrNull()
-                                                        if (first == null) {
-                                                            epSearchNote = "No episode matches \"$q\""
-                                                        } else {
-                                                            val ci = epChunks.indexOfFirst { ch ->
-                                                                ch.any { it.number == first.number }
-                                                            }
-                                                            if (ci >= 0) {
-                                                                epRangeIdx = ci
-                                                                pendingJumpEp = first.number
-                                                            }
-                                                            epSearchNote = when {
-                                                                found.size == 1 ->
-                                                                    "Episode ${first.number} — tap it to watch"
-                                                                else ->
-                                                                    "${found.size} episodes match \"$q\" — showing the first, Episode ${first.number}"
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                            if (epSearchText.isNotEmpty() || epSearchNote != null) {
-                                                Spacer(modifier = Modifier.width(du(12f)))
-                                                TvSmallButton(
-                                                    "Clear",
-                                                    onClick = {
-                                                        epSearchText = ""
-                                                        epSearchNote = null
-                                                    }
-                                                )
-                                            }
-                                        }
-                                        if (epSearchNote != null) {
-                                            Text(
-                                                epSearchNote!!,
-                                                color = TvColors.Secondary,
-                                                fontSize = su(14f),
-                                                modifier = Modifier.padding(top = du(8f))
-                                            )
-                                        }
-                                    }
-                                }
-                                item {
-                                    // Horizontal row: platform bring-into-view spec,
-                                    // not the body margin spec (see above).
-                                    CompositionLocalProvider(
-                                        LocalBringIntoViewSpec provides platformBringIntoViewSpec
-                                    ) {
-                                    TvEpisodeRangeRail(
-                                        ranges = epRanges,
-                                        activeIndex = activeChunkIdx,
-                                        tickStates = if (selectMode) {
-                                            epChunks.map { ch ->
-                                                rangeTickState(
-                                                    selectableEpisodeNumbers(ch, downloadedEps),
-                                                    pickedEps
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onSelect = { ci ->
-                                            epRangeIdx = ci
-                                            if (selectMode) {
-                                                pickedEps = toggledRangeSelection(
-                                                    pickedEps,
-                                                    selectableEpisodeNumbers(epChunks[ci], downloadedEps)
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    }
-                                }
-                            }
                             itemsIndexed(
-                                activeChunk,
+                                anchoredEps,
                                 key = { _, aep ->
                                     "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.url ?: aep.sourceEpisode?.episode_number}"
                                 }
@@ -2778,51 +2626,6 @@ fun DetailsScreen(
                                     },
                                     onActions = { epActionFor = aep.number }
                                 )
-                            }
-                            if (epChunks.size > 1) {
-                                item {
-                                    // Horizontal row: platform bring-into-view spec,
-                                    // not the body margin spec (see above).
-                                    CompositionLocalProvider(
-                                        LocalBringIntoViewSpec provides platformBringIntoViewSpec
-                                    ) {
-                                    TvEpisodeRangeRail(
-                                        ranges = epRanges,
-                                        activeIndex = activeChunkIdx,
-                                        tickStates = if (selectMode) {
-                                            epChunks.map { ch ->
-                                                rangeTickState(
-                                                    selectableEpisodeNumbers(ch, downloadedEps),
-                                                    pickedEps
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onSelect = { ci ->
-                                            epRangeIdx = ci
-                                            if (selectMode) {
-                                                pickedEps = toggledRangeSelection(
-                                                    pickedEps,
-                                                    selectableEpisodeNumbers(epChunks[ci], downloadedEps)
-                                                )
-                                            }
-                                            // 1.22.18: land focus on the
-                                            // new range's first episode
-                                            // row (jump target claims
-                                            // focus + scrolls) instead
-                                            // of scrolling to item 2,
-                                            // which disposed this rail
-                                            // and yanked focus to top.
-                                            if (!selectMode && ci != activeChunkIdx) {
-                                                pendingJumpEp =
-                                                    epChunks[ci].firstOrNull()?.number
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    }
-                                }
                             }
                             item { Spacer(modifier = Modifier.height(du(20f))) }
                         }
@@ -7255,8 +7058,8 @@ internal fun TvDetailsEpRow(
             // AniList's still, else placeholder block.
             Box(
                 modifier = Modifier
-                    .width(du(118f))
-                    .height(du(66f))
+                    .width(du(104f))
+                    .height(du(58.5f))
                     .clip(RoundedCornerShape(du(6f)))
                     .background(TvColors.Surface2),
                 contentAlignment = Alignment.Center
