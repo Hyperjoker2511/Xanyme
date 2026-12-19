@@ -412,6 +412,25 @@ class MainActivity : ComponentActivity() {
                             "this version."
                     }
                 }
+                // Removed built-in whose repo copy shares
+                // our package (AniZone, 1.22.42): only
+                // OUR copy (versionCode <= 2) migrates
+                // out; the Yuzono copy stays/installs.
+                for (pkg in loader
+                    .REMOVED_BUILTIN_COPIES.keys) {
+                    if (loader.isRemovedBuiltinCopy(
+                            this@MainActivity, null, pkg
+                        )
+                    ) {
+                        migrate[pkg] =
+                            "Removed built-in source " +
+                            "uninstalled on upgrade. It " +
+                            "was removed from Xanyme in " +
+                            "this version; the repo copy " +
+                            "of the same source can be " +
+                            "installed instead."
+                    }
+                }
                 for (row in rows) {
                     val twinBuiltin =
                         loader.builtinTwinOf(row.pkg)

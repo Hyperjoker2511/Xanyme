@@ -62,7 +62,6 @@ object ExtensionLoader {
         "eu.kanade.tachiyomi.animeextension.all.animex",
         "eu.kanade.tachiyomi.animeextension.all.miruro",
         "eu.kanade.tachiyomi.animeextension.all.kickassanime",
-        "eu.kanade.tachiyomi.animeextension.all.anizone",
         "eu.kanade.tachiyomi.animeextension.all.animepahe"
     )
 
@@ -78,6 +77,33 @@ object ExtensionLoader {
     internal val REMOVED_EXTENSION_PACKAGES = setOf(
         "eu.kanade.tachiyomi.animeextension.all.desidubanime"
     )
+
+    /** Built-ins removed where the repo copy shares
+     *  OUR package (1.22.42: AniZone — duplicate of
+     *  the Yuzono source, same all.anizone package,
+     *  theirs 16.16/code 16, ours was 16.2/code 2).
+     *  A blanket package quarantine would block the
+     *  Yuzono copy the owner keeps, so only OUR copy
+     *  (versionCode at or below the value here) is
+     *  quarantined/migrated; a repo copy above it
+     *  installs and loads normally. */
+    internal val REMOVED_BUILTIN_COPIES = mapOf(
+        "eu.kanade.tachiyomi.animeextension.all.anizone" to 2
+    )
+
+    /** True when the installed APK for [pkg] is our
+     *  removed built-in copy (see above). */
+    internal fun isRemovedBuiltinCopy(
+        context: android.content.Context,
+        apkFile: java.io.File?,
+        pkg: String
+    ): Boolean {
+        val maxOurCode = REMOVED_BUILTIN_COPIES[pkg]
+            ?: return false
+        val code = apkFile?.let { apkVersionCode(context, it) }
+            ?: installedApkVersionCode(context, pkg)
+        return code in 1..maxOurCode
+    }
 
     /** True when [pkg] is one of our built-ins in a
      *  build that actually carries them. */
@@ -405,7 +431,10 @@ object ExtensionLoader {
     suspend fun obtainApk(context: Context, pkg: String, apkUrl: String): File {
         // Removed built-in (1.22.40): a stale catalogue
         // row can never reinstall it.
-        if (pkg in REMOVED_EXTENSION_PACKAGES) {
+        if (pkg in REMOVED_EXTENSION_PACKAGES ||
+            (pkg in REMOVED_BUILTIN_COPIES &&
+                apkUrl.startsWith(ASSET_APK_PREFIX))
+        ) {
             throw java.io.IOException(
                 "This source was removed from Xanyme " +
                     "and can no longer be installed."
@@ -659,7 +688,9 @@ object ExtensionLoader {
             // earlier proof build's DesiDubAnime APK in
             // private storage never loads again; the
             // upgrade migration deletes it and its row.
-            if (pkg in REMOVED_EXTENSION_PACKAGES) {
+            if (pkg in REMOVED_EXTENSION_PACKAGES ||
+                isRemovedBuiltinCopy(context, apk, pkg)
+            ) {
                 LoadedExtensions.recordLoadError(
                     pkg,
                     "Removed in this version",
