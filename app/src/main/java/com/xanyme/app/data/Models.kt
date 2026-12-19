@@ -218,6 +218,10 @@ data class VideoLink(
     // audio tracks' lang words (1.22.7, dub audio 1.22.8):
     // "hard" / "dub" / "soft" / "" (source didn't say).
     val subType: String = "",
-    val resolution: Int? = null
+    val resolution: Int? = null,
+    // Same-server quality variants (label to url), for the
+    // external player's synthetic master: VLC gets every
+    // quality, not only the one row that was playing.
+    val siblingVariants: List<Pair<String, String>> = emptyList()
 )
 

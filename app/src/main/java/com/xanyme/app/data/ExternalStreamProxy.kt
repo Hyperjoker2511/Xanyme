@@ -186,7 +186,10 @@ object ExternalStreamProxy {
             token, link.url, link.headers,
             preferredAudioLang = preferredAudioLang,
             extraAudio = link.audioUrls,
-            extraSubs = link.subtitleUrls
+            extraSubs = link.subtitleUrls,
+            siblingVariants = link.siblingVariants,
+            chosenLabel = link.resolution?.let { "${it}p" }
+                ?: link.quality
         )
         // Bounded threads (low-end box): NanoHTTPD's default
         // runner is an unbounded cached pool — a player
@@ -209,7 +212,8 @@ object ExternalStreamProxy {
                 srv.proxyUrl(
                     link.url,
                     if (link.audioUrls.isNotEmpty() ||
-                        link.subtitleUrls.size > 1
+                        link.subtitleUrls.isNotEmpty() ||
+                        link.siblingVariants.isNotEmpty()
                     ) "master.m3u8"
                     else if (playlistHint) "stream.m3u8"
                     else proxyFileName(link.url)
@@ -328,6 +332,10 @@ object ExternalStreamProxy {
             typed == androidx.media3.common.MimeTypes.APPLICATION_MPD ||
                 ext == "mpd" -> "stream.mpd"
             ext in KNOWN_EXTS -> "stream.$ext"
+            ext in setOf(
+                "vtt", "srt", "ass", "ssa", "ttml",
+                "aac", "mp3", "m4a", "opus", "flac"
+            ) -> "stream.$ext"
             else -> "stream.mp4"
         }
     }
@@ -709,6 +717,60 @@ object ExternalStreamProxy {
      * variants get the `stream.m3u8` name. Non-URI lines
      * pass through untouched.
      */
+    /** ISO code for a rendition label, when the label
+     *  names a known language or already is a code.
+     *  VLC lists/selects renditions by LANGUAGE; a
+     *  NAME-only rendition can be invisible there. */
+    internal fun languageCodeOf(label: String): String? {
+        val clean = label.substringBefore('[').trim()
+            .lowercase()
+        val bracket = Regex("\\[([a-zA-Z-]{2,8})\\]")
+            .find(label)?.groupValues?.get(1)?.lowercase()
+        if (bracket != null) return bracket
+        val map = mapOf(
+            "english" to "en", "hindi" to "hi",
+            "japanese" to "ja", "tamil" to "ta",
+            "telugu" to "te", "malayalam" to "ml",
+            "kannada" to "kn", "bengali" to "bn",
+            "spanish" to "es", "portuguese" to "pt",
+            "french" to "fr", "german" to "de",
+            "italian" to "it", "korean" to "ko",
+            "chinese" to "zh", "arabic" to "ar",
+            "russian" to "ru", "indonesian" to "id",
+            "thai" to "th", "vietnamese" to "vi",
+            "turkish" to "tr", "polish" to "pl",
+            "dutch" to "nl", "urdu" to "ur",
+            "marathi" to "mr", "punjabi" to "pa",
+            "gujarati" to "gu", "odia" to "or",
+            "assamese" to "as"
+        )
+        map.entries.firstOrNull { clean.contains(it.key) }
+            ?.let { return it.value }
+        return clean.takeIf {
+            Regex("[a-z]{2,3}(-[a-z]{2})?").matches(it)
+        }
+    }
+
+    internal fun mediaLine(
+        type: String,
+        group: String,
+        label: String,
+        isDefault: Boolean,
+        uri: String
+    ): String {
+        fun esc(v: String) = v.replace("\"", "'")
+        val lang = languageCodeOf(label)
+        return "#EXT-X-MEDIA:TYPE=$type,GROUP-ID=\"$group\"," +
+            "NAME=\"${esc(label)}\"," +
+            (lang?.let { "LANGUAGE=\"$it\"," } ?: "") +
+            (if (isDefault) {
+                "DEFAULT=YES,AUTOSELECT=YES,"
+            } else {
+                "DEFAULT=NO,AUTOSELECT=YES,"
+            }) +
+            "URI=\"$uri\""
+    }
+
     internal fun rewritePlaylist(
         text: String,
         playlistUrl: String,
@@ -888,16 +950,29 @@ object ExternalStreamProxy {
                 }
             }
         }
-        // Full-stream handoff (1.22.36): every separate
-        // audio/subtitle track becomes a rendition in the
-        // master, selectable inside VLC. Variant lines gain
-        // AUDIO/SUBTITLES group refs when missing.
+        // Full-stream handoff (1.22.36, universal
+        // 1.22.37): every separate audio/subtitle track
+        // becomes a rendition in the master, selectable
+        // inside VLC. Renditions inject into EVERY group
+        // the variants reference (injecting only into the
+        // first group left other variants pointing at a
+        // group without the tracks — VLC showed one
+        // track), carry LANGUAGE (NAME-only renditions
+        // can be invisible in VLC), and skip names the
+        // master already carries (no duplicates).
         if (out.contains("#EXT-X-STREAM-INF") &&
             (extraAudio.isNotEmpty() || extraSubs.isNotEmpty())
         ) {
-            fun esc(v: String) = v.replace("\"", "'")
-            val audioGroup = Regex("""AUDIO="([^"]+)"""").find(out)?.groupValues?.get(1) ?: "xanyme-audio"
-            val subsGroup = Regex("""SUBTITLES="([^"]+)"""").find(out)?.groupValues?.get(1) ?: "xanyme-subs-all"
+            fun groupsOf(attr: String): List<String> =
+                Regex(attr + "=\"([^\"]+)\"").findAll(out)
+                    .map { it.groupValues[1] }.distinct().toList()
+            val audioGroups = groupsOf("AUDIO")
+                .ifEmpty { listOf("xanyme-audio") }
+            val subsGroups = groupsOf("SUBTITLES")
+                .ifEmpty { listOf("xanyme-subs-all") }
+            val existingNames = Regex("NAME=\"([^\"]+)\"")
+                .findAll(out).map { it.groupValues[1].lowercase() }
+                .toSet()
             val prefIdx = extraAudio.indexOfFirst {
                 preferredAudioLang.isNotBlank() &&
                     it.first.contains(preferredAudioLang, true)
@@ -909,29 +984,59 @@ object ExternalStreamProxy {
                     proxyForTrack?.invoke(url) ?: proxyFor(url)
                 }
             val media = buildString {
-                extraAudio.forEachIndexed { i, (label, url) ->
-                    append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"$audioGroup\",")
-                    append("NAME=\"${esc(label.ifBlank { "Audio ${i + 1}" })}\",")
-                    append(if (i == prefIdx) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
-                    append("URI=\"${trackUri(url)}\"\n")
+                for (group in audioGroups) {
+                    extraAudio.forEachIndexed { i, (label, url) ->
+                        if (label.lowercase() in existingNames) {
+                            return@forEachIndexed
+                        }
+                        append(
+                            mediaLine(
+                                "AUDIO", group,
+                                label.ifBlank { "Audio ${i + 1}" },
+                                i == prefIdx, trackUri(url)
+                            )
+                        )
+                        append("\n")
+                    }
                 }
-                extraSubs.forEachIndexed { i, (label, url) ->
-                    append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"$subsGroup\",")
-                    append("NAME=\"${esc(label.ifBlank { "Subtitle ${i + 1}" })}\",")
-                    append(if (i == 0 && subtitleRenditionUrl == null) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
-                    append("URI=\"${trackUri(url)}\"\n")
+                for (group in subsGroups) {
+                    extraSubs.forEachIndexed { i, (label, url) ->
+                        if (label.lowercase() in existingNames) {
+                            return@forEachIndexed
+                        }
+                        append(
+                            mediaLine(
+                                "SUBTITLES", group,
+                                label.ifBlank { "Subtitle ${i + 1}" },
+                                i == 0 && subtitleRenditionUrl == null,
+                                trackUri(url)
+                            )
+                        )
+                        append("\n")
+                    }
                 }
             }
-            out = out.lineSequence().joinToString("\n") { line ->
-                when {
-                    line.startsWith("#EXTM3U") -> line + "\n" + media.trimEnd()
-                    line.startsWith("#EXT-X-STREAM-INF") -> {
-                        var l = line
-                        if (extraAudio.isNotEmpty() && !l.contains("AUDIO=")) l += ",AUDIO=\"$audioGroup\""
-                        if (extraSubs.isNotEmpty() && !l.contains("SUBTITLES=")) l += ",SUBTITLES=\"$subsGroup\""
-                        l
+            if (media.isNotBlank()) {
+                out = out.lineSequence().joinToString("\n") { line ->
+                    when {
+                        line.startsWith("#EXTM3U") ->
+                            line + "\n" + media.trimEnd()
+                        line.startsWith("#EXT-X-STREAM-INF") -> {
+                            var l = line
+                            if (extraAudio.isNotEmpty() &&
+                                !l.contains("AUDIO=")
+                            ) {
+                                l += ",AUDIO=\"${audioGroups.first()}\""
+                            }
+                            if (extraSubs.isNotEmpty() &&
+                                !l.contains("SUBTITLES=")
+                            ) {
+                                l += ",SUBTITLES=\"${subsGroups.first()}\""
+                            }
+                            l
+                        }
+                        else -> line
                     }
-                    else -> line
                 }
             }
         }
@@ -1064,7 +1169,9 @@ object ExternalStreamProxy {
         private val subtitleOnly: Boolean = false,
         private val preferredAudioLang: String = "",
         private val extraAudio: List<Pair<String, String>> = emptyList(),
-        private val extraSubs: List<Pair<String, String>> = emptyList()
+        private val extraSubs: List<Pair<String, String>> = emptyList(),
+        private val siblingVariants: List<Pair<String, String>> = emptyList(),
+        private val chosenLabel: String = ""
     ) : NanoHTTPD("127.0.0.1", 0) {
 
         private val originalHost: String? = hostOf(originalUrl)
@@ -1087,7 +1194,10 @@ object ExternalStreamProxy {
         fun diagnostics(): String =
             "proxyRequests=${requestCount.get()} " +
                 "lastStatus=${lastStatus.get()} " +
-                "lastKind=$lastKind"
+                "lastKind=$lastKind " +
+                "audioRenditions=${extraAudio.size} " +
+                "subtitleRenditions=${extraSubs.size} " +
+                "qualityVariants=${siblingVariants.size + 1}"
 
         // Brief playlist cache (preflight -> player): the
         // preflight fetches master/variant through this
@@ -1533,27 +1643,101 @@ object ExternalStreamProxy {
                         !textBody.contains("#EXT-X-STREAM-INF")
                     if (isMediaPlaylist &&
                         session.uri.contains("master.m3u8") &&
-                        (extraAudio.isNotEmpty() || extraSubs.isNotEmpty())
+                        (extraAudio.isNotEmpty() ||
+                            extraSubs.isNotEmpty() ||
+                            siblingVariants.isNotEmpty())
                     ) {
-                        fun esc(v: String) = v.replace("\"", "'")
+                        // Synthetic master (universal): the
+                        // chosen variant + every same-server
+                        // quality sibling as STREAM-INF rows
+                        // (VLC quality choice), every audio /
+                        // subtitle track as a LANGUAGE-tagged
+                        // rendition in groups every variant
+                        // references.
+                        fun bandwidthOf(label: String): Long {
+                            val h = Regex("(\\d{3,4})")
+                                .find(label)?.groupValues?.get(1)
+                                ?.toIntOrNull() ?: 720
+                            return when {
+                                h >= 2160 -> 16_000_000L
+                                h >= 1440 -> 10_000_000L
+                                h >= 1080 -> 6_000_000L
+                                h >= 720 -> 3_500_000L
+                                h >= 480 -> 1_800_000L
+                                h >= 360 -> 900_000L
+                                else -> 500_000L
+                            }
+                        }
+                        fun heightOf(label: String): Int? =
+                            Regex("(\\d{3,4})").find(label)
+                                ?.groupValues?.get(1)?.toIntOrNull()
+                        val prefIdx = extraAudio.indexOfFirst {
+                            preferredAudioLang.isNotBlank() &&
+                                it.first.contains(
+                                    preferredAudioLang, true
+                                )
+                        }.takeIf { it >= 0 } ?: 0
                         val synthetic = buildString {
-                            append("#EXTM3U\n#EXT-X-VERSION:3\n")
+                            append("#EXTM3U\n#EXT-X-VERSION:6\n")
                             extraAudio.forEachIndexed { i, (label, url) ->
-                                append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"xanyme-audio\",NAME=\"${esc(label.ifBlank { "Audio ${i + 1}" })}\",")
-                                append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
-                                append("URI=\"${proxyUrl(url, if (isPlaylistUrl(url)) proxyVariantFileName(url) else "track.m3u8")}\"\n")
+                                append(
+                                    mediaLine(
+                                        "AUDIO", "xanyme-audio",
+                                        label.ifBlank { "Audio ${i + 1}" },
+                                        i == prefIdx,
+                                        proxyUrl(
+                                            url,
+                                            if (isPlaylistUrl(url)) {
+                                                proxyVariantFileName(url)
+                                            } else {
+                                                "track.m3u8"
+                                            }
+                                        )
+                                    )
+                                )
+                                append("\n")
                             }
                             extraSubs.forEachIndexed { i, (label, url) ->
-                                append("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"xanyme-subs-all\",NAME=\"${esc(label.ifBlank { "Subtitle ${i + 1}" })}\",")
-                                append(if (i == 0) "DEFAULT=YES,AUTOSELECT=YES," else "DEFAULT=NO,AUTOSELECT=YES,")
-                                append("URI=\"${proxyUrl(url, if (isPlaylistUrl(url)) proxyVariantFileName(url) else "track.m3u8")}\"\n")
+                                append(
+                                    mediaLine(
+                                        "SUBTITLES", "xanyme-subs-all",
+                                        label.ifBlank { "Subtitle ${i + 1}" },
+                                        i == 0,
+                                        proxyUrl(
+                                            url,
+                                            if (isPlaylistUrl(url)) {
+                                                proxyVariantFileName(url)
+                                            } else {
+                                                "track.m3u8"
+                                            }
+                                        )
+                                    )
+                                )
+                                append("\n")
                             }
-                            append("#EXT-X-STREAM-INF:BANDWIDTH=5000000")
-                            if (extraAudio.isNotEmpty()) append(",AUDIO=\"xanyme-audio\"")
-                            if (extraSubs.isNotEmpty()) append(",SUBTITLES=\"xanyme-subs-all\"")
-                            append("\n")
-                            append(proxyUrl(target, "stream.m3u8"))
-                            append("\n")
+                            val variants = listOf(
+                                chosenLabel.ifBlank { "720p" } to target
+                            ) + siblingVariants
+                            for ((label, url) in variants) {
+                                append("#EXT-X-STREAM-INF:")
+                                append("BANDWIDTH=${bandwidthOf(label)}")
+                                heightOf(label)?.let { h ->
+                                    append(
+                                        ",RESOLUTION=" +
+                                            "${h * 16 / 9}x$h"
+                                    )
+                                }
+                                append(",NAME=\"${label.replace("\"", "'")}\"")
+                                if (extraAudio.isNotEmpty()) {
+                                    append(",AUDIO=\"xanyme-audio\"")
+                                }
+                                if (extraSubs.isNotEmpty()) {
+                                    append(",SUBTITLES=\"xanyme-subs-all\"")
+                                }
+                                append("\n")
+                                append(proxyUrl(url, "stream.m3u8"))
+                                append("\n")
+                            }
                         }
                         val bytes = synthetic.toByteArray(Charsets.UTF_8)
                         return newFixedLengthResponse(
@@ -1653,6 +1837,10 @@ object ExternalStreamProxy {
                 "m4s" -> "video/iso.segment"
                 "mkv" -> "video/x-matroska"
                 "webm" -> "video/webm"
+                "vtt" -> "text/vtt; charset=utf-8"
+                "srt" -> "application/x-subrip; charset=utf-8"
+                "ass", "ssa" -> "text/x-ssa; charset=utf-8"
+                "ttml" -> "application/ttml+xml"
                 "aac" -> "audio/aac"
                 "mp3" -> "audio/mpeg"
                 "m4a" -> "audio/mp4"

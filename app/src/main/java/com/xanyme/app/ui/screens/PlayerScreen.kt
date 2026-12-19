@@ -1727,7 +1727,14 @@ private fun List<Video>.toLinks(
             subtitleUrls = if (link.subtitleUrls.isEmpty() && !link.hardSubbed) {
                 siblings.flatMap { it.subtitleUrls }
                     .distinctBy { it.first.lowercase() + "|" + it.second }
-            } else link.subtitleUrls
+            } else link.subtitleUrls,
+            siblingVariants = siblings
+                .filter { it.url != link.url }
+                .map {
+                    (it.resolution?.let { r -> "${r}p" }
+                        ?: it.quality) to it.url
+                }
+                .distinctBy { it.second }
         )
     }
     // Global order for a show with no manual intent: the
