@@ -8660,11 +8660,8 @@ private fun PlayerCore(
         // Owner: external must let him select Hard/Soft/Dub
         // first. When this episode carries more than one
         // type, ask before any player opens.
-        if (!typeConfirmed && !localMode && videos.size > 1) {
-            val types = videos.map {
-                effectiveTypeForLink(it)
-            }.distinct()
-            if (types.size > 1) {
+        if (!typeConfirmed && !localMode && videos.isNotEmpty()) {
+            run {
                 externalFromStart = fromStart
                 externalTypeStep = 1
                 externalTypeOpen = true
@@ -11491,7 +11488,7 @@ private fun PlayerCore(
                                 onClick = {
                                     val pick = rows.first()
                                     currentIndex = pick.index
-                                    audioPick = -1
+                                    applyServerAudioIntent(pick.value, null)
                                     prepare(
                                         pick.value,
                                         exoPlayer.currentPosition
@@ -13329,7 +13326,8 @@ private fun ExternalPlayerDialog(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(32.dp)
+            modifier = Modifier.padding(48.dp)
+                .fillMaxWidth(0.8f)
         ) {
             Text(
                 title,
@@ -13342,7 +13340,9 @@ private fun ExternalPlayerDialog(
                 message,
                 color = Color(0xFFCCCCCC),
                 fontSize = 16.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier.padding(top = 8.dp, bottom = 24.dp)
+                    .fillMaxWidth()
             )
             Button(
                 onClick = onPrimary,
