@@ -6250,9 +6250,14 @@ private fun PlayerCore(
         val userDefault = com.xanyme.app.data.PlaybackSettings
             .preferredSubType(context)
         if ((userDefault == "hard" || userDefault == "soft") &&
-            manualAudioLang == null && link.subtitleUrls.isNotEmpty()
+            manualAudioLang == null
         ) {
             serverAudioIntent = "original"
+        }
+        if (userDefault == "dub" && manualAudioLang == null &&
+            link.audioUrls.isNotEmpty()
+        ) {
+            serverAudioIntent = "dub"
         }
         val memoryLang = showAudioKey
             ?.let { prefs.getString(it, null) }
@@ -6260,13 +6265,18 @@ private fun PlayerCore(
             ?.takeIf { it.isNotBlank() && it != "orig" }
         audioPick = separateAudioPickIndex(
             link.audioUrls.map { it.first },
-            listOfNotNull(
-                manualAudioLang,
-                if (manualAudioThisSession) prevDubLang else null,
-                memoryLang,
-                prefAudioLang.takeIf { it.isNotBlank() },
-                prevDubLang
-            ),
+            if ((userDefault == "hard" || userDefault == "soft") &&
+                manualAudioLang == null
+            ) {
+                listOf("orig")
+            } else {
+                listOfNotNull(
+                    manualAudioLang,
+                    if (manualAudioThisSession) prevDubLang else null,
+                    memoryLang,
+                    prefAudioLang.takeIf { it.isNotBlank() }
+                )
+            },
             serverAudioIntent
         )
         if (audioPick >= 0) mergeFallbackUsed = false
@@ -8636,8 +8646,9 @@ private fun PlayerCore(
         // Owner: external must let him select Hard/Soft/Dub
         // first. When this episode carries more than one
         // type, ask before any player opens.
-        if (!typeConfirmed && !localMode && videos.isNotEmpty()) {
-            run {
+        if (!typeConfirmed && !localMode && videos.size > 1) {
+            val types = videos.map { effectiveTypeForLink(it) }.distinct()
+            if (types.size > 1) {
                 externalFromStart = fromStart
                 externalTypeStep = 1
                 externalTypeOpen = true
@@ -8663,7 +8674,7 @@ private fun PlayerCore(
             link.audioUrls.getOrNull(audioPick) != null
         ) {
             blocked(
-                "This server's dub audio is a separate file " +
+                "This server's audio is a separate file " +
                     "another player can't be given, so it " +
                     "will play here in Xanyme."
             )
@@ -9282,7 +9293,7 @@ private fun PlayerCore(
                                     // Soft/Hard return.
                                     intentApplied = true
                                 }
-                                audioPick >= 0 -> {
+                                audioPick >= 0 && embedded.size > 1 -> {
                                     audioPick = -1
                                     serverAudioIntent = null
                                     prepare(
@@ -9294,6 +9305,11 @@ private fun PlayerCore(
                                         ),
                                         exoPlayer.playWhenReady
                                     )
+                                    intentApplied = true
+                                }
+                                audioPick >= 0 -> {
+                                    // Separate audio is the only
+                                    // audio: keep it, never silent.
                                     intentApplied = true
                                 }
                                 else -> {
@@ -9434,7 +9450,7 @@ private fun PlayerCore(
                     // ONCE as the plain video — a bad dub file (dead
                     // host, unusable URL) must never kill the whole
                     // episode (the 1.1.6 breakage).
-                    audioPick >= 0 && !mergeFallbackUsed -> {
+                    audioPick >= 0 && !mergeFallbackUsed && !containerUnsupported && error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED -> {
                         mergeFallbackUsed = true
                         val nextAudio = failedLink?.audioUrls?.indices
                             ?.firstOrNull { it != audioPick }
@@ -10181,7 +10197,8 @@ private fun PlayerCore(
                 .build()
     }
     val audioOptions = buildList {
-        if (currentLink?.audioUrls?.isNotEmpty() == true && embeddedAudioOptions.isNotEmpty()) {
+        if (currentLink?.audioUrls?.isNotEmpty() == true) {
+            if (embeddedAudioOptions.isNotEmpty()) {
             add(
                 TrackOption(
                     label = "Original audio (in the video)",
@@ -10194,6 +10211,7 @@ private fun PlayerCore(
                     key = "ext:-1:original"
                 )
             )
+            }
             addAll(externalAudioOptions)
         }
         addAll(embeddedAudioOptions)

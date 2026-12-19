@@ -11,7 +11,7 @@ object CacheCare {
             val roots = listOfNotNull(context.cacheDir, context.externalCacheDir)
             val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
             for (root in roots) {
-                val files = root.walkTopDown().filter { it.isFile }.toList()
+                val files = root.walkTopDown().onEnter { it.name !in setOf("playback-cache", "image_cache", "http_cache", "dns_cache") }.filter { it.isFile }.toList()
                 files.filter { it.lastModified() in 1 until cutoff }
                     .forEach { runCatching { it.delete() } }
                 var total = files.filter { it.exists() }.sumOf { it.length() }
