@@ -779,14 +779,15 @@ object ExternalStreamProxy {
             (if (isDefault) {
                 "DEFAULT=YES,AUTOSELECT=YES,"
             } else if (type == "SUBTITLES") {
-                // Non-default subtitles stay AUTOSELECT
+                // Non-default renditions stay AUTOSELECT
                 // so VLC lists them and can select by
                 // language; DEFAULT alone names the
                 // chosen one (owner: subs selectable
-                // but never playing).
+                // but never playing; reviewer P0
+                // 1.22.40: AUTOSELECT=NO hid the rest).
                 "DEFAULT=NO,AUTOSELECT=YES,FORCED=NO,"
             } else {
-                "DEFAULT=NO,AUTOSELECT=NO,"
+                "DEFAULT=NO,AUTOSELECT=YES,"
             }) +
             "URI=\"$uri\""
     }
@@ -924,9 +925,120 @@ object ExternalStreamProxy {
         proxyFor: (String) -> String
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
+        fun attrOf(line: String, name: String): String? =
+            Regex(name + "=\"([^\"]*)\"")
+                .find(line)?.groupValues?.get(1)
+        fun normName(value: String?): String =
+            value?.lowercase()?.substringBefore("[")
+                ?.trim().orEmpty()
+        fun labelMatches(label: String, preferred: String): Boolean {
+            val pref = preferred.trim()
+            if (pref.isBlank() || label.isBlank()) return false
+            val bare = label.substringBefore('[').trim()
+            val labelCode = languageCodeOf(label)
+            return label.equals(pref, true) ||
+                label.contains(pref, true) ||
+                (bare.isNotBlank() && pref.contains(bare, true)) ||
+                (labelCode != null &&
+                    labelCode == languageCodeOf(pref))
+        }
+        fun lineMatches(line: String, preferred: String): Boolean {
+            val pref = preferred.trim()
+            if (pref.isBlank()) return false
+            val name = attrOf(line, "NAME").orEmpty()
+            val lang = attrOf(line, "LANGUAGE").orEmpty()
+            return labelMatches(name, pref) ||
+                lang.equals(pref, true) ||
+                (lang.isNotBlank() &&
+                    lang.lowercase() == languageCodeOf(pref))
+        }
+        // Exactly one DEFAULT per type, and it is the
+        // CHOSEN language (reviewer P0, 1.22.40): the old
+        // merge demoted the injected chosen subtitle to
+        // DEFAULT=NO,AUTOSELECT=NO, the embedded-only road
+        // promoted the FIRST subtitle whatever language
+        // was chosen, and one shared existing-names set
+        // let an audio "Hindi" suppress a subtitle
+        // "Hindi". Every non-default rendition stays
+        // AUTOSELECT=YES so VLC still lists it and can
+        // select it by language; DEFAULT alone names the
+        // chosen one.
+        fun withDefault(line: String, isDefault: Boolean): String {
+            var out = line.replace(
+                Regex("""DEFAULT=(YES|NO)"""),
+                if (isDefault) "DEFAULT=YES" else "DEFAULT=NO"
+            ).replace(
+                Regex("""AUTOSELECT=(YES|NO)"""),
+                "AUTOSELECT=YES"
+            )
+            if (!out.contains("DEFAULT=")) {
+                out += if (isDefault) ",DEFAULT=YES"
+                else ",DEFAULT=NO"
+            }
+            if (!out.contains("AUTOSELECT=")) {
+                out += ",AUTOSELECT=YES"
+            }
+            return out
+        }
+        val extraAudioDedup = extraAudio.distinctBy {
+            normName(it.first)
+        }
+        val extraSubsDedup = extraSubs.distinctBy {
+            normName(it.first)
+        }
+        val prefExtraAudioIdx = extraAudioDedup.indexOfFirst {
+            labelMatches(it.first, preferredAudioLang)
+        }
+        val chosenExtraSubIdx = extraSubsDedup.indexOfFirst {
+            labelMatches(it.first, preferredSubLang)
+        }
+        // The chosen subtitle file is injected below only
+        // into a master that does not already carry our
+        // group; only then do embedded subtitles all
+        // demote for it.
+        val willInjectChosenSub = subtitleRenditionUrl != null &&
+            text.contains("#EXT-X-STREAM-INF") &&
+            !text.contains("xanyme-subs")
+        // Extra tracks only inject into a master; on a
+        // media playlist they never land, so embedded
+        // renditions keep their own default there.
+        val isMaster = text.contains("#EXT-X-STREAM-INF")
+        val extraAudioWillDefault = isMaster &&
+            prefExtraAudioIdx >= 0
+        val extraSubWillDefault = isMaster &&
+            !willInjectChosenSub &&
+            extraSubsDedup.isNotEmpty() &&
+            (chosenExtraSubIdx >= 0 ||
+                preferredSubLang.isBlank())
+        val rawLines = text.lineSequence().toList()
+        fun embeddedTarget(
+            type: String,
+            preferred: String,
+            defaultElsewhere: Boolean
+        ): Int {
+            if (defaultElsewhere) return -1
+            val idxs = rawLines.indices.filter { i ->
+                val line = rawLines[i].trimEnd('\r')
+                line.startsWith("#EXT-X-MEDIA") &&
+                    line.contains("TYPE=$type")
+            }
+            if (idxs.isEmpty()) return -1
+            return idxs.firstOrNull {
+                lineMatches(rawLines[it], preferred)
+            } ?: idxs.firstOrNull {
+                rawLines[it].contains("DEFAULT=YES")
+            } ?: idxs.first()
+        }
+        val embeddedAudioTarget = embeddedTarget(
+            "AUDIO", preferredAudioLang, extraAudioWillDefault
+        )
+        val embeddedSubTarget = embeddedTarget(
+            "SUBTITLES", preferredSubLang,
+            willInjectChosenSub || extraSubWillDefault
+        )
         var nextLineIsVariant = false
-        var subtitleRenditionSeen = false
-        val rewritten = text.lineSequence().joinToString("\n") { raw ->
+        val rewritten = rawLines.withIndex()
+            .joinToString("\n") { (index, raw) ->
             val line = raw.trimEnd('\r')
             when {
                 line.isBlank() -> line
@@ -934,98 +1046,28 @@ object ExternalStreamProxy {
                     if (line.startsWith("#EXT-X-STREAM-INF")) {
                         nextLineIsVariant = true
                     }
-                    // Embedded subtitle rendition (the dub /
-                    // soft road where subs live in the master
-                    // playlist, not a side file): VLC leaves a
-                    // DEFAULT=NO rendition unselected, so the
-                    // episode plays with no text at all. The
-                    // FIRST subtitle rendition is made the
-                    // default+autoselect one; an external
-                    // chosen subtitle slave still wins in VLC
-                    // when one rides the intent.
-                    val mediaLine = if (
+                    // Embedded renditions: the chosen
+                    // language (pre-scanned above, never
+                    // simply the first line) is the one
+                    // DEFAULT; the rest demote but stay
+                    // AUTOSELECT. When a separate chosen
+                    // track will be injected instead, all
+                    // embedded lines demote here and the
+                    // merge below re-promotes the embedded
+                    // twin if that injection is deduped
+                    // away against it.
+                    val mediaLine = when {
                         line.startsWith("#EXT-X-MEDIA") &&
-                        line.contains("TYPE=AUDIO") &&
-                        preferredAudioLang.isNotBlank()
-                    ) {
-                        // Dub pick (1.22.34): promote the
-                        // chosen audio language to DEFAULT,
-                        // demote the rest — VLC otherwise
-                        // plays the original-audio default
-                        // on a dub handoff.
-                        val wanted = preferredAudioLang
-                            .trim().lowercase()
-                        val name = Regex(
-                            """NAME="([^"]+)""""
-                        ).find(line)?.groupValues?.get(1)
-                            ?.lowercase().orEmpty()
-                        val lang = Regex(
-                            """LANGUAGE="([^"]+)""""
-                        ).find(line)?.groupValues?.get(1)
-                            ?.lowercase().orEmpty()
-                        val match = name == wanted ||
-                            lang == wanted ||
-                            name.contains(wanted) ||
-                            wanted.contains(name) &&
-                            name.isNotBlank()
-                        var out = line.replace(
-                            Regex("""DEFAULT=(YES|NO)"""),
-                            if (match) "DEFAULT=YES"
-                            else "DEFAULT=NO"
-                        ).replace(
-                            Regex("""AUTOSELECT=(YES|NO)"""),
-                            if (match) "AUTOSELECT=YES"
-                            else "AUTOSELECT=NO"
-                        )
-                        if (!out.contains("DEFAULT=")) {
-                            out += if (match) ",DEFAULT=YES"
-                            else ",DEFAULT=NO"
-                        }
-                        if (!out.contains("AUTOSELECT=")) {
-                            out += if (match) ",AUTOSELECT=YES"
-                            else ",AUTOSELECT=NO"
-                        }
-                        out
-                    } else if (
-                        line.startsWith("#EXT-X-MEDIA") &&
-                        line.contains("TYPE=SUBTITLES") &&
-                        subtitleRenditionUrl != null
-                    ) {
-                        // Chosen subtitle rendition (injected
-                        // below) is the DEFAULT; embedded
-                        // renditions demote so VLC does not
-                        // pick a different language.
-                        line.replace(
-                            Regex("""DEFAULT=(YES|NO)"""),
-                            "DEFAULT=NO"
-                        )
-                    } else if (
-                        line.startsWith("#EXT-X-MEDIA") &&
-                        line.contains("TYPE=SUBTITLES") &&
-                        !subtitleRenditionSeen
-                    ) {
-                        subtitleRenditionSeen = true
-                        line
-                            .replace(
-                                Regex("""DEFAULT=(YES|NO)"""),
-                                "DEFAULT=YES"
+                            line.contains("TYPE=AUDIO") ->
+                            withDefault(
+                                line, index == embeddedAudioTarget
                             )
-                            .replace(
-                                Regex("""AUTOSELECT=(YES|NO)"""),
-                                "AUTOSELECT=YES"
+                        line.startsWith("#EXT-X-MEDIA") &&
+                            line.contains("TYPE=SUBTITLES") ->
+                            withDefault(
+                                line, index == embeddedSubTarget
                             )
-                            .let {
-                                var out = it
-                                if (!out.contains("DEFAULT=")) {
-                                    out += ",DEFAULT=YES"
-                                }
-                                if (!out.contains("AUTOSELECT=")) {
-                                    out += ",AUTOSELECT=YES"
-                                }
-                                out
-                            }
-                    } else {
-                        line
+                        else -> line
                     }
                     val rendition = line.startsWith("#EXT-X-MEDIA") ||
                         line.startsWith("#EXT-X-I-FRAME-STREAM-INF")
@@ -1100,45 +1142,83 @@ object ExternalStreamProxy {
         // Full-stream handoff (1.22.36, universal
         // 1.22.37): every separate audio/subtitle track
         // becomes a rendition in the master, selectable
-        // inside VLC. Renditions inject into EVERY group
-        // the variants reference (injecting only into the
-        // first group left other variants pointing at a
-        // group without the tracks — VLC showed one
-        // track), carry LANGUAGE (NAME-only renditions
-        // can be invisible in VLC), and skip names the
-        // master already carries (no duplicates).
+        // inside VLC. Renditions carry LANGUAGE
+        // (NAME-only renditions can be invisible in VLC)
+        // and skip names the master already carries FOR
+        // THAT TYPE (no duplicates, and an audio name
+        // never suppresses a subtitle name). One group
+        // per type only (1.22.39 dedupe: injecting into
+        // every group multiplied VLC's track list);
+        // variant attrs and existing renditions of that
+        // type merge into it, so second-group tracks
+        // stay reachable.
         if (out.contains("#EXT-X-STREAM-INF") &&
-            (extraAudio.isNotEmpty() || extraSubs.isNotEmpty())
+            (extraAudioDedup.isNotEmpty() ||
+                extraSubsDedup.isNotEmpty())
         ) {
             fun groupsOf(attr: String): List<String> =
                 Regex(attr + "=\"([^\"]+)\"").findAll(out)
                     .map { it.groupValues[1] }.distinct().toList()
-            // 1.22.39 dedupe: injecting into EVERY group
-            // multiplied VLC's track list (Hindi/Tamil/...
-            // repeated per group, owner video). One group
-            // only; variant attrs rewritten to it below.
-            // Tracks deduped one per language label.
-            val audioGroups = listOf(
+            val audioGroup =
                 groupsOf("AUDIO").firstOrNull() ?: "xanyme-audio"
-            )
-            val subsGroups = listOf(
-                groupsOf("SUBTITLES").firstOrNull() ?: "xanyme-subs-all"
-            )
-            val extraAudioDedup = extraAudio.distinctBy {
-                it.first.lowercase().substringBefore("[").trim()
+            val subsGroup = groupsOf("SUBTITLES").firstOrNull()
+                ?: "xanyme-subs-all"
+            val outLines = out.lineSequence().toList()
+            fun existingNames(type: String): Set<String> =
+                outLines.filter {
+                    it.startsWith("#EXT-X-MEDIA") &&
+                        it.contains("TYPE=$type")
+                }.map { normName(attrOf(it, "NAME")) }
+                    .filter { it.isNotBlank() }.toSet()
+            val existingAudioNames = existingNames("AUDIO")
+            val existingSubNames = existingNames("SUBTITLES")
+            val injectedAudio = extraAudioDedup.filter {
+                normName(it.first) !in existingAudioNames
             }
-            val extraSubsDedup = extraSubs.distinctBy {
-                it.first.lowercase().substringBefore("[").trim()
+            val injectedSubs = extraSubsDedup.filter {
+                normName(it.first) !in existingSubNames
             }
-            val existingNames = Regex("NAME=\"([^\"]+)\"")
-                .findAll(out).map {
-                    it.groupValues[1].lowercase()
-                        .substringBefore("[").trim()
-                }.toSet()
-            val prefIdx = extraAudioDedup.indexOfFirst {
-                preferredAudioLang.isNotBlank() &&
-                    it.first.contains(preferredAudioLang, true)
-            }.takeIf { it >= 0 } ?: -1
+            fun embeddedCount(type: String): Int =
+                outLines.count {
+                    it.startsWith("#EXT-X-MEDIA") &&
+                        it.contains("TYPE=$type") &&
+                        !(type == "SUBTITLES" &&
+                            subtitleRenditionUrl != null &&
+                            attrOf(it, "URI") ==
+                            subtitleRenditionUrl)
+                }
+            // The injected DEFAULT, decided on what will
+            // ACTUALLY be injected: a chosen track deduped
+            // away against its embedded twin leaves the
+            // twin to be promoted below, never zero
+            // defaults and never two.
+            var audioInjectedDefault = injectedAudio
+                .indexOfFirst {
+                    labelMatches(it.first, preferredAudioLang)
+                }
+            if (audioInjectedDefault < 0 &&
+                injectedAudio.isNotEmpty() &&
+                embeddedCount("AUDIO") == 0
+            ) {
+                audioInjectedDefault = 0
+            }
+            var subInjectedDefault = if (
+                subtitleRenditionUrl != null
+            ) {
+                -1
+            } else {
+                injectedSubs.indexOfFirst {
+                    labelMatches(it.first, preferredSubLang)
+                }
+            }
+            if (subInjectedDefault < 0 &&
+                subtitleRenditionUrl == null &&
+                injectedSubs.isNotEmpty() &&
+                (preferredSubLang.isBlank() ||
+                    embeddedCount("SUBTITLES") == 0)
+            ) {
+                subInjectedDefault = 0
+            }
             fun trackUri(url: String): String =
                 if (isPlaylistUrl(url)) {
                     proxyForVariant?.invoke(url) ?: proxyFor(url)
@@ -1157,137 +1237,157 @@ object ExternalStreamProxy {
                         ?: proxyForTrack?.invoke(url)
                         ?: proxyFor(url)
                 }
-            val chosenSubIdx = extraSubsDedup
-                .indexOfFirst { (label, _) ->
-                    preferredSubLang.isNotBlank() &&
-                        (label.contains(
-                            preferredSubLang, true
-                        ) || preferredSubLang.contains(
-                            label.substringBefore('[').trim(),
-                            true
-                        ) || languageCodeOf(label) ==
-                            languageCodeOf(preferredSubLang))
-                }
             val media = buildString {
-                for (group in audioGroups) {
-                    extraAudioDedup.forEachIndexed { i, (label, url) ->
-                        if (label.lowercase().substringBefore("[").trim() in existingNames) {
-                            return@forEachIndexed
-                        }
-                        append(
-                            mediaLine(
-                                "AUDIO", group,
-                                label.ifBlank { "Audio ${i + 1}" },
-                                i == prefIdx, trackUri(url)
-                            )
+                injectedAudio.forEachIndexed { i, (label, url) ->
+                    append(
+                        mediaLine(
+                            "AUDIO", audioGroup,
+                            label.ifBlank { "Audio ${i + 1}" },
+                            i == audioInjectedDefault,
+                            trackUri(url)
                         )
-                        append("\n")
-                    }
+                    )
+                    append("\n")
                 }
-                for (group in subsGroups) {
-                    extraSubsDedup.forEachIndexed { i, (label, url) ->
-                        if (label.lowercase().substringBefore("[").trim() in existingNames) {
-                            return@forEachIndexed
-                        }
-                        append(
-                            mediaLine(
-                                "SUBTITLES", group,
-                                label.ifBlank { "Subtitle ${i + 1}" },
-                                (if (chosenSubIdx >= 0) {
-                                    i == chosenSubIdx
-                                } else {
-                                    i == 0 &&
-                                        preferredSubLang.isBlank()
-                                }) &&
-                                    subtitleRenditionUrl == null,
-                                subTrackUri(url)
-                            )
+                injectedSubs.forEachIndexed { i, (label, url) ->
+                    append(
+                        mediaLine(
+                            "SUBTITLES", subsGroup,
+                            label.ifBlank { "Subtitle ${i + 1}" },
+                            i == subInjectedDefault,
+                            subTrackUri(url)
                         )
-                        append("\n")
-                    }
+                    )
+                    append("\n")
                 }
             }
-            if (media.isNotBlank()) {
-                // Merge every existing rendition into the
-                // chosen group (reviewer P0: second-group
-                // tracks must stay reachable), dedupe
-                // identical TYPE+NAME lines, exactly one
-                // DEFAULT per type.
-                val seenMedia = mutableSetOf<String>()
-                var audioDefaultSeen = prefIdx >= 0
-                var subsDefaultSeen = subtitleRenditionUrl != null ||
-                    extraSubsDedup.isNotEmpty()
-                out = out.lineSequence().mapNotNull { raw ->
-                    var line = raw
-                    if (line.startsWith("#EXT-X-MEDIA")) {
-                        val isAudio = line.contains("TYPE=AUDIO")
-                        val isSubs = line.contains("TYPE=SUBTITLES")
-                        if (isAudio || isSubs) {
-                            val group = if (isAudio) {
-                                audioGroups.first()
-                            } else {
-                                subsGroups.first()
-                            }
+            // Which EXISTING line carries the DEFAULT when
+            // no injected line does: the injected chosen
+            // subtitle itself, else the preferred-language
+            // embedded twin, else the master's own default,
+            // else the first rendition. First occurrence
+            // per name only — duplicates drop below.
+            fun existingTarget(
+                type: String,
+                preferred: String,
+                injectedDefault: Int
+            ): Int {
+                if (type == "SUBTITLES" &&
+                    subtitleRenditionUrl != null
+                ) {
+                    val chosen = outLines.indexOfFirst {
+                        it.startsWith("#EXT-X-MEDIA") &&
+                            it.contains("TYPE=SUBTITLES") &&
+                            attrOf(it, "URI") ==
+                            subtitleRenditionUrl
+                    }
+                    if (chosen >= 0) return chosen
+                }
+                if (injectedDefault >= 0) return -1
+                val seen = mutableSetOf<String>()
+                val idxs = outLines.indices.filter { i ->
+                    val line = outLines[i]
+                    if (!line.startsWith("#EXT-X-MEDIA") ||
+                        !line.contains("TYPE=$type")
+                    ) {
+                        false
+                    } else {
+                        val name = normName(attrOf(line, "NAME"))
+                        name.isBlank() || seen.add(name)
+                    }
+                }
+                if (idxs.isEmpty()) return -1
+                return idxs.firstOrNull {
+                    lineMatches(outLines[it], preferred)
+                } ?: idxs.firstOrNull {
+                    outLines[it].contains("DEFAULT=YES")
+                } ?: idxs.first()
+            }
+            val audioExistingTarget = existingTarget(
+                "AUDIO", preferredAudioLang, audioInjectedDefault
+            )
+            val subExistingTarget = existingTarget(
+                "SUBTITLES", preferredSubLang, subInjectedDefault
+            )
+            // Merge every existing rendition of a type
+            // that gained tracks into the chosen group,
+            // dedupe identical TYPE+NAME lines, exactly
+            // one DEFAULT per type, AUTOSELECT=YES on
+            // every rendition. This pass runs even when
+            // every extra track deduped away (media
+            // blank): the embedded twin still needs its
+            // promotion.
+            val seenMedia = mutableSetOf<String>()
+            out = outLines.withIndex().mapNotNull { (index, raw) ->
+                var line = raw
+                if (line.startsWith("#EXT-X-MEDIA")) {
+                    val isAudio = line.contains("TYPE=AUDIO")
+                    val isSubs = line.contains("TYPE=SUBTITLES")
+                    if (isAudio || isSubs) {
+                        val name = normName(attrOf(line, "NAME"))
+                        val key = (if (isAudio) "A:" else "S:") + name
+                        if (name.isNotBlank() &&
+                            !seenMedia.add(key)
+                        ) {
+                            return@mapNotNull null
+                        }
+                        if (isAudio &&
+                            extraAudioDedup.isNotEmpty()
+                        ) {
                             line = line.replace(
                                 Regex("GROUP-ID=\"[^\"]+\""),
-                                "GROUP-ID=\"$group\""
+                                "GROUP-ID=\"$audioGroup\""
                             )
-                            val name = Regex("NAME=\"([^\"]+)\"")
-                                .find(line)?.groupValues?.get(1)
-                                ?.lowercase()?.substringBefore("[")
-                                ?.trim().orEmpty()
-                            val key = (if (isAudio) "A:" else "S:") + name
-                            if (name.isNotBlank() && !seenMedia.add(key)) {
-                                return@mapNotNull null
-                            }
-                            val defaultSeen = if (isAudio) {
-                                audioDefaultSeen
+                        }
+                        if (isSubs &&
+                            extraSubsDedup.isNotEmpty()
+                        ) {
+                            line = line.replace(
+                                Regex("GROUP-ID=\"[^\"]+\""),
+                                "GROUP-ID=\"$subsGroup\""
+                            )
+                        }
+                        line = withDefault(
+                            line,
+                            index == if (isAudio) {
+                                audioExistingTarget
                             } else {
-                                subsDefaultSeen
+                                subExistingTarget
                             }
-                            if (defaultSeen) {
-                                line = line.replace(
-                                    "DEFAULT=YES", "DEFAULT=NO"
-                                ).replace(
-                                    "AUTOSELECT=YES", "AUTOSELECT=NO"
+                        )
+                    }
+                }
+                line
+            }.joinToString("\n") { line ->
+                when {
+                    line.startsWith("#EXTM3U") &&
+                        media.isNotBlank() ->
+                        line + "\n" + media.trimEnd()
+                    line.startsWith("#EXT-X-STREAM-INF") -> {
+                        var l = line
+                        if (extraAudioDedup.isNotEmpty()) {
+                            l = if (l.contains("AUDIO=")) {
+                                l.replace(
+                                    Regex("AUDIO=\"[^\"]+\""),
+                                    "AUDIO=\"$audioGroup\""
                                 )
-                            } else if (line.contains("DEFAULT=YES")) {
-                                if (isAudio) audioDefaultSeen = true
-                                else subsDefaultSeen = true
+                            } else {
+                                l + ",AUDIO=\"$audioGroup\""
                             }
                         }
-                    }
-                    line
-                }.joinToString("\n") { line ->
-                    when {
-                        line.startsWith("#EXTM3U") ->
-                            line + "\n" + media.trimEnd()
-                        line.startsWith("#EXT-X-STREAM-INF") -> {
-                            var l = line
-                            if (extraAudioDedup.isNotEmpty()) {
-                                l = if (l.contains("AUDIO=")) {
-                                    l.replace(
-                                        Regex("AUDIO=\"[^\"]+\""),
-                                        "AUDIO=\"${audioGroups.first()}\""
-                                    )
-                                } else {
-                                    l + ",AUDIO=\"${audioGroups.first()}\""
-                                }
+                        if (extraSubsDedup.isNotEmpty()) {
+                            l = if (l.contains("SUBTITLES=")) {
+                                l.replace(
+                                    Regex("SUBTITLES=\"[^\"]+\""),
+                                    "SUBTITLES=\"$subsGroup\""
+                                )
+                            } else {
+                                l + ",SUBTITLES=\"$subsGroup\""
                             }
-                            if (extraSubsDedup.isNotEmpty()) {
-                                l = if (l.contains("SUBTITLES=")) {
-                                    l.replace(
-                                        Regex("SUBTITLES=\"[^\"]+\""),
-                                        "SUBTITLES=\"${subsGroups.first()}\""
-                                    )
-                                } else {
-                                    l + ",SUBTITLES=\"${subsGroups.first()}\""
-                                }
-                            }
-                            l
                         }
-                        else -> line
+                        l
                     }
+                    else -> line
                 }
             }
         }

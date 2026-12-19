@@ -120,7 +120,11 @@ data class RepoSource(
     val baseUrl: String = ""
 )
 
-// Highlight list for the Sources screen. Every entry here is an
+// Highlight list for the Sources screen (a removed
+// built-in left this list in 1.22.40: no shortlist
+// promotion in Manage for it; its repo row lists
+// normally like any other source).
+// Every entry here is an
 // EXTENSION from one of the repos below. Sources only ever arrive
 // by installing an extension through the in-app installer — the
 // built-in repo's extensions included: they ship as bundled APK
@@ -129,7 +133,6 @@ data class RepoSource(
 val V1_SHORTLIST = listOf(
     SourceInfo("animesuge", "AnimeSuge", "en", "16.12", REPO_YUZONO, implemented = false),
     SourceInfo("animeheaven", "AnimeHeaven", "en", "16.12", REPO_YUZONO, implemented = false),
-    SourceInfo("desidubanime", "DesiDubAnime", "hi", "14.25", REPO_SALMAN, implemented = false),
     SourceInfo("subdubanime", "SubDubAnime", "hi", "14.25", REPO_SALMAN, implemented = false),
     SourceInfo("toonhub4u", "Toonhub4u", "hi", "14.25", REPO_SALMAN, implemented = false),
     SourceInfo("watchanimeworld", "WatchAnimeWorld", "hi", "14.25", REPO_SALMAN, implemented = false)
@@ -301,9 +304,25 @@ object RepoIndex {
                 }
             }
         }
+        val builtins = context?.let { builtinRows(it) }
+            ?: emptyList()
+        // Repo-twin suppression (reviewer P0, 1.22.40):
+        // a network row carrying a built-in source's id
+        // (Yuzono KickAssAnime beside ours) is the same
+        // source — it never lists as a second installable
+        // card while the built-in is in the bundle. The
+        // Manage dedupe + install guard cover a stale
+        // cached catalogue; a public build has no
+        // built-ins and suppresses nothing.
+        val builtinIds = builtins.map { it.id }
+            .filter { it.isNotBlank() }.toSet()
+        val network = if (builtinIds.isEmpty()) {
+            out
+        } else {
+            out.filter { it.id !in builtinIds }
+        }
         return FetchOutcome(
-            rows = mergeCatalogueRows(out) +
-                (context?.let { builtinRows(it) } ?: emptyList()),
+            rows = mergeCatalogueRows(network) + builtins,
             complete = answered == repos.size,
             answeredRepos = answered,
             totalRepos = repos.size

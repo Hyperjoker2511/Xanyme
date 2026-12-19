@@ -145,10 +145,18 @@ class Proof12237ContractTest {
         ) { it }
         assertTrue(out.contains("LANGUAGE=\"hi\""))
         assertTrue(out.contains("LANGUAGE=\"en\""))
-        // Injected into every referenced group.
+        // ONE group per type (1.22.39 dedupe, current
+        // behaviour): injecting into every referenced
+        // group multiplied VLC's track list. Existing
+        // renditions and variant attrs merge into the
+        // first group instead.
         assertTrue(out.contains("GROUP-ID=\"g1\""))
-        assertTrue(out.contains("GROUP-ID=\"g2\""))
-        assertTrue(out.contains("GROUP-ID=\"s2\""))
+        assertFalse(out.contains("GROUP-ID=\"g2\""))
+        assertFalse(out.contains("GROUP-ID=\"s2\""))
+        assertFalse(out.contains("AUDIO=\"g2\""))
+        assertFalse(out.contains("SUBTITLES=\"s2\""))
+        assertTrue(out.contains("AUDIO=\"g1\""))
+        assertTrue(out.contains("SUBTITLES=\"s1\""))
         // Existing Japanese not duplicated.
         assertEquals(
             1, Regex("NAME=\"Japanese\"").findAll(out).count()

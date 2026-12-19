@@ -30,13 +30,19 @@ class Proof12234ContractTest {
                 "http://127.0.0.1:9/s/t/subtitle.m3u8"
         ) { it }
         // Injected into the group variants already name,
-        // never an unreferenced xanyme-subs group.
-        assertTrue(out.contains("GROUP-ID=\"subs\",NAME=\"Xanyme Subtitles\""))
+        // never an unreferenced xanyme-subs group. The
+        // chosen rendition carries the chosen language
+        // name (1.22.40; blank preference = "Subtitles"),
+        // never the old "Xanyme Subtitles" label.
+        assertTrue(out.contains("GROUP-ID=\"subs\",NAME=\"Subtitles\""))
         assertFalse(out.contains("xanyme-subs"))
-        // Chosen is DEFAULT; embedded demoted.
+        assertFalse(out.contains("Xanyme Subtitles"))
+        // Chosen is DEFAULT; embedded demoted but stays
+        // AUTOSELECT so VLC still lists it.
         assertTrue(
-            out.contains("NAME=\"Xanyme Subtitles\",DEFAULT=YES")
+            out.contains("NAME=\"Subtitles\",DEFAULT=YES,AUTOSELECT=YES")
         )
+        assertFalse(out.contains("AUTOSELECT=NO"))
         assertTrue(out.contains("NAME=\"English\",LANGUAGE=\"en\",DEFAULT=NO"))
     }
 

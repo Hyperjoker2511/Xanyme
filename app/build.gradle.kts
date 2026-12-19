@@ -98,8 +98,8 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 93
-        versionName = "1.22.39"
+        versionCode = 94
+        versionName = "1.22.40"
         // ARM only (owner's ruling 2026-12-15: "Remove x86"):
         // arm64-v8a for phones, armeabi-v7a for the Jio box.
         // x86/x86_64 removed before the 1.18.0 build.

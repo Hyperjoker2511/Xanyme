@@ -686,8 +686,8 @@ private fun SourcesScreenBody(
 
     // Heal stranded extensions (next-patch fix, 1.4.0 box
     // proof): an extension installed while the record was
-    // only written for a passing check (DesiDubAnime,
-    // AnimeWorld India) lives in the registry and on disk
+    // only written for a passing check lives in the
+    // registry and on disk
     // with NO database row — and this screen's installed
     // list renders rows, so it was invisible and
     // undeletable here. Rebuild the missing record from
@@ -858,6 +858,18 @@ private fun SourcesScreenBody(
         val repo = repoByPkg[pkg] ?: return
         val rows = installed.filter { it.pkg == pkg }
         if (rows.isEmpty()) return
+        // Repo twin beside our built-in (reviewer P0,
+        // 1.22.40): never update the twin back to life;
+        // the built-in owns this source.
+        val twinBuiltin = ExtensionLoader.builtinTwinOf(pkg)
+        if (twinBuiltin != null &&
+            installed.any { it.pkg == twinBuiltin }
+        ) {
+            updateErrors = updateErrors + (pkg to
+                "Replaced by the built-in version — " +
+                "this repo copy no longer updates.")
+            return
+        }
         run {
             updatingPkgs = updatingPkgs + pkg
             updateErrors = updateErrors - pkg
@@ -875,7 +887,11 @@ private fun SourcesScreenBody(
                     updateErrors = updateErrors + (pkg to
                         "Couldn't load the updated extension — no working source inside it.")
                 } else {
-                    val oldSources = rows.mapNotNull { LoadedExtensions.byName(it.name) }
+                    // Ownership by package, never by name:
+                    // a same-named twin's source is not
+                    // this package's to unregister.
+                    val oldSources =
+                        LoadedExtensions.sourcesOfPkg(pkg)
                     LoadedExtensions.unregister(oldSources)
                     LoadedExtensions.register(loaded, pkg)
                     for (row in rows) {
@@ -2261,6 +2277,49 @@ private fun SourcesScreenBody(
                         )
                         val doInstall: () -> Unit = {
                             scope.launch {
+                                // Repo-twin suppression
+                                // (reviewer P0, 1.22.40): a
+                                // stale catalogue card for
+                                // the repo twin of a
+                                // built-in source (same id,
+                                // or same name+language)
+                                // never installs beside
+                                // ours. ExtensionLoader
+                                // .obtainApk guards the
+                                // installed-built-in case
+                                // again at the choke point.
+                                val builtinTwin = if (
+                                    isOurSourceRepo(src.repoUrl)
+                                ) {
+                                    null
+                                } else {
+                                    available.firstOrNull {
+                                        isOurSourceRepo(
+                                            it.repoUrl
+                                        ) && (it.id == src.id ||
+                                            (it.name.equals(
+                                                src.name, true
+                                            ) && it.language
+                                                .equals(
+                                                    src.language,
+                                                    true
+                                                )))
+                                    }
+                                }
+                                if (builtinTwin != null) {
+                                    installErrors =
+                                        installErrors +
+                                        (src.id to
+                                            "The built-in " +
+                                            "version of " +
+                                            "${src.name} is " +
+                                            "already " +
+                                            "included, so " +
+                                            "the repo copy " +
+                                            "is not " +
+                                            "installed.")
+                                    return@launch
+                                }
                                 installingIds = installingIds + src.id
                                 installErrors = installErrors - src.id
                                 try {

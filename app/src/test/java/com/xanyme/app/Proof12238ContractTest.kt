@@ -69,11 +69,14 @@ class Proof12238ContractTest {
         )
     }
 
-    @Test fun nonDefaultRenditionNotAutoselect() {
+    @Test fun nonDefaultRenditionStaysAutoselect() {
+        // Current behaviour (reviewer P0, 1.22.40):
+        // AUTOSELECT=NO hid non-default renditions in
+        // VLC; DEFAULT alone names the chosen one.
         val line = ExternalStreamProxy.mediaLine(
             "AUDIO", "g", "Hindi", false, "https://x/a.m3u8"
         )
-        assertTrue(line.contains("DEFAULT=NO,AUTOSELECT=NO"))
+        assertTrue(line.contains("DEFAULT=NO,AUTOSELECT=YES"))
         assertTrue(line.contains("LANGUAGE=\"hi\""))
     }
 }

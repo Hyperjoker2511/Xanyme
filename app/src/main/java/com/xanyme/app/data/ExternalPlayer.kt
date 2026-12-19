@@ -89,6 +89,35 @@ object ExternalPlayer {
         }
     }
 
+    // External finish auto-advance carry-over (P1,
+    // 1.22.40): when the External button was used in
+    // ANY mode and auto-next is on, the next episode
+    // opens external too, not only in External mode.
+    // The next episode is a fresh player core, so the
+    // choice rides here for exactly that handoff:
+    // same show, consumed once, two-minute expiry so
+    // a backed-out advance can never hijack a later
+    // unrelated play.
+    private var continueExternalPending = false
+    private var continueExternalMediaId: Int? = null
+    private var continueExternalAtMs = 0L
+
+    fun continueExternalNext(mediaId: Int?) {
+        continueExternalPending = true
+        continueExternalMediaId = mediaId
+        continueExternalAtMs = System.currentTimeMillis()
+    }
+
+    fun consumeContinueExternal(mediaId: Int?): Boolean {
+        val ok = continueExternalPending &&
+            continueExternalMediaId == mediaId &&
+            System.currentTimeMillis() -
+            continueExternalAtMs < 120_000L
+        continueExternalPending = false
+        continueExternalMediaId = null
+        return ok
+    }
+
     fun label(mode: String): String = when (mode) {
         MODE_EXTERNAL -> "External player"
         MODE_ASK -> "Ask every time"

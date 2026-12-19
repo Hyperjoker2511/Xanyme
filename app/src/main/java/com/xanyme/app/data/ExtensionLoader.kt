@@ -54,7 +54,7 @@ import java.lang.reflect.Modifier
 object ExtensionLoader {
     /** Private built-in packages (keep in step with the
      *  bundled index + SourcesScreen BUILTIN_PACKAGES). */
-    private val BUILTIN_EXTENSION_PACKAGES = setOf(
+    internal val BUILTIN_EXTENSION_PACKAGES = setOf(
         "eu.kanade.tachiyomi.animeextension.all.animetadka",
         "eu.kanade.tachiyomi.animeextension.all.anihub",
         "eu.kanade.tachiyomi.animeextension.all.watchanimeworld",
@@ -63,6 +63,42 @@ object ExtensionLoader {
         "eu.kanade.tachiyomi.animeextension.all.miruro",
         "eu.kanade.tachiyomi.animeextension.all.kickassanime"
     )
+
+    /** Built-ins removed from the bundle (1.22.40:
+     *  DesiDubAnime). A copy installed under an earlier
+     *  proof build must never load again just because
+     *  its package left the built-in list — it is
+     *  quarantined here and uninstall-migrated on
+     *  upgrade (MainActivity), plainly named in
+     *  Diagnostics. The repo extension of the same name
+     *  under its own package is a different extension
+     *  and is not touched. */
+    internal val REMOVED_EXTENSION_PACKAGES = setOf(
+        "eu.kanade.tachiyomi.animeextension.all.desidubanime"
+    )
+
+    /** True when [pkg] is one of our built-ins in a
+     *  build that actually carries them. */
+    internal fun isBuiltinPackage(pkg: String?): Boolean =
+        com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
+            pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES
+
+    /** The built-in package a repo package twins (same
+     *  final segment: en.kickassanime beside our
+     *  all.kickassanime — same source id, reviewer P0
+     *  1.22.40), or null. */
+    internal fun builtinTwinOf(pkg: String): String? {
+        if (!com.xanyme.app.BuildConfig
+                .BUILTIN_SOURCES_INCLUDED ||
+            pkg in BUILTIN_EXTENSION_PACKAGES
+        ) {
+            return null
+        }
+        val tail = pkg.substringAfterLast('.')
+        return BUILTIN_EXTENSION_PACKAGES.firstOrNull {
+            it.substringAfterLast('.') == tail
+        }
+    }
 
 
     data class InstalledExtension(
@@ -364,12 +400,38 @@ object ExtensionLoader {
      * download, through the same staging, size cap, manifest
      * check and private-storage landing either way.
      */
-    suspend fun obtainApk(context: Context, pkg: String, apkUrl: String): File =
-        if (apkUrl.startsWith(ASSET_APK_PREFIX)) {
+    suspend fun obtainApk(context: Context, pkg: String, apkUrl: String): File {
+        // Removed built-in (1.22.40): a stale catalogue
+        // row can never reinstall it.
+        if (pkg in REMOVED_EXTENSION_PACKAGES) {
+            throw java.io.IOException(
+                "This source was removed from Xanyme " +
+                    "and can no longer be installed."
+            )
+        }
+        // Repo-twin suppression at the install choke
+        // point (reviewer P0): with our built-in copy
+        // installed, the repo twin (same source id)
+        // does not install over/beside it, whatever
+        // stale card offered it.
+        if (!apkUrl.startsWith(ASSET_APK_PREFIX)) {
+            val twinBuiltin = builtinTwinOf(pkg)
+            if (twinBuiltin != null &&
+                isInstalled(context, twinBuiltin)
+            ) {
+                throw java.io.IOException(
+                    "The built-in version of this source " +
+                        "is already installed, so the " +
+                        "repo copy is not installed."
+                )
+            }
+        }
+        return if (apkUrl.startsWith(ASSET_APK_PREFIX)) {
             installBundledApk(context, pkg, apkUrl.removePrefix(ASSET_APK_PREFIX))
         } else {
             downloadApk(context, pkg, apkUrl)
         }
+    }
 
     /** Decrypt a bundled extension APK out of assets into
      *  private storage (DexClassLoader needs a real file, never
@@ -573,9 +635,63 @@ object ExtensionLoader {
     fun loadAllInstalled(context: Context): List<InstalledExtension> {
         val dir = extensionsDir(context)
         if (!dir.exists()) return emptyList()
-        return dir.listFiles { f -> f.name.endsWith(".apk") }.orEmpty().mapNotNull { apk ->
+        val apkFiles = dir.listFiles { f ->
+            f.name.endsWith(".apk")
+        }.orEmpty()
+        val presentPkgs = apkFiles
+            .map { it.nameWithoutExtension }.toSet()
+        // Deterministic order: built-ins first, then by
+        // package — a repo twin can never win the
+        // registry by filesystem listing order.
+        val ordered = apkFiles.sortedWith(
+            compareBy(
+                { it.nameWithoutExtension !in
+                    BUILTIN_EXTENSION_PACKAGES },
+                { it.nameWithoutExtension }
+            )
+        )
+        return ordered.mapNotNull { apk ->
             val pkg = apk.nameWithoutExtension
             if (!isValidPackageName(pkg)) return@mapNotNull null
+            // Removed built-in quarantine (1.22.40): an
+            // earlier proof build's DesiDubAnime APK in
+            // private storage never loads again; the
+            // upgrade migration deletes it and its row.
+            if (pkg in REMOVED_EXTENSION_PACKAGES) {
+                LoadedExtensions.recordLoadError(
+                    pkg,
+                    "Removed in this version",
+                    "This built-in source was removed " +
+                        "from Xanyme and no longer loads. " +
+                        "It is uninstalled automatically " +
+                        "on upgrade."
+                )
+                return@mapNotNull null
+            }
+            // Repo-twin suppression (reviewer P0): when
+            // our built-in copy is installed, the repo
+            // twin (same source id, e.g. Yuzono
+            // KickAssAnime beside ours) does not load —
+            // one source, one owner. Without the
+            // built-in installed the twin loads as
+            // before. The upgrade migration removes the
+            // twin's row/APK; this guard covers a
+            // migration that could not run.
+            val twinBuiltin = builtinTwinOf(pkg)
+            if (twinBuiltin != null &&
+                twinBuiltin in presentPkgs
+            ) {
+                LoadedExtensions.recordLoadError(
+                    pkg,
+                    "Replaced by the built-in version",
+                    "The built-in version of this source " +
+                        "is installed, so the repo copy " +
+                        "does not load. Uninstalling the " +
+                        "built-in lets the repo copy be " +
+                        "installed again."
+                )
+                return@mapNotNull null
+            }
             // Public-build quarantine (1.22.34): private
             // built-ins installed under a proof build must
             // NOT load after upgrading to a public build.
@@ -737,21 +853,68 @@ object LoadedExtensions {
     @Synchronized
     fun register(list: List<AnimeCatalogueSource>, pkg: String? = null) {
         for (s in list) {
-            if (pkg != null && pkg.isNotBlank()) pkgById[s.id] = pkg
-            if (byId.containsKey(s.id)) continue
-            sources += s
+            val existing = byId[s.id]
+            if (existing == null) {
+                if (!pkg.isNullOrBlank()) pkgById[s.id] = pkg
+                sources += s
+                byId[s.id] = s
+                byName[s.name.lowercase()] = s
+                if (s.name.lowercase() in disabledNames) {
+                    disabledIds += s.id
+                }
+                continue
+            }
+            // Same source id from another package (the
+            // KickAssAnime twin: Yuzono en.* beside our
+            // all.*, reviewer P0 1.22.40). Ownership is
+            // deterministic and consistent: the built-in
+            // wins whichever registers first, the same
+            // package re-registering replaces its own
+            // instance, and a losing twin NEVER
+            // overwrites pkgById (the old code kept the
+            // first source but recorded the second
+            // package as its owner).
+            val existingPkg = pkgById[s.id]
+            val replace = when {
+                pkg.isNullOrBlank() -> false
+                existingPkg == pkg -> true
+                ExtensionLoader.isBuiltinPackage(pkg) &&
+                    !ExtensionLoader.isBuiltinPackage(
+                        existingPkg
+                    ) -> true
+                else -> false
+            }
+            if (!replace) continue
+            val at = sources.indexOf(existing)
+            if (at >= 0) sources[at] = s else sources += s
             byId[s.id] = s
+            if (existing.name.lowercase() !=
+                s.name.lowercase() &&
+                byName[existing.name.lowercase()] == existing
+            ) {
+                byName.remove(existing.name.lowercase())
+            }
             byName[s.name.lowercase()] = s
-            if (s.name.lowercase() in disabledNames) disabledIds += s.id
+            pkgById[s.id] = pkg!!
+            disabledIds.remove(s.id)
+            if (s.name.lowercase() in disabledNames) {
+                disabledIds += s.id
+            }
         }
     }
 
     @Synchronized
     fun unregister(pkgSources: List<AnimeCatalogueSource>) {
         for (s in pkgSources) {
+            // Only the registered instance unregisters:
+            // a suppressed twin must never evict the
+            // built-in source that owns the id.
+            if (byId[s.id] != s) continue
             sources.remove(s)
             byId.remove(s.id)
-            byName.remove(s.name.lowercase())
+            if (byName[s.name.lowercase()] == s) {
+                byName.remove(s.name.lowercase())
+            }
             pkgById.remove(s.id)
             disabledIds.remove(s.id)
         }
@@ -2241,12 +2404,14 @@ object ExtensionBridge {
         }
         return HosterOutcome(
             hoster.hosterName,
-            recoverMissingTracks(
-                if (expandAuto) {
-                    expandAutoRenditions(hoster.hosterName, out)
-                } else {
-                    out
-                }
+            stripVerifiedInStreamAudio(
+                recoverMissingTracks(
+                    if (expandAuto) {
+                        expandAutoRenditions(hoster.hosterName, out)
+                    } else {
+                        out
+                    }
+                )
             ),
             dropped, errors
         )
@@ -2319,6 +2484,128 @@ object ExtensionBridge {
         }
     } catch (t: Throwable) {
         null
+    }
+
+    /** Verified in-stream audio cache: handed master
+     *  host+path -> (checked-at, rendition host+paths).
+     *  Only a successful fetch is cached (10 min); a
+     *  failed check keeps the separate track and may
+     *  retry next load. */
+    private val inStreamAudioCache =
+        ConcurrentHashMap<String, Pair<Long, Set<String>>>()
+
+    /**
+     * Drop separate-audio entries that are VERIFIED
+     * EXT-X-MEDIA renditions of the handed-over master
+     * itself (AniHub/KickAssAnime master-only shape):
+     * they already play in-stream and the player's
+     * embedded-track selection owns them, so prepare()
+     * must never merge master + own rendition. The
+     * check is a bounded fetch of the handed URL
+     * (<=3 distinct masters per hoster, one shared
+     * 3.5 s budget, cached) and an exact rendition
+     * host+path match — never a directory guess
+     * (reviewer P0, 1.22.40: same-directory killed a
+     * genuine separate dub; another directory bypassed
+     * it). Unverified (fetch failed, variant handed
+     * over, rendition not listed) keeps the track:
+     * separate dub merges exactly as before.
+     */
+    private fun stripVerifiedInStreamAudio(
+        videos: List<Video>
+    ): List<Video> {
+        fun playlistish(url: String): Boolean {
+            val path = url.trim().toHttpUrlOrNull()
+                ?.encodedPath?.lowercase() ?: return false
+            return path.endsWith(".m3u8") ||
+                !path.substringAfterLast('/').contains('.')
+        }
+        val candidates = videos.filter { v ->
+            v.videoUrl.startsWith("http", true) &&
+                v.audioTracks.any { playlistish(it.url) }
+        }
+        if (candidates.isEmpty()) return videos
+        val groups = candidates.groupBy { v ->
+            TrackRecovery.hostPath(v.videoUrl) ?: v.videoUrl
+        }.values.take(3)
+        val deadline = System.currentTimeMillis() + 3_500L
+        var result = videos
+        for (group in groups) {
+            try {
+                val probe = group.first()
+                val key = TrackRecovery.hostPath(probe.videoUrl)
+                    ?: continue
+                val cached = inStreamAudioCache[key]
+                val hostPaths = if (cached != null &&
+                    System.currentTimeMillis() - cached.first <
+                    600_000L
+                ) {
+                    cached.second
+                } else {
+                    val left = deadline -
+                        System.currentTimeMillis()
+                    if (left <= 400) break
+                    val url = probe.videoUrl.trim()
+                        .toHttpUrlOrNull() ?: continue
+                    val text = fetchPlaylistText(
+                        url, probe, minOf(2_500L, left)
+                    ) ?: continue
+                    val found = TrackRecovery
+                        .inStreamAudioHostPaths(
+                            text, probe.videoUrl
+                        )
+                    if (inStreamAudioCache.size > 64) {
+                        inStreamAudioCache.clear()
+                    }
+                    inStreamAudioCache[key] =
+                        System.currentTimeMillis() to found
+                    found
+                }
+                if (hostPaths.isEmpty()) continue
+                var stripped = 0
+                result = result.map { video ->
+                    if (TrackRecovery.hostPath(video.videoUrl) !=
+                        key
+                    ) {
+                        video
+                    } else {
+                        val kept = video.audioTracks
+                            .filterNot { track ->
+                                TrackRecovery.isInStreamAudio(
+                                    track.url,
+                                    video.videoUrl,
+                                    hostPaths
+                                )
+                            }
+                        stripped +=
+                            video.audioTracks.size - kept.size
+                        if (kept.size == video.audioTracks.size) {
+                            video
+                        } else {
+                            video.copy(audioTracks = kept)
+                        }
+                    }
+                }
+                if (stripped > 0) {
+                    synchronized(trackRecoveryNotes) {
+                        trackRecoveryNotes +=
+                            TrackRecovery.redactedShape(
+                                probe.videoUrl
+                            ) + " verified master as handed " +
+                            "over — $stripped audio " +
+                            "rendition(s) stay in-stream, " +
+                            "separate merge skipped"
+                        while (trackRecoveryNotes.size > 24) {
+                            trackRecoveryNotes.removeAt(0)
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                // Best-effort only: unverified keeps the
+                // separate track, playback never blocks.
+            }
+        }
+        return result
     }
 
     private fun recoverMissingTracks(videos: List<Video>): List<Video> {

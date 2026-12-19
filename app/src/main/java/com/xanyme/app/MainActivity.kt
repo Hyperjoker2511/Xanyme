@@ -380,6 +380,78 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             runCatching { db.diagnostics().trim() }
+            // Upgrade migration (1.22.40, reviewer P0s),
+            // plainly recorded in Diagnostics:
+            //  - a removed built-in (DesiDubAnime)
+            //    installed under an earlier proof build
+            //    is uninstalled: APK, row, pick, health.
+            //  - a repo twin of an installed built-in
+            //    (same source id, e.g. Yuzono
+            //    KickAssAnime beside ours) is likewise
+            //    removed so the built-in is the one
+            //    owner; without the built-in installed
+            //    the twin is untouched.
+            // The loader quarantines both shapes too, so
+            // a migration failure still never loads them.
+            runCatching {
+                val loader =
+                    com.xanyme.app.data.ExtensionLoader
+                val rows = db.source().all()
+                    .firstOrNull() ?: emptyList()
+                val rowPkgs = rows.map { it.pkg }.toSet()
+                val migrate = mutableMapOf<String, String>()
+                for (pkg in loader
+                    .REMOVED_EXTENSION_PACKAGES) {
+                    if (pkg in rowPkgs ||
+                        loader.isInstalled(this@MainActivity, pkg)
+                    ) {
+                        migrate[pkg] =
+                            "Removed built-in source " +
+                            "uninstalled on upgrade. It " +
+                            "was removed from Xanyme in " +
+                            "this version."
+                    }
+                }
+                for (row in rows) {
+                    val twinBuiltin =
+                        loader.builtinTwinOf(row.pkg)
+                            ?: continue
+                    if (twinBuiltin in rowPkgs ||
+                        loader.isInstalled(
+                            this@MainActivity, twinBuiltin
+                        )
+                    ) {
+                        migrate[row.pkg] =
+                            "Repo copy replaced by the " +
+                            "built-in version of " +
+                            "${row.name}; the repo copy " +
+                            "was uninstalled so the " +
+                            "built-in is the one owner."
+                    }
+                }
+                for ((pkg, note) in migrate) {
+                    for (row in rows.filter { it.pkg == pkg }) {
+                        db.source().delete(row.id)
+                        db.source().deletePick(row.id)
+                        row.id.toLongOrNull()?.let { id ->
+                            com.xanyme.app.data.SourceHealth
+                                .remove(id)
+                            com.xanyme.app.data
+                                .SourceTestStore.remove(id)
+                            db.sourceTests().delete(id)
+                            db.sourceShow()
+                                .deleteAllForSource(id)
+                        }
+                    }
+                    loader.uninstall(this@MainActivity, pkg)
+                    com.xanyme.app.data.LoadedExtensions
+                        .clearLoadError(pkg)
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, pkg, pkg, "Source cleanup",
+                        "Source removed on upgrade", note
+                    )
+                }
+            }
             val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(this@MainActivity)
             for (ext in installed) {
                 com.xanyme.app.data.LoadedExtensions.register(ext.sources, ext.pkg)

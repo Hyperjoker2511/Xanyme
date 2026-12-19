@@ -221,6 +221,53 @@ object TrackRecovery {
             pa.encodedPath == pb.encodedPath
     }
 
+    /** Host+path of a URL (signed query dropped), null
+     *  when unparseable. */
+    fun hostPath(url: String): String? =
+        url.trim().toHttpUrlOrNull()
+            ?.let { it.host + it.encodedPath }
+
+    /**
+     * Verified in-stream audio (reviewer P0, 1.22.40):
+     * when the handed-over URL IS a master, the host+paths
+     * of its EXT-X-MEDIA AUDIO renditions. Those tracks
+     * already play in-stream; handing them back as
+     * separate audio made prepare() merge master + its
+     * own rendition (the AniHub split-merge). A variant /
+     * media playlist, or a master with no audio
+     * renditions, answers empty — a separate dub playlist
+     * is then kept and merged, wherever it lives. This
+     * verified distinction replaces the old
+     * same-directory guess, which killed a genuine
+     * separate dub sharing the variant's directory and
+     * missed a rendition in another directory.
+     */
+    fun inStreamAudioHostPaths(
+        text: String,
+        masterUrl: String
+    ): Set<String> =
+        parseVerifiedMaster(text, masterUrl, masterUrl)
+            ?.audio
+            ?.mapNotNull { hostPath(it.url) }
+            ?.toSet()
+            ?: emptySet()
+
+    /** True when [audioUrl] (relative resolved against
+     *  [masterUrl]) is one of the verified in-stream
+     *  rendition host+paths. */
+    fun isInStreamAudio(
+        audioUrl: String,
+        masterUrl: String,
+        hostPaths: Set<String>
+    ): Boolean {
+        if (hostPaths.isEmpty()) return false
+        val resolved = masterUrl.trim().toHttpUrlOrNull()
+            ?.resolve(audioUrl.trim())
+            ?: audioUrl.trim().toHttpUrlOrNull()
+            ?: return false
+        return (resolved.host + resolved.encodedPath) in hostPaths
+    }
+
     /**
      * DASH AdaptationSets: language label when stated, else
      * the set's Label / Role, else an honest generic label

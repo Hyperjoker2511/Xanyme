@@ -4957,7 +4957,17 @@ private fun PlayerCore(
     // launching again for the SAME episode; the settings
     // panel's "Open in external player" row stays available
     // either way.
-    val playerChoice = remember { ExternalPlayer.mode(prefs) }
+    // An external-finish auto-advance (any mode, P1
+    // 1.22.40) carries the external choice into this
+    // episode exactly once; otherwise the Settings
+    // mode stands.
+    val playerChoice = remember {
+        if (ExternalPlayer.consumeContinueExternal(mediaId)) {
+            ExternalPlayer.MODE_EXTERNAL
+        } else {
+            ExternalPlayer.mode(prefs)
+        }
+    }
     // Resolution variant pick (Quality panel): 0 = Auto
     // (adaptive best, the default), else the manual height
     // (1080/720/480…), remembered across episodes/servers
@@ -5029,6 +5039,13 @@ private fun PlayerCore(
     // and would resurrect playback behind the note. An
     // explicit Play (isPlaying true) clears the park.
     var externalParked by remember { mutableStateOf(false) }
+    // The External button/door was used for THIS
+    // episode, whatever the Settings mode: an external
+    // finish then auto-advances when auto-next is on
+    // (P1, 1.22.40), not only in External mode.
+    var externalUsedThisEpisode by rememberSaveable {
+        mutableStateOf(false)
+    }
     // TV player picker (row 192): Xanyme's own D-pad list of
     // the other players that can take this episode, shown
     // instead of the system chooser (unreliable/absent as a
@@ -6411,25 +6428,18 @@ private fun PlayerCore(
         } else {
             null
         }
-        // Master-only guard (AniHub 1.22.39): a separate
-        // audio entry that is an HLS playlist in the SAME
-        // directory as an HLS main link is that master's
-        // own EXT-X-MEDIA rendition — it already plays
-        // in-stream; merging master + own rendition is
-        // the split-merge that broke playback. Skip the
-        // merge, keep the master whole. A rendition from
-        // a derived master (different directory) or a
-        // plain audio file still merges as before.
-        val audioEntry = rawAudioEntry?.takeUnless { entry ->
-            val mainPath = link.url.substringBefore('?')
-                .substringBefore('#').lowercase()
-            val audioPath = entry.second.substringBefore('?')
-                .substringBefore('#').lowercase()
-            mainPath.endsWith(".m3u8") &&
-                audioPath.endsWith(".m3u8") &&
-                mainPath.substringBeforeLast('/') ==
-                    audioPath.substringBeforeLast('/')
-        }
+        // Master-only guard (AniHub, verified 1.22.40):
+        // a separate-audio entry that is the handed
+        // master's own EXT-X-MEDIA rendition was already
+        // stripped in the loader by exact rendition
+        // match (ExtensionLoader
+        // .stripVerifiedInStreamAudio) — it plays
+        // in-stream and embedded selection owns it.
+        // Whatever separate audio reaches here is
+        // genuinely separate (a dub playlist in the
+        // same directory included) and merges; no
+        // directory guess may kill it.
+        val audioEntry = rawAudioEntry
         val playSource = if (audioEntry != null) {
             val audioItem = buildAudioMediaItem(audioEntry.second, mimeOverride)
             MergingMediaSource(mainSource, sourceFactory.createMediaSource(audioItem))
@@ -8384,7 +8394,9 @@ private fun PlayerCore(
         when {
             extFinished -> {
                 val autoNext = prefAutoplayNext && onNext != null &&
-                    playerChoice == ExternalPlayer.MODE_EXTERNAL
+                    (playerChoice ==
+                        ExternalPlayer.MODE_EXTERNAL ||
+                        externalUsedThisEpisode)
                 playerNote = if (autoNext) {
                     "Finished — opening next episode in external player."
                 } else {
@@ -8396,7 +8408,11 @@ private fun PlayerCore(
                     kotlinx.coroutines.withContext(
                         kotlinx.coroutines.NonCancellable
                     ) { markWatchedFromExternal() }
-                    if (autoNext) onNext?.invoke()
+                    if (autoNext) {
+                        ExternalPlayer
+                            .continueExternalNext(mediaId)
+                        onNext?.invoke()
+                    }
                 }
             }
             (returned?.positionMs ?: 0L) > 0L -> {
@@ -8507,13 +8523,18 @@ private fun PlayerCore(
         ExternalPlayer.stopStreamProxy(context)
         externalPickerChoices = null
         externalPendingLink = null
+        // Parked paused (P1, 1.22.40): a blocked
+        // handoff must not let a retry/stall effect
+        // prepare(play = true) resurrect playback
+        // behind the message. Explicit Play clears
+        // the park.
+        externalParked = true
         val link = videos.getOrNull(currentIndex)
         if (externalStoppedInternal && link != null) {
             externalStoppedInternal = false
             prepare(link, resumeMs, play = false)
-        } else {
-            exoPlayer.pause()
         }
+        exoPlayer.pause()
         settingsOpen = false
         externalMessage = message
         externalMessagePlaysInternal = playsInternal
@@ -8614,6 +8635,10 @@ private fun PlayerCore(
         externalPickerChoices = null
         externalPendingLink = null
         ExternalPlayer.stopStreamProxy(context)
+        // Parked paused (P1, 1.22.40): cancel means
+        // "press play to watch here" — no retry effect
+        // may autoplay behind that note.
+        externalParked = true
         val link = videos.getOrNull(currentIndex)
         if (externalStoppedInternal && link != null) {
             externalStoppedInternal = false
@@ -8623,6 +8648,7 @@ private fun PlayerCore(
                 play = false
             )
         }
+        exoPlayer.pause()
         controlsVisible = true
         playerNote =
             "No player picked — press play to watch here."
@@ -8806,6 +8832,7 @@ private fun PlayerCore(
         if (externalPreparing || externalPickerChoices != null) {
             return
         }
+        externalUsedThisEpisode = true
         externalParked = false
         // Owner: external must let him select Hard/Soft/Dub
         // first. When this episode carries more than one
@@ -12404,12 +12431,27 @@ private fun PlayerCore(
                     // (owner 1.22.39: no External option in
                     // the player). Plays the SELECTED
                     // server/audio/subtitles full stream
-                    // at the current place.
-                    iconDoor(
-                        Icons.Filled.OpenInNew,
-                        "External player", Modifier
+                    // at the current place. Visible
+                    // "External" label when the row has
+                    // room (landscape / wide phone, P1
+                    // 1.22.40); the icon alone on a narrow
+                    // portrait row.
+                    if (androidx.compose.ui.platform
+                            .LocalConfiguration.current
+                            .screenWidthDp >= 600
                     ) {
-                        openExternalPlayer()
+                        textDoor(
+                            "External", "External player"
+                        ) {
+                            openExternalPlayer()
+                        }
+                    } else {
+                        iconDoor(
+                            Icons.Filled.OpenInNew,
+                            "External player", Modifier
+                        ) {
+                            openExternalPlayer()
+                        }
                     }
                     if (onNext != null) {
                         iconDoor(Icons.Filled.SkipNext, "Next", Modifier) {

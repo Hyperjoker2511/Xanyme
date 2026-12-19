@@ -76,13 +76,221 @@ class Proof12240ContractTest {
     }
 
     @Test fun desiDubBuiltInRemoved() {
+        // Removed from the bundle, the shortlist and
+        // Manage promotion; the package name survives
+        // ONLY in the loader's removed-package
+        // quarantine + upgrade migration, so a copy
+        // installed under an earlier proof build never
+        // loads again (reviewer P0, patch 5).
         val loader = src("data/ExtensionLoader.kt")
-        val sources = src("ui/screens/SourcesScreen.kt")
-        assertFalse(
+        assertTrue(loader.contains("REMOVED_EXTENSION_PACKAGES"))
+        assertTrue(
             loader.contains("animeextension.all.desidubanime")
         )
+        val sources = src("ui/screens/SourcesScreen.kt")
         assertFalse(
             sources.contains("animeextension.all.desidubanime")
         )
+        val catalogue = src("data/Sources.kt")
+        assertFalse(catalogue.contains("DesiDubAnime"))
+        val main = src("MainActivity.kt")
+        assertTrue(main.contains("REMOVED_EXTENSION_PACKAGES"))
+        assertTrue(main.contains("Source cleanup"))
+    }
+
+    // ---- Reviewer P0 fixes (patch 5) ----
+
+    private fun subDefaults(out: String): List<String> =
+        out.lineSequence().filter {
+            it.startsWith("#EXT-X-MEDIA") &&
+                it.contains("TYPE=SUBTITLES") &&
+                it.contains("DEFAULT=YES")
+        }.toList()
+
+    @Test fun chosenSubtitleSurvivesExtraTrackMerge() {
+        // Chosen Hindi subtitle file + extra tracks: the
+        // merge must not demote the chosen rendition,
+        // exactly one subtitle DEFAULT (the chosen one),
+        // every other rendition AUTOSELECT=YES, and an
+        // audio "Hindi" must not suppress a subtitle
+        // "Hindi" (separate name sets per type).
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi",DEFAULT=YES,AUTOSELECT=YES,URI="audio/hi.m3u8"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs/en.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="aud",SUBTITLES="sub"
+            v720.m3u8
+        """.trimIndent()
+        val out = com.xanyme.app.data.ExternalStreamProxy
+            .rewritePlaylist(
+                master, "https://host.example/master.m3u8",
+                subtitleRenditionUrl =
+                    "http://127.0.0.1:9/s/t/subtitle.m3u8",
+                preferredSubLang = "Hindi",
+                extraAudio = listOf(
+                    "Japanese" to
+                        "https://host.example/audio/ja.m3u8"
+                ),
+                extraSubs = listOf(
+                    "Hindi" to
+                        "https://host.example/subs/hi.vtt",
+                    "Tamil" to
+                        "https://host.example/subs/ta.vtt"
+                )
+            ) { it }
+        val defaults = subDefaults(out)
+        assertTrue(defaults.size == 1)
+        assertTrue(
+            defaults[0].contains(
+                "URI=\"http://127.0.0.1:9/s/t/subtitle.m3u8\""
+            )
+        )
+        assertTrue(defaults[0].contains("AUTOSELECT=YES"))
+        assertFalse(out.contains("AUTOSELECT=NO"))
+        // Subtitle Hindi was not suppressed by audio Hindi:
+        // the chosen Hindi rendition is present.
+        assertTrue(
+            out.contains("TYPE=SUBTITLES") &&
+                out.contains("NAME=\"Hindi\"")
+        )
+    }
+
+    @Test fun embeddedOnlyPromotesPreferredSubtitle() {
+        // Embedded-only master: the preferred language
+        // is promoted, never simply the first rendition.
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="subs/en.m3u8"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="Hindi",LANGUAGE="hi",DEFAULT=NO,AUTOSELECT=NO,URI="subs/hi.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,SUBTITLES="sub"
+            v720.m3u8
+        """.trimIndent()
+        val out = com.xanyme.app.data.ExternalStreamProxy
+            .rewritePlaylist(
+                master, "https://host.example/master.m3u8",
+                preferredSubLang = "Hindi"
+            ) { it }
+        val defaults = subDefaults(out)
+        assertTrue(defaults.size == 1)
+        assertTrue(defaults[0].contains("NAME=\"Hindi\""))
+        assertTrue(
+            out.contains(
+                "NAME=\"English\",LANGUAGE=\"en\"," +
+                    "DEFAULT=NO,AUTOSELECT=YES"
+            )
+        )
+        assertFalse(out.contains("AUTOSELECT=NO"))
+    }
+
+    @Test fun extraChosenSubtitleDefaultAudioNameSeparate() {
+        // No chosen file: the chosen extra subtitle is
+        // the one DEFAULT; embedded demotes to
+        // AUTOSELECT; audio Hindi does not suppress
+        // subtitle Hindi.
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi",DEFAULT=YES,URI="audio/hi.m3u8"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="subs/en.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="aud",SUBTITLES="sub"
+            v720.m3u8
+        """.trimIndent()
+        val out = com.xanyme.app.data.ExternalStreamProxy
+            .rewritePlaylist(
+                master, "https://host.example/master.m3u8",
+                preferredSubLang = "Hindi",
+                extraSubs = listOf(
+                    "Hindi" to
+                        "https://host.example/subs/hi.vtt"
+                )
+            ) { it }
+        val defaults = subDefaults(out)
+        assertTrue(defaults.size == 1)
+        assertTrue(defaults[0].contains("NAME=\"Hindi\""))
+        assertFalse(out.contains("AUTOSELECT=NO"))
+    }
+
+    @Test fun verifiedInStreamAudioDistinction() {
+        // Master handed over: its audio rendition (in
+        // ANOTHER directory) is verified in-stream; a
+        // separate dub playlist in the SAME directory
+        // as the variant is not.
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi",URI="renditions/hi/index.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="aud"
+            v720/index.m3u8
+        """.trimIndent()
+        val paths = com.xanyme.app.data.TrackRecovery
+            .inStreamAudioHostPaths(
+                master, "https://host.example/ep1/master.m3u8"
+            )
+        assertTrue(
+            com.xanyme.app.data.TrackRecovery.isInStreamAudio(
+                "https://host.example/ep1/renditions/hi/index.m3u8",
+                "https://host.example/ep1/master.m3u8",
+                paths
+            )
+        )
+        assertFalse(
+            com.xanyme.app.data.TrackRecovery.isInStreamAudio(
+                "https://host.example/ep1/dub-hi.m3u8",
+                "https://host.example/ep1/master.m3u8",
+                paths
+            )
+        )
+        // A variant/media playlist verifies nothing:
+        // separate audio beside it is kept and merged.
+        val variant = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:6
+            #EXTINF:6,
+            seg1.ts
+        """.trimIndent()
+        assertTrue(
+            com.xanyme.app.data.TrackRecovery
+                .inStreamAudioHostPaths(
+                    variant,
+                    "https://host.example/ep1/v720/index.m3u8"
+                ).isEmpty()
+        )
+        // No directory heuristic left in prepare().
+        val player = src("ui/screens/PlayerScreen.kt")
+        assertFalse(
+            player.contains("Master-only guard (AniHub 1.22.39)")
+        )
+        val loader = src("data/ExtensionLoader.kt")
+        assertTrue(loader.contains("stripVerifiedInStreamAudio"))
+    }
+
+    @Test fun kickAssTwinBuiltinWinsOwnership() {
+        val loader = src("data/ExtensionLoader.kt")
+        // Register: built-in wins either order, losing
+        // twin never overwrites the owner record.
+        assertTrue(loader.contains("isBuiltinPackage"))
+        assertTrue(loader.contains("builtinTwinOf"))
+        assertTrue(loader.contains("Replaced by the built-in version"))
+        // Catalogue: repo row with a built-in id is
+        // suppressed before it can list/install.
+        val sources = src("data/Sources.kt")
+        assertTrue(sources.contains("builtinIds"))
+        // Install guard in Manage for a stale card.
+        val screen = src("ui/screens/SourcesScreen.kt")
+        assertTrue(screen.contains("builtinTwin"))
+    }
+
+    @Test fun externalParkedAndAutoAdvanceP1() {
+        val player = src("ui/screens/PlayerScreen.kt")
+        // Picker-cancel + blocked both park paused.
+        assertTrue(
+            player.split("externalParked = true").size >= 3
+        )
+        // External used in any mode auto-advances.
+        assertTrue(player.contains("externalUsedThisEpisode"))
+        assertTrue(player.contains("continueExternalNext"))
+        // Phone visible External label when wide.
+        assertTrue(
+            player.contains("textDoor(\n                            \"External\"")
+        )
     }
 }
+
