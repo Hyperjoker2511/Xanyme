@@ -192,7 +192,7 @@ internal fun manageCardColor(isOur: Boolean): Color =
 internal fun OurSourceChip(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(14.dp))
             .background(
                 MaterialTheme.colorScheme.onBackground
                     .copy(alpha = 0.12f)
@@ -253,13 +253,13 @@ internal fun ManagePill(
                 if (isTv) heightDp.dp
                 else ad.dp(heightDp.toFloat())
             )
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(14.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.primary
                 else SurfaceVariantDark
             )
             .tvFocus(
-                isTv, RoundedCornerShape(50),
+                isTv, RoundedCornerShape(14.dp),
                 focusedScale = 1.06f,
                 ringColor = if (selected) {
                     MaterialTheme.colorScheme.onPrimary
@@ -288,7 +288,7 @@ internal fun ManagePill(
                 Box(
                     modifier = Modifier
                         .padding(start = 7.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (selected) {
                                 MaterialTheme.colorScheme.onPrimary
@@ -1491,7 +1491,7 @@ private fun SourcesScreenBody(
                 ) {
                     Box(
                         modifier = Modifier.weight(1f).height(ad.dp(44f))
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.primary)
                             .clickable { openAddRepo() }
                             .padding(horizontal = 14.dp),
@@ -1507,7 +1507,7 @@ private fun SourcesScreenBody(
                     Box(
                         modifier = Modifier.weight(1f).height(ad.dp(44f))
                             .focusGate(refreshGate)
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(
                                 MaterialTheme.colorScheme.primary
                                     .copy(alpha = if (loading) 0.55f else 1f)
@@ -2452,7 +2452,7 @@ private fun SourcesScreenBody(
                                                 modifier = Modifier
                                                     .padding(start = 8.dp)
                                                     .clip(
-                                                        RoundedCornerShape(50)
+                                                        RoundedCornerShape(14.dp)
                                                     )
                                                     .background(
                                                         MaterialTheme

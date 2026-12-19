@@ -3570,7 +3570,7 @@ fun DetailsScreen(
                     ) {
                         Box(
                             modifier = Modifier.size(44.dp)
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(Color.Black.copy(alpha = 0.45f))
                                 .clickable { onBack() },
                             contentAlignment = Alignment.Center
@@ -3583,7 +3583,7 @@ fun DetailsScreen(
                             androidx.compose.ui.platform.LocalContext.current
                         Box(
                             modifier = Modifier.size(44.dp)
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(Color.Black.copy(alpha = 0.45f))
                                 .clickable {
                                     val send = android.content.Intent(
@@ -3645,7 +3645,7 @@ fun DetailsScreen(
                             m.scoreText()?.let { sc ->
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(SurfaceVariantDark)
                                         .padding(horizontal = 10.dp,
                                             vertical = 2.dp)
@@ -3658,7 +3658,7 @@ fun DetailsScreen(
                             m.status?.let { st ->
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(SurfaceVariantDark)
                                         .padding(horizontal = 10.dp,
                                             vertical = 2.dp)
@@ -3933,7 +3933,7 @@ fun DetailsScreen(
                     ) { _, g ->
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(SurfaceVariantDark)
                                 .clickable { onBrowseGenre(g) }
                                 .padding(horizontal = 16.dp, vertical = 9.dp)
@@ -3959,7 +3959,7 @@ fun DetailsScreen(
                     ) { _, tag ->
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(SurfaceVariantDark)
                                 .padding(horizontal = 16.dp, vertical = 9.dp)
                         ) {
@@ -5595,7 +5595,7 @@ private fun DetailsSectionTitle(text: String, isTv: Boolean, modifier: Modifier 
 private fun DetailsTag(text: String) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(14.dp))
             .background(AccentStore.current.color)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
@@ -5634,7 +5634,7 @@ private fun DetailsFillerTag(insetStart: Boolean = true) {
     Box(
         modifier = Modifier
             .padding(start = if (insetStart) 6.dp else 0.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(14.dp))
             .background(SurfaceVariantDark)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
@@ -6123,7 +6123,7 @@ internal fun DetailsEpisodeRow(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(Color.Black.copy(alpha = 0.72f))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {

@@ -1236,7 +1236,7 @@ fun HomeScreen(
                                 top = if (phoneHeroEnabled) 20.dp else 52.dp
                             )
                             .height(52.dp)
-                            .clip(RoundedCornerShape(50.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(com.xanyme.app.ui.components.Pack.Card)
                             .clickable { onOpenSearch() }
                             .padding(horizontal = 16.dp),
@@ -3512,12 +3512,12 @@ fun TvHero(
                                 stageMedia.genres.orEmpty().take(3).forEach { g ->
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
+                                            .clip(RoundedCornerShape(14.dp))
                                             .background(Color.Black.copy(alpha = 0.45f))
                                             .border(
                                                 1.dp,
                                                 Color.White.copy(alpha = 0.35f),
-                                                RoundedCornerShape(50)
+                                                RoundedCornerShape(14.dp)
                                             )
                                             .padding(
                                                 horizontal = du(12f),
@@ -5382,7 +5382,7 @@ fun HeroBanner(
                 ) {
                     media.genres.take(3).forEach { g ->
                         Box(
-                            modifier = Modifier.clip(RoundedCornerShape(50))
+                            modifier = Modifier.clip(RoundedCornerShape(14.dp))
                                 .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                                 .clickable { onBrowseGenre(g) }
                                 .padding(horizontal = 14.dp, vertical = 7.dp)
@@ -5408,7 +5408,7 @@ fun HeroBanner(
                     .heroAccentColor(media.coverImage?.color)
                 Box(
                     modifier = Modifier.weight(1.25f).height(46.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(heroAccent)
                         .clickable { onPlay() },
                     contentAlignment = Alignment.Center
@@ -5421,7 +5421,7 @@ fun HeroBanner(
                 if (onToggleList != null) {
                     Box(
                         modifier = Modifier.weight(1f).height(46.dp)
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                             .clickable { onToggleList() },
                         contentAlignment = Alignment.Center
@@ -5434,7 +5434,7 @@ fun HeroBanner(
                 }
                 Box(
                     modifier = Modifier.weight(1f).height(46.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                         .clickable { onMoreInfo() },
                     contentAlignment = Alignment.Center
@@ -5451,7 +5451,7 @@ fun HeroBanner(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(50))
+                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(14.dp))
                             .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.12f))
                             .clickable { onPrev?.invoke() },
                         contentAlignment = Alignment.Center
@@ -5490,14 +5490,14 @@ fun HeroBanner(
                                             scaleX = 0.34f + 0.66f * dotP
                                             alpha = 0.35f + 0.65f * dotP
                                         }
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(AccentStore.current.color)
                                 )
                             }
                         }
                     }
                     Box(
-                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(50))
+                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(14.dp))
                             .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.12f))
                             .clickable { onNext?.invoke() },
                         contentAlignment = Alignment.Center
