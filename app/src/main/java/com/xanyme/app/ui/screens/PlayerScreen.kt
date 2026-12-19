@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.AspectRatio
@@ -5021,6 +5022,13 @@ private fun PlayerCore(
     var externalStoppedInternal by rememberSaveable {
         mutableStateOf(false)
     }
+    // Back from the other player parks PAUSED (owner
+    // 1.22.39 regression: internal continued playing).
+    // While parked, no prepare() may autoplay — error /
+    // stall / audio-intent retries all prepare(play=true)
+    // and would resurrect playback behind the note. An
+    // explicit Play (isPlaying true) clears the park.
+    var externalParked by remember { mutableStateOf(false) }
     // TV player picker (row 192): Xanyme's own D-pad list of
     // the other players that can take this episode, shown
     // instead of the system chooser (unreliable/absent as a
@@ -6398,10 +6406,29 @@ private fun PlayerCore(
         // video as a parallel source — the way the extension model
         // intends audioTracks to be heard. audioPick < 0 plays the
         // video's own audio untouched.
-        val audioEntry = if (audioPick >= 0) {
+        val rawAudioEntry = if (audioPick >= 0) {
             link.audioUrls.getOrNull(audioPick)
         } else {
             null
+        }
+        // Master-only guard (AniHub 1.22.39): a separate
+        // audio entry that is an HLS playlist in the SAME
+        // directory as an HLS main link is that master's
+        // own EXT-X-MEDIA rendition — it already plays
+        // in-stream; merging master + own rendition is
+        // the split-merge that broke playback. Skip the
+        // merge, keep the master whole. A rendition from
+        // a derived master (different directory) or a
+        // plain audio file still merges as before.
+        val audioEntry = rawAudioEntry?.takeUnless { entry ->
+            val mainPath = link.url.substringBefore('?')
+                .substringBefore('#').lowercase()
+            val audioPath = entry.second.substringBefore('?')
+                .substringBefore('#').lowercase()
+            mainPath.endsWith(".m3u8") &&
+                audioPath.endsWith(".m3u8") &&
+                mainPath.substringBeforeLast('/') ==
+                    audioPath.substringBeforeLast('/')
         }
         val playSource = if (audioEntry != null) {
             val audioItem = buildAudioMediaItem(audioEntry.second, mimeOverride)
@@ -6467,8 +6494,9 @@ private fun PlayerCore(
         exoPlayer.setMediaSource(playSource, startAtMs.coerceAtLeast(0L))
         exoPlayer.setPlaybackSpeed(speed)
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = play
+        exoPlayer.playWhenReady = play && !externalParked
         streamError = null
+        nextFired = false
         // A fresh link restarts the stall watchdog's grace
         // window (1.17.3).
         stallLastPositionMs = -1L
@@ -8183,15 +8211,19 @@ private fun PlayerCore(
      */
     fun parkInternalAt(ms: Long) {
         positionMs = ms
+        externalParked = true
+        exoPlayer.pause()
         if (externalStoppedInternal) {
             externalStoppedInternal = false
             val link = videos.getOrNull(currentIndex)
             if (link != null) {
                 prepare(link, ms.coerceAtLeast(0L), play = false)
+                exoPlayer.pause()
                 return
             }
         }
         exoPlayer.seekTo(ms)
+        exoPlayer.pause()
     }
 
     /**
@@ -8672,16 +8704,16 @@ private fun PlayerCore(
                                 }
                             }.take(12)
                         },
+                        // Changed audio language rides
+                        // for EVERY type (owner: changed-
+                        // language audio in VLC): manual
+                        // pick first, else the Settings
+                        // preference; the proxied master
+                        // promotes that rendition.
                         preferredAudioLang =
-                            if (effectiveTypeForLink(link) ==
-                                "dub"
-                            ) {
-                                manualAudioLang
-                                    ?.takeIf { it != "orig" }
-                                    ?: prefAudioLang
-                            } else {
-                                ""
-                            }
+                            manualAudioLang
+                                ?.takeIf { it != "orig" }
+                                ?: prefAudioLang
                     )
                 }
             } catch (e: CancellationException) {
@@ -8774,6 +8806,7 @@ private fun PlayerCore(
         if (externalPreparing || externalPickerChoices != null) {
             return
         }
+        externalParked = false
         // Owner: external must let him select Hard/Soft/Dub
         // first. When this episode carries more than one
         // type, ask before any player opens.
@@ -9048,6 +9081,7 @@ private fun PlayerCore(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) externalParked = false
                 if (!playing) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
@@ -9505,18 +9539,48 @@ private fun PlayerCore(
                         exoPlayer.pause()
                         playerNote = "Sleep timer — playback paused"
                         controlsVisible = true
+                    } else if (prefAutoplayNext &&
+                        onNext != null
+                    ) {
+                        // Auto-next ON = direct play (owner
+                        // 1.22.39: the card asked Play-next-
+                        // or-Back despite auto-next on).
+                        // No prompt, no countdown — a clear
+                        // note, then the next episode. The
+                        // persist above already launched;
+                        // NonCancellable keeps watched/
+                        // history safe across navigation.
+                        if (!nextFired) {
+                            nextFired = true
+                            playerNote =
+                                "Next episode — playing now"
+                            scope.launch {
+                                kotlinx.coroutines
+                                    .withContext(
+                                        kotlinx.coroutines
+                                            .NonCancellable
+                                    ) {
+                                        val pos = exoPlayer
+                                            .currentPosition
+                                            .coerceAtLeast(0L)
+                                        val dur = exoPlayer
+                                            .duration
+                                            .takeIf {
+                                                it != C.TIME_UNSET
+                                            }
+                                            ?.coerceAtLeast(0L)
+                                            ?: pos
+                                        persist(pos, dur)
+                                        markWatched()
+                                    }
+                                onNext?.invoke()
+                            }
+                        }
                     } else if (onNext != null && !settingsOpen) {
-                        // Next-episode card (1.2.0, R1): offer the
-                        // next episode with its countdown — unless
-                        // the settings panel is open over the ending.
-                        // Autoplay off (prefAutoplayNext): the
-                        // card arrives with its countdown already
-                        // stopped — the LaunchedEffect countdown
-                        // never runs, the card's text offers the
-                        // manual Play-now door, and Back/Cancel
-                        // dismiss it exactly as when a keypress
-                        // stops a live countdown.
-                        nextCardStopped = !prefAutoplayNext
+                        // Auto-next OFF: the card is a plain
+                        // stopped offer (Play now / Back),
+                        // never advances on its own.
+                        nextCardStopped = true
                         nextCountdown = 10
                         nextCardVisible = true
                     }
@@ -12030,6 +12094,7 @@ private fun PlayerCore(
                         onAudio = { settingsSection = "audio"; settingsOpen = true },
                         onSubtitles = { settingsSection = "subs"; settingsOpen = true },
                         onQuality = { settingsSection = "quality"; settingsOpen = true },
+                        onExternal = { openExternalPlayer() },
                         // Skip reach (1.22.11, row 99): seek
                         // Up lands on Skip while its interval
                         // is active — controls-up and after
@@ -12334,6 +12399,17 @@ private fun PlayerCore(
                     }
                     textDoor(qualityDoorLabel, "Quality") {
                         settingsSection = "quality"; settingsOpen = true
+                    }
+                    // External beside Quality/Audio/CC
+                    // (owner 1.22.39: no External option in
+                    // the player). Plays the SELECTED
+                    // server/audio/subtitles full stream
+                    // at the current place.
+                    iconDoor(
+                        Icons.Filled.OpenInNew,
+                        "External player", Modifier
+                    ) {
+                        openExternalPlayer()
                     }
                     if (onNext != null) {
                         iconDoor(Icons.Filled.SkipNext, "Next", Modifier) {
@@ -15979,6 +16055,7 @@ private fun TvChromeBottomBar(
     onAudio: () -> Unit,
     onSubtitles: () -> Unit,
     onQuality: () -> Unit,
+    onExternal: () -> Unit = {},
     onNextEpisode: (() -> Unit)?,
     // 1.17.9: the bar finally carries transport — a
     // Pause/Play pill leads the pill row (the bar's KDoc
@@ -16099,7 +16176,8 @@ private fun TvChromeBottomBar(
                 TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes, seekGate = seekGate)
                 TvControlPill(label = "Audio", icon = Icons.Filled.Audiotrack, onClick = onAudio, seekGate = seekGate)
                 TvControlPill(label = "Subs", icon = Icons.Filled.Subtitles, onClick = onSubtitles, seekGate = seekGate)
-                TvControlPill(label = "Quality", icon = Icons.Filled.HighQuality, onClick = onQuality, seekGate = seekGate, isLast = onNextEpisode == null)
+                TvControlPill(label = "Quality", icon = Icons.Filled.HighQuality, onClick = onQuality, seekGate = seekGate)
+                TvControlPill(label = "External", icon = Icons.Filled.OpenInNew, onClick = onExternal, seekGate = seekGate, isLast = onNextEpisode == null)
                 if (onNextEpisode != null) {
                     TvControlPill(label = "Next", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = true)
                 }

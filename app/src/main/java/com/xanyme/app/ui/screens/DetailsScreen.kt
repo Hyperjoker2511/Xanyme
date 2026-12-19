@@ -2048,7 +2048,7 @@ fun DetailsScreen(
                                 .onFocusChanged { state ->
                                     actionsFocused = state.hasFocus
                                 },
-                            horizontalArrangement = Arrangement.spacedBy(du(12f)),
+                            horizontalArrangement = Arrangement.spacedBy(du(14f)),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Resume/Play — white fill, black text;
@@ -2056,18 +2056,18 @@ fun DetailsScreen(
                             // resume-aware logic (detailsPlayLabel).
                             Row(
                                 modifier = Modifier
-                                    .height(du(27f))
+                                    .height(du(32f))
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
-                                        RoundedCornerShape(12.dp),
+                                        RoundedCornerShape(du(10f)),
                                         focusedBorder = AccentStore.onColor,
                                         focusedFill = Color.Transparent,
                                         focusedScale = 1.03f
                                     )
                                     .focusGate(tvPlayGate)
                                     .clickable { playEpisode(nextEp) }
-                                    .padding(horizontal = du(16f)),
+                                    .padding(horizontal = du(18f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2095,12 +2095,12 @@ fun DetailsScreen(
                             if (trailerId != null) {
                                 Row(
                                     modifier = Modifier
-                                        .height(du(27f))
+                                        .height(du(32f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
-                                        .tvBoxFocus(RoundedCornerShape(12.dp), focusedScale = 1.03f)
+                                        .tvBoxFocus(RoundedCornerShape(du(10f)), focusedScale = 1.03f)
                                         .clickable { trailerOpen = true }
-                                        .padding(horizontal = du(16f)),
+                                        .padding(horizontal = du(18f)),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2128,13 +2128,13 @@ fun DetailsScreen(
                             // why in plain words.
                             Row(
                                 modifier = Modifier
-                                    .height(du(27f))
+                                    .height(du(32f))
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
                                     )
                                     .tvBoxFocus(
-                                        RoundedCornerShape(12.dp),
+                                        RoundedCornerShape(du(10f)),
                                         focusedBorder = if (selectMode) {
                                             AccentStore.onColor
                                         } else {
@@ -2159,7 +2159,7 @@ fun DetailsScreen(
                                             else -> tab = 1
                                         }
                                     }
-                                    .padding(horizontal = du(16f)),
+                                    .padding(horizontal = du(18f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2185,13 +2185,13 @@ fun DetailsScreen(
                             // setLibraryStatus).
                             Row(
                                 modifier = Modifier
-                                    .height(du(27f))
+                                    .height(du(32f))
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
-                                    .tvBoxFocus(RoundedCornerShape(12.dp), focusedScale = 1.03f)
+                                    .tvBoxFocus(RoundedCornerShape(du(10f)), focusedScale = 1.03f)
                                     .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
-                                    .padding(horizontal = du(16f)),
+                                    .padding(horizontal = du(18f)),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -3535,10 +3535,10 @@ fun DetailsScreen(
                     // Rewatching / Dropped / Remove — and
                     // the label names the current status.
                     onClick = { openStatusSheet() },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = buttonModifier.height(56.dp)
                         .then(statusSheetOpenKeyModifier())
-                        .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f)
+                        .tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f)
                 ) {
                     Text(
                         if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to Library",
@@ -3550,8 +3550,8 @@ fun DetailsScreen(
                 OutlinedButton(
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
                     onClick = { trailerOpen = true },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f)
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f)
                 ) {
                     Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -3572,7 +3572,7 @@ fun DetailsScreen(
                 Button(
                     onClick = { playEpisode(nextEp) },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         // Mobile redesign (1.21.0): Play is the
                         // full-width primary on phone; Library
@@ -3585,7 +3585,7 @@ fun DetailsScreen(
                         // colour (investigation #3; the old
                         // white overlay ring vanished on the
                         // default white accent).
-                        .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                        .tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
                 ) {
                     // Resume-aware label (owner ruling, 1.1.8): a
                     // saved position on the episode this button

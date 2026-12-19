@@ -404,6 +404,7 @@ object ExternalPlayer {
                 ExternalStreamProxy.start(
                     link, isHlsStream(link),
                     preferredAudioLang,
+                    preferredSubLang = preferredSubLang,
                     serverLinks = serverLinks.filter {
                         isHlsStream(it) ||
                             it.audioUrls.isNotEmpty() ||

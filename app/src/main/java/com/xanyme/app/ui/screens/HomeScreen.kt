@@ -1416,7 +1416,7 @@ internal object TvHomeSpec {
      *  du(10), side padding 40px = du(20)). */
     const val HERO_BTN_H = 34f
     const val HERO_BTN_GAP = 10f
-    const val HERO_BTN_RADIUS = 17f
+    const val HERO_BTN_RADIUS = 10f
     const val PLAY_PAD_H = 16f
     const val OTHER_PAD_H = 16f
     /** Prev/Next round glass buttons + dots (mockup:
@@ -5413,7 +5413,7 @@ fun HeroBanner(
                     .heroAccentColor(media.coverImage?.color)
                 Box(
                     modifier = Modifier.weight(1.25f).height(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(heroAccent)
                         .clickable { onPlay() },
                     contentAlignment = Alignment.Center
@@ -5426,7 +5426,7 @@ fun HeroBanner(
                 if (onToggleList != null) {
                     Box(
                         modifier = Modifier.weight(1f).height(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                             .clickable { onToggleList() },
                         contentAlignment = Alignment.Center
@@ -5439,7 +5439,7 @@ fun HeroBanner(
                 }
                 Box(
                     modifier = Modifier.weight(1f).height(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                         .clickable { onMoreInfo() },
                     contentAlignment = Alignment.Center

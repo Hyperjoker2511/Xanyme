@@ -649,25 +649,43 @@ fun SourceDetailsScreen(
             SourceDetailsHeader(
                 title = fullAnime.title,
                 sourceName = source.name,
-                genre = fullAnime.genre?.takeIf { it.isNotBlank() }
-                    ?: pairedMedia?.genres?.joinToString(", "),
+                genre = cleanSourceGenres(
+                    fullAnime.genre
+                ) ?: cleanSourceGenres(
+                    pairedMedia?.genres?.joinToString(", ")
+                ),
                 description = fullAnime.description
                     ?.takeIf { it.isNotBlank() }
                     ?: pairedMedia?.description,
                 detailsNote = detailsNote,
-                // 1.22.2 poster fallback chain: detailed ->
-                // handed-in -> paired AniList cover.
-                posterUrl = fullAnime.thumbnail_url?.takeIf { it.isNotBlank() }
-                    ?: anime.thumbnail_url?.takeIf { it.isNotBlank() }
-                    ?: pairedMedia?.coverUrl()
-                    ?: fullAnime.background_url?.takeIf { it.isNotBlank() }
-                    ?: anime.background_url?.takeIf { it.isNotBlank() },
+                // Poster: catalog art first (owner
+                // 1.22.39: detailed answer carried the
+                // site logo), logo-like URLs rejected at
+                // every step, paired AniList cover next.
+                posterUrl = firstRealArt(
+                    anime.thumbnail_url,
+                    fullAnime.thumbnail_url,
+                    pairedMedia?.coverUrl(),
+                    anime.background_url,
+                    fullAnime.background_url
+                ),
                 status = if (fullAnime.status != SAnime.UNKNOWN) {
                     fullAnime.status
                 } else {
                     pairedStatusConstant(pairedMedia?.status)
                 },
-                episodeCount = episodes.size.takeIf { it > 0 }
+                // True count: rows loaded can be a first
+                // chunk (10 shown vs 381 real) — the
+                // highest episode number in the list is
+                // evidence too; never below the row count.
+                episodeCount = maxOf(
+                    episodes.size,
+                    episodes.maxOfOrNull {
+                        kotlin.math.ceil(
+                            it.episode_number.toDouble()
+                        ).toInt()
+                    } ?: 0
+                ).takeIf { it > 0 }
                     ?: pairedMedia?.episodes ?: 0,
                 // Rating/year are shown only when a real value
                 // exists: the confidently paired AniList entry
@@ -685,9 +703,11 @@ fun SourceDetailsScreen(
                 // Premium v2 banner: the source's own backdrop
                 // first, then the paired AniList banner; the
                 // header falls back to the poster art itself.
-                bannerUrl = fullAnime.background_url?.takeIf { it.isNotBlank() }
-                    ?: anime.background_url?.takeIf { it.isNotBlank() }
-                    ?: pairedMedia?.bannerImage?.takeIf { it.isNotBlank() },
+                bannerUrl = firstRealArt(
+                    fullAnime.background_url,
+                    anime.background_url,
+                    pairedMedia?.bannerImage
+                ),
                 author = fullAnime.author?.takeIf { it.isNotBlank() }
                     ?: fullAnime.artist?.takeIf { it.isNotBlank() },
                 isTv = isTv,
@@ -1833,6 +1853,58 @@ internal fun cleanSourceMeta(raw: String): String {
                 !(whole.contains("unknown") && seg.length < 40)
         }
         .joinToString("  •  ")
+}
+
+
+/**
+ * Real-art guard (owner 1.22.39 Source Details): a
+ * detailed answer can carry the SITE LOGO as its
+ * thumbnail/background. Logo/icon/placeholder-shaped
+ * URLs are rejected; the first real art wins.
+ */
+internal fun firstRealArt(vararg urls: String?): String? {
+    val logoMarks = listOf(
+        "logo", "favicon", "/icon", "icon.", "placeholder",
+        "no-image", "noimage", "default-cover",
+        "default_cover", "blank.", "avatar"
+    )
+    return urls.firstOrNull { url ->
+        val u = url?.trim().orEmpty()
+        u.isNotBlank() && logoMarks.none {
+            u.lowercase().contains(it)
+        }
+    }?.trim()
+}
+
+/**
+ * Clean limited genres (owner: genre dump on Source
+ * Details): split, drop metadata-dump segments
+ * (label: value, episode/status/rating words, long
+ * sentences), dedupe, cap at five plain genre names.
+ */
+internal fun cleanSourceGenres(raw: String?): String? {
+    val text = raw?.trim().orEmpty()
+    if (text.isBlank()) return null
+    val dumpWords = listOf(
+        "episode", "status", "rating", "score", "aired",
+        "duration", "studio", "season", "released",
+        "type", "year", "unknown", "views", "quality"
+    )
+    val genres = text
+        .split(',', ';', '|', '•', '\n')
+        .map { it.trim().trim('.', ' ') }
+        .filter { seg ->
+            seg.isNotBlank() && seg.length <= 24 &&
+                !seg.contains(':') &&
+                seg.none { it.isDigit() } &&
+                dumpWords.none { w ->
+                    seg.lowercase().contains(w)
+                }
+        }
+        .distinctBy { it.lowercase() }
+        .take(5)
+    return genres.joinToString(", ")
+        .takeIf { it.isNotBlank() }
 }
 
 /**

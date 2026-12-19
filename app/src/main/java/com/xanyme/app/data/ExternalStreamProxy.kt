@@ -179,6 +179,7 @@ object ExternalStreamProxy {
         link: VideoLink,
         playlistHint: Boolean = false,
         preferredAudioLang: String = "",
+        preferredSubLang: String = "",
         serverLinks: List<VideoLink> = emptyList(),
         durationMs: Long = 0L,
         resumeMs: Long = 0L
@@ -188,6 +189,7 @@ object ExternalStreamProxy {
         val srv = ProxyServer(
             token, link.url, link.headers,
             preferredAudioLang = preferredAudioLang,
+            preferredSubLang = preferredSubLang,
             extraAudio = link.audioUrls,
             extraSubs = link.subtitleUrls,
             siblingVariants = link.siblingVariants,
@@ -776,10 +778,136 @@ object ExternalStreamProxy {
             (lang?.let { "LANGUAGE=\"$it\"," } ?: "") +
             (if (isDefault) {
                 "DEFAULT=YES,AUTOSELECT=YES,"
+            } else if (type == "SUBTITLES") {
+                // Non-default subtitles stay AUTOSELECT
+                // so VLC lists them and can select by
+                // language; DEFAULT alone names the
+                // chosen one (owner: subs selectable
+                // but never playing).
+                "DEFAULT=NO,AUTOSELECT=YES,FORCED=NO,"
             } else {
                 "DEFAULT=NO,AUTOSELECT=NO,"
             }) +
             "URI=\"$uri\""
+    }
+
+    /**
+     * Any subtitle file shape -> WebVTT for the HLS
+     * subtitle segment VLC actually parses. WebVTT
+     * passes (timestamp map added when missing — HLS
+     * WebVTT without it can sit at a wrong offset);
+     * SRT commas become dots; ASS/SSA Dialogue lines
+     * become cues; TTML <p> cues keep their times.
+     * Unknown shapes pass under a WEBVTT header rather
+     * than failing the track outright.
+     */
+    internal fun subtitleToVtt(raw: String): String {
+        val text = raw.trimStart('\uFEFF')
+        val trimmed = text.trimStart()
+        if (trimmed.startsWith("WEBVTT")) {
+            return if (text.contains("X-TIMESTAMP-MAP")) {
+                text
+            } else {
+                text.replaceFirst(
+                    "WEBVTT",
+                    "WEBVTT\nX-TIMESTAMP-MAP=" +
+                        "MPEGTS:0,LOCAL:00:00:00.000"
+                )
+            }
+        }
+        if (trimmed.contains("[Events]") ||
+            trimmed.lineSequence().any {
+                it.startsWith("Dialogue:")
+            }
+        ) {
+            fun assTime(t: String): String {
+                val parts = t.trim().split(":", ".")
+                if (parts.size != 4) return "00:00:00.000"
+                val h = parts[0].toIntOrNull() ?: 0
+                val m = parts[1].toIntOrNull() ?: 0
+                val sec = parts[2].toIntOrNull() ?: 0
+                val cs = (parts[3].toIntOrNull() ?: 0) * 10
+                return "%02d:%02d:%02d.%03d"
+                    .format(h, m, sec, cs)
+            }
+            val cues = StringBuilder(
+                "WEBVTT\nX-TIMESTAMP-MAP=" +
+                    "MPEGTS:0,LOCAL:00:00:00.000\n\n"
+            )
+            for (line in text.lineSequence()) {
+                if (!line.startsWith("Dialogue:")) continue
+                val fields = line.removePrefix("Dialogue:")
+                    .split(",", limit = 10)
+                if (fields.size < 10) continue
+                val body = fields[9]
+                    .replace(Regex("\\{[^}]*\\}"), "")
+                    .replace("\\N", "\n")
+                    .replace("\\n", "\n")
+                    .trim()
+                if (body.isBlank()) continue
+                cues.append(assTime(fields[1]))
+                    .append(" --> ")
+                    .append(assTime(fields[2]))
+                    .append("\n").append(body)
+                    .append("\n\n")
+            }
+            return cues.toString()
+        }
+        if (trimmed.startsWith("<") &&
+            trimmed.contains("<p", true)
+        ) {
+            fun ttmlTime(t: String): String {
+                val v = t.trim().removeSuffix("s")
+                val sec = v.toDoubleOrNull()
+                if (sec != null) {
+                    val total = (sec * 1000).toLong()
+                    return "%02d:%02d:%02d.%03d".format(
+                        total / 3600000,
+                        (total / 60000) % 60,
+                        (total / 1000) % 60,
+                        total % 1000
+                    )
+                }
+                return v.replace(',', '.')
+            }
+            val cues = StringBuilder(
+                "WEBVTT\nX-TIMESTAMP-MAP=" +
+                    "MPEGTS:0,LOCAL:00:00:00.000\n\n"
+            )
+            val re = Regex(
+                "<p\\b[^>]*begin=\"([^\"]+)\"" +
+                    "[^>]*end=\"([^\"]+)\"[^>]*>" +
+                    "(.*?)</p>",
+                setOf(
+                    RegexOption.IGNORE_CASE,
+                    RegexOption.DOT_MATCHES_ALL
+                )
+            )
+            for (m in re.findAll(text)) {
+                val body = m.groupValues[3]
+                    .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+                    .replace(Regex("<[^>]+>"), "")
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .trim()
+                if (body.isBlank()) continue
+                cues.append(ttmlTime(m.groupValues[1]))
+                    .append(" --> ")
+                    .append(ttmlTime(m.groupValues[2]))
+                    .append("\n").append(body)
+                    .append("\n\n")
+            }
+            if (cues.length > 60) return cues.toString()
+        }
+        // SRT (or unknown): header + comma timestamps.
+        return "WEBVTT\nX-TIMESTAMP-MAP=" +
+            "MPEGTS:0,LOCAL:00:00:00.000\n\n" +
+            text.replace(
+                Regex("(\\d{2}:\\d{2}:\\d{2}),(\\d{3})"),
+                "$1.$2"
+            ).trim() + "\n"
     }
 
     internal fun rewritePlaylist(
@@ -788,9 +916,11 @@ object ExternalStreamProxy {
         proxyForVariant: ((String) -> String)? = null,
         subtitleRenditionUrl: String? = null,
         preferredAudioLang: String = "",
+        preferredSubLang: String = "",
         extraAudio: List<Pair<String, String>> = emptyList(),
         extraSubs: List<Pair<String, String>> = emptyList(),
         proxyForTrack: ((String) -> String)? = null,
+        proxyForSubTrack: ((String) -> String)? = null,
         proxyFor: (String) -> String
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
@@ -946,9 +1076,15 @@ object ExternalStreamProxy {
                 """SUBTITLES="([^"]+)""""
             ).find(out)?.groupValues?.get(1)
             val groupId = existingGroup ?: "xanyme-subs"
+            val chosenName = preferredSubLang
+                .takeIf { it.isNotBlank() } ?: "Subtitles"
+            val chosenLang = languageCodeOf(chosenName)
             val media = "#EXT-X-MEDIA:TYPE=SUBTITLES," +
-                "GROUP-ID=\"$groupId\",NAME=\"Xanyme Subtitles\"," +
-                "DEFAULT=YES,AUTOSELECT=YES," +
+                "GROUP-ID=\"$groupId\"," +
+                "NAME=\"${chosenName.replace("\"", "'")}\"," +
+                (chosenLang?.let { "LANGUAGE=\"$it\"," }
+                    ?: "") +
+                "DEFAULT=YES,AUTOSELECT=YES,FORCED=NO," +
                 "URI=\"$subtitleRenditionUrl\""
             out = out.lineSequence().joinToString("\n") { line ->
                 when {
@@ -1009,6 +1145,29 @@ object ExternalStreamProxy {
                 } else {
                     proxyForTrack?.invoke(url) ?: proxyFor(url)
                 }
+            fun subTrackUri(url: String): String =
+                if (isPlaylistUrl(url)) {
+                    proxyForVariant?.invoke(url) ?: proxyFor(url)
+                } else {
+                    // Subtitle files ride the subtrack
+                    // road: the proxy serves them as a
+                    // WebVTT HLS segment (raw SRT/ASS as
+                    // an HLS segment never parsed in VLC).
+                    proxyForSubTrack?.invoke(url)
+                        ?: proxyForTrack?.invoke(url)
+                        ?: proxyFor(url)
+                }
+            val chosenSubIdx = extraSubsDedup
+                .indexOfFirst { (label, _) ->
+                    preferredSubLang.isNotBlank() &&
+                        (label.contains(
+                            preferredSubLang, true
+                        ) || preferredSubLang.contains(
+                            label.substringBefore('[').trim(),
+                            true
+                        ) || languageCodeOf(label) ==
+                            languageCodeOf(preferredSubLang))
+                }
             val media = buildString {
                 for (group in audioGroups) {
                     extraAudioDedup.forEachIndexed { i, (label, url) ->
@@ -1034,8 +1193,14 @@ object ExternalStreamProxy {
                             mediaLine(
                                 "SUBTITLES", group,
                                 label.ifBlank { "Subtitle ${i + 1}" },
-                                i == 0 && subtitleRenditionUrl == null,
-                                trackUri(url)
+                                (if (chosenSubIdx >= 0) {
+                                    i == chosenSubIdx
+                                } else {
+                                    i == 0 &&
+                                        preferredSubLang.isBlank()
+                                }) &&
+                                    subtitleRenditionUrl == null,
+                                subTrackUri(url)
                             )
                         )
                         append("\n")
@@ -1254,6 +1419,7 @@ object ExternalStreamProxy {
         private val headers: Map<String, String>,
         private val subtitleOnly: Boolean = false,
         private val preferredAudioLang: String = "",
+        private val preferredSubLang: String = "",
         private val extraAudio: List<Pair<String, String>> = emptyList(),
         private val extraSubs: List<Pair<String, String>> = emptyList(),
         private val siblingVariants: List<Pair<String, String>> = emptyList(),
@@ -1307,7 +1473,8 @@ object ExternalStreamProxy {
         private fun playlistCacheKey(target: String, name: String = ""): String =
             target + "|name:" + name + "|sub:" +
                 (subtitleFile?.absolutePath ?: "") +
-                "|aud:" + preferredAudioLang.lowercase()
+                "|aud:" + preferredAudioLang.lowercase() +
+                "|sublang:" + preferredSubLang.lowercase()
 
         @Synchronized
         private fun cachedPlaylist(rawTarget: String, name: String = ""): ByteArray? {
@@ -1455,18 +1622,7 @@ object ExternalStreamProxy {
                     val raw = runCatching {
                         file.readText(Charsets.UTF_8)
                     }.getOrDefault("")
-                    val vtt = if (raw.trimStart()
-                            .startsWith("WEBVTT")
-                    ) {
-                        raw
-                    } else {
-                        "WEBVTT\n\n" + raw.replace(
-                            Regex(
-                                "(\\d{2}:\\d{2}:\\d{2}),(\\d{3})"
-                            ),
-                            "$1.$2"
-                        )
-                    }
+                    val vtt = subtitleToVtt(raw)
                     val bytes = vtt.toByteArray(Charsets.UTF_8)
                     return newFixedLengthResponse(
                         Response.Status.OK,
@@ -1625,6 +1781,71 @@ object ExternalStreamProxy {
                 it.resolution?.let { r -> "${r}p" } ?: it.quality
             } ?: chosenLabel
             val effHeaders = targetLink?.headers?.takeIf { it.isNotEmpty() } ?: headers
+            if (session.uri.contains("subtrack.m3u8") &&
+                !isPlaylistUrl(target)
+            ) {
+                // Subtitle rendition playlist: one WebVTT
+                // segment (converted in subseg below).
+                val body = "#EXTM3U\n#EXT-X-VERSION:3\n" +
+                    "#EXT-X-TARGETDURATION:${trackDurationSec()}\n" +
+                    "#EXT-X-PLAYLIST-TYPE:VOD\n" +
+                    "#EXTINF:${trackDurationSec()}.000,\n" +
+                    proxyUrl(target, "subseg.vtt") +
+                    "\n#EXT-X-ENDLIST\n"
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                return newFixedLengthResponse(
+                    Response.Status.OK,
+                    "application/vnd.apple.mpegurl",
+                    ByteArrayInputStream(bytes),
+                    bytes.size.toLong()
+                ).apply {
+                    addHeader("Connection", "close")
+                    addHeader("Cache-Control", "no-cache")
+                }
+            }
+            if (session.uri.contains("subseg.vtt")) {
+                // The subtitle file itself, converted to
+                // WebVTT: an HLS subtitle segment in SRT/
+                // ASS/TTML shape is never parsed by VLC
+                // (selectable track, no cues — owner
+                // 1.22.39). Bounded fetch, link headers.
+                val upstream = executeGuarded(
+                    client, target, effHeaders,
+                    originalHost, credentialHosts,
+                    range = null, headOnly = false,
+                    callTimeoutMs = 30_000L
+                ) ?: return text(
+                    Response.Status.FORBIDDEN,
+                    "blocked target"
+                )
+                val raw = upstream.use { resp ->
+                    if (!resp.isSuccessful) {
+                        return text(
+                            BAD_GATEWAY,
+                            "upstream ${resp.code}"
+                        )
+                    }
+                    val stream = resp.body?.byteStream()
+                        ?: return text(
+                            BAD_GATEWAY, "no subtitle"
+                        )
+                    String(
+                        readUpTo(stream, 5 * 1024 * 1024),
+                        Charsets.UTF_8
+                    )
+                }
+                val bytes = subtitleToVtt(raw)
+                    .toByteArray(Charsets.UTF_8)
+                return newFixedLengthResponse(
+                    Response.Status.OK,
+                    "text/vtt; charset=utf-8",
+                    ByteArrayInputStream(bytes),
+                    bytes.size.toLong()
+                ).apply {
+                    addHeader("Connection", "close")
+                    addHeader("Cache-Control", "no-cache")
+                }
+            }
             if (session.uri.contains("track.m3u8") &&
                 !isPlaylistUrl(target)
             ) {
@@ -1839,18 +2060,34 @@ object ExternalStreamProxy {
                                 )
                                 append("\n")
                             }
+                            val chosenSubIdx = effSubs
+                                .indexOfFirst { (label, _) ->
+                                    preferredSubLang
+                                        .isNotBlank() &&
+                                        (label.contains(
+                                            preferredSubLang, true
+                                        ) || languageCodeOf(
+                                            label
+                                        ) == languageCodeOf(
+                                            preferredSubLang
+                                        ))
+                                }
                             effSubs.forEachIndexed { i, (label, url) ->
                                 append(
                                     mediaLine(
                                         "SUBTITLES", "xanyme-subs-all",
                                         label.ifBlank { "Subtitle ${i + 1}" },
-                                        i == 0,
+                                        if (chosenSubIdx >= 0) {
+                                            i == chosenSubIdx
+                                        } else {
+                                            i == 0
+                                        },
                                         proxyUrl(
                                             url,
                                             if (isPlaylistUrl(url)) {
                                                 proxyVariantFileName(url)
                                             } else {
-                                                "track.m3u8"
+                                                "subtrack.m3u8"
                                             }
                                         )
                                     )
@@ -1917,9 +2154,13 @@ object ExternalStreamProxy {
                                 "/s/$token/subtitle.m3u8"
                         },
                         preferredAudioLang = preferredAudioLang,
+                        preferredSubLang = preferredSubLang,
                         extraAudio = effAudio,
                         extraSubs = effSubs,
-                        proxyForTrack = { proxyUrl(it, "track.m3u8") }
+                        proxyForTrack = { proxyUrl(it, "track.m3u8") },
+                        proxyForSubTrack = {
+                            proxyUrl(it, "subtrack.m3u8")
+                        }
                     ) { proxyUrl(it) }
                     val bytes = rewritten.toByteArray(Charsets.UTF_8)
                     cachePlaylist(target, bytes, session.uri.substringAfterLast('/'))

@@ -61,7 +61,6 @@ object ExtensionLoader {
         "eu.kanade.tachiyomi.animeextension.all.toonplay",
         "eu.kanade.tachiyomi.animeextension.all.animex",
         "eu.kanade.tachiyomi.animeextension.all.miruro",
-        "eu.kanade.tachiyomi.animeextension.all.desidubanime",
         "eu.kanade.tachiyomi.animeextension.all.kickassanime"
     )
 
@@ -2403,8 +2402,8 @@ object ExtensionBridge {
                         val variantHp = probe.videoUrl.trim()
                             .toHttpUrlOrNull()
                             ?.let { it.host + it.encodedPath } ?: ""
-                        if (variantHp in cached.streamHostPaths ||
-                            TrackRecovery.sameHostPath(
+                        if (variantHp in cached.streamHostPaths &&
+                            !TrackRecovery.sameHostPath(
                                 candidate, probe.videoUrl
                             )
                         ) {
@@ -2427,6 +2426,26 @@ object ExtensionBridge {
                     val parsed = TrackRecovery.parseVerifiedMaster(
                         text, candidate, probe.videoUrl
                     ) ?: continue
+                    if (TrackRecovery.sameHostPath(
+                            candidate, probe.videoUrl
+                        )
+                    ) {
+                        // The handed URL IS the master
+                        // (AniHub/KickAssAnime master-only
+                        // shape, 1.22.34): its EXT-X-MEDIA
+                        // renditions already play in-stream.
+                        // Donating them back as separate
+                        // audio/subtitle files made prepare()
+                        // merge master + its own rendition
+                        // playlist — the split-merge that
+                        // broke AniHub ("link format wasn't
+                        // recognised", 1.22.39). Recovery is
+                        // only for a DERIVED master whose
+                        // renditions the extension dropped.
+                        note = "master as handed over — " +
+                            "renditions stay in-stream"
+                        break
+                    }
                     note = parsed.result
                     if (parsed.audio.isNotEmpty() ||
                         parsed.subs.isNotEmpty()
