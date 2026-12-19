@@ -4854,6 +4854,27 @@ fun DetailsScreen(
                     }
                     OutlinedButton(
                         onClick = {
+                            epActionFor = null
+                            scope.launch {
+                                db.progress().deleteForEpisode(mediaId, n)
+                                epProgress = epProgress - n
+                                playEpisode(n)
+                            }
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = SurfaceVariantDark,
+                            contentColor = com.xanyme.app.ui.theme.TextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    ) {
+                        Text("Start over", fontSize = 16.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
                             val wasWatched = n <= watchedEp
                             epActionFor = null
                             markEpisode(n, watched = !wasWatched)

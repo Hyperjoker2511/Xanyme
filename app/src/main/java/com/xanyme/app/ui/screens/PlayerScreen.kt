@@ -9668,8 +9668,11 @@ private fun PlayerCore(
             null
         }
         savedDurationMs = saved?.durationMs?.takeIf { it > 0L } ?: 0L
-        val worthAsking = saved != null && saved.positionMs > 10_000 &&
-            (saved.durationMs <= 0 || saved.positionMs < saved.durationMs - 30_000)
+        // 1.22.36 owner: Resume always resumes directly.
+        // Only a FINISHED episode may ask Resume/Start over.
+        val worthAsking = saved != null && saved.durationMs > 0 &&
+            saved.positionMs >= saved.durationMs - 30_000 &&
+            saved.positionMs > 10_000
         if (worthAsking) {
             resumePrompt = saved
             loading = false
@@ -12776,6 +12779,12 @@ private fun PlayerCore(
                         }
                     } else {
                         null
+                    },
+                    onRestartEpisode = {
+                        settingsOpen = false
+                        exoPlayer.seekTo(0L)
+                        exoPlayer.playWhenReady = true
+                        playerNote = "Restarted from beginning"
                     }
                 )
             }
@@ -13686,6 +13695,7 @@ private fun PlayerSettingsPanel(
     onDownloadEpisode: (() -> Unit)? = null,
     onExternalPlayer: (() -> Unit)? = null,
     onEpisodeList: (() -> Unit)? = null,
+    onRestartEpisode: (() -> Unit)? = null,
     exiting: Boolean = false,
     onActivity: () -> Unit = {}
 ) {
@@ -13844,6 +13854,24 @@ private fun PlayerSettingsPanel(
                             PlayerSettingsNote(
                                 "Only one source for this episode.",
                                 isTv
+                            )
+                        }
+                    }
+                    onRestartEpisode?.let { restart ->
+                        item {
+                            PlayerSettingsRow(
+                                label = "Restart episode",
+                                detail = "Start over from beginning",
+                                selected = false,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("ep:restart")
+                                    restart()
+                                },
+                                focusKey = "ep:restart",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("ep:restart")
                             )
                         }
                     }
